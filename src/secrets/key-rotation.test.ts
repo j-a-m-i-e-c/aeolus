@@ -10,6 +10,7 @@ import { connectorContext, sealSecret, settingContext } from "./envelope.js";
 import { SecretsUnavailableError } from "./errors.js";
 import { activeKey, generateKeyring, keyById, loadKeyring } from "./keyring.js";
 import { pruneKeys, readRotationMarker, rotateKey, ROTATION_SETTING, type PrunePoint, type RotationPoint } from "./key-rotation.js";
+import { findUnrecognisedEnvelopes } from "./locations.js";
 import { openDatabaseExclusive } from "./offline.js";
 import { writeSecretSetting } from "./secret-store.js";
 import { startSecrets } from "./startup.js";
@@ -30,6 +31,36 @@ afterEach(() => {
 });
 
 const ring = () => loadKeyring(inst.keyringFile);
+
+/** An envelope under `keyId`, stored outside every recognised secret location. Returns where, as messages name it. */
+const UNRECOGNISED: Record<string, (envelope: string) => string> = {
+  "a registered connector's non-password field": (envelope) => {
+    const row = db.prepare("SELECT config FROM connectors WHERE id = ?").get(inst.fixture.hueId) as { config: string };
+    db.prepare("UPDATE connectors SET config = ? WHERE id = ?").run(JSON.stringify({ ...JSON.parse(row.config), legacyToken: envelope }), inst.fixture.hueId);
+    return `connector ${inst.fixture.hueId} field legacyToken`;
+  },
+  "a nested connector value": (envelope) => {
+    const row = db.prepare("SELECT config FROM connectors WHERE id = ?").get(inst.fixture.hueId) as { config: string };
+    db.prepare("UPDATE connectors SET config = ? WHERE id = ?").run(JSON.stringify({ ...JSON.parse(row.config), bridge: { keys: [envelope] } }), inst.fixture.hueId);
+    return `connector ${inst.fixture.hueId} field bridge.keys[0]`;
+  },
+  "a connector of an unregistered type": (envelope) => {
+    db.prepare("INSERT INTO connectors (id, connector_type, enabled, config, created_at, updated_at) VALUES ('c9', 'retired-type', 1, ?, 1, 1)").run(JSON.stringify({ token: envelope }));
+    return "connector c9 field token";
+  },
+  "an unexpected system setting": (envelope) => {
+    db.prepare("INSERT INTO system_settings (key, value) VALUES ('legacy_token', ?)").run(envelope);
+    return "setting legacy_token";
+  },
+  "a malformed connector configuration": (envelope) => {
+    db.prepare("INSERT INTO connectors (id, connector_type, enabled, config, created_at, updated_at) VALUES ('c8', 'hue', 1, ?, 1, 1)").run(`{"apiKey": "${envelope}", broken`);
+    return "connector c8 (unreadable configuration)";
+  },
+};
+function plantUnrecognised(kind: string, keyId: string): string {
+  const envelope = sealSecret("stray", keyById(ring(), keyId)!, "connector-secret", connectorContext("stray", "field"));
+  return UNRECOGNISED[kind]!(envelope);
+}
 const start = (rotationFault?: (point: RotationPoint) => void) => startSecrets(db, inst.dbPath, lookup, {}, { rotationFault });
 const rotate = (fault?: (point: RotationPoint) => void, now?: number) => rotateKey(db, inst.keyringFile, { lookup, fault, now });
 const expectOriginalValues = () => expect(decryptAll(db, ring())).toEqual(inst.fixture.secrets);
@@ -75,11 +106,21 @@ describe("rotate", () => {
     expect(ring().keys).toHaveLength(1);
   });
 
-  it("refuses encrypted values in a connector of an unregistered type, whose fields cannot be re-encrypted", () => {
-    const sealed = sealSecret("k", activeKey(ring()), "connector-secret", connectorContext("c9", "token"));
-    db.prepare("INSERT INTO connectors (id, connector_type, enabled, config, created_at, updated_at) VALUES ('c9', 'retired-type', 1, ?, 1, 1)").run(JSON.stringify({ token: sealed }));
-    expect(refused(() => rotate())).toMatch(/unregistered types hold 1 encrypted value/);
-    expect(ring().keys).toHaveLength(1);
+  it.each(Object.keys(UNRECOGNISED))("refuses, changing nothing, while an encrypted value is outside the recognised locations: %s", (kind) => {
+    const where = plantUnrecognised(kind, activeKey(ring()).id);
+    const before = { keyring: fs.readFileSync(inst.keyringFile, "utf8"), values: decryptAll(db, ring()) };
+    expect(refused(() => rotate())).toMatch(new RegExp(`outside the recognised secret locations \\(${where.replace(/[[\]().]/g, "\\$&")}\\).*Nothing was changed`, "s"));
+    expect(fs.readFileSync(inst.keyringFile, "utf8")).toBe(before.keyring);
+    expect(decryptAll(db, ring())).toEqual(before.values);
+    expect(readRotationMarker(db)).toBeNull();
+  });
+
+  it("finds nothing unrecognised in valid configurations, which rotate unchanged", () => {
+    expect(findUnrecognisedEnvelopes(db, lookup)).toEqual([]);
+    const kasa = db.prepare("SELECT config FROM connectors WHERE id = ?").get(inst.fixture.kasaId);
+    rotate();
+    expect(db.prepare("SELECT config FROM connectors WHERE id = ?").get(inst.fixture.kasaId)).toEqual(kasa);
+    expectOriginalValues();
   });
 
   it("refuses a malformed binding, a missing keyring and a database not yet bound", () => {
@@ -319,6 +360,27 @@ describe("prune", () => {
     expect(report.decisions.find((d) => d.id === first)!.reason).toMatch(/still used by 1/);
     expect(start().rotation.action).toBe("none");
     expectOriginalValues();
+  });
+
+  it.each(Object.keys(UNRECOGNISED))("never removes an old key an encrypted value outside the recognised locations depends on: %s", (kind) => {
+    const { first, second, active } = twoRotations();
+    const where = plantUnrecognised(kind, first);
+    const report = prune({ apply: true, force: true });
+    expect(report.pruned).toEqual([second]);
+    expect(report.decisions.find((d) => d.id === first)!.reason).toBe(`still used by an encrypted value outside the recognised secret locations (${where})`);
+    expect(Object.keys(keyStatuses(inst.keyringFile))).toEqual([first, active]);
+    expect(readBinding(db)!.keys.map((key) => key.id)).toEqual([first, active]);
+    // Still refused by rotation until it is resolved, and the key it names is still there.
+    expect(refused(() => rotate())).toMatch(/outside the recognised secret locations/);
+    expect(keyById(ring(), first)).toBeDefined();
+  });
+
+  it("refuses, removing nothing, when an unrecognised encrypted value names no readable key", () => {
+    twoRotations();
+    const text = fs.readFileSync(inst.keyringFile, "utf8");
+    db.prepare("INSERT INTO system_settings (key, value) VALUES ('legacy_token', 'aeolus-enc:v9:???')").run();
+    expect(refused(() => prune({ apply: true, force: true }))).toMatch(/do not name a readable key \(setting legacy_token\).*Nothing was removed/s);
+    expect(fs.readFileSync(inst.keyringFile, "utf8")).toBe(text);
   });
 
   it("rotate → prune → restart: the binding, keyring and keyring.prev.json drop the removed keys, and every value still decrypts", () => {

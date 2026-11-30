@@ -446,6 +446,8 @@ Any other combination fails closed with the locations named: several pending key
 
 There is no step between R3 and a binding update: the binding is updated inside R2, before the keyring can name the new key active.
 
+**Encrypted values outside the recognised locations.** The secret inventory covers `SECRET_SETTINGS` and each registered connector type's schema password fields. `findUnrecognisedEnvelopes` (`locations.ts`) finds every other string containing `aeolus-enc:`: a non-password connector field, a nested value, every field of an unregistered type, an unparseable connector configuration, and any other setting. Rotation refuses while one exists. Pruning keeps every key such a value names, and refuses when one names no readable key id. Credential rotation and startup are unaffected; recovery already clears or refuses them.
+
 **Pruning (point 3, refined).** `prune` only reports. `--confirm-unrecoverable-backups` removes the keys, after an explicit statement that database backups needing them become unrecoverable. A key is removable when it is retired, used by no stored secret (read from the envelope key ids, not inferred), and past `AEOLUS_KEY_RETENTION_DAYS` unless `--force`. Order: one transaction re-checks usage and writes the binding without the keys, then the keyring, then `keyring.prev.json` is overwritten without them (overwriting is not erasure). Pruning refuses during an incomplete rotation.
 
 **Credential rotation.** `rotate-credentials --jwt | --mqtt-backend | --mqtt-shared`, each chosen separately, in one transaction:

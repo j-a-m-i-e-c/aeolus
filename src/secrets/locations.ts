@@ -86,6 +86,65 @@ export function collectSecretValues(db: DatabaseType, lookup: SecretFieldLookup)
   return inventory;
 }
 
+/** An encrypted value found outside the recognised secret locations. */
+export interface UnrecognisedEnvelope {
+  /** Where it was found, for messages: never the value. */
+  where: string;
+  /** Key ids it names. */
+  keyIds: string[];
+  /** Some occurrence did not name a readable key id, so its key usage is unknown. */
+  unreadable: boolean;
+}
+
+const ENVELOPE_KEY = new RegExp(`${ENVELOPE_PREFIX}v1:([A-Za-z0-9_-]{1,32}):`, "y");
+
+function unrecognised(where: string, text: string): UnrecognisedEnvelope {
+  const keyIds = new Set<string>();
+  let unreadable = false;
+  for (let at = text.indexOf(ENVELOPE_PREFIX); at >= 0; at = text.indexOf(ENVELOPE_PREFIX, at + 1)) {
+    ENVELOPE_KEY.lastIndex = at;
+    const match = ENVELOPE_KEY.exec(text);
+    if (match) keyIds.add(match[1]!);
+    else unreadable = true;
+  }
+  return { where, keyIds: [...keyIds].sort(), unreadable };
+}
+
+/**
+ * Every encrypted value that is not in a recognised secret location: a setting other than
+ * SECRET_SETTINGS, a connector field that is not one of its type's password fields
+ * (including nested values and every field of an unregistered type), and a connector
+ * configuration that is not a JSON object. Conservative: any string containing the
+ * envelope prefix counts. Read-only.
+ */
+export function findUnrecognisedEnvelopes(db: DatabaseType, lookup: SecretFieldLookup): UnrecognisedEnvelope[] {
+  const found: UnrecognisedEnvelope[] = [];
+  const secret = new Set<string>(SECRET_SETTINGS);
+  const settings = db.prepare("SELECT key, value FROM system_settings WHERE instr(value, ?) > 0").all(ENVELOPE_PREFIX) as Array<{ key: string; value: string }>;
+  for (const row of settings) if (!secret.has(row.key)) found.push(unrecognised(`setting ${row.key}`, row.value));
+  const rows = db.prepare("SELECT id, connector_type, config FROM connectors WHERE instr(config, ?) > 0 ORDER BY id").all(ENVELOPE_PREFIX) as Array<{ id: string; connector_type: string; config: string }>;
+  for (const row of rows) {
+    const config = parseConfig(row.config);
+    if (!config) {
+      found.push(unrecognised(`connector ${row.id} (unreadable configuration)`, row.config));
+      continue;
+    }
+    const passwordFields = new Set(lookup(row.connector_type) ?? []);
+    const walk = (value: unknown, path: string, topLevelField: string | null): void => {
+      if (typeof value === "string") {
+        const recognised = topLevelField !== null && passwordFields.has(topLevelField) && isEnvelope(value);
+        if (value.includes(ENVELOPE_PREFIX) && !recognised) found.push(unrecognised(`connector ${row.id} field ${path}`, value));
+      } else if (Array.isArray(value)) {
+        value.forEach((item, index) => walk(item, `${path}[${index}]`, null));
+      } else if (typeof value === "object" && value !== null) {
+        for (const [key, item] of Object.entries(value)) walk(item, `${path}.${key}`, null);
+      }
+    };
+    for (const [field, value] of Object.entries(config)) walk(value, field, field);
+  }
+  return found;
+}
+
 const KEY_ID_IN_ENVELOPE = new RegExp(`^${ENVELOPE_PREFIX}[^:]+:([A-Za-z0-9_-]{1,32}):`);
 
 /** Envelopes in secret locations (and in unknown connector types), with the key ids they name. */

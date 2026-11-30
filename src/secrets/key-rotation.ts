@@ -25,6 +25,12 @@
 // Pruning removes retired keys no envelope uses, in the same spirit: the binding is
 // updated first (one transaction that re-checks no envelope uses them), then the
 // keyring, then keyring.prev.json. Never part of rotation.
+//
+// Encrypted values outside the recognised secret locations (a non-password connector
+// field, a nested value, an unregistered connector type, an unreadable connector
+// configuration, an unexpected setting) cannot be re-encrypted, so rotation refuses
+// while any exists. Pruning keeps every key they name, and refuses when one names no
+// readable key id.
 
 import type { Database as DatabaseType } from "better-sqlite3";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -37,7 +43,7 @@ import {
   activeKey, keyById, keyFingerprint, KeyringError, loadKeyring, newKeyId, parseKeyring, replaceKeyringAtomic,
   replacePreviousCopy, type Keyring, type KeyringKey, type KeyringReplacePoint,
 } from "./keyring.js";
-import { collectSecretValues, describeLocation, locationId, purposeOf, summariseEnvelopes, type LocatedValue, type SecretInventory } from "./locations.js";
+import { collectSecretValues, describeLocation, findUnrecognisedEnvelopes, locationId, purposeOf, summariseEnvelopes, type LocatedValue, type SecretInventory } from "./locations.js";
 import { readMarker } from "./migration.js";
 import type { SecretFieldLookup } from "./secret-store.js";
 
@@ -135,10 +141,18 @@ export function requireReadyState(db: DatabaseType, ring: Keyring, lookup: Secre
   if (plaintext.length > 0) {
     throw unavailable(`${plaintext.length} secret location(s) hold plaintext (${plaintext.map((item) => describeLocation(item.location)).join(", ")}). Run aeolus-secrets migrate first.`);
   }
-  if (inventory.unknownTypeEnvelopes.length > 0) {
-    throw unavailable(`Connector instances of unregistered types hold ${inventory.unknownTypeEnvelopes.length} encrypted value(s) whose fields cannot be identified, so they cannot be re-encrypted. Remove those connectors, or run a release that registers their type.`);
-  }
   return inventory;
+}
+
+/**
+ * Refuse when an encrypted value sits outside the recognised secret locations: it cannot
+ * be classified, so it cannot be re-encrypted safely. Used by rotation and credential
+ * rotation; pruning instead keeps every key such a value names (see pruneKeys).
+ */
+export function refuseUnrecognisedEnvelopes(db: DatabaseType, lookup: SecretFieldLookup, operation: string): void {
+  const found = findUnrecognisedEnvelopes(db, lookup);
+  if (found.length === 0) return;
+  throw unavailable(`${found.length} encrypted value(s) are outside the recognised secret locations (${found.map((item) => item.where).join("; ")}), so ${operation} cannot handle them safely. Nothing was changed. Remove or repair them (for example, remove a connector of an unregistered type or re-enter the connector's credential), then run aeolus-secrets verify.`);
 }
 
 /** Every envelope is under `key` and decrypts with it alone; otherwise refuse, naming locations. */
@@ -306,6 +320,7 @@ export function rotateKey(db: DatabaseType, keyringFile: string, options: Rotati
   const { fault, lookup } = options;
   let ring = loadKeyringForOperation(keyringFile);
   const inventory = requireReadyState(db, ring, lookup);
+  refuseUnrecognisedEnvelopes(db, lookup, "key rotation");
   const state = rotationState(db, ring, inventory);
 
   if (state.kind === "reencrypted") {
@@ -409,12 +424,14 @@ export interface PruneReport {
   previousCopyReplaced: boolean;
 }
 
-function decide(ring: Keyring, used: Map<string, number>, options: PruneOptions, now: number): PruneDecision[] {
+function decide(ring: Keyring, usage: KeyUsage, options: PruneOptions, now: number): PruneDecision[] {
   return ring.keys.map((key) => {
     const base = { id: key.id, status: key.status };
     if (key.status !== "retired") return { ...base, prune: false, reason: `${key.status} key` };
-    const count = used.get(key.id) ?? 0;
+    const count = usage.secrets.get(key.id) ?? 0;
     if (count > 0) return { ...base, prune: false, reason: `still used by ${count} stored secret(s)` };
+    const elsewhere = usage.unrecognised.get(key.id);
+    if (elsewhere) return { ...base, prune: false, reason: `still used by an encrypted value outside the recognised secret locations (${elsewhere.join("; ")})` };
     const age = now - (key.retiredAt ?? now);
     if (!options.force && age < options.retentionDays * DAY_MS) {
       return { ...base, prune: false, reason: `retired ${Math.floor(age / DAY_MS)} day(s) ago; the retention period is ${options.retentionDays} days (--force ignores it)` };
@@ -423,15 +440,37 @@ function decide(ring: Keyring, used: Map<string, number>, options: PruneOptions,
   });
 }
 
-function keyUsage(inventory: SecretInventory): Map<string, number> {
-  const used = new Map<string, number>();
-  for (const value of [...inventory.values.map((item) => item.value), ...inventory.unknownTypeEnvelopes]) {
-    if (!isEnvelope(value)) continue;
-    const id = keyIdOf(value);
-    used.set(id, (used.get(id) ?? 0) + 1);
-  }
-  return used;
+interface KeyUsage {
+  /** Key id → stored secrets (recognised locations) encrypted under it. */
+  secrets: Map<string, number>;
+  /** Key id → unrecognised encrypted values that name it. Such a key is never pruned. */
+  unrecognised: Map<string, string[]>;
 }
+
+/**
+ * Which keys stored values use, from the recognised locations and from every encrypted
+ * value outside them. Refuses when an unrecognised value names no readable key id: then
+ * usage cannot be established, and no key may be removed.
+ */
+function keyUsage(db: DatabaseType, inventory: SecretInventory, lookup: SecretFieldLookup): KeyUsage {
+  const usage: KeyUsage = { secrets: new Map(), unrecognised: new Map() };
+  for (const item of inventory.values) {
+    if (!isEnvelope(item.value)) continue;
+    const id = keyIdOf(item.value);
+    usage.secrets.set(id, (usage.secrets.get(id) ?? 0) + 1);
+  }
+  const found = findUnrecognisedEnvelopes(db, lookup);
+  const unreadable = found.filter((item) => item.unreadable).map((item) => item.where);
+  if (unreadable.length > 0) {
+    throw unavailable(`Encrypted value(s) outside the recognised secret locations do not name a readable key (${unreadable.join("; ")}), so which keys are still used cannot be established. Nothing was removed. Repair or remove them, then prune again.`);
+  }
+  for (const item of found) {
+    for (const id of item.keyIds) usage.unrecognised.set(id, [...(usage.unrecognised.get(id) ?? []), item.where]);
+  }
+  return usage;
+}
+
+const inUse = (usage: KeyUsage, id: string): boolean => (usage.secrets.get(id) ?? 0) > 0 || usage.unrecognised.has(id);
 
 function previousHoldsOtherKeys(keyringFile: string, ring: Keyring): boolean {
   const previous = path.join(path.dirname(keyringFile), "keyring.prev.json");
@@ -452,7 +491,7 @@ export function pruneKeys(db: DatabaseType, keyringFile: string, options: PruneO
   if (rotationState(db, ring, inventory).kind !== "idle") {
     throw unavailable("A key rotation is incomplete. Run aeolus-secrets rotate (or start the backend) to finish it before pruning.");
   }
-  const decisions = decide(ring, keyUsage(inventory), options, now);
+  const decisions = decide(ring, keyUsage(db, inventory, options.lookup), options, now);
   const pruned = decisions.filter((decision) => decision.prune).map((decision) => decision.id);
   const report: PruneReport = { applied: false, decisions, pruned: [], previousCopyReplaced: false };
   if (!options.apply) return report;
@@ -462,8 +501,8 @@ export function pruneKeys(db: DatabaseType, keyringFile: string, options: PruneO
   if (pruned.length > 0) {
     // P1: the binding stops naming the keys, re-checked inside the transaction.
     db.transaction(() => {
-      const usedNow = keyUsage(collectSecretValues(db, options.lookup));
-      const stillUsed = pruned.filter((id) => (usedNow.get(id) ?? 0) > 0);
+      const usedNow = keyUsage(db, collectSecretValues(db, options.lookup), options.lookup);
+      const stillUsed = pruned.filter((id) => inUse(usedNow, id));
       if (stillUsed.length > 0) throw unavailable(`Key(s) ${stillUsed.join(", ")} became used during pruning; nothing was removed`);
       writeBinding(db, bindingFor(remaining));
       options.fault?.("p1-before-commit");
