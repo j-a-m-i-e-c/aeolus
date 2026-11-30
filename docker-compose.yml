@@ -75,9 +75,19 @@ services:
         # one reconciliation HUP after the watcher is armed handles any config or
         # password-file write that happened before the watch became active. Thus
         # a change is covered whether it lands before, during, or after startup.
+        #
+        # One write is a burst of events (temp file, write, rename), and the backend
+        # writes mosquitto.conf and then password_file. Signalling on every event let
+        # Mosquitto reload mid-burst, with the old password file, and drop the signals
+        # that arrived while it reloaded, so a new backend password was never applied.
+        # Wait until the directory has been quiet for one second, then signal once.
         inotifywait -m -e close_write -e moved_to -e create --format '%e %f' /watch 2>/dev/null |
           while read -r event file; do
-            echo "mosquitto-reloader: $${event} $${file}; sending SIGHUP to mosquitto"
+            echo "mosquitto-reloader: $${event} $${file}"
+            while read -r -t 1 event file; do
+              echo "mosquitto-reloader: $${event} $${file}"
+            done
+            echo "mosquitto-reloader: quiet for 1s; sending SIGHUP to mosquitto"
             kill -HUP 1
           done &
         watcher_pid=$$!

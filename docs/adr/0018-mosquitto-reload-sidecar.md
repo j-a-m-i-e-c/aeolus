@@ -36,12 +36,17 @@ The sidecar arms its directory watch *before* doing anything else, then sends on
 
 ```sh
 inotifywait -m -e close_write -e moved_to -e create --format '%e %f' /watch |
-  while read -r event file; do kill -HUP 1; done &
+  while read -r event file; do
+    while read -r -t 1 event file; do :; done   # wait for 1 s of quiet
+    kill -HUP 1                                 # one signal per burst
+  done &
 watcher_pid=$!
 sleep 1
 kill -HUP 1          # startup reconciliation
 wait "$watcher_pid"
 ```
+
+The quiet period was added after a lost update (2026-11-30, found while testing H2c credential rotation). At backend startup in an authenticated mode, the backend writes `mosquitto.conf` and then `password_file`, each as a temporary file and a rename. That is six events within about a millisecond, and the sidecar used to signal on each. Mosquitto reloaded on the first signal, before the new password file existed, and the signals that arrived during that reload were lost. The broker kept the previous backend password, and the backend's new one was refused (`Not authorized`) until the next unrelated reload. Waiting for one second of quiet and signalling once applies the last state of every burst.
 
 The ordering is deliberate and was the subject of an earlier fix. An earlier version waited for `password_file` to appear before watching, which the backend could beat: the first Open-to-authenticated transition then landed before anything was watching and was never applied. Arming first covers every later change, and the single reconciliation `SIGHUP` covers any write that happened before the watch existed. A change is therefore applied whether it lands before, during or after sidecar startup.
 
@@ -183,7 +188,7 @@ Removes the seeded volume and the init service. Rejected because a container wri
 - **The stack carries an extra container** whose entire job is to forward one signal.
 - **`kill -HUP 1` depends on an unenforced invariant.** Nothing in the Compose file fails loudly if Mosquitto stops being PID 1; the symptom is a `503` on mode changes. The table above exists because the constraint cannot currently be asserted in code.
 - **The reload mechanism lives inline in `docker-compose.yml`** as a shell command rather than a versioned script, so it is harder to test in isolation than the backend's reload strategies.
-- **A single logical write can produce more than one `SIGHUP`.** The watch fires on `create`, `close_write` and `moved_to`, so the temporary file and the rename can each trigger a signal. Harmless, since re-reading configuration is idempotent, but the log is noisier than one line per change.
+- **A reload waits for one second of quiet.** A burst of writes produces one `SIGHUP` after the last event, so every change is applied up to a second later than the write. Broker verification already tolerates an asynchronous reload. Signalling on every event was not harmless: Mosquitto could reload between two files and miss the later signals.
 - **A one-second `sleep` before reconciliation is a timing assumption**, leaving the narrow residual race described under failure behaviour.
 - **The broker healthcheck is wrong under authenticated modes**, because it probes anonymously. Retained deliberately, but it means container health is not a reliable broker signal once anonymous access is refused.
 - **Custom non-Compose runtimes must supply equivalent plumbing** — writable config and password paths plus a reload path — before Aeolus can apply security changes. Runtimes without it report `brokerManagementAvailable: false` rather than pretending.
