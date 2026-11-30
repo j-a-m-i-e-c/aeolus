@@ -10,6 +10,17 @@
 //   aeolus-secrets adopt --db <path>         bind a database that has no binding (a restored
 //                                            older backup) to the existing, already-bound keyring
 //
+// H2c, all offline (the database is opened exclusively, so they refuse while the backend runs):
+//   aeolus-secrets rotate --db <path>        new root key; re-encrypt every secret under it;
+//                                            also finishes an interrupted rotation
+//   aeolus-secrets prune --db <path>         report which retired keys could be removed;
+//                                            --confirm-unrecoverable-backups removes them
+//   aeolus-secrets rotate-credentials --db <path> --jwt | --mqtt-backend | --mqtt-shared
+//                                            replace stored credentials (never printed)
+//   aeolus-secrets recover --db <path> --discard-undecryptable
+//                                            the keyring is truly lost: new keyring, new
+//                                            generated credentials, connectors disabled
+//
 // Common options: --keyring <path> (default from AEOLUS_KEYRING_FILE / AEOLUS_SECRETS_DIR /
 // DB_PATH), --passphrase-file <path> (otherwise a hidden prompt on a terminal).
 // A passphrase is never accepted as an argument, because arguments are visible in the
@@ -30,6 +41,10 @@ import { collectSecretValues, describeLocation, locationId as locationIdFor, pur
 import { migrateSecrets, readMarker } from "../secrets/migration.js";
 import { createKeyringBackup, openKeyringBackup, parseKeyringBackup } from "../secrets/keyring-backup.js";
 import { createKeyringExclusive, generateKeyring, keyById, KeyringError, loadKeyring, type Keyring } from "../secrets/keyring.js";
+import { DEFAULT_RETENTION_DAYS, loadKeyringForOperation, pruneKeys, rotateKey } from "../secrets/key-rotation.js";
+import { rotateCredentials as replaceCredentials, type CredentialKind } from "../secrets/credential-rotation.js";
+import { openDatabaseExclusive } from "../secrets/offline.js";
+import { recoverLostKeyring } from "../secrets/recovery.js";
 
 export interface CliIo {
   out(line: string): void;
@@ -41,7 +56,8 @@ export interface CliIo {
 
 class UsageError extends Error {}
 
-const USAGE = `usage: aeolus-secrets <init|verify|backup|restore|migrate|adopt> [options]
+const USAGE = `usage: aeolus-secrets <command> [options]
+commands:
   init                         create the keyring if none exists
   verify --db <path>           check a database read-only against the keyring
   backup --out <file>          write a passphrase-protected keyring backup
@@ -49,11 +65,27 @@ const USAGE = `usage: aeolus-secrets <init|verify|backup|restore|migrate|adopt> 
   migrate --db <path>          encrypt the database's secrets (stop the backend first)
           [--reencrypt-plaintext]  also when plaintext appears after encryption
   adopt --db <path>            bind an unbound (restored) database to the existing keyring
+  rotate --db <path>           new root key, every secret re-encrypted (stop the backend first);
+                               also finishes an interrupted rotation
+  prune --db <path>            list retired keys no stored secret uses (changes nothing)
+          [--retention-days <n>]  default AEOLUS_KEY_RETENTION_DAYS or 400
+          [--force]  ignore the retention period (keys in use are never removed)
+          [--confirm-unrecoverable-backups]  remove them; backups needing them become unrecoverable
+  rotate-credentials --db <path>  replace stored credentials (stop the backend first)
+          [--jwt]           new JWT secret; every user signs in again
+          [--mqtt-backend]  new backend broker password
+          [--mqtt-shared]   new shared broker password (shared_password mode)
+  recover --db <path> --discard-undecryptable
+                               the keyring is lost and has no backup: new keyring, new
+                               generated credentials, connectors disabled until re-entered
 options: --keyring <path>  --passphrase-file <path>`;
 
 const lookup = secretFieldLookup(BUNDLED_CONNECTOR_MODULES);
 
-const FLAGS = ["--reencrypt-plaintext"];
+const FLAGS = [
+  "--reencrypt-plaintext", "--force", "--confirm-unrecoverable-backups",
+  "--jwt", "--mqtt-backend", "--mqtt-shared", "--discard-undecryptable",
+];
 
 function parseArgs(argv: string[]): { command: string; options: Map<string, string> } {
   const [command, ...rest] = argv;
@@ -68,7 +100,7 @@ function parseArgs(argv: string[]): { command: string; options: Map<string, stri
       options.set(name, "true");
       continue;
     }
-    if (!["--db", "--keyring", "--out", "--in", "--passphrase-file"].includes(name)) throw new UsageError(`Unknown option ${name}\n${USAGE}`);
+    if (!["--db", "--keyring", "--out", "--in", "--passphrase-file", "--retention-days"].includes(name)) throw new UsageError(`Unknown option ${name}\n${USAGE}`);
     const value = rest[i + 1];
     if (value === undefined || value.startsWith("--")) throw new UsageError(`${name} needs a value`);
     options.set(name, value);
@@ -248,6 +280,109 @@ async function restore(options: Map<string, string>, io: CliIo): Promise<number>
   return 0;
 }
 
+/** Database path and keyring file for an offline H2c command. */
+function offlineTarget(command: string, options: Map<string, string>, io: CliIo): { dbFile: string; keyringFile: string } {
+  const dbOption = options.get("--db");
+  if (!dbOption) throw new UsageError(`${command} needs --db <path>`);
+  const dbFile = path.resolve(dbOption);
+  return { dbFile, keyringFile: resolveSecretsPaths(dbFile, pathsFor(options, dbFile, io.env)).keyringFile };
+}
+
+function rotate(options: Map<string, string>, io: CliIo): number {
+  const { dbFile, keyringFile } = offlineTarget("rotate", options, io);
+  const db = openDatabaseExclusive(dbFile);
+  try {
+    const report = rotateKey(db, keyringFile, { lookup });
+    if (report.outcome === "resumed" && report.reencrypted === 0) {
+      io.out(`Finished an interrupted rotation: ${report.fromKeyId} → ${report.toKeyId} (every secret verified under ${report.toKeyId} first).`);
+    } else {
+      io.out(`${report.outcome === "resumed" ? "Resumed an interrupted rotation" : "Rotated the root key"}: ${report.fromKeyId} → ${report.toKeyId}; ${report.reencrypted} secret(s) re-encrypted and verified.`);
+    }
+    io.out(`Key ${report.fromKeyId} is retired and kept, so database backups made before now stay restorable.`);
+    io.out("Back up the keyring now: aeolus-secrets backup --out <file>. Older keyring backups cannot open this database.");
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
+function prune(options: Map<string, string>, io: CliIo): number {
+  const { dbFile, keyringFile } = offlineTarget("prune", options, io);
+  const configured = options.get("--retention-days") ?? io.env.AEOLUS_KEY_RETENTION_DAYS ?? String(DEFAULT_RETENTION_DAYS);
+  if (!/^\d+$/.test(configured)) throw new UsageError("The retention period must be a whole number of days");
+  const apply = options.has("--confirm-unrecoverable-backups");
+  const db = openDatabaseExclusive(dbFile);
+  try {
+    const report = pruneKeys(db, keyringFile, { lookup, retentionDays: Number(configured), force: options.has("--force"), apply });
+    for (const decision of report.decisions) io.out(`${decision.id} (${decision.status}): ${decision.prune ? (apply ? "removed" : "can be removed") : `kept, ${decision.reason}`}`);
+    const candidates = report.decisions.filter((decision) => decision.prune).map((decision) => decision.id);
+    if (!apply) {
+      if (candidates.length === 0) io.out("No key can be removed.");
+      else io.out(`Nothing was changed. Removing ${candidates.join(", ")} makes every database backup that needs them unrecoverable. To remove them, add --confirm-unrecoverable-backups.`);
+      return 0;
+    }
+    if (report.pruned.length === 0) io.out("No key was removed.");
+    else io.out(`Removed ${report.pruned.length} key(s). Database backups that need ${report.pruned.join(", ")} can no longer be restored, and keyring backups made before now still hold them.`);
+    if (report.previousCopyReplaced) io.out("keyring.prev.json was rewritten so it no longer holds removed keys (overwriting is not secure erasure).");
+    if (report.pruned.length > 0) io.out("Back up the keyring now: aeolus-secrets backup --out <file>.");
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
+function rotateCredentials(options: Map<string, string>, io: CliIo): number {
+  const { dbFile, keyringFile } = offlineTarget("rotate-credentials", options, io);
+  const kinds = (["jwt", "mqtt-backend", "mqtt-shared"] as const).filter((kind) => options.has(`--${kind}`));
+  if (kinds.length === 0) throw new UsageError("rotate-credentials needs at least one of --jwt, --mqtt-backend, --mqtt-shared");
+  const db = openDatabaseExclusive(dbFile);
+  try {
+    const report = replaceCredentials(db, loadKeyringForOperation(keyringFile), lookup, kinds as CredentialKind[], io.env);
+    const state = (kind: CredentialKind) => report.activation.find((item) => item.credential === kind)?.state;
+    io.out("Stored new values. Status: PENDING ACTIVATION — the old credentials stay valid until the backend starts (refresh tokens excepted, below).");
+    if (report.rotated.includes("jwt")) {
+      io.out(`  jwt: ${report.sessionsRevoked} refresh token(s) deleted now. Access tokens signed with the old secret are refused from the next backend start; every user then signs in again.`);
+    }
+    if (report.rotated.includes("mqtt-backend")) {
+      io.out(state("mqtt-backend") === "not-enforced"
+        ? "  mqtt-backend: stored. The broker is in open mode and checks no password, so neither the old nor the new one is enforced."
+        : "  mqtt-backend: pending. The broker still accepts the OLD password until the backend starts and rewrites the broker password file.");
+    }
+    if (report.rotated.includes("mqtt-shared")) {
+      io.out("  mqtt-shared: pending. The broker still accepts the OLD shared password until the backend starts and rewrites the broker password file. Administrators then see the new value in the dashboard (MQTT security); update the devices that use it.");
+    }
+    io.out("Start the backend now to activate them. No credential is printed.");
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
+function recover(options: Map<string, string>, io: CliIo): number {
+  const { dbFile, keyringFile } = offlineTarget("recover", options, io);
+  if (!options.has("--discard-undecryptable")) {
+    throw new UsageError("recover permanently discards every encrypted secret, which cannot be recovered without the keyring. If a keyring backup exists, use: aeolus-secrets restore --in <backup>. Otherwise add --discard-undecryptable.");
+  }
+  const db = openDatabaseExclusive(dbFile);
+  try {
+    const report = recoverLostKeyring(db, keyringFile, lookup, { env: io.env });
+    io.out(`Created a new keyring ${keyringFile} (installation ${report.installationId}, replacing ${report.previousInstallationId})${report.resumed ? ", continuing an interrupted recovery" : ""}.`);
+    io.out(`Destroyed (cannot be recovered): ${report.destroyed.length ? report.destroyed.join(", ") : "none"}.`);
+    io.out(`Replaced with new random values: ${report.replaced.join(", ")}.`);
+    io.out("Recovered: none. No encrypted value can be recovered without its key.");
+    io.out(`Revoked: ${report.sessionsRevoked} refresh token(s). Access tokens signed with the old database JWT secret are refused from the next backend start; every user signs in again.`);
+    if (report.externalJwtSecret) io.out("JWT_SECRET is set: it, not the replaced database secret, signs access tokens. Access tokens it signed stay valid until they expire (15 minutes). Change JWT_SECRET to end them at once.");
+    io.out(`Unaffected (stored as hashes): ${report.unaffected.users} user password(s), ${report.unaffected.perDeviceMqttCredentials} per-device MQTT credential(s), ${report.unaffected.projectApiKeys} Project API key(s).`);
+    if (report.disabledConnectors.length === 0) io.out("No connector held an encrypted credential.");
+    for (const item of report.disabledConnectors) io.out(`connector ${item.id} (${item.type}) disabled, ${item.fields.join(", ")} cleared; add it again in the dashboard with a new credential`);
+    io.out("Not recoverable here: Aeolus Remote keys must be re-issued on the publishing installation; Hue bridges must be paired again. Devices using the shared MQTT password need its new value. Per-device MQTT credentials are unchanged.");
+    io.out(`Recorded in system_settings.secrets_recovery. Back up the new keyring now: aeolus-secrets backup --out <file>. Database backups from before now cannot be opened with it.`);
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
 /** Run one command. Returns the exit code; never throws. */
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
   try {
@@ -259,6 +394,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       case "restore": return await restore(options, io);
       case "migrate": return migrate(options, io);
       case "adopt": return adopt(options, io);
+      case "rotate": return rotate(options, io);
+      case "prune": return prune(options, io);
+      case "rotate-credentials": return rotateCredentials(options, io);
+      case "recover": return recover(options, io);
       default: throw new UsageError(`Unknown command ${command}\n${USAGE}`);
     }
   } catch (error) {

@@ -108,6 +108,17 @@ async function main(): Promise<void> {
         ? "Created a new keyring for this installation. Back it up separately from the database: aeolus-secrets backup"
         : "Keyring loaded",
     );
+    if (secrets.rotation.action === "completed") {
+      logger.warn(
+        { fromKeyId: secrets.rotation.fromKeyId, toKeyId: secrets.rotation.toKeyId },
+        "Completed an interrupted key rotation after verifying every stored secret under the new key. Back up the keyring: aeolus-secrets backup",
+      );
+    } else if (secrets.rotation.action === "pending-unused") {
+      logger.warn(
+        { pendingKeyId: secrets.rotation.pendingKeyId },
+        "A key rotation was interrupted before re-encryption; the previous key stays active. Stop the backend and run aeolus-secrets rotate to finish it",
+      );
+    }
     const { migration } = secrets;
     if (migration.outcome === "migrated") {
       logger.warn(

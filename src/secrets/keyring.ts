@@ -220,18 +220,33 @@ export function createKeyringExclusive(file: string, ring: Keyring): void {
   fsyncDirectory(dir);
 }
 
+/** Crash points inside a keyring replace, for tests: the hook may stop the process there. */
+export type KeyringReplacePoint = "temp-written" | "previous-copied";
+
 /**
  * Replace an existing keyring atomically, keeping the previous one as keyring.prev.json.
  * A reader sees the old file or the new one, never a mixture.
  */
-export function replaceKeyringAtomic(file: string, ring: Keyring): void {
+export function replaceKeyringAtomic(file: string, ring: Keyring, fault?: (point: KeyringReplacePoint) => void): void {
   const dir = path.dirname(file);
   if (!fs.existsSync(file)) throw new KeyringError("missing", `Keyring ${file} does not exist; it cannot be replaced`);
   const temp = writeTemp(dir, serialise(ring));
+  fault?.("temp-written");
   const previous = path.join(dir, "keyring.prev.json");
   fs.copyFileSync(file, previous);
   if (process.platform !== "win32") fs.chmodSync(previous, 0o600);
+  fault?.("previous-copied");
   fs.renameSync(temp, file);
+  fsyncDirectory(dir);
+}
+
+/**
+ * Overwrite keyring.prev.json with `ring` (atomic). Used after pruning, so the
+ * previous copy does not keep the removed keys. Overwriting is not secure erasure.
+ */
+export function replacePreviousCopy(file: string, ring: Keyring): void {
+  const dir = path.dirname(file);
+  fs.renameSync(writeTemp(dir, serialise(ring)), path.join(dir, "keyring.prev.json"));
   fsyncDirectory(dir);
 }
 

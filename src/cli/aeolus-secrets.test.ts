@@ -11,6 +11,7 @@ import { bindingFor, writeBinding } from "../secrets/binding.js";
 import { connectorContext, sealSecret, settingContext } from "../secrets/envelope.js";
 import { activeKey, createKeyringExclusive, generateKeyring, loadKeyring } from "../secrets/keyring.js";
 import { buildSyntheticDatabase } from "../__test-helpers__/secrets-fixtures.js";
+import { createInstallation, decryptAll, removeInstallation, type Installation } from "../__test-helpers__/h2c-fixtures.js";
 import { runCli, type CliIo } from "./aeolus-secrets.js";
 
 const PASS = "a long enough backup passphrase";
@@ -230,6 +231,81 @@ describe("aeolus-secrets", () => {
       expect(await runCli(["adopt", "--db", dbFile()], io())).toBe(1);
       expect(await runCli(["adopt"], io())).toBe(2);
       expect(await runCli(["migrate"], io())).toBe(2);
+    });
+  });
+
+  describe("rotate, prune, rotate-credentials, recover", () => {
+    let inst: Installation;
+    beforeEach(() => { inst = createInstallation(); });
+    afterEach(() => removeInstallation(inst));
+
+    /** Every secret value and key that exists now: none may appear in any output. */
+    function noSecretInOutput(): void {
+      const text = everything();
+      const ring = loadKeyring(inst.keyringFile);
+      const db = new Database(inst.dbPath, { readonly: true });
+      try {
+        for (const value of [...inst.fixture.secrets.values(), ...decryptAll(db, ring).values()]) expect(text.includes(value)).toBe(false);
+      } finally {
+        db.close();
+      }
+      for (const key of ring.keys) expect(text.includes(key.key)).toBe(false);
+    }
+
+    it("rotate re-encrypts and reports key ids only; it refuses while the backend has the database open", async () => {
+      const held = new Database(inst.dbPath);
+      held.prepare("SELECT 1 FROM system_settings").get();
+      expect(await runCli(["rotate", "--db", inst.dbPath], io())).toBe(1);
+      expect(errors.join()).toMatch(/in use.*Stop the backend/s);
+      held.close();
+      expect(await runCli(["rotate", "--db", inst.dbPath], io())).toBe(0);
+      expect(lines.join("\n")).toMatch(/Rotated the root key: .* → .*; 6 secret\(s\) re-encrypted and verified/);
+      noSecretInOutput();
+      expect(await runCli(["rotate"], io())).toBe(2);
+    });
+
+    it("prune reports without changing anything, and removes only with explicit acknowledgement", async () => {
+      await runCli(["rotate", "--db", inst.dbPath], io());
+      const before = fs.readFileSync(inst.keyringFile, "utf8");
+      lines = [];
+      expect(await runCli(["prune", "--db", inst.dbPath, "--force"], io())).toBe(0);
+      expect(lines.join("\n")).toMatch(/can be removed[\s\S]*Nothing was changed[\s\S]*--confirm-unrecoverable-backups/);
+      expect(fs.readFileSync(inst.keyringFile, "utf8")).toBe(before);
+      expect(await runCli(["prune", "--db", inst.dbPath, "--confirm-unrecoverable-backups"], io())).toBe(0);
+      expect(loadKeyring(inst.keyringFile).keys).toHaveLength(2);
+      expect(await runCli(["prune", "--db", inst.dbPath, "--force", "--confirm-unrecoverable-backups"], io())).toBe(0);
+      expect(loadKeyring(inst.keyringFile).keys).toHaveLength(1);
+      expect(lines.join("\n")).toMatch(/Removed 1 key\(s\)[\s\S]*can no longer be restored/);
+      expect(await runCli(["prune", "--db", inst.dbPath, "--retention-days", "soon"], io())).toBe(2);
+      noSecretInOutput();
+    });
+
+    it("rotate-credentials replaces each named credential and prints none of them", async () => {
+      expect(await runCli(["rotate-credentials", "--db", inst.dbPath], io())).toBe(2);
+      expect(await runCli(["rotate-credentials", "--db", inst.dbPath, "--jwt", "--mqtt-backend", "--mqtt-shared"], io())).toBe(0);
+      const text = lines.join("\n");
+      expect(text).toMatch(/Status: PENDING ACTIVATION — the old credentials stay valid until the backend starts \(refresh tokens excepted, below\)/);
+      expect(text).toMatch(/jwt: 1 refresh token\(s\) deleted now/);
+      expect(text).toMatch(/mqtt-backend: pending\. The broker still accepts the OLD password/);
+      expect(text).toMatch(/mqtt-shared: pending\. The broker still accepts the OLD shared password/);
+      expect(text).not.toMatch(/revoked\.|replaced\./);
+      noSecretInOutput();
+      expect(await runCli(["rotate-credentials", "--db", inst.dbPath, "--jwt"], { ...io(), env: { ...io().env, JWT_SECRET: "x" } })).toBe(1);
+      expect(errors.join()).toMatch(/JWT_SECRET is set/);
+    });
+
+    it("recover needs explicit acknowledgement, refuses a keyring that is not lost, and prints no credential", async () => {
+      expect(await runCli(["recover", "--db", inst.dbPath], io())).toBe(2);
+      expect(errors.join()).toMatch(/aeolus-secrets restore --in/);
+      expect(await runCli(["recover", "--db", inst.dbPath, "--discard-undecryptable"], io())).toBe(1);
+      expect(errors.join()).toMatch(/not lost/);
+      fs.rmSync(inst.keyringFile);
+      fs.rmSync(path.join(inst.secretsDir, "keyring.prev.json"), { force: true });
+      expect(await runCli(["recover", "--db", inst.dbPath, "--discard-undecryptable"], io())).toBe(0);
+      expect(lines.join("\n")).toMatch(/connector .* disabled, apiKey cleared; add it again in the dashboard/);
+      noSecretInOutput();
+      lines = [];
+      expect(await runCli(["verify", "--db", inst.dbPath, "--keyring", inst.keyringFile], io())).toBe(0);
     });
   });
 });

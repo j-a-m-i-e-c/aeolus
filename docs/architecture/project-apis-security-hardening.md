@@ -216,7 +216,7 @@ F4, F10 and F12. Planned changes:
 
 ## H2 design (revision 2): secrets at rest
 
-Status: the direction is approved (AES-256-GCM, record binding, a versioned envelope, an external keyring). This revision answers the eight review points and is **approved for staged implementation**. H2a is accepted, H2b is implemented (see "H2b as built"), H2c is not started.
+Status: the direction is approved (AES-256-GCM, record binding, a versioned envelope, an external keyring). This revision answers the eight review points and is **approved for staged implementation**. H2a is accepted, H2b is implemented (see "H2b as built"), H2c is implemented and awaiting review (see "H2c as built", which lists where it departs from points 3, 5, 6 and 7).
 
 **Objective:** a copy of `aeolus.db`, its WAL, or a normal database backup yields no usable application credential and no signing authority.
 
@@ -367,7 +367,7 @@ Operators wanting more can keep the keyring on a separate device and mount it at
 |---|---|
 | H2a | Keyring, envelope crypto, binding table and CLI `init`/`verify`/`backup`/`restore` (accepted) |
 | H2b | Staged migration and the read and write paths (implemented; awaiting review) |
-| H2c | Rotation, prune, recover, downgrade and `rotate-credentials`; docs |
+| H2c | Rotation, prune, recover and `rotate-credentials`; docs (implemented; awaiting review; downgrade dropped) |
 
 Each phase is gated separately.
 
@@ -423,9 +423,71 @@ With the marker `encrypted`, every envelope must decrypt and plaintext is refuse
 - The first start after the upgrade encrypts in place and logs counts.
 - Back up the keyring (H2a) before relying on database backups.
 - Restoring a pre-encryption backup over a bound installation needs `adopt`.
-- Running an older release against an encrypted database is unsupported until H2c's `downgrade`.
+- Running an older release against an encrypted database is unsupported (H2c dropped the `downgrade` command).
 - The demo golden must be recreated after deploying H2b.
 - Bundled connectors are listed in `src/connectors/bundled.ts`.
+
+### H2c as built
+
+Status: **implemented, awaiting review.** Code: `src/secrets/key-rotation.ts` (rotation, startup resume, pruning), `credential-rotation.ts`, `recovery.ts`, `offline.ts`, `startup.ts`, and the CLI's `rotate`, `prune`, `rotate-credentials` and `recover`. Operator documentation: [Key rotation, pruning and credential rotation](../reference/operations.md#key-rotation-pruning-and-credential-rotation) and [A lost keyring](../reference/operations.md#a-lost-keyring).
+
+**Offline only.** Every H2c command opens the database with SQLite's exclusive lock (`locking_mode=EXCLUSIVE`, no busy wait) and keeps it to the end. While the backend has the database open, the command refuses at once with "in use", and nothing else can open the database while it runs. So no secret is written by the backend during an incomplete rotation. The one exception is startup after a crash before R2: the old key is still active, the backend writes under it, and the resumed rotation re-encrypts those values too.
+
+**Rotation (point 7, refined).**
+
+| Stage | Action | A crash here leaves |
+|---|---|---|
+| R1 | the new key is added `pending` (atomic replace) | pending key unused, no marker: startup logs a warning and runs on the old key; `rotate` resumes at R2 |
+| R2 | one transaction: re-encrypt every secret under the pending key; check each decrypts under that key alone to its previous value (constant time); write the binding including the pending key; write the marker `secrets_rotation` naming both keys | rolled back (as R1), or committed (as below) |
+| R3 | pending → `active`, active → `retired` (atomic replace) | marker + pending key: startup re-verifies every secret under the pending key and checks the binding holds it, then runs R3 |
+| R4 | delete the marker | marker naming the active key: startup deletes it |
+
+Any other combination fails closed with the locations named: several pending keys, a marker naming another key, secrets under a pending key without a marker, a secret not under the pending key or failing to decrypt, or a binding without the pending key. An older keyring restored after a rotation lacks the new key and is refused by the existing binding check. `--regenerate-derived` was dropped: key rotation never changes a credential value (point 5 holds without it).
+
+There is no step between R3 and a binding update: the binding is updated inside R2, before the keyring can name the new key active.
+
+**Pruning (point 3, refined).** `prune` only reports. `--confirm-unrecoverable-backups` removes the keys, after an explicit statement that database backups needing them become unrecoverable. A key is removable when it is retired, used by no stored secret (read from the envelope key ids, not inferred), and past `AEOLUS_KEY_RETENTION_DAYS` unless `--force`. Order: one transaction re-checks usage and writes the binding without the keys, then the keyring, then `keyring.prev.json` is overwritten without them (overwriting is not erasure). Pruning refuses during an incomplete rotation.
+
+**Credential rotation.** `rotate-credentials --jwt | --mqtt-backend | --mqtt-shared`, each chosen separately, in one transaction:
+- `--jwt`: a new database JWT secret, sealed at `setting:jwt_secret`, and every refresh token deleted, so access tokens stop verifying and no session can mint new ones. Refused while `JWT_SECRET` is set, because that secret signs instead.
+- `--mqtt-backend`: a new password and its `$7$` hash on the backend's credential row.
+- `--mqtt-shared`: a new shared password, `shared_password` mode only.
+
+It writes the database only. The backend stays the single writer of the broker password file: its next start rebuilds the file from these values, and the reload sidecar applies it (existing `MqttProvisioningService.initialize`). Until then the broker accepts the old MQTT passwords, so the command reports **pending activation** and never claims revocation: each rotated credential is `pending-backend-start`, or `not-enforced` for the backend password in open mode. Refresh tokens are the one thing revoked at once. No generated value is returned, printed or logged. Departure from point 6: the command does not rewrite the broker file itself, which would make two writers of one file.
+
+**Lost keyring (point 7, refined).** `recover --discard-undecryptable`:
+- refuses when the keyring is not lost (it holds the bound keys), when `keyring.prev.json` still holds them (restore that instead), when an unreadable keyring file is in place, or when another bound keyring is present;
+- writes a new keyring exclusively, unbound;
+- in one transaction: new JWT secret (refresh tokens deleted), new backend password and hash, new shared password if one existed, every connector holding an encrypted value disabled with that value cleared (its schema password fields, and any other field holding an envelope), the rotation marker removed, the binding, and the audit record;
+- before commit, checks that every remaining secret opens under the new keyring and that no envelope is left anywhere in a connector or another setting; otherwise it rolls back and removes the keyring it created;
+- then sets `boundAt`.
+
+The audit record (`system_settings.secrets_recovery`, version 2, outcome `destroyed-and-replaced`) keeps three lists apart: `destroyed` (every discarded location), `replaced` (the settings given new random values) and `recovered`, which is always empty. It also counts what is unaffected because it is stored as hashes (users, per-device MQTT credentials, Project API keys), and records whether `JWT_SECRET` is set. That secret is outside the keyring, so recovery cannot change it, and access tokens it signed stay valid until they expire.
+
+A crash after the keyring write leaves an unbound keyring that startup refuses (different installation) and `recover` reuses. A crash after the commit is finished by the next startup. Per-device MQTT credentials are hashes and are kept. There is no general audit table; the setting is the record.
+
+Departure: there is no "credential required" connector state. The dashboard and `GET /api/connectors` list enabled connectors only, and a Remote connector with an empty key cannot be constructed, so leaving it enabled would stop the backend at startup. Disabled is the safe state. `recover` lists each disabled connector, and the operator adds it again. A visible "credential required" state would need a connector-manager and dashboard change, outside H2c.
+
+**Tests.**
+- `key-rotation.test.ts` injects a fault at every rotation point (R1, partway through R2, before the R2 commit, after R2, both points inside the R3 keyring replace, after R3, after R4) and checks startup and `rotate` from each state. It also covers repeated faults while startup finishes, a secret written during an incomplete rotation, refusal while another connection holds the database, six fail-closed states, and pruning (dry run, retention, `--force`, in-use keys, every crash point, refusal during rotation).
+- `credential-rotation.test.ts`: an access token signed before `--jwt` fails verification and sessions are deleted; the backend hash verifies the new password and not the old; activation is reported as pending (or not enforced in open mode); shared mode only; `JWT_SECRET` refusal; separation from key rotation; startup after rotation. For the lost keyring it covers startup refusing a missing or corrupt keyring without creating one, every `recover` refusal, the full recovery (old token refused, destroyed / replaced / recovered lists), envelopes in non-password connector fields, refusal with no change when an unidentifiable envelope would remain, and the three crash points.
+- `secrets-rotation-crash.integration.test.ts` kills a child process with SIGKILL at the rotation, pruning and recovery points and restarts from disk in a fresh process, including repeated kills of startup while it finishes R3 and a real second process holding the database. It runs on Linux in CI. It was also run in a `node:24.20.0` Linux container.
+- The CLI tests check that no output of the four commands contains a key or any old or new credential value, and that recovery and removal need their explicit flags.
+
+**Not done.** `downgrade` was dropped by decision: there is no command that decrypts to plaintext. No migration from historical development databases was added.
+
+**Defects found during H2c and fixed before merge.** The first H2c checkpoints were squashed before review, so they are not in the history. Their defects are recorded here, with the regression test that now covers each:
+
+| Defect in the first checkpoints | Effect | Fix and regression test |
+|---|---|---|
+| `rotate-credentials` sealed values under the setting name as purpose and context, not `setting-secret` / `setting:<key>` | the next startup could not decrypt `mqtt_backend_password` and refused to start | values go through `settingContext`; `credential-rotation.test.ts` ("the backend starts on the rotated values") |
+| `rotate-credentials` printed the new MQTT password | a credential in terminal output and shell history | the command prints no value; the CLI tests scan every output for every old and new value |
+| startup promoted any pending key, without checking an envelope | a crash after R1 promoted an unused key; tampered or partial states were accepted | promotion needs the marker, every secret verified under the pending key, and the binding; six fail-closed cases in `key-rotation.test.ts` |
+| rotation never updated the binding | the binding never recorded the new key's fingerprint, so different key material under the new id passed the binding check (decryption failed later instead); pruning the original key would have stopped every startup | the binding is written inside R2; pruning rewrites it first; "after pruning, startup accepts the remaining keyring and still refuses substituted or incompatible ones" |
+| `prune` took the oldest key as "the binding key" and parsed envelopes with a regex that never matched `aeolus-enc:v1:` | the in-use check never fired; the oldest key could never be pruned | key usage read from the envelopes' key ids; "never removes a retired key a stored secret still uses, even when forced" |
+| `rotate` ran against a live database | the running backend could write under the old key during re-encryption | exclusive SQLite lock; refusal tested in process and across processes |
+| The Mosquitto reload sidecar signalled on every inotify event (existing since ADR-0018, not H2c) | after a restart in an authenticated mode, the broker kept the previous backend password and refused the new one | quiet-period debounce; see ADR-0018. Verified on the base stack, three rotate-and-restart rounds |
+
 ## H3 design (revision 2): crash-consistent revocation journal
 
 Status: **approved for staged implementation (H3a, then H3b) after H2c.** It depends on H2: the keyring's `installationId` and an HKDF subkey for the journal MAC.
@@ -595,7 +657,7 @@ Your call: H3b inside H3, or as a following phase. I recommend inside, because t
 
 | Next | Needs |
 |---|---|
-| H2c | Review of H2b |
+| H2c review | H2c as built (branch `security/h2c-key-rotation`) |
 | H3a, then H3b | H2c accepted; each subphase is reviewed before the next |
 | H4 | Peer CA option for Aeolus Remote (F6), the HTTPS-only test route, `/try` path parameters (F8), metrics auth (F9) |
 | H5, H6 | As planned |

@@ -353,7 +353,7 @@ docker compose start backend
 
 `verify` opens the database read-only and prints counts, locations and key ids, never a value. `migrate --db <path>` runs the same migration as startup, offline.
 
-**Older releases.** A release before H2 cannot read encrypted values. Going back means restoring a database backup made before the upgrade, with the older release; an explicit decrypting downgrade command is planned (hardening H2c).
+**Older releases.** A release before H2 cannot read encrypted values. Going back means restoring a database backup made before the upgrade, with the older release. There is no command that decrypts a database back to plaintext.
 
 **Plaintext that encryption does not remove.** Encryption protects the live database and backups made after it. It does not erase earlier copies of the old values:
 
@@ -361,7 +361,58 @@ docker compose start backend
 - `aeolus.db.pre-migration.*.bak` checkpoints beside the database from earlier schema migrations, and `hue-credentials.json.migrated` from the legacy Hue import (the first start lists any it finds; it does not delete them);
 - the deleted stage-1 checkpoint and the old database and WAL pages: `VACUUM` and WAL truncation rewrite the files, but freed filesystem blocks, the filesystem journal, SSD and SD-card wear-levelled blocks, the page cache and swap can keep the old bytes. Deletion is not secure erasure.
 
-Treat those copies as holding the credentials until they expire. To make them worthless, rotate the credentials: regenerate the shared MQTT password from the dashboard (the backend's own broker password is regenerated at every start), rotate each Aeolus Remote key on its publishing installation, and re-pair Hue. A command that also rotates the JWT secret is planned (hardening H2c).
+Treat those copies as holding the credentials until they expire. To make them worthless, replace the credentials with `aeolus-secrets rotate-credentials --jwt --mqtt-backend --mqtt-shared` (see [Key rotation, pruning and credential rotation](#key-rotation-pruning-and-credential-rotation)), rotate each Aeolus Remote key on its publishing installation, and re-pair Hue.
+
+### Key rotation, pruning and credential rotation
+
+These commands change the keyring and the database together. Each one opens the database exclusively and refuses with "in use" while the backend runs, so stop it first. None prints a key or a credential.
+
+```bash
+docker compose stop backend
+docker compose run --rm --no-deps backend node dist/cli/aeolus-secrets.js rotate --db /app/data/aeolus.db
+docker compose start backend
+```
+
+**`rotate`** creates a new root key and re-encrypts every stored secret under it. The values do not change, so sessions, MQTT and connectors carry on. It runs in stages:
+
+| Stage | What happens | After a crash here |
+|---|---|---|
+| R1 | The new key is added to the keyring as `pending` | The old key stays active. Startup logs a warning and runs normally; `rotate` resumes |
+| R2 | One database transaction: every secret is re-encrypted and checked against its previous value, the binding records the new key, and a rotation marker is written | Nothing committed (as R1), or everything committed (as below) |
+| R3 | The keyring marks the new key `active` and the old one `retired` | Startup checks every secret decrypts under the pending key and that the binding holds it, then promotes it |
+| R4 | The marker is deleted | Startup deletes it |
+
+Startup never promotes a key it has not verified. If the keyring and database disagree, for example secrets under a pending key with no marker, a marker naming another key, or one secret still under the old key, it refuses to start and names the locations. Restore a keyring backup and a database backup made together. Back up the keyring after every rotation: an older keyring backup cannot open the rotated database.
+
+The retired key stays in the keyring, so database backups made before the rotation can still be restored. Rotation never removes a key.
+
+**`prune`** lists the retired keys that no stored secret uses and that were retired longer ago than the retention period (`--retention-days`, else `AEOLUS_KEY_RETENTION_DAYS`, default 400). `--force` ignores the retention period. Neither changes anything. A key still used by a stored secret is never removed, even with `--force`. Add `--confirm-unrecoverable-backups` to remove the listed keys: every database backup that needs them becomes unrecoverable. The binding is updated first, then the keyring, then `keyring.prev.json` is rewritten without them. Keyring backups made earlier still hold them.
+
+**`rotate-credentials`** replaces credential values, which key rotation does not do. Name each one:
+
+| Flag | Replaces | Effect |
+|---|---|---|
+| `--jwt` | the database JWT secret | Every access token stops verifying and every refresh token is deleted, so every user signs in again. Refused when `JWT_SECRET` is set: change that instead |
+| `--mqtt-backend` | the backend's broker password and its hash | None visible. The backend also replaces it at every start |
+| `--mqtt-shared` | the shared broker password (`shared_password` mode only) | Devices using it need the new value. Administrators see it in the dashboard under MQTT security |
+
+**This is not immediate revocation.** The command reports `PENDING ACTIVATION`. It writes the new values to the database only, and deletes refresh tokens at once. The old MQTT passwords **stay valid at the broker** until the backend starts, rewrites the broker password file from the new values and the broker reloads it. Old access tokens are refused from that start, because the backend loads the new JWT secret then. Start the backend straight away. In open mode the broker checks no password, so the command says a rotated backend password is not enforced. Aeolus Remote keys and Hue pairings are held by other systems: rotate each Remote key on its publishing installation and pair Hue again.
+
+### A lost keyring
+
+If a keyring backup exists, restore it: `aeolus-secrets restore --in <keyring-backup>`. If `keyring.json` is missing, `keyring.prev.json` beside it may still hold the keys (`recover` checks, and refuses with instructions when it does); copy it back to `keyring.json`, keeping mode 600. Normal startup never replaces a missing keyring.
+
+If the keys are truly gone, the encrypted secrets cannot be recovered. `recover --db <path> --discard-undecryptable` does not pretend to recover them. It:
+
+- creates a new keyring (a new installation id) and binds the database to it;
+- generates a new database JWT secret and deletes every refresh token, so no signing or refresh authority from before survives and every user signs in again. If `JWT_SECRET` is set, it still signs access tokens, and tokens it signed stay valid until they expire (15 minutes); change it to end them at once;
+- generates new backend and shared MQTT passwords;
+- disables every connector that held an encrypted value, in any field, and clears that value, so no connector runs with a key it cannot use. Disabled connectors no longer appear in the dashboard, so `recover` lists them: add each one again with a new credential;
+- keeps user passwords, per-device MQTT credentials and Project API keys, which are stored as hashes;
+- records in `system_settings.secrets_recovery` which values were **destroyed**, which were **replaced** with new values, and that **none was recovered**. The command prints the same three lists. No value appears in either.
+
+Before it commits, every encrypted value left in the database must open with the new keyring. If one would not, for example a nested connector field it cannot identify, it refuses and changes nothing. It also refuses when the keyring is not lost, when `keyring.prev.json` still holds the needed keys, and when another installation's bound keyring is in place. Each step can be resumed after a crash. Afterwards, back up the new keyring, re-issue Aeolus Remote keys on the publishing installations, add the listed connectors again, pair Hue again, and give devices the new shared password. Database backups made before the recovery cannot be opened with the new keyring.
+
 ## Project APIs in operation
 
 Published Project APIs ([reference](project-apis.md)) are served by the backend port at
