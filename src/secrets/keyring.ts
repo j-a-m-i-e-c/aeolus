@@ -47,6 +47,12 @@ export interface Keyring {
   keys: KeyringKey[];
   /** When a database first committed its binding to this keyring. Absent until then. */
   boundAt?: number;
+  /**
+   * Set once the machine-access journal (H3a) is initialised: the SHA-256 of its genesis
+   * record. Evidence outside the database that a journal must exist, so a deleted
+   * journal is never silently replaced by a fresh one.
+   */
+  accessJournal?: { genesis: string; initialisedAt: number };
 }
 
 export class KeyringError extends Error {
@@ -107,6 +113,12 @@ export function validateKeyring(value: unknown): Keyring {
   }
   if (active !== 1) bad(`${active} active keys (exactly one is required)`);
   if (ring.boundAt !== undefined && !isTime(ring.boundAt)) bad("boundAt");
+  if (ring.accessJournal !== undefined) {
+    const marker = ring.accessJournal as Record<string, unknown> | null;
+    if (typeof marker !== "object" || marker === null || typeof marker.genesis !== "string" || !/^[0-9a-f]{64}$/.test(marker.genesis) || !isTime(marker.initialisedAt)) {
+      bad("accessJournal");
+    }
+  }
   return value as Keyring;
 }
 
@@ -170,7 +182,7 @@ export function loadKeyring(file: string): Keyring {
   return parseKeyring(text);
 }
 
-function fsyncDirectory(dir: string): void {
+export function fsyncDirectory(dir: string): void {
   // Directory fsync makes a rename or new name durable on Linux. Windows cannot open
   // a directory for fsync; that is a development platform, not a durability target.
   if (process.platform === "win32") return;

@@ -42,6 +42,15 @@ function dataKey(root: RootKey, purpose: SecretPurpose): Buffer {
   return Buffer.from(hkdfSync("sha256", root.key, Buffer.from(root.id, "utf8"), Buffer.from(`aeolus/${purpose}/v1`, "utf8"), 32));
 }
 
+/**
+ * The HMAC key for the machine-access journal (H3a), derived from one root key. Its own
+ * HKDF label, so it can never equal a data key; callers choose only the root key.
+ */
+export function accessJournalMacKey(root: RootKey): Buffer {
+  if (root.key.length !== 32) throw new EnvelopeError("malformed", "Root keys are 32 bytes");
+  return Buffer.from(hkdfSync("sha256", root.key, Buffer.from(root.id, "utf8"), Buffer.from("aeolus/access-journal/v1", "utf8"), 32));
+}
+
 function aad(keyId: string, purpose: SecretPurpose, context: string): Buffer {
   return Buffer.from(`${ENVELOPE_PREFIX}${VERSION}:${keyId}|${purpose}|${context}`, "utf8");
 }
