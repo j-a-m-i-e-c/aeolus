@@ -655,11 +655,45 @@ Your call: H3b inside H3, or as a following phase. I recommend inside, because t
 - Every row of the startup table and the crash-state matrix, each operation type in the replay table, and journal faults (torn tail, broken chain, MAC failure, missing file, wrong installation).
 - Duplicate and interrupted recovery; normal restarts in a loop; a migration run.
 - The suspended 503 contract (401 and 404 unchanged, no handler executed), and the Remote connector staying stale.
+
+### H3a decisions (design review, 2026-12-01)
+
+The review of revision 2 against the H2 implementation raised twelve integration points. The decisions below refine revision 2; where they differ, they take precedence.
+
+**The rule H3a must keep:** an operation that reduces machine access has a durable intent outside the database before its database change commits. If the journal cannot be trusted, machine access fails closed.
+
+1. **Journal signing keys: key-aware segments.**
+   - Each segment's first record names the H2 root key whose derived key MACs the segment.
+   - The MAC key comes from one narrow, domain-separated helper (`aeolus/access-journal/v1`). No caller chooses derivation inputs.
+   - The chain is verified across segments signed by different keys.
+   - After H2 rotates the active key, the next append starts a new segment under the new key. Earlier segments stay verifiable with the retired key.
+   - H2 `prune` treats every key named by a retained segment as in use, even with `--force`. It refuses when the journal's key usage cannot be read.
+2. **Lost keyring: H2 `recover` and H3 `access-recovery` stay separate.**
+   - H2 `recover` never creates a journal. If the previous journal can no longer be authenticated, machine access stays suspended, and `recover` says that `access-recovery` is required. Project API keys stay in the database as hashes but do not work, and nothing reports them as usable.
+   - `access-recovery` revokes every machine credential and grant, establishes a new trusted journal and clears the suspension only after verifying it. It is crash-safe and idempotent: the credentials are revoked in the database before any journal file changes, so no crash can leave them usable.
+   - When the journal is corrupt or its keys are gone, a separate administrator-authorised path (`--discard-untrusted-journal`) archives it and starts a new one.
+3. **Publisher demotion and deletion: the operation `publisher-withdrawn`.**
+   - Demotion and deletion use the same protocol. The intent records the publisher, every API withdrawn with the snapshot it served, and every grant revoked, before the transaction commits.
+   - The migration 022 triggers stay as defence in depth. A direct database change outside the journaled application paths cannot be protected by an external journal; the trigger keeps such a change consistent but does not make it rollback-resistant.
+   - H3a protects Project API authority only. Restored dashboard sessions, passwords and admin roles are H3b; until then they are not protected against rollback.
+4. **Dashboard: in H3a.** A persistent warning for admins while machine access is suspended, and a recovery page in the Endpoints area. The page explains the cause without journal internals, counts what recovery will invalidate, needs explicit confirmation, and says afterwards that keys and grants must be issued again. The offline CLI works without the dashboard.
+5. **Republishing.** A publish that revokes grants because a route contract changed is journaled, with the exact grant ids.
+6. **Plan and apply.** The intent carries the exact ids, expiry values and timestamps the transaction uses, and the live path applies the reduction with the same function replay uses. Replay is idempotent. Plan, intent and transaction run synchronously in the single backend process under one coordinator that refuses re-entry and refuses to start inside an open transaction, so nothing can change the planned state in between.
+7. **Initialisation needs evidence outside the database.** The keyring records the genesis record's hash once H3 is initialised. A journal is created automatically only when the keyring has no such record, no journal exists, the database epoch is 0 and the database holds no live machine authority. Otherwise:
+   - a recorded genesis with a missing or different journal is suspended;
+   - live credentials or grants with no journal are suspended until an admin either trusts the current state explicitly (`access-init --trust-current-state`) or revokes it (`access-recovery`).
+8. **Installation identity.** H2's binding and keyring identity are used; no separate installation id is stored.
+9. **SQLite durability.** WAL and `synchronous=FULL` are set and verified on every connection that commits journaled changes. If they cannot be established, the backend refuses to start.
+10. **Startup order.** H2 finishes first: keyring, binding, rotation resume, migration. Journal verification and replay follow, and no Project API request is served until H3 has decided whether machine access is safe.
+11. **Backups.** The journal is independent of database backups and is not in `aeolus-secrets backup`. Restoring a keyring alone does not establish a trusted history.
+12. **Demo.** `create-golden` refuses a state with any journaled access reduction, and a demo reset that would restore revoked authority is detected rather than silent.
+
+**Testing commitments:** the full startup table and crash matrix; torn writes, broken MACs and missing segments; key rotation and pruning; copied-database rollback; and the original scenario against a real database copy: revoke a working key, restore the older database, restart, and prove the key cannot regain access. Destructive tests run only against disposable installations, never the hosted demo or real hardware.
 ## Phases and approvals after this checkpoint
 
 | Next | Needs |
 |---|---|
-| H2c review | H2c as built (branch `security/h2c-key-rotation`) |
-| H3a, then H3b | H2c accepted; each subphase is reviewed before the next |
+| H3a | In progress on `security/h3a-revocation-journal` (H2c merged 2026-12-01 as `d6ef87a`) |
+| H3b | H3a reviewed and accepted |
 | H4 | Peer CA option for Aeolus Remote (F6), the HTTPS-only test route, `/try` path parameters (F8), metrics auth (F9) |
 | H5, H6 | As planned |
