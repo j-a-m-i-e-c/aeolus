@@ -7,6 +7,11 @@
 
 import { createSecretCodec, installSecretCodec } from "../secrets/secret-store.js";
 import { generateKeyring } from "../secrets/keyring.js";
+import { installMachineAccess, unjournaledMachineAccessForTests } from "../access/service.js";
 
 // The keyring is reachable as secretCodec().keyring.
 installSecretCodec(createSecretCodec(generateKeyring()));
+
+// Store unit tests run access reductions without a journal. Production installs a real
+// journal at startup (src/index.ts), and the access tests in src/access/ install one too.
+installMachineAccess(unjournaledMachineAccessForTests);

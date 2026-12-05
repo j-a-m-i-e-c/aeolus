@@ -190,6 +190,7 @@ async function serve(dbFile: string, maxIsolates: number): Promise<void> {
   app.use("/api/exposed", createExposedApiRouter({
     publications,
     access: createApiAccessStore(db),
+    machineAccessSuspended: () => false,
     stateFor: automationStateReader(stateStore),
     // The rate limit is lifted so the benchmark measures the sandbox, not the limiter.
     limiter: createRequestLimiter({ perMinute: 1_000_000, concurrentPerClient: 2 }),

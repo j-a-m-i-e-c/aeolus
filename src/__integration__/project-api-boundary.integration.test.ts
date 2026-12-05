@@ -185,6 +185,7 @@ describe("a Project API GET cannot reach past its read-only view", () => {
     app.use("/api/exposed", createExposedApiRouter({
       publications,
       access,
+      machineAccessSuspended: () => false,
       stateFor: automationStateReader(stateStore),
       limiter: createRequestLimiter({ perMinute: 60, concurrentPerClient: 2 }),
       requireHttps: false,

@@ -379,7 +379,8 @@ export class JournalWriter {
       this.segment.bytes += buffer.length;
       this.lastHash = sha256(line);
     } catch (error) {
-      if (error instanceof JournalWriteError) throw error;
+      // A simulated crash from a test fault hook passes through as the crash it stands for.
+      if (error instanceof JournalWriteError || (error as { simulatedCrash?: unknown }).simulatedCrash === true) throw error;
       throw new JournalWriteError(`The access journal could not be written (${(error as NodeJS.ErrnoException).code ?? (error as Error).message})`);
     }
   }

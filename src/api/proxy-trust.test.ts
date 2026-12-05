@@ -36,6 +36,7 @@ function app(hops: number, addresses = "127.0.0.1"): Express {
   application.use("/api/exposed", createExposedApiRouter({
     publications: { resolve: () => ({ ok: false, reason: "unknown" }) },
     access: { authenticate: () => ({ ok: false }), isGranted: () => false },
+    machineAccessSuspended: () => false,
     stateFor: () => () => undefined,
     limiter: { admit: () => ({ ok: false, reason: "rate", retryAfterSeconds: 1 }) },
     requireHttps: true,

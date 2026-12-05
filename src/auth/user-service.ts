@@ -213,11 +213,11 @@ export async function updateUser(
     if (existing.role === "admin" && updates.role === "user") {
       assertNotLastAdmin();
       // A demoted admin's Project API approvals are withdrawn in the same
-      // transaction; promoting them back later restores none (ADR-0027).
-      db.transaction(() => {
-        withdrawApprovalsBy(db, id, auditContext(actor), "publisher-demoted");
+      // transaction, journaled first (H3a); promoting them back later restores none
+      // (ADR-0027).
+      withdrawApprovalsBy(db, id, auditContext(actor), "publisher-demoted", () => {
         db.prepare("UPDATE users SET role = ? WHERE id = ?").run(updates.role, id);
-      })();
+      });
     } else {
       db.prepare("UPDATE users SET role = ? WHERE id = ?").run(updates.role, id);
     }
@@ -276,11 +276,11 @@ export function deleteUser(id: string, actor?: UserChangeActor): void {
   }
 
   // Delete user — refresh_tokens cascade via ON DELETE CASCADE. A deleted admin's
-  // Project API approvals are withdrawn in the same transaction (ADR-0027).
-  db.transaction(() => {
-    if (user.role === "admin") withdrawApprovalsBy(db, id, auditContext(actor), "publisher-deleted");
-    db.prepare("DELETE FROM users WHERE id = ?").run(id);
-  })();
+  // Project API approvals are withdrawn in the same transaction, journaled first
+  // (H3a, ADR-0027).
+  const remove = () => { db.prepare("DELETE FROM users WHERE id = ?").run(id); };
+  if (user.role === "admin") withdrawApprovalsBy(db, id, auditContext(actor), "publisher-deleted", remove);
+  else db.transaction(remove)();
 }
 
 /** Who made a user-management change, for the Project API audit history. */

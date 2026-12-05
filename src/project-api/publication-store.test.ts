@@ -201,10 +201,9 @@ describe("serving fails closed on live facts", () => {
 
   it("records the acting admin when user management withdraws approval itself", async () => {
     await published();
-    db.transaction(() => {
-      expect(withdrawApprovalsBy(db, "u-admin", OTHER_ADMIN, "publisher-demoted")).toBe(1);
+    expect(withdrawApprovalsBy(db, "u-admin", OTHER_ADMIN, "publisher-demoted", () => {
       db.prepare("UPDATE users SET role = 'user' WHERE id = 'u-admin'").run();
-    })();
+    })).toBe(1);
     const events = store.listAudit().events.filter((e) => e.action === "api.approval.revoked");
     // The trigger found nothing left to withdraw, so there is exactly one record, by the admin.
     expect(events).toHaveLength(1);
@@ -233,7 +232,7 @@ describe("serving fails closed on live facts", () => {
     await published();
     db.prepare("DELETE FROM users WHERE id = 'u-user'").run();
     expect(store.resolve("tank-levels").ok).toBe(true);
-    expect(withdrawApprovalsBy(db, "u-user", ADMIN, "publisher-deleted")).toBe(0);
+    expect(withdrawApprovalsBy(db, "u-user", ADMIN, "publisher-deleted", () => undefined)).toBe(0);
   });
 
   it("stops when this server's runtime contract differs from the snapshot's", async () => {
@@ -319,7 +318,7 @@ describe("no-op and edge operations", () => {
   });
 
   it("deleting an automation without an API does nothing", () => {
-    store.deleteForAutomation("a1", ADMIN);
+    store.deleteWithAutomation("a1", ADMIN, () => undefined);
     expect(actions()).toEqual([]);
   });
 
@@ -362,10 +361,9 @@ describe("reverting source", () => {
 describe("deleting the automation", () => {
   it("removes its API and snapshots, retires the slug, and audits it in the same transaction", async () => {
     await published();
-    db.transaction(() => {
-      store.deleteForAutomation("a1", ADMIN);
+    store.deleteWithAutomation("a1", ADMIN, () => {
       db.prepare("DELETE FROM automation_rules WHERE id = 'a1'").run();
-    })();
+    });
     expect(count("project_apis")).toBe(0);
     expect(count("project_api_snapshots")).toBe(0);
     expect(store.resolve("tank-levels")).toEqual({ ok: false, reason: "not-found" });
@@ -376,10 +374,9 @@ describe("deleting the automation", () => {
 
   it("restores everything when the automation delete itself fails", async () => {
     await published();
-    expect(() => db.transaction(() => {
-      store.deleteForAutomation("a1", ADMIN);
+    expect(() => store.deleteWithAutomation("a1", ADMIN, () => {
       throw new Error("revision conflict");
-    })()).toThrow(/revision conflict/);
+    })).toThrow(/revision conflict/);
     expect(store.resolve("tank-levels").ok).toBe(true);
     expect(actions()).not.toContain("api.deleted");
   });
@@ -444,10 +441,9 @@ describe("audit history", () => {
     it("for deleting the automation", async () => {
       await published();
       failAudit();
-      expect(() => db.transaction(() => {
-        store.deleteForAutomation("a1", ADMIN);
+      expect(() => store.deleteWithAutomation("a1", ADMIN, () => {
         db.prepare("DELETE FROM automation_rules WHERE id = 'a1'").run();
-      })()).toThrow(/disk full/);
+      })).toThrow(/disk full/);
       expect(count("automation_rules")).toBe(1);
       expect(store.resolve("tank-levels").ok).toBe(true);
     });

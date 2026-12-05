@@ -672,7 +672,7 @@ describe("automation.routes", () => {
         compiled_js: null, structured_metadata: null, ui_source: null, compiled_ui: null, trigger_type: "mqtt",
         cron_expression: null, enabled: 1, created_at: 1000, revision: 1, authored_unrestricted: 1,
       });
-      const projectApis = { deleteForAutomation: vi.fn() };
+      const projectApis = { deleteWithAutomation: vi.fn((_id: string, _ctx: unknown, deleteAutomation: () => unknown) => deleteAutomation()) };
       const withApis = express();
       withApis.use(express.json());
       withApis.use((req, _res, next) => { (req as any).user = { userId: "u-admin", username: "admin", role: "admin", groupId: null }; next(); });
@@ -685,10 +685,10 @@ describe("automation.routes", () => {
       withApis.use(errorHandler);
       const res = await request(withApis, "DELETE", "/api/automations/rule-with-api", undefined, 1);
       expect(res.status).toBe(200);
-      expect(projectApis.deleteForAutomation).toHaveBeenCalledWith("rule-with-api", {
+      expect(projectApis.deleteWithAutomation).toHaveBeenCalledWith("rule-with-api", {
         actor: { userId: "u-admin", username: "admin" },
         requestId: expect.any(String),
-      });
+      }, expect.any(Function));
     });
   });
 

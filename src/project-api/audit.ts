@@ -66,35 +66,30 @@ export function routeFingerprint(route: { method: string; path: string; handler:
     .digest("hex");
 }
 
-export type GrantRevokeReason =
-  | "revoked"
-  | "unpublished"
-  | "route-changed"
-  | "api-deleted"
-  | "publication-withdrawn";
+export type { GrantRevokeReason } from "../access/reductions.js";
+import type { GrantRevokeReason } from "../access/reductions.js";
+
+export interface ActiveGrant {
+  id: string;
+  client_id: string;
+  route_id: string;
+  route_fingerprint: string;
+}
 
 /**
- * Revoke an API's active grants, each with its own audit record, keeping the rows as
- * history. `keep` spares a grant whose route is still published with the same
- * fingerprint. Returns how many were revoked.
+ * An API's active grants, for planning a reduction (H3a). `keep` spares a grant whose
+ * route is still published with the same fingerprint. Revoking them is
+ * applyReduction's job, with these exact ids in the journaled intent.
  */
-export function revokeActiveGrants(
-  db: DatabaseType,
-  ctx: AuditContext,
-  apiId: string,
-  reason: GrantRevokeReason,
-  at: number,
-  keep?: (routeId: string, fingerprint: string) => boolean,
-): number {
-  const active = db.prepare("SELECT id, client_id, route_id, route_fingerprint FROM api_grants WHERE api_id = ? AND revoked_at IS NULL")
-    .all(apiId) as Array<{ id: string; client_id: string; route_id: string; route_fingerprint: string }>;
-  const revoke = db.prepare("UPDATE api_grants SET revoked_at = ?, revoked_by = ?, revoke_reason = ? WHERE id = ?");
-  let count = 0;
-  for (const grant of active) {
-    if (keep?.(grant.route_id, grant.route_fingerprint)) continue;
-    revoke.run(at, ctx.actor.userId, reason, grant.id);
+export function activeGrantsOf(db: DatabaseType, apiId: string, keep?: (routeId: string, fingerprint: string) => boolean): ActiveGrant[] {
+  const active = db.prepare("SELECT id, client_id, route_id, route_fingerprint FROM api_grants WHERE api_id = ? AND revoked_at IS NULL ORDER BY granted_at, id")
+    .all(apiId) as ActiveGrant[];
+  return keep ? active.filter((grant) => !keep(grant.route_id, grant.route_fingerprint)) : active;
+}
+
+/** One audit record per revoked grant, in the transaction that revokes them. */
+export function auditGrantRevocations(db: DatabaseType, ctx: AuditContext, apiId: string, grants: ActiveGrant[], reason: GrantRevokeReason, at: number): void {
+  for (const grant of grants) {
     writeAudit(db, ctx, "grant.revoked", { apiId, clientId: grant.client_id, routeId: grant.route_id, metadata: { reason, grantId: grant.id } }, at);
-    count++;
   }
-  return count;
 }

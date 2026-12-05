@@ -38,6 +38,7 @@ import { createHealthRoutes } from "./api/routes/health.routes.js";
 import { createProxyTrust, untrustedForwardingNotice } from "./api/proxy-trust.js";
 import { SecretsUnavailableError } from "./secrets/errors.js";
 import { startSecrets } from "./secrets/startup.js";
+import { installMachineAccess, startMachineAccess } from "./access/service.js";
 import { createMqttRoutes } from "./api/routes/mqtt.routes.js";
 import { createAutomationRoutes, loadUiRules, automationExists } from "./api/routes/automation.routes.js";
 import { createConnectorRoutes } from "./api/routes/connector.routes.js";
@@ -100,8 +101,9 @@ async function main(): Promise<void> {
   // read and write goes through the keyring. A database bound to a missing or different
   // keyring, or holding plaintext after encryption, must not start (fail closed).
   const connectorSecretFields = secretFieldLookup(BUNDLED_CONNECTOR_MODULES);
+  let secrets: ReturnType<typeof startSecrets>;
   try {
-    const secrets = startSecrets(db, config.dbPath, connectorSecretFields);
+    secrets = startSecrets(db, config.dbPath, connectorSecretFields);
     logger.info(
       { keyring: secrets.paths.keyringFile, installationId: secrets.keyring.installationId, keys: secrets.keyring.keys.map((key) => key.id), outcome: secrets.outcome },
       secrets.outcome === "create-keyring-and-bind"
@@ -139,6 +141,28 @@ async function main(): Promise<void> {
   } catch (error) {
     if (error instanceof SecretsUnavailableError) logger.fatal({ error: error.message }, "Refusing to start: stored secrets are unavailable");
     throw error;
+  }
+
+  // 1c. Machine-access journal (H3a), after H2 has settled the keyring and before any
+  // route is mounted: verify the journal against the database, replay withdrawals the
+  // database missed, and suspend machine access if it cannot be trusted. Project API
+  // requests are served only after this has decided.
+  const machineAccessService = startMachineAccess(db, {
+    secretsDir: secrets.paths.dir,
+    keyringFile: secrets.paths.keyringFile,
+    keyring: secrets.keyring,
+  });
+  installMachineAccess(machineAccessService);
+  {
+    const status = machineAccessService.status();
+    if (status.suspended) {
+      logger.error(
+        { reason: status.reason, credentials: status.invalidates.credentials, grants: status.invalidates.grants },
+        "Machine access is suspended: Project API callers get 503 until an admin runs access recovery (Endpoints, or aeolus-secrets access-recovery)",
+      );
+    } else {
+      logger.info("Machine-access journal verified");
+    }
   }
 
   // 2. Device Registry
@@ -463,6 +487,7 @@ async function main(): Promise<void> {
     : createExposedApiRouter({
         publications: projectApis,
         access: projectApiAccess,
+        machineAccessSuspended: () => machineAccessService.suspended(),
         stateFor: automationStateReader(stateStore),
         limiter: createRequestLimiter({ perMinute: config.exposedApi.requestsPerMinute, concurrentPerClient: config.exposedApi.concurrentPerClient }),
         requireHttps: config.exposedApi.requireHttps,

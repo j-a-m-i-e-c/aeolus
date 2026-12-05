@@ -10,6 +10,8 @@
 //   401  no key, malformed, unknown, wrong, expired or revoked key, disabled client
 //   404  unknown version, slug, route, or any route the caller is not granted, whatever
 //        the API's health
+//   503  a route the caller is granted, while machine access is suspended (H3a: a restore
+//        was detected or the access journal cannot be trusted), with Retry-After
 //   503  a route the caller is granted, on an API that is unavailable (disabled,
 //        authority lost, publisher no longer admin, contract mismatch, integrity)
 //   429  over the rate or concurrency limit
@@ -38,6 +40,8 @@ interface Logger {
 export interface ExposedApiRouterDeps {
   publications: Pick<ProjectApiStore, "resolve">;
   access: Pick<ApiAccessStore, "authenticate" | "isGranted">;
+  /** True while machine access is suspended (H3a): a granted route gets the fixed 503 and no handler runs. */
+  machineAccessSuspended: () => boolean;
   /** Read-only state of the automation that owns an API. */
   stateFor: (automationId: string) => ApiStateReader;
   limiter: RequestLimiter;
@@ -59,6 +63,8 @@ const BODIES = {
   503: { error: "API unavailable" },
   504: { error: "Handler timed out" },
 } as const;
+const SUSPENDED_BODY = { error: "Machine access is suspended pending administrator review" } as const;
+const SUSPENDED_RETRY_AFTER_SECONDS = "300";
 type FixedStatus = keyof typeof BODIES;
 
 export function createExposedApiRouter(deps: ExposedApiRouterDeps): Router {
@@ -127,6 +133,13 @@ export function createExposedApiRouter(deps: ExposedApiRouterDeps): Router {
     }
     facts.apiId = record.id;
     facts.routeId = match.route.id;
+    // A suspension (H3a) is revealed only to a caller whose key and grant are valid; it
+    // says nothing about why, and no handler runs.
+    if (deps.machineAccessSuspended()) {
+      res.setHeader("Retry-After", SUSPENDED_RETRY_AFTER_SECONDS);
+      finish(503, SUSPENDED_BODY, "machine-access-suspended");
+      return;
+    }
     if (!resolution.ok) { fixed(503, resolution.reason); return; }
     facts.snapshotId = resolution.snapshot.id;
 

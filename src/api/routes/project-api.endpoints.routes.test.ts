@@ -62,7 +62,7 @@ async function request(method: string, path: string, body?: unknown, options: { 
   const access = createApiAccessStore(db);
   // The real /api/exposed router, mounted before authentication as in src/index.ts.
   app.use("/api/exposed", createExposedApiRouter({
-    publications, access, stateFor: () => ({ get: () => 7, getAll: () => ({}) }),
+    publications, access, machineAccessSuspended: () => false, stateFor: () => ({ get: () => 7, getAll: () => ({}) }),
     limiter: createRequestLimiter({ perMinute: 60, concurrentPerClient: 2 }), requireHttps: false, logger: exposedLogger,
   }));
   app.use(express.json());

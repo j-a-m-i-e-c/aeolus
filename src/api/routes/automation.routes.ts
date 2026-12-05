@@ -82,7 +82,7 @@ export function createAutomationRoutes(
   stateStore?: AutomationStateStore,
   conditionRegistry?: ConditionRegistry,
   commandHistoryStore?: Pick<CommandHistoryStore, "listForRule">,
-  projectApis?: Pick<ProjectApiStore, "deleteForAutomation">,
+  projectApis?: Pick<ProjectApiStore, "deleteWithAutomation">,
 ): Router {
   const router = Router();
 
@@ -639,20 +639,24 @@ export function createAutomationRoutes(
     );
     if (existing.owner_tab_id) tombstoneTabIds.add(existing.owner_tab_id);
 
-    db.transaction(() => {
-      // A published API goes with its automation, audited in this transaction; the
-      // foreign-key cascade alone would remove it without a record (ADR-0027).
-      projectApis?.deleteForAutomation(id, {
-        actor: { userId: req.user?.userId ?? "unknown", username: req.user?.username ?? "unknown" },
-        requestId: mutationIdFromRequest(req) ?? randomUUID(),
-      });
+    const deleteAutomation = () => {
       const deleted = db.prepare(
         "DELETE FROM automation_rules WHERE id = ? AND revision = ?",
       ).run(id, expectedRevision);
       if (deleted.changes !== 1) {
         throw new ConflictError("This automation changed on the server before it could be deleted");
       }
-    })();
+    };
+    // A published API goes with its automation, audited and journaled in this one
+    // transaction; the foreign-key cascade alone would remove it without a record.
+    if (projectApis) {
+      projectApis.deleteWithAutomation(id, {
+        actor: { userId: req.user?.userId ?? "unknown", username: req.user?.username ?? "unknown" },
+        requestId: mutationIdFromRequest(req) ?? randomUUID(),
+      }, deleteAutomation);
+    } else {
+      db.transaction(deleteAutomation)();
+    }
 
     if (stateStore) {
       stateStore.deleteAll(id);

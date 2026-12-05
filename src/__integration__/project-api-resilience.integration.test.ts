@@ -100,6 +100,7 @@ function serve(options: ServeOptions = {}) {
   app.use("/api/exposed", createExposedApiRouter({
     publications: createProjectApiStore(target),
     access: createApiAccessStore(target),
+    machineAccessSuspended: () => false,
     stateFor: options.stateFor ?? (() => ({ get: () => 42, getAll: () => ({ level: 42 }) })),
     limiter,
     requireHttps: false,

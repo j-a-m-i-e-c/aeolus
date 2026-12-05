@@ -15,6 +15,8 @@ import { generateKey, parseBearerKey, secretMatches, UNKNOWN_KEY_HASH } from "./
 import { routeFingerprint, writeAudit, type AuditContext, type AuditFields } from "./audit.js";
 import { parseApiManifest } from "./manifest.js";
 import { ProjectApiError } from "./publication-store.js";
+import { applyReduction, type ReductionPlan } from "../access/reductions.js";
+import { withReduction } from "../access/service.js";
 
 export const MAX_CLIENTS = 200;
 export const MAX_KEYS_PER_CLIENT = 10;
@@ -109,16 +111,21 @@ export function createApiAccessStore(db: DatabaseType, options: { now?: () => nu
       })();
     },
 
-    /** Disabling stops every key of the client on the next request; its grants are kept. */
+    /**
+     * Disabling stops every key of the client on the next request; its grants are kept.
+     * Disabling is journaled (H3a); enabling only adds access and is not.
+     */
     setClientStatus(clientId: string, status: "active" | "disabled", ctx: AuditContext): ApiClient {
-      return db.transaction(() => {
-        const row = requireClient(clientId);
-        if (row.status === status) return toClient(row);
-        const at = now();
-        db.prepare("UPDATE api_clients SET status = ?, updated_at = ? WHERE id = ?").run(status, at, clientId);
+      const row = requireClient(clientId);
+      if (row.status === status) return toClient(row);
+      const at = now();
+      const plan: ReductionPlan | null = status === "disabled" ? { op: "client.disable", targets: { clientId, at } } : null;
+      return withReduction(db, plan, () => {
+        if (plan) applyReduction(db, plan);
+        else db.prepare("UPDATE api_clients SET status = ?, updated_at = ? WHERE id = ?").run(status, at, clientId);
         audit(ctx, status === "disabled" ? "client.disabled" : "client.enabled", { clientId });
         return toClient({ ...row, status, updated_at: at });
-      })();
+      });
     },
 
     listClients(): Array<ApiClient & { activeKeys: number; activeGrants: number }> {
@@ -164,32 +171,37 @@ export function createApiAccessStore(db: DatabaseType, options: { now?: () => nu
         throw new ProjectApiError("invalid", `Overlap must be 0 to ${MAX_ROTATION_OVERLAP_SECONDS} seconds`);
       }
       if (expiresAt !== null && expiresAt <= now()) throw new ProjectApiError("invalid", "Expiry must be in the future");
-      return db.transaction(() => {
-        requireClient(clientId);
-        const old = credentialOf(clientId, credentialId);
-        if (old.revoked_at !== null) throw new ProjectApiError("conflict", "That key is already revoked");
-        const at = now();
+      requireClient(clientId);
+      const old = credentialOf(clientId, credentialId);
+      if (old.revoked_at !== null) throw new ProjectApiError("conflict", "That key is already revoked");
+      // The old key's end is a reduction: journaled with the exact time it stops (H3a).
+      // The replacement is an addition and is not.
+      const at = now();
+      const until = overlapSeconds === 0 ? at : Math.min(old.expires_at ?? Number.MAX_SAFE_INTEGER, at + overlapSeconds * 1000);
+      const plan: ReductionPlan = overlapSeconds === 0
+        ? { op: "key.revoke", targets: { credentialId: old.id, at } }
+        : { op: "key.expire", targets: { credentialId: old.id, expiresAt: until } };
+      return withReduction(db, plan, () => {
+        applyReduction(db, plan);
         if (overlapSeconds === 0) {
-          db.prepare("UPDATE api_credentials SET revoked_at = ? WHERE id = ?").run(at, old.id);
           audit(ctx, "key.revoked", { clientId, credentialId: old.id, metadata: { keyId: old.key_id, reason: "rotated", overlapSeconds } });
         } else {
-          const until = Math.min(old.expires_at ?? Number.MAX_SAFE_INTEGER, at + overlapSeconds * 1000);
-          db.prepare("UPDATE api_credentials SET expires_at = ? WHERE id = ?").run(until, old.id);
           audit(ctx, "key.expiring", { clientId, credentialId: old.id, metadata: { keyId: old.key_id, reason: "rotated", overlapSeconds, expiresAt: until } });
         }
         return issue(clientId, expiresAt, ctx, old.id);
-      })();
+      });
     },
 
     revokeKey(clientId: string, credentialId: string, ctx: AuditContext): ApiCredential {
-      return db.transaction(() => {
-        const row = credentialOf(clientId, credentialId);
-        if (row.revoked_at !== null) return toCredential(row);
-        const at = now();
-        db.prepare("UPDATE api_credentials SET revoked_at = ? WHERE id = ?").run(at, row.id);
+      const row = credentialOf(clientId, credentialId);
+      if (row.revoked_at !== null) return toCredential(row);
+      const at = now();
+      const plan: ReductionPlan = { op: "key.revoke", targets: { credentialId: row.id, at } };
+      return withReduction(db, plan, () => {
+        applyReduction(db, plan);
         audit(ctx, "key.revoked", { clientId, credentialId: row.id, metadata: { keyId: row.key_id, reason: "revoked" } });
         return toCredential({ ...row, revoked_at: at });
-      })();
+      });
     },
 
     /** Grant a client read access to one route of a published API. Never extends to other routes. */
@@ -213,17 +225,18 @@ export function createApiAccessStore(db: DatabaseType, options: { now?: () => nu
     },
 
     revokeGrant(clientId: string, automationId: string, routeId: string, ctx: AuditContext): boolean {
-      return db.transaction(() => {
-        const api = db.prepare("SELECT id FROM project_apis WHERE automation_id = ?").get(automationId) as { id: string } | undefined;
-        if (!api) throw new ProjectApiError("not-found", "This automation has no API");
-        const grant = db.prepare("SELECT id FROM api_grants WHERE client_id = ? AND api_id = ? AND route_id = ? AND revoked_at IS NULL")
-          .get(clientId, api.id, routeId) as { id: string } | undefined;
-        if (!grant) return false;
-        const at = now();
-        db.prepare("UPDATE api_grants SET revoked_at = ?, revoked_by = ?, revoke_reason = 'revoked' WHERE id = ?").run(at, ctx.actor.userId, grant.id);
+      const api = db.prepare("SELECT id FROM project_apis WHERE automation_id = ?").get(automationId) as { id: string } | undefined;
+      if (!api) throw new ProjectApiError("not-found", "This automation has no API");
+      const grant = db.prepare("SELECT id FROM api_grants WHERE client_id = ? AND api_id = ? AND route_id = ? AND revoked_at IS NULL")
+        .get(clientId, api.id, routeId) as { id: string } | undefined;
+      if (!grant) return false;
+      const at = now();
+      const plan: ReductionPlan = { op: "grants.revoke", targets: { grantIds: [grant.id], at, revokedBy: ctx.actor.userId, reason: "revoked" } };
+      return withReduction(db, plan, () => {
+        applyReduction(db, plan);
         audit(ctx, "grant.revoked", { apiId: api.id, automationId, clientId, routeId, metadata: { reason: "revoked", grantId: grant.id } });
         return true;
-      })();
+      });
     },
 
     /**

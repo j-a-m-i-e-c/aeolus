@@ -17,7 +17,9 @@ import type { AutomationProjectFile } from "../automations/automation-project.js
 import type { CompiledProjectApi } from "./api-compiler.js";
 import { API_RUNTIME_CONTRACT } from "./api-sandbox.js";
 import { parseApiManifest, type CompiledApiRoute } from "./manifest.js";
-import { revokeActiveGrants, routeFingerprint, writeAudit, type AuditContext, type AuditFields } from "./audit.js";
+import { activeGrantsOf, auditGrantRevocations, routeFingerprint, writeAudit, type AuditContext, type AuditFields } from "./audit.js";
+import { applyReduction, type ReductionPlan } from "../access/reductions.js";
+import { withReduction } from "../access/service.js";
 
 export const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,46})[a-z0-9]$/;
 const MAX_AUDIT_PAGE = 200;
@@ -241,7 +243,17 @@ export function createProjectApiStore(db: DatabaseType, options: ProjectApiStore
       if (api.contentHash !== reviewedHash) {
         throw new ProjectApiError("conflict", "The API source changed after it was reviewed; review it again before publishing", "content-changed");
       }
-      return db.transaction(() => {
+      // A grant carries over only to a route that still does exactly what it did. A
+      // republish that ends some grants reduces machine access, so it is journaled with
+      // the exact grants it revokes (H3a).
+      const fingerprints = new Map(api.routes.map((route) => [route.id, routeFingerprint(route)]));
+      const existingApi = apiByAutomation(automationId);
+      const ending = existingApi ? activeGrantsOf(db, existingApi.id, (routeId, fingerprint) => fingerprints.get(routeId) === fingerprint) : [];
+      const at = now();
+      const plan: ReductionPlan | null = existingApi && ending.length > 0
+        ? { op: "grants.revoke", targets: { grantIds: ending.map((grant) => grant.id), at, revokedBy: ctx.actor.userId, reason: "route-changed" } }
+        : null;
+      return withReduction(db, plan, () => {
         const automation = requireAdminAuthored(automationId);
         if (automation.revision !== automationRevision) {
           throw new ProjectApiError("conflict", "The automation changed after it was reviewed; review it again before publishing", "revision-changed");
@@ -249,7 +261,6 @@ export function createProjectApiStore(db: DatabaseType, options: ProjectApiStore
         const record = apiByAutomation(automationId);
         if (!record) throw new ProjectApiError("conflict", "Choose a slug before publishing", "no-slug");
         const previous = record.published_snapshot_id ? snapshotRow(record.published_snapshot_id) : undefined;
-        const at = now();
         const id = randomUUID();
         const manifest = api.sources.find((file) => file.path === "api/routes.json")?.content ?? JSON.stringify(api.manifest);
         db.prepare(`INSERT INTO project_api_snapshots (id, api_id, automation_revision, runtime_contract, content_hash, bundle_hash,
@@ -257,9 +268,10 @@ export function createProjectApiStore(db: DatabaseType, options: ProjectApiStore
           .run(id, record.id, automationRevision, runtimeContract, api.contentHash, api.bundleHash, manifest,
             JSON.stringify(api.sources), api.bundle, ctx.actor.userId, at);
         db.prepare("UPDATE project_apis SET published_snapshot_id = ?, updated_at = ? WHERE id = ?").run(id, at, record.id);
-        // A grant carries over only to a route that still does exactly what it did.
-        const fingerprints = new Map(api.routes.map((route) => [route.id, routeFingerprint(route)]));
-        revokeActiveGrants(db, ctx, record.id, "route-changed", at, (routeId, fingerprint) => fingerprints.get(routeId) === fingerprint);
+        if (plan) {
+          auditGrantRevocations(db, ctx, record.id, ending, "route-changed", at);
+          applyReduction(db, plan);
+        }
         audit(ctx, "api.published", {
           automationId, apiId: record.id, snapshotId: id, oldHash: previous?.content_hash ?? null, newHash: api.contentHash,
           metadata: {
@@ -269,7 +281,7 @@ export function createProjectApiStore(db: DatabaseType, options: ProjectApiStore
         });
         return toSummary({ id, api_id: record.id, automation_revision: automationRevision, runtime_contract: runtimeContract,
           content_hash: api.contentHash, bundle_hash: api.bundleHash, manifest, published_by: ctx.actor.userId, published_at: at });
-      })();
+      });
     },
 
     /**
@@ -279,31 +291,44 @@ export function createProjectApiStore(db: DatabaseType, options: ProjectApiStore
      * their keys are untouched: they may hold grants to other APIs.
      */
     unpublish(automationId: string, ctx: AuditContext): { revokedGrants: number } {
-      return db.transaction(() => {
-        const record = apiByAutomation(automationId);
-        if (!record) throw new ProjectApiError("not-found", "This automation has no API");
-        const at = now();
-        const revokedGrants = revokeActiveGrants(db, ctx, record.id, "unpublished", at);
+      const record = apiByAutomation(automationId);
+      if (!record) throw new ProjectApiError("not-found", "This automation has no API");
+      const grants = activeGrantsOf(db, record.id);
+      const at = now();
+      const plan: ReductionPlan | null = grants.length > 0 || record.published_snapshot_id
+        ? { op: "api.unpublish", targets: { apiId: record.id, grantIds: grants.map((grant) => grant.id), at, revokedBy: ctx.actor.userId } }
+        : null;
+      return withReduction(db, plan, () => {
+        const revokedGrants = grants.length;
+        auditGrantRevocations(db, ctx, record.id, grants, "unpublished", at);
+        if (plan) applyReduction(db, plan);
         if (!record.published_snapshot_id) return { revokedGrants };
         const previous = snapshotRow(record.published_snapshot_id);
-        db.prepare("UPDATE project_apis SET published_snapshot_id = NULL, updated_at = ? WHERE id = ?").run(at, record.id);
         audit(ctx, "api.unpublished", { automationId, apiId: record.id, snapshotId: record.published_snapshot_id, oldHash: previous?.content_hash ?? null, metadata: { slug: record.slug, revokedGrants } });
         return { revokedGrants };
-      })();
+      });
     },
 
     /**
-     * Remove an automation's API ahead of deleting the automation. Call inside the
-     * same transaction as the automation delete. Snapshots go with it (cascade) and the
+     * Delete an automation together with its API. `deleteAutomation` runs in the same
+     * transaction (it may throw, for a stale revision, and then nothing happens). When the
+     * automation has an API this is one journaled reduction: its grants are revoked and
+     * recorded before the cascade removes their rows. Snapshots go with the API and the
      * slug is retired by trigger.
      */
-    deleteForAutomation(automationId: string, ctx: AuditContext): void {
+    deleteWithAutomation<T>(automationId: string, ctx: AuditContext, deleteAutomation: () => T): T {
       const record = apiByAutomation(automationId);
-      if (!record) return;
-      // Recorded before the cascade removes the grant rows with the API.
-      revokeActiveGrants(db, ctx, record.id, "api-deleted", now());
-      audit(ctx, "api.deleted", { automationId, apiId: record.id, snapshotId: record.published_snapshot_id, metadata: { slug: record.slug, reason: "automation-deleted" } });
-      db.prepare("DELETE FROM project_apis WHERE id = ?").run(record.id);
+      if (!record) return db.transaction(deleteAutomation)();
+      const grants = activeGrantsOf(db, record.id);
+      const at = now();
+      const plan: ReductionPlan = { op: "api.delete", targets: { apiId: record.id, automationId, grantIds: grants.map((grant) => grant.id), at, revokedBy: ctx.actor.userId } };
+      return withReduction(db, plan, () => {
+        auditGrantRevocations(db, ctx, record.id, grants, "api-deleted", at);
+        applyReduction(db, plan);
+        audit(ctx, "api.deleted", { automationId, apiId: record.id, snapshotId: record.published_snapshot_id, metadata: { slug: record.slug, reason: "automation-deleted" } });
+        db.prepare("DELETE FROM project_apis WHERE id = ?").run(record.id);
+        return deleteAutomation();
+      });
     },
 
     /**
@@ -410,29 +435,56 @@ export type ProjectApiStore = ReturnType<typeof createProjectApiStore>;
  * its grants revoked, and promoting the user back to admin restores nothing. An admin
  * must republish and regrant. Snapshots and audit history are kept.
  *
+ * `changeUser` is the user update or delete itself; it runs in the same transaction.
+ * When the publisher has approved anything, the whole withdrawal is one journaled
+ * reduction (`publisher.withdrawn`, H3a), recording the publisher, every API with the
+ * snapshot it served, and every grant revoked. Demotion and deletion use this one path.
+ * Returns how many approvals were withdrawn.
+ *
  * A database trigger (migration 022) does the same for any path that changes the user
- * without calling this, recording the actor as `system`.
+ * without calling this, recording the actor as `system`. That keeps such a change
+ * consistent, but it is not journaled, so it is not protected against a database
+ * rollback: only changes made through this function are.
  */
 export function withdrawApprovalsBy(
   db: DatabaseType,
   publisherUserId: string,
   ctx: AuditContext,
   reason: "publisher-demoted" | "publisher-deleted",
+  changeUser: () => void,
   now: () => number = Date.now,
 ): number {
   // Databases built without migrations (some unit-test schemas) have no API tables.
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_apis'").get()) return 0;
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_apis'").get()) {
+    db.transaction(changeUser)();
+    return 0;
+  }
   const approved = db.prepare(`SELECT a.id, a.automation_id, a.slug, s.id AS snapshot_id, s.content_hash
       FROM project_apis a JOIN project_api_snapshots s ON s.id = a.published_snapshot_id
       WHERE s.published_by = ?`).all(publisherUserId) as Array<{ id: string; automation_id: string; slug: string; snapshot_id: string; content_hash: string }>;
+  const grantsByApi = new Map(approved.map((api) => [api.id, activeGrantsOf(db, api.id)]));
   const at = now();
-  for (const api of approved) {
-    const revokedGrants = revokeActiveGrants(db, ctx, api.id, "publication-withdrawn", at);
-    db.prepare("UPDATE project_apis SET published_snapshot_id = NULL, updated_at = ? WHERE id = ?").run(at, api.id);
-    writeAudit(db, ctx, "api.approval.revoked", {
-      automationId: api.automation_id, apiId: api.id, snapshotId: api.snapshot_id, oldHash: api.content_hash,
-      metadata: { reason, publisherUserId, slug: api.slug, revokedGrants },
-    }, at);
-  }
+  const plan: ReductionPlan | null = approved.length > 0
+    ? {
+      op: "publisher.withdrawn",
+      targets: {
+        userId: publisherUserId, reason, at, revokedBy: ctx.actor.userId,
+        apis: approved.map((api) => ({ apiId: api.id, snapshotId: api.snapshot_id })),
+        grantIds: [...grantsByApi.values()].flat().map((grant) => grant.id),
+      },
+    }
+    : null;
+  withReduction(db, plan, () => {
+    for (const api of approved) {
+      const grants = grantsByApi.get(api.id)!;
+      auditGrantRevocations(db, ctx, api.id, grants, "publication-withdrawn", at);
+      writeAudit(db, ctx, "api.approval.revoked", {
+        automationId: api.automation_id, apiId: api.id, snapshotId: api.snapshot_id, oldHash: api.content_hash,
+        metadata: { reason, publisherUserId, slug: api.slug, revokedGrants: grants.length },
+      }, at);
+    }
+    if (plan) applyReduction(db, plan);
+    changeUser();
+  });
   return approved.length;
 }

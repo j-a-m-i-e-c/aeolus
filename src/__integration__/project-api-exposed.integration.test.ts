@@ -100,6 +100,7 @@ function app(options: AppOptions = {}) {
   server.use("/api/exposed", options.demo ? createDisabledExposedApiRouter() : createExposedApiRouter({
     publications,
     access,
+    machineAccessSuspended: () => false,
     stateFor: (automationId) => ({
       get: (key) => { onStateRead?.(); return state[automationId]?.[key]; },
       getAll: () => ({ ...state[automationId] }),
@@ -448,7 +449,7 @@ describe("revocation and lifecycle take effect on the next request", () => {
     const upgraded = createProjectApiStore(db, { runtimeContract: 2 });
     const server = express();
     server.use("/api/exposed", createExposedApiRouter({
-      publications: upgraded, access, stateFor: () => ({ get: () => 1, getAll: () => ({}) }),
+      publications: upgraded, access, machineAccessSuspended: () => false, stateFor: () => ({ get: () => 1, getAll: () => ({}) }),
       limiter: createRequestLimiter({ perMinute: 100, concurrentPerClient: 2 }), requireHttps: false, logger,
     }));
     const listener = server.listen(0);
@@ -555,7 +556,7 @@ describe("other refusals", () => {
 
     const server = express();
     server.use("/api/exposed", createExposedApiRouter({
-      publications, access, stateFor: () => ({ get: () => 1, getAll: () => ({}) }),
+      publications, access, machineAccessSuspended: () => false, stateFor: () => ({ get: () => 1, getAll: () => ({}) }),
       limiter: createRequestLimiter({ perMinute: 100, concurrentPerClient: 4 }), requireHttps: false, logger,
       sandboxLimits: { ...DEFAULT_API_LIMITS, maxConcurrent: 0 },
     }));
