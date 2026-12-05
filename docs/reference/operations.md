@@ -454,7 +454,7 @@ Published Project APIs ([reference](project-apis.md)) are served by the backend 
 
 ### Machine access after a restore
 
-Every change that reduces Project API access (revoking or rotating a key, disabling a client, revoking a grant, a republish that ends grants, unpublishing, deleting an API, demoting or deleting its publisher) is first written to a journal on the secrets volume, `AEOLUS_SECRETS_DIR/access-journal/`, then committed to the database. The journal is protected with a key derived from the keyring and is never in a database backup. The database must run in WAL mode with `synchronous=FULL`; the backend sets and checks both, and refuses to start without them.
+Every change that reduces Project API access (revoking or rotating a key, disabling a client, revoking a grant, a republish that ends grants, unpublishing, changing a published API's slug, disabling the automation that serves a published API, deleting an API, demoting or deleting its publisher) is first written to a journal on the secrets volume, `AEOLUS_SECRETS_DIR/access-journal/`, then committed to the database. The journal is protected with a key derived from the keyring and is never in a database backup. The database must run in WAL mode with `synchronous=FULL`; the backend sets and checks both, and refuses to start without them.
 
 At each start, after the secrets checks, the backend compares the database with the journal before it serves any Project API request:
 
@@ -488,6 +488,8 @@ docker compose start backend
 - `aeolus-secrets backup` holds the keys, not the journal. Restoring a keyring backup alone does not restore a trusted history: if the journal is gone, access is suspended until recovery.
 - `prune` never removes a key the journal still needs.
 
-**Not covered.** A change made directly in the database, outside Aeolus, is not journaled and so not protected against a later restore. Restored dashboard sessions, passwords and admin roles are not yet protected (planned as H3b).
+While the journal cannot record a change, the change is refused with `503` and nothing happens: this includes renaming a published API and disabling an automation that serves one. Recover machine access first. Enabling is never journaled, so after a restore an automation disabled since the backup stays disabled even if it was enabled again later.
+
+**Not covered.** A change made directly in the database, outside Aeolus, is not journaled and so not protected against a later restore. Neither is the code of an earlier publication: a restored database serves the snapshot it recorded, to the grants that survived each republish. Restored dashboard sessions, passwords and admin roles are not yet protected (planned as H3b).
 
 **Public demo.** The demo cannot publish or grant Project APIs, so its database never has journaled changes. `create-golden.sh` refuses a database that has any, and `reset.sh` fails if the backend suspends machine access after a reset.
