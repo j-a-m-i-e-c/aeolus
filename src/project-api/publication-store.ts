@@ -19,7 +19,7 @@ import { API_RUNTIME_CONTRACT } from "./api-sandbox.js";
 import { parseApiManifest, type CompiledApiRoute } from "./manifest.js";
 import { activeGrantsOf, auditGrantRevocations, routeFingerprint, writeAudit, type AuditContext, type AuditFields } from "./audit.js";
 import { applyReduction, type ReductionPlan } from "../access/reductions.js";
-import { withReduction } from "../access/service.js";
+import { MachineAccessError, withReduction } from "../access/service.js";
 
 export const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,46})[a-z0-9]$/;
 const MAX_AUDIT_PAGE = 200;
@@ -202,21 +202,28 @@ export function createProjectApiStore(db: DatabaseType, options: ProjectApiStore
      */
     setSlug(automationId: string, slug: string, ctx: AuditContext, reclaim = false): ProjectApiRecord & { reclaimedFrom?: string } {
       validSlug(slug);
-      return db.transaction(() => {
-        requireAdminAuthored(automationId);
-        const existing = apiByAutomation(automationId);
-        if (existing?.slug === slug) return toApi(existing);
-        const live = db.prepare("SELECT automation_id FROM project_apis WHERE slug = ?").get(slug) as { automation_id: string } | undefined;
-        if (live) throw new ProjectApiError("conflict", "Slug is already used by another API", "slug-taken");
-        const retired = db.prepare("SELECT api_id FROM project_api_retired_slugs WHERE slug = ?").get(slug) as { api_id: string } | undefined;
-        if (retired && !reclaim) throw new ProjectApiError("conflict", "Slug was used before and is retired; reclaim it explicitly to reuse it", "slug-retired");
+      requireAdminAuthored(automationId);
+      const existing = apiByAutomation(automationId);
+      if (existing?.slug === slug) return toApi(existing);
+      const live = db.prepare("SELECT automation_id FROM project_apis WHERE slug = ?").get(slug) as { automation_id: string } | undefined;
+      if (live) throw new ProjectApiError("conflict", "Slug is already used by another API", "slug-taken");
+      const retired = db.prepare("SELECT api_id FROM project_api_retired_slugs WHERE slug = ?").get(slug) as { api_id: string } | undefined;
+      if (retired && !reclaim) throw new ProjectApiError("conflict", "Slug was used before and is retired; reclaim it explicitly to reuse it", "slug-retired");
+      const at = now();
+      // Renaming an API that is published or holds grants retires the old URL, so it is
+      // journaled (H3a): a restored database must not answer to the old slug again.
+      const grantsHeld = existing ? activeGrantsOf(db, existing.id).length > 0 : false;
+      const plan: ReductionPlan | null = existing && (existing.published_snapshot_id || grantsHeld)
+        ? { op: "api.slug.retire", targets: { apiId: existing.id, slug: existing.slug, newSlug: slug, at, revokedBy: ctx.actor.userId } }
+        : null;
+      return withReduction(db, plan, () => {
         if (retired) {
           db.prepare("DELETE FROM project_api_retired_slugs WHERE slug = ?").run(slug);
           audit(ctx, "api.slug.reclaimed", { automationId, apiId: existing?.id, metadata: { slug, previousApiId: retired.api_id } });
         }
-        const at = now();
         if (existing) {
-          db.prepare("UPDATE project_apis SET slug = ?, updated_at = ? WHERE id = ?").run(slug, at, existing.id);
+          if (plan) applyReduction(db, plan);
+          else db.prepare("UPDATE project_apis SET slug = ?, updated_at = ? WHERE id = ?").run(slug, at, existing.id);
           audit(ctx, "api.slug.changed", { automationId, apiId: existing.id, metadata: { from: existing.slug, to: slug } });
           // A reclaimed slug now names this API. Grants, keys and publications belong to
         // API ids, so nothing of the previous holder's carries over.
@@ -227,7 +234,33 @@ export function createProjectApiStore(db: DatabaseType, options: ProjectApiStore
           .run(row.id, automationId, slug, at, at);
         audit(ctx, "api.created", { automationId, apiId: row.id, metadata: { slug } });
         return { ...toApi(row), ...(retired ? { reclaimedFrom: retired.api_id } : {}) };
-      })();
+      });
+    },
+
+    /**
+     * Disable an automation. When it serves a published API, that stops the API serving,
+     * so the change is journaled (H3a) and an older database restored later cannot
+     * serve it again; enabling is not journaled. Refused, changing nothing, when the
+     * journal cannot record it. Without a published API it is a plain update.
+     */
+    disableAutomation(automationId: string, ctx: AuditContext): void {
+      const automation = automationRow(automationId);
+      if (!automation) throw new ProjectApiError("not-found", "Automation not found");
+      const record = apiByAutomation(automationId);
+      const at = now();
+      const disable: ReductionPlan = { op: "automation.disable", targets: { automationId, at } };
+      const plan = automation.enabled === 1 && record?.published_snapshot_id ? disable : null;
+      try {
+        withReduction(db, plan, () => {
+          applyReduction(db, disable);
+          if (plan && record) audit(ctx, "api.automation-disabled", { automationId, apiId: record.id, snapshotId: record.published_snapshot_id, metadata: { slug: record.slug } });
+        });
+      } catch (error) {
+        if (error instanceof MachineAccessError && error.code === "unavailable") {
+          throw new MachineAccessError("unavailable", "This automation serves a published Project API, and disabling it cannot be recorded because the access journal is unavailable, so it was not disabled. Recover machine access first (the warning banner, or Endpoints), or make the secrets volume writable and restart.");
+        }
+        throw error;
+      }
     },
 
     /**

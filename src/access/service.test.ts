@@ -24,6 +24,12 @@ import { BUNDLED_CONNECTOR_MODULES, secretFieldLookup } from "../connectors/bund
 import { startSecrets } from "../secrets/startup.js";
 import { recoverLostKeyring } from "../secrets/recovery.js";
 import { openDatabaseExclusive } from "../secrets/offline.js";
+import express from "express";
+import { createExposedApiRouter } from "../project-api/exposed-router.js";
+import { createRequestLimiter } from "../project-api/request-limits.js";
+import { createAutomationRoutes } from "../api/routes/automation.routes.js";
+import { errorHandler } from "../api/middleware/error-handler.js";
+import { applyReduction } from "./reductions.js";
 import {
   ensureDurableConnection, installMachineAccess, MachineAccessError, MachineAccessService, SimulatedCrash,
   unjournaledMachineAccessForTests, withReduction, type AccessPoint,
@@ -520,6 +526,193 @@ describe("a restored database", () => {
     const restored = restoreDatabase(backup);
     expect(canCall(seeded)).toBe("401");
     expect(restored.status()).toMatchObject({ suspended: true, reason: "restore-detected" });
+  });
+});
+
+// ─── API availability reductions (H3a review) ─────────────────────────────────
+//
+// Withdrawing an API without touching a key or grant: retiring its URL, or disabling
+// the automation that serves it. Each is proved through the real /api/exposed router
+// (and, for disabling, the real automation toggle route).
+
+describe("withdrawing an API's availability", () => {
+  async function serve(slug: string, key: string): Promise<{ status: number; error: unknown }> {
+    const app = express();
+    app.use("/api/exposed", createExposedApiRouter({
+      publications: publications(), access: access(), machineAccessSuspended: () => site.service!.suspended(),
+      stateFor: () => ({ get: () => 1, getAll: () => ({}) }),
+      limiter: createRequestLimiter({ perMinute: 1000, concurrentPerClient: 4 }), requireHttps: false, logger: { info: vi.fn(), warn: vi.fn() },
+    }));
+    const server = app.listen(0);
+    try {
+      const res = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/exposed/v1/${slug}/level`, { headers: { Authorization: `Bearer ${key}` } });
+      const body = await res.json().catch(() => null) as { error?: unknown } | null;
+      return { status: res.status, error: body?.error };
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+  const SUSPENDED = { status: 503, error: "Machine access is suspended pending administrator review" };
+  const UNAVAILABLE = { status: 503, error: "API unavailable" };
+  const slugOf = (apiId: string) => site.db.prepare("SELECT slug FROM project_apis WHERE id = ?").pluck().get(apiId);
+  const retiredBy = (slug: string) => site.db.prepare("SELECT api_id FROM project_api_retired_slugs WHERE slug = ?").pluck().get(slug);
+  const enabled = (id: string) => site.db.prepare("SELECT enabled FROM automation_rules WHERE id = ?").pluck().get(id);
+
+  /** PATCH /api/automations/:id/toggle through the real route, wired as src/index.ts wires it. */
+  async function toggle(id: string, on: boolean): Promise<{ status: number; error: unknown }> {
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => { (req as unknown as { user: unknown }).user = { userId: "u-admin", username: "admin", role: "admin", groupId: null }; next(); });
+    const engine = { register: vi.fn(), unregister: vi.fn() };
+    app.use("/api/automations", createAutomationRoutes(
+      engine as never, site.db, {} as never, {} as never, {} as never, "", () => (_req, _res, next) => next(), {} as never,
+      undefined, undefined, undefined, undefined, publications(),
+    ));
+    app.use(errorHandler);
+    const server = app.listen(0);
+    try {
+      const res = await fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/api/automations/${id}/toggle`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: on }),
+      });
+      const body = await res.json() as { error?: unknown };
+      return { status: res.status, error: body.error };
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+
+  it("a slug change cannot be undone by restoring an older database: the old URL never serves again", async () => {
+    start();
+    const seeded = await seed();
+    expect(await serve("tank-levels", seeded.key)).toMatchObject({ status: 200 });
+    const backup = copyDatabase("before-rename");
+
+    publications().setSlug("a1", "tank-gauges", ADMIN);
+    expect(await serve("tank-levels", seeded.key)).toMatchObject({ status: 404 });
+    expect(await serve("tank-gauges", seeded.key)).toMatchObject({ status: 200 });
+    expect(journal().entries).toMatchObject([{ op: "api.slug.retire", status: "committed", targets: { apiId: seeded.apiId, slug: "tank-levels", newSlug: "tank-gauges" } }]);
+
+    const service = restoreDatabase(backup);
+    expect(service.status()).toMatchObject({ suspended: true, reason: "restore-detected", reapplied: 1 });
+    expect(slugOf(seeded.apiId)).toBe("tank-gauges");
+    expect(retiredBy("tank-levels")).toBe(seeded.apiId);
+    expect(publications().resolve("tank-levels")).toEqual({ ok: false, reason: "not-found" });
+    expect(await serve("tank-levels", seeded.key)).toMatchObject({ status: 404 });
+    expect(await serve("tank-gauges", seeded.key)).toMatchObject(SUSPENDED);
+
+    restart();
+    expect(await serve("tank-levels", seeded.key)).toMatchObject({ status: 404 });
+    site.service!.recover({ actor: ADMIN });
+    expect(await serve("tank-levels", seeded.key)).toMatchObject({ status: 401 });
+    expect(await serve("tank-gauges", seeded.key)).toMatchObject({ status: 401 });
+  });
+
+  it("fails closed when the restored database cannot take the new slug: the API is withdrawn and its grants revoked", async () => {
+    start();
+    const seeded = await seed();
+    publications().setSlug("a2", "pump-flow", ADMIN);
+    const backup = copyDatabase("before");
+    // a2 is unpublished and holds no grants, so its rename is not journaled, as before.
+    publications().setSlug("a2", "pump-flow-2", ADMIN);
+    expect(journal().entries).toEqual([]);
+    publications().setSlug("a1", "pump-flow", ADMIN, true);
+    expect(await serve("pump-flow", seeded.key)).toMatchObject({ status: 200 });
+
+    // In the restored database a2 still holds "pump-flow".
+    restoreDatabase(backup);
+    expect(slugOf(seeded.apiId)).toBe("tank-levels");
+    expect(publications().resolve("tank-levels")).toMatchObject({ ok: false, reason: "unpublished" });
+    for (const id of seeded.grantIds) expect(grantRevoked(id).revoke_reason).toBe("slug-retired");
+    expect(await serve("tank-levels", seeded.key)).toMatchObject({ status: 404 });
+  });
+
+  it("re-applying a rename is a no-op once the API has moved on", async () => {
+    start();
+    const seeded = await seed();
+    const backup = copyDatabase("before");
+    publications().setSlug("a1", "tank-gauges", ADMIN);
+    publications().setSlug("a1", "tank-dials", ADMIN);
+    restoreDatabase(backup);
+    expect(slugOf(seeded.apiId)).toBe("tank-dials");
+    for (const slug of ["tank-levels", "tank-gauges"]) expect(retiredBy(slug)).toBe(seeded.apiId);
+    const plan = { op: "api.slug.retire" as const, targets: { apiId: seeded.apiId, slug: "tank-levels", newSlug: "tank-gauges", at: Date.now(), revokedBy: "u-admin" } };
+    expect(site.db.transaction(() => applyReduction(site.db, plan))()).toEqual({ credentials: 0, grants: 0, clients: 0, apis: 0 });
+    expect(slugOf(seeded.apiId)).toBe("tank-dials");
+  });
+
+  it("disabling an automation cannot be undone by restoring an older database", async () => {
+    start();
+    const seeded = await seed();
+    expect(await serve("tank-levels", seeded.key)).toMatchObject({ status: 200 });
+    const backup = copyDatabase("before-disable");
+
+    expect(await toggle("a1", false)).toMatchObject({ status: 200 });
+    expect(await serve("tank-levels", seeded.key)).toMatchObject(UNAVAILABLE);
+    expect(journal().entries).toMatchObject([{ op: "automation.disable", status: "committed", targets: { automationId: "a1" } }]);
+    expect(auditActions()).toContain("api.automation-disabled");
+
+    const service = restoreDatabase(backup);
+    expect(service.status()).toMatchObject({ suspended: true, reason: "restore-detected", reapplied: 1 });
+    expect(enabled("a1")).toBe(0);
+    expect(publications().resolve("tank-levels")).toMatchObject({ ok: false, reason: "disabled" });
+    expect(await serve("tank-levels", seeded.key)).toMatchObject(SUSPENDED);
+
+    restart();
+    expect(enabled("a1")).toBe(0);
+    // Even with fresh authority after recovery, the API stays disabled until re-enabled.
+    site.service!.recover({ actor: ADMIN });
+    const a = access();
+    const issued = a.issueKey(seeded.clientId, null, ADMIN);
+    a.grant(seeded.clientId, "a1", "level", ADMIN);
+    expect(await serve("tank-levels", issued.key)).toMatchObject(UNAVAILABLE);
+  });
+
+  it("enabling, and disabling an automation without a published API, are not journaled and work as before", async () => {
+    start();
+    const seeded = await seed();
+    expect(await toggle("a2", false)).toMatchObject({ status: 200 });
+    expect(enabled("a2")).toBe(0);
+    expect(await toggle("a2", true)).toMatchObject({ status: 200 });
+    expect(enabled("a2")).toBe(1);
+    expect(journal().entries).toEqual([]);
+
+    expect(await toggle("a1", false)).toMatchObject({ status: 200 });
+    expect(await toggle("a1", false)).toMatchObject({ status: 200 });
+    expect(await toggle("a1", true)).toMatchObject({ status: 200 });
+    expect(journal().entries.map((entry) => entry.op)).toEqual(["automation.disable"]);
+    expect(await serve("tank-levels", seeded.key)).toMatchObject({ status: 200 });
+  });
+
+  it("refuses to disable a serving automation, changing nothing, when the journal cannot record it", async () => {
+    start();
+    const seeded = await seed();
+    fs.appendFileSync(path.join(dir(), segments()[0]!), "garbage\n");
+    restart();
+    const refused = await toggle("a1", false);
+    expect(refused.status).toBe(503);
+    expect(refused.error).toMatch(/serves a published Project API.*was not disabled/);
+    expect(enabled("a1")).toBe(1);
+    // A rename of a published API is refused the same way.
+    expect(() => publications().setSlug("a1", "tank-gauges", ADMIN)).toThrow(MachineAccessError);
+    expect(slugOf(seeded.apiId)).toBe("tank-levels");
+    // An automation without a published API is still disabled normally.
+    expect(await toggle("a2", false)).toMatchObject({ status: 200 });
+  });
+
+  it.each(["after-intent", "in-transaction", "after-db-commit"] as const)("a crash at %s during a rename or a disable is completed at the next start", async (point) => {
+    start();
+    const seeded = await seed();
+    start({ fault: crashAt(point) });
+    expect(() => publications().setSlug("a1", "tank-gauges", ADMIN)).toThrow(SimulatedCrash);
+    restart();
+    expect(slugOf(seeded.apiId)).toBe("tank-gauges");
+    expect(site.service!.suspended()).toBe(false);
+    start({ fault: crashAt(point) });
+    expect(() => publications().disableAutomation("a1", ADMIN)).toThrow(SimulatedCrash);
+    restart();
+    expect(enabled("a1")).toBe(0);
+    expect(site.service!.suspended()).toBe(false);
+    expect(journal().entries.map((entry) => [entry.op, entry.status])).toEqual([["api.slug.retire", "committed"], ["automation.disable", "committed"]]);
   });
 });
 

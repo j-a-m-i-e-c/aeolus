@@ -13,7 +13,7 @@
 import type { Database as DatabaseType } from "better-sqlite3";
 import type { JournalOp } from "./journal.js";
 
-export type GrantRevokeReason = "revoked" | "unpublished" | "route-changed" | "api-deleted" | "publication-withdrawn" | "access-recovery";
+export type GrantRevokeReason = "revoked" | "unpublished" | "route-changed" | "api-deleted" | "publication-withdrawn" | "access-recovery" | "slug-retired";
 
 export type ReductionTargets = {
   "key.revoke": { credentialId: string; at: number };
@@ -27,6 +27,10 @@ export type ReductionTargets = {
     apis: Array<{ apiId: string; snapshotId: string }>; grantIds: string[]; at: number; revokedBy: string;
   };
   "access.recovery": { recoveryId: string; at: number };
+  /** An API stops answering to `slug`: renamed to `newSlug`. */
+  "api.slug.retire": { apiId: string; slug: string; newSlug: string; at: number; revokedBy: string };
+  /** An automation that serves a published API is disabled, so the API stops serving. */
+  "automation.disable": { automationId: string; at: number };
 };
 
 export type ReductionPlan = { [K in JournalOp]: { op: K; targets: ReductionTargets[K] } }[JournalOp];
@@ -45,7 +49,7 @@ export class ReductionTargetError extends Error {
   }
 }
 
-const REASONS: GrantRevokeReason[] = ["revoked", "unpublished", "route-changed", "api-deleted", "publication-withdrawn", "access-recovery"];
+const REASONS: GrantRevokeReason[] = ["revoked", "unpublished", "route-changed", "api-deleted", "publication-withdrawn", "access-recovery", "slug-retired"];
 const str = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 200;
 const time = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 const ids = (v: unknown): v is string[] => Array.isArray(v) && v.length <= 100_000 && v.every(str);
@@ -69,6 +73,10 @@ export function checkTargets(op: JournalOp, t: Record<string, unknown>): Reducti
       }
       break;
     case "access.recovery": if (!str(t.recoveryId) || !time(t.at)) bad("recoveryId, at"); break;
+    case "api.slug.retire":
+      if (!str(t.apiId) || !str(t.slug) || !str(t.newSlug) || t.slug === t.newSlug || !time(t.at) || !str(t.revokedBy)) bad("apiId, slug, newSlug, at, revokedBy");
+      break;
+    case "automation.disable": if (!str(t.automationId) || !time(t.at)) bad("automationId, at"); break;
   }
   return { op, targets: t } as ReductionPlan;
 }
@@ -135,6 +143,31 @@ export function applyReduction(db: DatabaseType, plan: ReductionPlan): Reduction
         effect.grants += revokeApiGrants(db, apiId, t.at, t.revokedBy, "publication-withdrawn");
         effect.apis += unpublish(db, apiId, t.at);
       }
+      break;
+    }
+    case "api.slug.retire": {
+      // Only while the API still answers to the old slug; once it has moved on (this
+      // change, or a later one), nothing is done.
+      const t = plan.targets;
+      const current = db.prepare("SELECT slug FROM project_apis WHERE id = ?").pluck().get(t.apiId) as string | undefined;
+      if (current !== t.slug) break;
+      const holder = db.prepare("SELECT id FROM project_apis WHERE slug = ?").pluck().get(t.newSlug) as string | undefined;
+      if (holder === undefined) {
+        // Move it as the live change did. A retired new slug was reclaimed by that change.
+        // The rename trigger retires the old slug.
+        db.prepare("DELETE FROM project_api_retired_slugs WHERE slug = ?").run(t.newSlug);
+        effect.apis = db.prepare("UPDATE project_apis SET slug = ?, updated_at = ? WHERE id = ?").run(t.newSlug, t.at, t.apiId).changes;
+      } else {
+        // Another API holds the new slug in this database, so the rename cannot be
+        // reproduced. Withdraw the API instead: the old URL must not serve its grants.
+        effect.grants = revokeApiGrants(db, t.apiId, t.at, t.revokedBy, "slug-retired");
+        effect.apis = unpublish(db, t.apiId, t.at);
+      }
+      break;
+    }
+    case "automation.disable": {
+      const t = plan.targets;
+      effect.apis = db.prepare("UPDATE automation_rules SET enabled = 0 WHERE id = ? AND enabled <> 0").run(t.automationId).changes;
       break;
     }
     case "access.recovery": {

@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import express from "express";
 import { createAutomationRoutes, loadUiRules } from "./automation.routes.js";
 import { errorHandler } from "../middleware/error-handler.js";
+import { MachineAccessError } from "../../access/service.js";
 import type { AutomationEngine } from "../../automations/automation-engine.js";
 import type { DeviceRegistry } from "../../core/device-registry.js";
 import type { CommandService } from "../../automations/command-service.js";
@@ -672,7 +673,7 @@ describe("automation.routes", () => {
         compiled_js: null, structured_metadata: null, ui_source: null, compiled_ui: null, trigger_type: "mqtt",
         cron_expression: null, enabled: 1, created_at: 1000, revision: 1, authored_unrestricted: 1,
       });
-      const projectApis = { deleteWithAutomation: vi.fn((_id: string, _ctx: unknown, deleteAutomation: () => unknown) => deleteAutomation()) };
+      const projectApis = { deleteWithAutomation: vi.fn((_id: string, _ctx: unknown, deleteAutomation: () => unknown) => deleteAutomation()), disableAutomation: vi.fn() };
       const withApis = express();
       withApis.use(express.json());
       withApis.use((req, _res, next) => { (req as any).user = { userId: "u-admin", username: "admin", role: "admin", groupId: null }; next(); });
@@ -828,6 +829,51 @@ describe("automation.routes", () => {
     it("should return 400 when enabled field is missing", async () => {
       const res = await request(app, "PATCH", "/api/automations/some-rule/toggle", {});
       expect(res.status).toBe(400);
+    });
+
+    describe("with Project APIs (H3a)", () => {
+      const rule = {
+        id: "rule-with-api", name: "Has API", trigger_topic: "t", condition_type: null, condition_value: null,
+        action_type: "publish", action_target: "x", action_params: "{}", rule_type: "form", script_source: null,
+        compiled_js: null, structured_metadata: null, ui_source: null, compiled_ui: null, trigger_type: "mqtt",
+        cron_expression: null, enabled: 1, created_at: 1000, revision: 1, authored_unrestricted: 1,
+      };
+      function appWith(projectApis: { deleteWithAutomation: ReturnType<typeof vi.fn>; disableAutomation: ReturnType<typeof vi.fn> }) {
+        const withApis = express();
+        withApis.use(express.json());
+        withApis.use((req, _res, next) => { (req as any).user = { userId: "u-admin", username: "admin", role: "admin", groupId: null }; next(); });
+        withApis.use("/api/automations", createAutomationRoutes(
+          mockEngine as unknown as AutomationEngine, mockDb as unknown as DatabaseType, mockDeviceRegistry as unknown as DeviceRegistry,
+          mockCommandService as unknown as CommandService, mockExecutionLog as unknown as ExecutionLog, "", passthroughGuard, stubResolver,
+          undefined, mockStateStore as unknown as AutomationStateStore, mockConditionRegistry as unknown as ConditionRegistry,
+          mockCommandHistoryStore, projectApis,
+        ));
+        withApis.use(errorHandler);
+        return withApis;
+      }
+
+      it("disables through the Project API store, so a served API's withdrawal is journaled; enabling does not", async () => {
+        mockDb._rows.push({ ...rule });
+        const projectApis = { deleteWithAutomation: vi.fn(), disableAutomation: vi.fn() };
+        const withApis = appWith(projectApis);
+        expect((await request(withApis, "PATCH", "/api/automations/rule-with-api/toggle", { enabled: false })).status).toBe(200);
+        expect(projectApis.disableAutomation).toHaveBeenCalledWith("rule-with-api", { actor: { userId: "u-admin", username: "admin" }, requestId: expect.any(String) });
+        expect(mockEngine.unregister).toHaveBeenCalledWith("rule-with-api");
+        projectApis.disableAutomation.mockClear();
+        expect((await request(withApis, "PATCH", "/api/automations/rule-with-api/toggle", { enabled: true })).status).toBe(200);
+        expect(projectApis.disableAutomation).not.toHaveBeenCalled();
+      });
+
+      it("leaves the automation running when the journal refuses the disable", async () => {
+        mockDb._rows.push({ ...rule });
+        const projectApis = {
+          deleteWithAutomation: vi.fn(),
+          disableAutomation: vi.fn(() => { throw new MachineAccessError("unavailable", "not recorded"); }),
+        };
+        const res = await request(appWith(projectApis), "PATCH", "/api/automations/rule-with-api/toggle", { enabled: false });
+        expect(res.status).toBe(503);
+        expect(mockEngine.unregister).not.toHaveBeenCalled();
+      });
     });
   });
 

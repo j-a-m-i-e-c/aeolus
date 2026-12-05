@@ -199,6 +199,7 @@ export const AUDIT_LABELS: Record<string, string> = {
   "api.unpublished": "Unpublished",
   "api.approval.revoked": "Approval withdrawn",
   "api.deleted": "API deleted",
+  "api.automation-disabled": "Automation disabled",
   "grant.created": "Access granted",
   "grant.revoked": "Access revoked",
 };

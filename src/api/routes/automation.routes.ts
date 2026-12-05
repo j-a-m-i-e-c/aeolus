@@ -82,7 +82,7 @@ export function createAutomationRoutes(
   stateStore?: AutomationStateStore,
   conditionRegistry?: ConditionRegistry,
   commandHistoryStore?: Pick<CommandHistoryStore, "listForRule">,
-  projectApis?: Pick<ProjectApiStore, "deleteWithAutomation">,
+  projectApis?: Pick<ProjectApiStore, "deleteWithAutomation" | "disableAutomation">,
 ): Router {
   const router = Router();
 
@@ -683,7 +683,15 @@ export function createAutomationRoutes(
     // A non-admin cannot enable/disable an unrestricted automation (audit Critical 1).
     assertMayMutateAuthority(req, existing);
 
-    db.prepare("UPDATE automation_rules SET enabled = ? WHERE id = ?").run(enabled ? 1 : 0, id);
+    if (!enabled && projectApis) {
+      // Disabling stops a published API serving: journaled (H3a) when it has one.
+      projectApis.disableAutomation(id, {
+        actor: { userId: req.user?.userId ?? "unknown", username: req.user?.username ?? "unknown" },
+        requestId: mutationIdFromRequest(req) ?? randomUUID(),
+      });
+    } else {
+      db.prepare("UPDATE automation_rules SET enabled = ? WHERE id = ?").run(enabled ? 1 : 0, id);
+    }
 
     if (enabled) {
       // Re-register — reload from DB to get latest state

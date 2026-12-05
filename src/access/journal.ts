@@ -42,6 +42,7 @@ const MAC_LABEL = "aeolus-access-journal|";
 export const JOURNAL_OPS = [
   "key.revoke", "key.expire", "client.disable", "grants.revoke",
   "api.unpublish", "api.delete", "publisher.withdrawn", "access.recovery",
+  "api.slug.retire", "automation.disable",
 ] as const;
 export type JournalOp = (typeof JOURNAL_OPS)[number];
 
