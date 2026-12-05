@@ -20,6 +20,10 @@ import { compileProjectApi, type CompiledProjectApi } from "../project-api/api-c
 import { createProjectApiStore, withdrawApprovalsBy, type AuditContext } from "../project-api/publication-store.js";
 import { createApiAccessStore } from "../project-api/access-store.js";
 import { createJournal, journalDir, journalKeyIds, readJournal, type VerifiedJournal } from "./journal.js";
+import { BUNDLED_CONNECTOR_MODULES, secretFieldLookup } from "../connectors/bundled.js";
+import { startSecrets } from "../secrets/startup.js";
+import { recoverLostKeyring } from "../secrets/recovery.js";
+import { openDatabaseExclusive } from "../secrets/offline.js";
 import {
   ensureDurableConnection, installMachineAccess, MachineAccessError, MachineAccessService, SimulatedCrash,
   unjournaledMachineAccessForTests, withReduction, type AccessPoint,
@@ -33,6 +37,7 @@ vi.mock("../db/database.js", async (importOriginal) => ({
 vi.mock("../logger.js", () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 const { updateUser, deleteUser } = await import("../auth/user-service.js");
 
+const secretLookup = secretFieldLookup(BUNDLED_CONNECTOR_MODULES);
 const ADMIN: AuditContext = { actor: { userId: "u-admin", username: "admin" }, requestId: "req-admin" };
 const PUBLISHER: AuditContext = { actor: { userId: "u-pub", username: "pub" }, requestId: "req-pub" };
 
@@ -737,6 +742,38 @@ describe("recovery", () => {
     // Never more than one archive of the untrusted journal, which is never deleted.
     const archives = fs.readdirSync(site.secretsDir).filter((name) => name.startsWith("access-journal.untrusted-"));
     expect(archives).toHaveLength(1);
+  });
+
+  it("after H2 recovers a lost keyring, machine access stays suspended until access recovery revokes the old keys", async () => {
+    // A bound installation (H2) with a journal and live machine authority.
+    fs.rmSync(site.keyringFile);
+    startSecrets(site.db, site.dbPath, secretLookup, {});
+    start();
+    const seeded = await seed();
+    access().revokeGrant(seeded.clientId, "a1", "flow", ADMIN);
+    // The keyring is lost; H2 recover makes a new one.
+    site.db.close();
+    fs.rmSync(site.keyringFile);
+    fs.rmSync(path.join(site.secretsDir, "keyring.prev.json"), { force: true });
+    const offline = openDatabaseExclusive(site.dbPath);
+    const report = recoverLostKeyring(offline, site.keyringFile, secretLookup, { env: {} });
+    offline.close();
+    expect(report.machineAccessSuspended).toEqual({ credentials: 1, grants: 1 });
+    expect(loadKeyring(site.keyringFile).accessJournal).toBeUndefined();
+
+    // The old journal cannot be verified, and the suspension recover set is kept.
+    site.db = openDb(site.dbPath);
+    const service = start();
+    expect(service.status()).toMatchObject({ suspended: true, reason: "keyring-recovered", recovery: "discard-untrusted-journal" });
+    expect(canCall(seeded)).toBe("503");
+    expect(() => service.trustCurrentState(ADMIN)).toThrow(MachineAccessError);
+    expect(() => service.recover({ actor: ADMIN })).toThrow(/cannot be trusted/);
+    expect(restart().status().reason).toBe("keyring-recovered");
+
+    site.service!.recover({ discardUntrustedJournal: true, actor: ADMIN });
+    expect(canCall(seeded)).toBe("401");
+    expect(restart().suspended()).toBe(false);
+    expect(loadKeyring(site.keyringFile).accessJournal?.genesis).toBe(journal().genesisHash);
   });
 
   it("journaled recovery that crashes before its commit is finished at the next start", async () => {

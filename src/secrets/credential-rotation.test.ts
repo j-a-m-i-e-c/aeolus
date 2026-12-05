@@ -184,7 +184,9 @@ describe("lost keyring", () => {
     expect(report.replaced).toEqual(["jwt_secret", "mqtt_backend_password", "mqtt_shared_password"]);
     expect(report.recovered).toEqual([]);
     expect(report.externalJwtSecret).toBe(false);
-    expect(report.unaffected).toEqual({ users: 1, perDeviceMqttCredentials: 0, projectApiKeys: 0 });
+    expect(report.unaffected).toEqual({ users: 1, perDeviceMqttCredentials: 0 });
+    expect(report.machineAccessSuspended).toEqual({ credentials: 0, grants: 0 });
+    expect(db.prepare("SELECT suspended, suspended_reason FROM machine_access_state").get()).toEqual({ suspended: 1, suspended_reason: "keyring-recovered" });
     expect(report.sessionsRevoked).toBe(1);
     expect(sessions()).toBe(0);
     expect(report.disabledConnectors.map((item) => item.id).sort()).toEqual([inst.fixture.hueId, ...inst.fixture.remoteIds].sort());
@@ -213,7 +215,7 @@ describe("lost keyring", () => {
     }
     const audit = JSON.parse((db.prepare("SELECT value FROM system_settings WHERE key = ?").get(RECOVERY_SETTING) as { value: string }).value) as Record<string, unknown>;
     expect(audit).toMatchObject({
-      version: 2,
+      version: 3,
       outcome: "destroyed-and-replaced",
       previousInstallationId: before,
       installationId: recovered.installationId,

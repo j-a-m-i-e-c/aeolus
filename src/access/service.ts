@@ -37,13 +37,35 @@ export type SuspensionReason =
   | "journal-mismatch"
   | "initialisation-required"
   | "journal-unwritable"
-  | "recovery-in-progress";
+  | "recovery-in-progress"
+  | "keyring-recovered";
 
 /** Crash points for tests. A hook that throws SimulatedCrash stops there as a crash would. */
 export type AccessPoint =
   | "after-intent" | "in-transaction" | "after-db-commit" | "after-mark"
   | "recovery-revoked" | "recovery-archived" | "recovery-genesis" | "recovery-marker"
   | JournalPoint;
+
+/**
+ * What an administrator is told about a suspension: the cause in plain terms, without
+ * journal internals. Shown by the CLI, the admin API and the Endpoints recovery page.
+ */
+const SUSPENSION_TEXT: Record<SuspensionReason, string> = {
+  "restore-detected": "The database was restored from an earlier copy. Access that was revoked after that copy was made has been revoked again, but other keys and grants from the copy cannot be confirmed as current.",
+  "keyring-recovered": "The secrets keyring was lost and replaced. The record of revoked access was protected by the lost keys, so no earlier revocation can be confirmed.",
+  "journal-missing": "The record of revoked access is missing from the secrets volume, so no earlier revocation can be confirmed.",
+  "journal-untrusted": "The record of revoked access is damaged or was changed, or the keys that protect it are not available, so no earlier revocation can be confirmed.",
+  "journal-replaced": "The record of revoked access was replaced by a different one, so no earlier revocation can be confirmed.",
+  "journal-older": "The secrets volume is older than the database, so the record of revoked access is incomplete.",
+  "journal-mismatch": "The database and the record of revoked access disagree, so no earlier revocation can be confirmed.",
+  "initialisation-required": "This installation has API keys or grants from before revocations were recorded. Confirm that the current keys and grants are trusted, or revoke them all.",
+  "journal-unwritable": "A revocation could not be recorded on the secrets volume, so access changes are refused until it is writable again. Check free space and permissions, then restart the backend.",
+  "recovery-in-progress": "An access recovery was interrupted. Every machine credential and grant is already revoked; run the recovery again to finish it.",
+};
+
+export function describeSuspension(reason: SuspensionReason | null): string {
+  return reason === null ? "Machine access is working normally." : SUSPENSION_TEXT[reason];
+}
 
 /** Thrown by test fault hooks: never answered with an abort record, as a real crash is not. */
 export class SimulatedCrash extends Error {
@@ -137,8 +159,13 @@ export class MachineAccessService implements MachineAccess {
   // ─── State ────────────────────────────────────────────────────────────────
 
   private state(): StateRow {
-    const row = this.db.prepare("SELECT epoch, suspended, suspended_reason, suspended_detail, recovery_id FROM machine_access_state WHERE id = 1").get() as StateRow | undefined;
-    if (!row) throw new MachineAccessError("unavailable", "The machine access state is missing from the database");
+    let row: StateRow | undefined;
+    try {
+      row = this.db.prepare("SELECT epoch, suspended, suspended_reason, suspended_detail, recovery_id FROM machine_access_state WHERE id = 1").get() as StateRow | undefined;
+    } catch {
+      row = undefined; // no table: a database from before H3a
+    }
+    if (!row) throw new MachineAccessError("unavailable", "The machine access state is missing from the database. Start the backend once to bring the database up to date.");
     return row;
   }
 
@@ -364,7 +391,7 @@ export class MachineAccessService implements MachineAccess {
   // ─── Status and recovery ──────────────────────────────────────────────────
 
   private recoveryMode(state: StateRow): "journaled" | "discard-untrusted-journal" {
-    const discard: Array<SuspensionReason | null> = ["journal-missing", "journal-untrusted", "journal-replaced", "journal-older", "journal-mismatch", "initialisation-required", "recovery-in-progress"];
+    const discard: Array<SuspensionReason | null> = ["journal-missing", "journal-untrusted", "journal-replaced", "journal-older", "journal-mismatch", "initialisation-required", "recovery-in-progress", "keyring-recovered"];
     return this.trust === "trusted" && !this.broken && !discard.includes(state.suspended === 1 ? state.suspended_reason : null) ? "journaled" : "discard-untrusted-journal";
   }
 
@@ -491,6 +518,17 @@ export class MachineAccessService implements MachineAccess {
     })();
     this.epoch = 0;
   }
+}
+
+/**
+ * For H2 keyring recovery (secrets/recovery.ts), inside its transaction: the journal was
+ * signed with the lost keys, so no revocation history can be trusted. Machine access is
+ * suspended until access recovery revokes every machine credential and grant (H3a
+ * decision 2, option A). A no-op on a schema without the table.
+ */
+export function suspendForKeyringRecovery(db: DatabaseType, at: number): void {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'machine_access_state'").get()) return;
+  db.prepare("UPDATE machine_access_state SET suspended = 1, suspended_reason = 'keyring-recovered', suspended_detail = NULL, recovery_id = NULL, updated_at = ? WHERE id = 1").run(at);
 }
 
 /**

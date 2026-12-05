@@ -19,7 +19,19 @@
 //                                            replace stored credentials (never printed)
 //   aeolus-secrets recover --db <path> --discard-undecryptable
 //                                            the keyring is truly lost: new keyring, new
-//                                            generated credentials, connectors disabled
+//                                            generated credentials, connectors disabled;
+//                                            machine access stays suspended (below)
+//
+// H3a machine access, offline too. Each first verifies the access journal as a backend start
+// would (finishing an interrupted change, re-applying revocations a restored database missed):
+//   aeolus-secrets access-status --db <path> whether Project API access is suspended, and why
+//   aeolus-secrets access-recovery --db <path> [--discard-untrusted-journal] [--force]
+//                                            revoke every Project API key and grant and lift
+//                                            the suspension; with an untrusted journal it must
+//                                            be archived and a new one started
+//   aeolus-secrets access-init --db <path> --trust-current-state
+//                                            an installation that has never had a journal
+//                                            vouches for its current keys and grants
 //
 // Common options: --keyring <path> (default from AEOLUS_KEYRING_FILE / AEOLUS_SECRETS_DIR /
 // DB_PATH), --passphrase-file <path> (otherwise a hidden prompt on a terminal).
@@ -41,7 +53,8 @@ import { collectSecretValues, describeLocation, locationId as locationIdFor, pur
 import { migrateSecrets, readMarker } from "../secrets/migration.js";
 import { createKeyringBackup, openKeyringBackup, parseKeyringBackup } from "../secrets/keyring-backup.js";
 import { createKeyringExclusive, generateKeyring, keyById, KeyringError, loadKeyring, type Keyring } from "../secrets/keyring.js";
-import { DEFAULT_RETENTION_DAYS, loadKeyringForOperation, pruneKeys, rotateKey } from "../secrets/key-rotation.js";
+import { DEFAULT_RETENTION_DAYS, loadKeyringForOperation, pruneKeys, requireReadyState, rotateKey } from "../secrets/key-rotation.js";
+import { describeSuspension, MachineAccessService, type AccessStatus } from "../access/service.js";
 import { rotateCredentials as replaceCredentials, type CredentialKind } from "../secrets/credential-rotation.js";
 import { openDatabaseExclusive } from "../secrets/offline.js";
 import { recoverLostKeyring } from "../secrets/recovery.js";
@@ -77,7 +90,15 @@ commands:
           [--mqtt-shared]   new shared broker password (shared_password mode)
   recover --db <path> --discard-undecryptable
                                the keyring is lost and has no backup: new keyring, new
-                               generated credentials, connectors disabled until re-entered
+                               generated credentials, connectors disabled until re-entered;
+                               Project API access stays suspended until access-recovery
+  access-status --db <path>    whether Project API (machine) access is suspended, and why
+  access-recovery --db <path>  revoke every Project API key and grant, then lift the suspension
+          [--discard-untrusted-journal]  archive an untrusted access journal and start a new one
+          [--force]  also when access is not suspended
+  access-init --db <path> --trust-current-state
+                               trust the current keys and grants of an installation that has
+                               never recorded revocations
 options: --keyring <path>  --passphrase-file <path>`;
 
 const lookup = secretFieldLookup(BUNDLED_CONNECTOR_MODULES);
@@ -85,6 +106,7 @@ const lookup = secretFieldLookup(BUNDLED_CONNECTOR_MODULES);
 const FLAGS = [
   "--reencrypt-plaintext", "--force", "--confirm-unrecoverable-backups",
   "--jwt", "--mqtt-backend", "--mqtt-shared", "--discard-undecryptable",
+  "--discard-untrusted-journal", "--trust-current-state",
 ];
 
 function parseArgs(argv: string[]): { command: string; options: Map<string, string> } {
@@ -372,7 +394,9 @@ function recover(options: Map<string, string>, io: CliIo): number {
     io.out("Recovered: none. No encrypted value can be recovered without its key.");
     io.out(`Revoked: ${report.sessionsRevoked} refresh token(s). Access tokens signed with the old database JWT secret are refused from the next backend start; every user signs in again.`);
     if (report.externalJwtSecret) io.out("JWT_SECRET is set: it, not the replaced database secret, signs access tokens. Access tokens it signed stay valid until they expire (15 minutes). Change JWT_SECRET to end them at once.");
-    io.out(`Unaffected (stored as hashes): ${report.unaffected.users} user password(s), ${report.unaffected.perDeviceMqttCredentials} per-device MQTT credential(s), ${report.unaffected.projectApiKeys} Project API key(s).`);
+    io.out(`Unaffected (stored as hashes): ${report.unaffected.users} user password(s), ${report.unaffected.perDeviceMqttCredentials} per-device MQTT credential(s).`);
+    io.out(`Project API (machine) access is SUSPENDED: callers get 503. The record of revoked access was protected by the lost keys, so a key or grant revoked earlier could work again. ${report.machineAccessSuspended.credentials} key(s) and ${report.machineAccessSuspended.grants} grant(s) are not trusted and stay unusable.`);
+    io.out(`Required next: aeolus-secrets access-recovery --db ${dbFile} --discard-untrusted-journal (or the recovery page in Endpoints). It revokes every Project API key and grant and starts a new record; then issue new keys and grants. Recover alone never makes them usable again.`);
     if (report.disabledConnectors.length === 0) io.out("No connector held an encrypted credential.");
     for (const item of report.disabledConnectors) io.out(`connector ${item.id} (${item.type}) disabled, ${item.fields.join(", ")} cleared; add it again in the dashboard with a new credential`);
     io.out("Not recoverable here: Aeolus Remote keys must be re-issued on the publishing installation; Hue bridges must be paired again. Devices using the shared MQTT password need its new value. Per-device MQTT credentials are unchanged.");
@@ -381,6 +405,69 @@ function recover(options: Map<string, string>, io: CliIo): number {
   } finally {
     db.close();
   }
+}
+
+/**
+ * Open the database exclusively and settle machine access as a backend start would,
+ * after checking the keyring and database belong together (H2).
+ */
+function withMachineAccess<T>(command: string, options: Map<string, string>, io: CliIo, work: (service: MachineAccessService) => T): T {
+  const { dbFile, keyringFile } = offlineTarget(command, options, io);
+  const db = openDatabaseExclusive(dbFile);
+  try {
+    const keyring = loadKeyringForOperation(keyringFile);
+    requireReadyState(db, keyring, lookup);
+    const service = new MachineAccessService(db, { secretsDir: path.dirname(keyringFile), keyringFile, keyring }).start();
+    return work(service);
+  } finally {
+    db.close();
+  }
+}
+
+function printStatus(status: AccessStatus, io: CliIo): void {
+  if (!status.suspended) {
+    io.out(`Machine access: working. ${status.invalidates.credentials} Project API key(s) and ${status.invalidates.grants} grant(s) are live.`);
+    return;
+  }
+  io.out(`Machine access: SUSPENDED (${status.reason}). Project API callers with a valid key and grant get 503.`);
+  io.out(describeSuspension(status.reason));
+  if (status.reapplied !== null) io.out(`Revocations re-applied to the restored database: ${status.reapplied}.`);
+  io.out(`Recovery revokes ${status.invalidates.credentials} Project API key(s) and ${status.invalidates.grants} grant(s); new ones must be issued afterwards.`);
+  io.out(status.reason === "initialisation-required"
+    ? "To keep them, if you know they are all current: aeolus-secrets access-init --db <path> --trust-current-state. To revoke them all: aeolus-secrets access-recovery --db <path> --discard-untrusted-journal."
+    : status.recovery === "journaled"
+      ? "To recover: aeolus-secrets access-recovery --db <path>."
+      : "To recover: aeolus-secrets access-recovery --db <path> --discard-untrusted-journal (the untrusted record is archived beside it, never deleted).");
+}
+
+function accessStatus(options: Map<string, string>, io: CliIo): number {
+  return withMachineAccess("access-status", options, io, (service) => {
+    printStatus(service.status(), io);
+    return 0;
+  });
+}
+
+const CLI_ACTOR = { actor: { userId: "cli", username: "aeolus-secrets" }, requestId: "aeolus-secrets" };
+
+function accessRecovery(options: Map<string, string>, io: CliIo): number {
+  return withMachineAccess("access-recovery", options, io, (service) => {
+    const report = service.recover({ discardUntrustedJournal: options.has("--discard-untrusted-journal"), force: options.has("--force"), actor: CLI_ACTOR });
+    io.out(`Revoked ${report.revokedCredentials} Project API key(s) and ${report.revokedGrants} grant(s).`);
+    if (report.archivedJournal) io.out(`The untrusted access journal was moved to ${report.archivedJournal} (kept, never deleted). A new one was started and verified.`);
+    io.out("Machine access is working again, with no keys or grants. Issue new keys and grants in Endpoints, and give the new keys to every consumer (Aeolus Remote connectors on other installations need them too).");
+    return 0;
+  });
+}
+
+function accessInit(options: Map<string, string>, io: CliIo): number {
+  if (!options.has("--trust-current-state")) {
+    throw new UsageError("access-init vouches for every current Project API key and grant. If you know none was revoked and then restored, add --trust-current-state. Otherwise run access-recovery to revoke them all.");
+  }
+  return withMachineAccess("access-init", options, io, (service) => {
+    service.trustCurrentState(CLI_ACTOR);
+    io.out("Trusted the current Project API keys and grants and started recording revocations. Machine access is working.");
+    return 0;
+  });
 }
 
 /** Run one command. Returns the exit code; never throws. */
@@ -398,6 +485,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       case "prune": return prune(options, io);
       case "rotate-credentials": return rotateCredentials(options, io);
       case "recover": return recover(options, io);
+      case "access-status": return accessStatus(options, io);
+      case "access-recovery": return accessRecovery(options, io);
+      case "access-init": return accessInit(options, io);
       default: throw new UsageError(`Unknown command ${command}\n${USAGE}`);
     }
   } catch (error) {

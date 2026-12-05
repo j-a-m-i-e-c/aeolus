@@ -308,4 +308,92 @@ describe("aeolus-secrets", () => {
       expect(await runCli(["verify", "--db", inst.dbPath, "--keyring", inst.keyringFile], io())).toBe(0);
     });
   });
+
+  describe("machine access (H3a)", () => {
+    let inst: Installation;
+    beforeEach(() => { inst = createInstallation(); });
+    afterEach(() => removeInstallation(inst));
+    const text = () => lines.join("\n");
+    /** A live Project API key, as if issued before revocations were recorded. */
+    function liveKey(): void {
+      const db = new Database(inst.dbPath);
+      try {
+        db.prepare("INSERT INTO api_clients (id, name, status, created_by, created_at, updated_at) VALUES ('c1', 'Farm', 'active', 'u1', 1, 1)").run();
+        db.prepare("INSERT INTO api_credentials (id, client_id, key_id, secret_hash, last4, created_by, created_at) VALUES ('k1', 'c1', 'kid1', 'h', 'abcd', 'u1', 1)").run();
+      } finally {
+        db.close();
+      }
+    }
+    const revoked = () => {
+      const db = new Database(inst.dbPath, { readonly: true });
+      try {
+        return (db.prepare("SELECT revoked_at FROM api_credentials WHERE id = 'k1'").pluck().get() as number | null) !== null;
+      } finally {
+        db.close();
+      }
+    };
+
+    it("status starts the journal on a new installation and reports it working; recovery needs a suspension or --force", async () => {
+      expect(await runCli(["access-status", "--db", inst.dbPath], io())).toBe(0);
+      expect(text()).toMatch(/Machine access: working\. 0 Project API key\(s\) and 0 grant\(s\) are live/);
+      expect(fs.existsSync(path.join(inst.secretsDir, "access-journal", "segment-000001.jsonl"))).toBe(true);
+      expect(await runCli(["access-recovery", "--db", inst.dbPath], io())).toBe(1);
+      expect(errors.join()).toMatch(/not suspended.*--force/s);
+      expect(await runCli(["access-status"], io())).toBe(2);
+    });
+
+    it("does not trust keys from before the journal without an explicit decision", async () => {
+      liveKey();
+      expect(await runCli(["access-status", "--db", inst.dbPath], io())).toBe(0);
+      expect(text()).toMatch(/SUSPENDED \(initialisation-required\)[\s\S]*Recovery revokes 1 Project API key\(s\)[\s\S]*--trust-current-state/);
+      expect(await runCli(["access-init", "--db", inst.dbPath], io())).toBe(2);
+      expect(await runCli(["access-init", "--db", inst.dbPath, "--trust-current-state"], io())).toBe(0);
+      lines = [];
+      expect(await runCli(["access-status", "--db", inst.dbPath], io())).toBe(0);
+      expect(text()).toMatch(/working\. 1 Project API key/);
+      expect(revoked()).toBe(false);
+      // Forced recovery revokes it anyway.
+      expect(await runCli(["access-recovery", "--db", inst.dbPath, "--force"], io())).toBe(0);
+      expect(text()).toMatch(/Revoked 1 Project API key\(s\)[\s\S]*Issue new keys and grants/);
+      expect(revoked()).toBe(true);
+    });
+
+    it("refuses while the backend has the database open", async () => {
+      const held = new Database(inst.dbPath);
+      held.prepare("SELECT 1 FROM system_settings").get();
+      try {
+        expect(await runCli(["access-status", "--db", inst.dbPath], io())).toBe(1);
+        expect(errors.join()).toMatch(/in use.*Stop the backend/s);
+      } finally {
+        held.close();
+      }
+    });
+
+    it("after recover, access stays suspended and recover says access-recovery is required; access-recovery revokes the old keys", async () => {
+      liveKey();
+      expect(await runCli(["access-init", "--db", inst.dbPath, "--trust-current-state"], io())).toBe(0);
+      fs.rmSync(inst.keyringFile);
+      fs.rmSync(path.join(inst.secretsDir, "keyring.prev.json"), { force: true });
+      lines = [];
+      expect(await runCli(["recover", "--db", inst.dbPath, "--discard-undecryptable"], io())).toBe(0);
+      expect(text()).toMatch(/Project API \(machine\) access is SUSPENDED: callers get 503[\s\S]*1 key\(s\) and 0 grant\(s\) are not trusted/);
+      expect(text()).toMatch(/Required next: aeolus-secrets access-recovery --db .* --discard-untrusted-journal/);
+      expect(text()).not.toMatch(/Unaffected[^\n]*Project API/);
+
+      lines = [];
+      expect(await runCli(["access-status", "--db", inst.dbPath], io())).toBe(0);
+      expect(text()).toMatch(/SUSPENDED \(keyring-recovered\)[\s\S]*secrets keyring was lost[\s\S]*--discard-untrusted-journal/);
+      expect(await runCli(["access-init", "--db", inst.dbPath, "--trust-current-state"], io())).toBe(1);
+      expect(await runCli(["access-recovery", "--db", inst.dbPath], io())).toBe(1);
+      expect(errors.join()).toMatch(/cannot be trusted/);
+      expect(revoked()).toBe(false);
+      lines = [];
+      expect(await runCli(["access-recovery", "--db", inst.dbPath, "--discard-untrusted-journal"], io())).toBe(0);
+      expect(text()).toMatch(/Revoked 1 Project API key\(s\)[\s\S]*moved to .*access-journal\.untrusted-/);
+      expect(revoked()).toBe(true);
+      lines = [];
+      expect(await runCli(["access-status", "--db", inst.dbPath], io())).toBe(0);
+      expect(text()).toMatch(/Machine access: working/);
+    });
+  });
 });

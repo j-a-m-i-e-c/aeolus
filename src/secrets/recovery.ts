@@ -9,8 +9,13 @@
 //   - every connector holding an encrypted value (in a password field or any other
 //     field) is disabled and that value cleared, so it never runs with a key it cannot
 //     use; before commit, every remaining encrypted value must open with the new keyring;
-//   - user passwords, per-device MQTT credentials and Project API keys are hashes, not
-//     encrypted, and are kept;
+//   - user passwords and per-device MQTT credentials are hashes, not encrypted, and are
+//     kept;
+//   - machine access (Project API keys and grants) is suspended: the access journal was
+//     signed with the lost keys, so its revocation history cannot be trusted and a key it
+//     revoked might work again. Callers get 503 until `aeolus-secrets access-recovery`
+//     (or the Endpoints recovery page) revokes every machine credential and grant (H3a);
+//     recover never starts a new trusted journal itself;
 //   - an audit record in system_settings.secrets_recovery that lists what was
 //     destroyed, what was replaced with new values, and that nothing was recovered.
 //
@@ -40,6 +45,7 @@ import { BACKEND_MQTT_USERNAME } from "./credential-rotation.js";
 import { collectSecretValues, describeLocation, locationId, purposeOf } from "./locations.js";
 import { SECRET_SETTINGS, type SecretFieldLookup } from "./secret-store.js";
 import { hashMosquittoPassword } from "../mqtt/mosquitto-password-hash.js";
+import { suspendForKeyringRecovery } from "../access/service.js";
 
 export const RECOVERY_SETTING = "secrets_recovery";
 
@@ -60,7 +66,9 @@ export interface RecoveryReport {
   /** JWT_SECRET is set, so it (not the replaced database secret) signs access tokens. */
   externalJwtSecret: boolean;
   /** Stored only as hashes, never encrypted: not affected. */
-  unaffected: { users: number; perDeviceMqttCredentials: number; projectApiKeys: number };
+  unaffected: { users: number; perDeviceMqttCredentials: number };
+  /** Machine access is suspended until access recovery revokes these (H3a). */
+  machineAccessSuspended: { credentials: number; grants: number };
   /** An unbound keyring left by an interrupted recovery was reused. */
   resumed: boolean;
 }
@@ -181,7 +189,10 @@ export function recoverLostKeyring(
     unaffected: {
       users: count(db, "SELECT count(*) AS n FROM users"),
       perDeviceMqttCredentials: count(db, `SELECT count(*) AS n FROM mqtt_credentials WHERE username != '${BACKEND_MQTT_USERNAME}'`),
-      projectApiKeys: count(db, "SELECT count(*) AS n FROM api_credentials"),
+    },
+    machineAccessSuspended: {
+      credentials: count(db, `SELECT count(*) AS n FROM api_credentials WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ${Math.trunc(now)})`),
+      grants: count(db, "SELECT count(*) AS n FROM api_grants WHERE revoked_at IS NULL"),
     },
     resumed,
   };
@@ -235,9 +246,10 @@ export function recoverLostKeyring(
     }
 
     db.prepare("DELETE FROM system_settings WHERE key = ?").run(ROTATION_SETTING);
+    suspendForKeyringRecovery(db, now);
     writeBinding(db, bindingFor(ring));
     upsert.run(RECOVERY_SETTING, JSON.stringify({
-      version: 2,
+      version: 3,
       at: now,
       outcome: "destroyed-and-replaced",
       previousInstallationId: report.previousInstallationId,
@@ -249,6 +261,7 @@ export function recoverLostKeyring(
       sessionsRevoked: report.sessionsRevoked,
       externalJwtSecret: report.externalJwtSecret,
       unaffected: report.unaffected,
+      machineAccessSuspended: report.machineAccessSuspended,
     }));
     assertNothingUndecryptable(db, ring, lookup);
     options.fault?.("in-transaction");
