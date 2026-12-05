@@ -87,7 +87,7 @@ function client(name: string, routeIds: string[] = ["level", "tank", "bad", "spi
   return { id: record.id, key, credentialId: credential.id };
 }
 
-interface AppOptions { requireHttps?: boolean; trustProxy?: number; perMinute?: number; concurrent?: number; demo?: boolean }
+interface AppOptions { requireHttps?: boolean; trustProxy?: number; perMinute?: number; concurrent?: number; demo?: boolean; suspended?: boolean }
 
 function app(options: AppOptions = {}) {
   const server = express();
@@ -100,7 +100,7 @@ function app(options: AppOptions = {}) {
   server.use("/api/exposed", options.demo ? createDisabledExposedApiRouter() : createExposedApiRouter({
     publications,
     access,
-    machineAccessSuspended: () => false,
+    machineAccessSuspended: () => options.suspended ?? false,
     stateFor: (automationId) => ({
       get: (key) => { onStateRead?.(); return state[automationId]?.[key]; },
       getAll: () => ({ ...state[automationId] }),
@@ -192,6 +192,43 @@ describe("serving a granted route", () => {
     // The source changes to something else entirely; nothing is republished.
     await compile(ROUTES, HANDLERS.replace('state.get("level")', "-1"));
     expect(await call(URL("tank-levels", "/level"), { key: c.key })).toMatchObject({ status: 200, body: { level: 42 } });
+  });
+});
+
+describe("while machine access is suspended (H3a)", () => {
+  realIt("401 for a bad key and 404 for an ungranted route as before; a granted route gets the fixed 503, and no handler runs", async () => {
+    const c = client("Remote farm", ["level"]);
+    let handlerRan = 0;
+    onStateRead = () => { handlerRan++; };
+    const suspended = { suspended: true };
+
+    const bad = await call(URL("tank-levels", "/level"), { key: `aeo_${"f".repeat(16)}_${"A".repeat(43)}` }, suspended);
+    expect(bad).toMatchObject({ status: 401, body: { error: "Unauthorized" } });
+    expect((await call(URL("tank-levels", "/level"), {}, suspended)).status).toBe(401);
+    for (const path of [URL("tank-levels", "/tanks/main"), URL("tank-levels", "/nope"), URL("no-such-api", "/level")]) {
+      expect(await call(path, { key: c.key }, suspended)).toMatchObject({ status: 404, body: { error: "Not found" } });
+    }
+
+    const refused = await call(URL("tank-levels", "/level"), { key: c.key }, suspended);
+    expect(refused.status).toBe(503);
+    expect(refused.body).toEqual({ error: "Machine access is suspended pending administrator review" });
+    expect(refused.headers.get("retry-after")).toBe("300");
+    expect(refused.headers.get("cache-control")).toBe("no-store");
+    // Nothing about why: no reason code, journal detail or count.
+    expect(refused.text).not.toMatch(/journal|restore|epoch|keyring|recovery/i);
+    expect(handlerRan).toBe(0);
+    expect(fellThrough).toBe(0);
+
+    // The same key works again once the suspension is lifted.
+    expect(await call(URL("tank-levels", "/level"), { key: c.key })).toMatchObject({ status: 200, body: { level: 42 } });
+    expect(handlerRan).toBe(1);
+  });
+
+  realIt("a suspension takes precedence over an API that is unavailable, so the cause seen is the suspension", async () => {
+    const c = client("Remote farm", ["level"]);
+    db.prepare("UPDATE automation_rules SET enabled = 0 WHERE id = 'a1'").run();
+    expect((await call(URL("tank-levels", "/level"), { key: c.key })).body).toEqual({ error: "API unavailable" });
+    expect((await call(URL("tank-levels", "/level"), { key: c.key }, { suspended: true })).body).toEqual({ error: "Machine access is suspended pending administrator review" });
   });
 });
 
