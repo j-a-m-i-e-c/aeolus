@@ -211,7 +211,7 @@ The [Project APIs reference](project-apis.md) covers declaring routes, statuses 
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET`, `HEAD` | `/api/exposed/v1/:slug/*` | Call a published route with `Authorization: Bearer aeo_<keyId>_<secret>`. Mounted before dashboard authentication; dashboard JWTs, cookies and demo sessions are not accepted. Not served in public-demo mode |
+| `GET`, `HEAD` | `/api/exposed/v1/:slug/*` | Call a published route with `Authorization: Bearer aeo_<keyId>_<secret>`. Mounted before dashboard authentication; dashboard JWTs, cookies and demo sessions are not accepted. Not served in public-demo mode. While machine access is suspended (a restored database or an untrusted access journal), a caller with a valid key and grant gets `503 { "error": "Machine access is suspended pending administrator review" }` with `Retry-After: 300` and no handler runs; `401` and `404` are unchanged |
 
 ### Management
 
@@ -220,7 +220,9 @@ of them is on the public-demo allowlist. On a public-demo server every one of th
 `403` to every session, a real admin's included. Machine keys are refused by dashboard
 authentication. Every response, refusals included, carries `Cache-Control: no-store`. A
 refusal the Endpoints UI can act on carries a stable `details.reason`: `slug-retired`,
-`slug-taken`, `content-changed`, `revision-changed` or `no-slug`.
+`slug-taken`, `content-changed`, `revision-changed` or `no-slug`. A change the machine-access journal
+refuses, here or on the user and automation routes, is `503` with `details.reason: "unavailable"`; a
+refused recovery is `409` with `not-suspended`, `needs-discard` or `not-allowed`.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -239,6 +241,8 @@ refusal the Endpoints UI can act on carries a stable `details.reason`: `slug-ret
 | `POST` | `/api/project-apis/clients/:clientId/keys` | `{ expiresAt? }`: issue a key. The response holds the full key once |
 | `POST` | `/api/project-apis/clients/:clientId/keys/:credentialId/rotate` | `{ expiresAt, overlapSeconds? }`: issue a replacement. `expiresAt` (required; a future millisecond timestamp or `null`) is the new key's expiry and is never copied from the old key. `overlapSeconds` is how long the old key keeps working: `0` (default) revokes it at once, at most a week, never past its own expiry |
 | `POST` | `/api/project-apis/clients/:clientId/keys/:credentialId/revoke` | Revoke a key |
+| `GET` | `/api/project-apis/access` | Machine access: `suspended`, `reason` (a stable code), `explanation` (plain language), `recovery` (`journaled`, or `discard-untrusted-journal` when the journal must be replaced), `invalidates` (`{ credentials, grants }` recovery would revoke now) and `reapplied` (revocations re-applied to a restored database) |
+| `POST` | `/api/project-apis/access/recovery` | `{ confirm: "revoke-all-machine-access", discardUntrustedJournal? }`: revoke every Project API key and grant and lift the suspension. Refused (`409`) unless suspended, and without `discardUntrustedJournal: true` when the journal must be replaced. Returns `{ mode, revokedCredentials, revokedGrants, archivedJournal, status }`. The offline equivalent is `aeolus-secrets access-recovery` ([operations](operations.md#machine-access-after-a-restore)) |
 | `GET` | `/api/project-apis/audit` | Append-only history of publication, client, key and grant changes, newest first: `?limit=` (1–200), `?before=<event id>`, `?apiId=`. Includes storage use |
 
 Only admin-authored automations can have an API. Each change writes its audit record in the

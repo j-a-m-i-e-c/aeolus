@@ -313,7 +313,7 @@ Before changing a production installation:
 4. check health, logs and connector status;
 5. verify the important physical paths.
 
-The migration runner creates its own pre-migration database checkpoint, but this does not replace an off-host deployment backup. Back up the keyring as well as the database ([Secrets at rest](#secrets-at-rest)).
+The migration runner creates its own pre-migration database checkpoint, but this does not replace an off-host deployment backup. Back up the keyring as well as the database ([Secrets at rest](#secrets-at-rest)), and keep the secrets volume's backups separate from the database's: it holds the machine-access journal ([Machine access after a restore](#machine-access-after-a-restore)).
 
 See [Production deployment](../production-deployment.md).
 
@@ -388,7 +388,7 @@ The retired key stays in the keyring, so database backups made before the rotati
 
 `rotate` refuses, changing nothing, while an encrypted value sits outside the recognised secret locations, because it cannot re-encrypt what it cannot classify. Such locations include a connector field that is not one of its type's password fields (after a schema change, for example), a nested connector value, a connector of an unregistered type, a connector configuration that is not valid JSON, and a setting other than the three secret settings. The message names each location; remove or repair them first.
 
-**`prune`** lists the retired keys that no stored secret uses and that were retired longer ago than the retention period (`--retention-days`, else `AEOLUS_KEY_RETENTION_DAYS`, default 400). `--force` ignores the retention period. Neither changes anything. A key still used by a stored secret is never removed, even with `--force`. Neither is a key named by an encrypted value outside the recognised locations, and if such a value names no readable key, `prune` refuses and removes nothing. Add `--confirm-unrecoverable-backups` to remove the listed keys: every database backup that needs them becomes unrecoverable. The binding is updated first, then the keyring, then `keyring.prev.json` is rewritten without them. Keyring backups made earlier still hold them.
+**`prune`** lists the retired keys that no stored secret uses and that were retired longer ago than the retention period (`--retention-days`, else `AEOLUS_KEY_RETENTION_DAYS`, default 400). `--force` ignores the retention period. Neither changes anything. A key still used by a stored secret is never removed, even with `--force`. Neither is a key named by an encrypted value outside the recognised locations, and if such a value names no readable key, `prune` refuses and removes nothing. Nor is a key that signs any segment of the machine-access journal, current or archived: `prune` refuses, removing nothing, when the current journal does not verify, when the keyring records a journal that is missing, or when an archived one cannot be read. Add `--confirm-unrecoverable-backups` to remove the listed keys: every database backup that needs them becomes unrecoverable. The binding is updated first, then the keyring, then `keyring.prev.json` is rewritten without them. Keyring backups made earlier still hold them.
 
 **`rotate-credentials`** replaces credential values, which key rotation does not do. Name each one:
 
@@ -410,7 +410,8 @@ If the keys are truly gone, the encrypted secrets cannot be recovered. `recover 
 - generates a new database JWT secret and deletes every refresh token, so no signing or refresh authority from before survives and every user signs in again. If `JWT_SECRET` is set, it still signs access tokens, and tokens it signed stay valid until they expire (15 minutes); change it to end them at once;
 - generates new backend and shared MQTT passwords;
 - disables every connector that held an encrypted value, in any field, and clears that value, so no connector runs with a key it cannot use. Disabled connectors no longer appear in the dashboard, so `recover` lists them: add each one again with a new credential;
-- keeps user passwords, per-device MQTT credentials and Project API keys, which are stored as hashes;
+- keeps user passwords and per-device MQTT credentials, which are stored as hashes;
+- **suspends Project API (machine) access**: the record of revoked access was protected by the lost keys, so a key or grant revoked earlier could work again. Project API callers get `503` until `access-recovery --discard-untrusted-journal` revokes every key and grant ([Machine access after a restore](#machine-access-after-a-restore)). `recover` says so, and never makes the old keys usable;
 - records in `system_settings.secrets_recovery` which values were **destroyed**, which were **replaced** with new values, and that **none was recovered**. The command prints the same three lists. No value appears in either.
 
 Before it commits, every encrypted value left in the database must open with the new keyring. If one would not, for example a nested connector field it cannot identify, it refuses and changes nothing. It also refuses when the keyring is not lost, when `keyring.prev.json` still holds the needed keys, and when another installation's bound keyring is in place. Each step can be resumed after a crash. Afterwards, back up the new keyring, re-issue Aeolus Remote keys on the publishing installations, add the listed connectors again, pair Hue again, and give devices the new shared password. Database backups made before the recovery cannot be opened with the new keyring.
@@ -436,9 +437,8 @@ Published Project APIs ([reference](project-apis.md)) are served by the backend 
 
 - **Backups.** Publications, snapshots, clients, key hashes, grants and the audit log are all
   in the SQLite database, so the normal database backup covers them. Keys cannot be
-  recovered from a backup, only their hashes. **Restoring an older backup restores the access
-  it recorded**: a key or grant revoked after the backup was taken is valid again. After a
-  restore, review the Endpoints view and revoke again anything revoked since.
+  recovered from a backup, only their hashes. A restored backup does not bring back a key or
+  grant revoked since: see [Machine access after a restore](#machine-access-after-a-restore).
 - **Keys held by a reading installation.** An installation that reads another with the Aeolus
   Remote connector stores that key in its connector configuration, encrypted under its
   keyring ([Secrets at rest](#secrets-at-rest)). Its database backups contain a usable key only
@@ -451,3 +451,43 @@ Published Project APIs ([reference](project-apis.md)) are served by the backend 
 - **Testing from the UI** sends the request from the backend to itself over loopback HTTP.
   With `EXPOSED_API_REQUIRE_HTTPS=true` such a test reports `403`; test through the proxy
   with `curl` instead.
+
+### Machine access after a restore
+
+Every change that reduces Project API access (revoking or rotating a key, disabling a client, revoking a grant, a republish that ends grants, unpublishing, deleting an API, demoting or deleting its publisher) is first written to a journal on the secrets volume, `AEOLUS_SECRETS_DIR/access-journal/`, then committed to the database. The journal is protected with a key derived from the keyring and is never in a database backup. The database must run in WAL mode with `synchronous=FULL`; the backend sets and checks both, and refuses to start without them.
+
+At each start, after the secrets checks, the backend compares the database with the journal before it serves any Project API request:
+
+- **Consistent:** normal. A change interrupted by a crash is finished.
+- **The database is older than revocations in the journal** (a database backup was restored): every missed revocation is applied again, then machine access is **suspended**.
+- **The journal cannot be trusted** (missing, damaged, replaced, from another installation, older than the database, or signed with keys the keyring no longer holds), or the keyring was replaced by `recover`: **suspended**.
+- **No journal yet, but keys or grants exist** (for example a database from before this feature): **suspended** until an administrator decides.
+
+While suspended, every caller with a valid key and grant gets `503` with `Retry-After: 300`, and no endpoint handler runs; a bad key is still `401` and an ungranted route `404`. Dashboard users are not affected. Admins see a warning on every page, and **Review** (or the Endpoints section of any project) explains the cause and offers recovery.
+
+**Recovery** revokes **every** Project API key and grant, including ones that were never revoked: the restored database cannot show which are still meant to work. Clients are kept. Afterwards, issue new keys, grant routes again, and give the new keys to every consumer, including Aeolus Remote connectors on other installations. Nothing is restored. From the dashboard, confirm on the recovery view. Offline, with the backend stopped:
+
+```bash
+docker compose stop backend
+docker compose run --rm --no-deps backend node dist/cli/aeolus-secrets.js access-status --db /app/data/aeolus.db
+docker compose run --rm --no-deps backend node dist/cli/aeolus-secrets.js access-recovery --db /app/data/aeolus.db
+docker compose start backend
+```
+
+| Command | Does |
+|---|---|
+| `access-status --db <path>` | Checks the journal as a start would (finishing an interrupted change, re-applying missed revocations) and reports whether access is suspended, why, and what recovery would revoke |
+| `access-recovery --db <path>` | Revokes every key and grant and lifts the suspension. Refused while not suspended |
+| `… --discard-untrusted-journal` | Needed when the journal cannot be trusted: the old journal is moved aside (`access-journal.untrusted-<time>-<id>`, never deleted) and a new one started. Each step can be resumed after a crash, and every old key is revoked before any journal file changes |
+| `… --force` | Recovers while not suspended: after restoring the database **and** the secrets volume from the same backup set, which the journal cannot detect |
+| `access-init --db <path> --trust-current-state` | Only for an installation that has never had a journal: trusts its current keys and grants and starts the journal. Use it only when you know none was revoked and then restored |
+
+**Backups.**
+
+- Back up the secrets volume separately from the database, and do not restore both from the same snapshot unless you mean a full rollback; then run `access-recovery --force`. A whole-disk image, VM snapshot or restore of both volumes together rolls the journal back too, and nothing on the host can tell.
+- `aeolus-secrets backup` holds the keys, not the journal. Restoring a keyring backup alone does not restore a trusted history: if the journal is gone, access is suspended until recovery.
+- `prune` never removes a key the journal still needs.
+
+**Not covered.** A change made directly in the database, outside Aeolus, is not journaled and so not protected against a later restore. Restored dashboard sessions, passwords and admin roles are not yet protected (planned as H3b).
+
+**Public demo.** The demo cannot publish or grant Project APIs, so its database never has journaled changes. `create-golden.sh` refuses a database that has any, and `reset.sh` fails if the backend suspends machine access after a reset.

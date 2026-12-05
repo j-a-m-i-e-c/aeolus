@@ -337,6 +337,8 @@ sudo cp "$HOME/backups/aeolus/aeolus-20260717-030000.db" \
 docker compose up -d
 ```
 
+If any Project API key or grant was revoked after the backup was taken, the backend applies those revocations again and **suspends Project API access**: API clients get `503` until an admin recovers it from the warning banner, which revokes every Project API key and grant. Leave the secrets volume as it is when you restore the database; it holds the record of those revocations. See [Machine access after a restore](reference/operations.md#machine-access-after-a-restore).
+
 ### Automatic pre-migration backups
 
 When Aeolus upgrades to a new version that includes schema migrations, it automatically creates a WAL-consistent backup of the database before applying any changes. These are stored alongside the DB file as `aeolus.db.pre-migration.<timestamp>.bak` (the 5 most recent are retained). If an upgrade goes wrong, you can restore from one of these without needing your own backup. Migrations are transactional — a failed migration rolls back cleanly and Aeolus refuses to start rather than leaving the database half-changed.

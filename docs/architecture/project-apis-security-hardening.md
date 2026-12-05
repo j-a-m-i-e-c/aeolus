@@ -1,7 +1,7 @@
 # Project APIs security and release hardening
 
-Status: **H0a, H1 and F5 implemented and provisionally accepted; H2 and H3 (revision 2) designs approved for staged implementation; H2a accepted; H2b implemented and awaiting review.** Baseline `ad5155e`
-(Project APIs Phases 0–5). Branch `security/project-apis-hardening`.
+Status: **H0a, H1, F5 and H2 (H2a–H2c) implemented; H3a implemented on `security/h3a-revocation-journal` and awaiting review; H3b not started.** Baseline `ad5155e`
+(Project APIs Phases 0–5).
 
 | Commit | Phase | Finding |
 |---|---|---|
@@ -689,11 +689,52 @@ The review of revision 2 against the H2 implementation raised twelve integration
 12. **Demo.** `create-golden` refuses a state with any journaled access reduction, and a demo reset that would restore revoked authority is detected rather than silent.
 
 **Testing commitments:** the full startup table and crash matrix; torn writes, broken MACs and missing segments; key rotation and pruning; copied-database rollback; and the original scenario against a real database copy: revoke a working key, restore the older database, restart, and prove the key cannot regain access. Destructive tests run only against disposable installations, never the hosted demo or real hardware.
+
+### H3a as built
+
+**Code.** `src/access/journal.ts` (file format), `src/access/reductions.ts` (what each operation does), `src/access/service.ts` (protocol, startup decision, recovery), migration 023 (`machine_access_state`: `epoch`, `suspended`, `suspended_reason`, `suspended_detail`, `recovery_id`).
+
+**Journal.** `AEOLUS_SECRETS_DIR/access-journal/segment-NNNNNN.jsonl`. Records are `base`, `intent`, `commit` and `abort`, each with `prev` (SHA-256 of the previous line, across segments) and `mac` (HMAC-SHA256 under `accessJournalMacKey(root)`, HKDF label `aeolus/access-journal/v1`). Every segment's `base` names its H2 key id and the H2 installation id. Segment 1 is the genesis, with `startEpoch` and `recoveryId`, and the keyring records its hash (`accessJournal.genesis`). A new segment starts at 1 MiB or when the active H2 key differs from the segment's. It is created complete: temporary file, fsync, `link` (never replacing), directory fsync. Only a torn final line of the last segment is discarded. Records hold ids and times only.
+
+**Operations.** `key.revoke`, `key.expire` (rotation with overlap), `client.disable`, `grants.revoke` (one grant, or the grants a republish ends, by exact id), `api.unpublish`, `api.delete` (with the automation), `publisher.withdrawn` (demotion or deletion through `user-service`), `access.recovery`. Each live path builds its plan first, then: intent (fsync) → one transaction (`applyReduction` with the same targets, `epoch = seq`) → `commit` mark, or `abort` if the transaction failed. Replay uses the same `applyReduction`, which is idempotent and never adds access. If the intent cannot be written, the change is refused and machine access is suspended (`journal-unwritable`); a later start lifts that once the journal is writable. The coordinator refuses re-entry and refuses to start inside an open transaction. Only the Vitest setup installs an unjournaled coordinator, for store unit tests.
+
+**Startup.** After `startSecrets`, before any route is mounted: WAL and `synchronous=FULL` are set and verified (else the backend refuses to start), then the journal is checked against the database:
+
+| State | Result |
+|---|---|
+| No journal, no keyring record, epoch 0, no live keys or grants, not suspended | Journal created (genesis at epoch 0) |
+| No journal and live keys or grants | Suspended, `initialisation-required`: `access-init --trust-current-state` or recovery |
+| Keyring records a journal that is missing, or no journal at epoch > 0 | `journal-missing` |
+| MAC, chain, segment, key or installation failure | `journal-untrusted` |
+| A different genesis than the keyring records | `journal-replaced` |
+| Database epoch beyond the journal | `journal-older` (an older secrets volume) |
+| Epoch names an aborted or absent intent | `journal-mismatch` |
+| Epoch equals the last intent, or the one unmarked intent is next | Normal: marked or replayed, then marked |
+| Epoch older than committed intents (or than a recovery journal's start) | Every missed reduction re-applied (a recovery journal's revoke-all too), then `restore-detected` |
+
+**Suspended.** A caller with a valid key and grant gets `503 { "error": "Machine access is suspended pending administrator review" }` with `Retry-After: 300`; no handler runs. A bad key is still `401` and an ungranted route `404`. An Aeolus Remote consumer shows its reading stale (`remote-unavailable`). Admins see a banner on every page and the recovery view in Endpoints; `GET /api/project-apis/access` and `POST /api/project-apis/access/recovery` back them.
+
+**Recovery.** With a trusted journal (`restore-detected`), one journaled `access.recovery`. Otherwise it needs `--discard-untrusted-journal` (or the dashboard's second confirmation), in four resumable steps: R1 revoke everything in the database and bump the epoch, still suspended (`recovery-in-progress`); R2 archive the old journal beside it (`access-journal.untrusted-<time>-<id>`, never deleted) and create a new genesis at that epoch with the recovery id; R3 the keyring records it; R4 verify, then lift the suspension. A crash at any step leaves every old credential revoked. `--force` allows recovery while not suspended (a whole-machine rollback the journal cannot see).
+
+**H2 integration.** `recover` (lost keyring) sets `keyring-recovered` in its own transaction and says `access-recovery --discard-untrusted-journal` is required; it no longer reports Project API keys as unaffected. `prune` keeps every key that signs a live or archived segment, even with `--force`, and refuses when the live journal does not verify, a recorded journal is missing, or an archived one cannot be read.
+
+**Demo.** `create-golden.sh` refuses a database whose `machine_access_state` is not epoch 0 and unsuspended. `reset.sh` fails after the health check if the backend suspended machine access.
+
+**Differences from revision 2.**
+
+- Segments are never removed. Revision 2 proposed keeping them for `AEOLUS_KEY_RETENTION_DAYS`; with no pruning, every restorable backup can be replayed, and the keys they need are never pruned.
+- A segment is linked into place rather than renamed, so an existing segment can never be replaced.
+- Recovery after a detected restore does not list what was revoked after the backup. The page shows how many reductions were re-applied and what recovery will revoke.
+
+**Not protected.** A direct database change outside the journaled paths (the migration 022 triggers keep it consistent, not rollback-resistant); a rollback of the database and the secrets volume together (use `access-recovery --force`); restored dashboard sessions, passwords and admin roles (H3b). Restoring a keyring backup alone does not establish a trusted history: the journal is on the secrets volume and is not in `aeolus-secrets backup`.
+
+**Tests.** `src/access/journal.test.ts`, `src/access/service.test.ts` (startup table, crash matrix, every operation against a restored copy, key rotation, both recovery modes, H2 recover), `src/__integration__/access-journal-crash.integration.test.ts` (SIGKILL), `src/__integration__/project-api-exposed.integration.test.ts` (the 401/404/503 contract), `src/__integration__/project-api-remote-suspended.integration.test.ts` (the Remote consumer), H2 prune and CLI tests, the admin route tests and the dashboard tests.
+
 ## Phases and approvals after this checkpoint
 
 | Next | Needs |
 |---|---|
-| H3a | In progress on `security/h3a-revocation-journal` (H2c merged 2026-12-01 as `d6ef87a`) |
+| H3a | Implemented on `security/h3a-revocation-journal`; review and approval before merge |
 | H3b | H3a reviewed and accepted |
 | H4 | Peer CA option for Aeolus Remote (F6), the HTTPS-only test route, `/try` path parameters (F8), metrics auth (F9) |
 | H5, H6 | As planned |
