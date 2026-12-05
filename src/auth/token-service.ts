@@ -7,6 +7,9 @@ import jwt from "jsonwebtoken";
 import { getDatabase } from "../db/database.js";
 import { insertSecretSettingIfAbsent, readSecretSetting } from "../secrets/secret-store.js";
 import logger from "../logger.js";
+import { withAuthorityReduction } from "../access/service.js";
+import { applyReduction, type ReductionPlan } from "../access/reductions.js";
+import { tokenCacheGeneration, TOKENS_NOT_BEFORE_SETTING } from "./token-generation.js";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -40,6 +43,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // ─── Secret Management ───────────────────────────────────────────────────────
 
 let cachedSecret: string | null = null;
+let cachedNotBefore: number | null = null;
+let cachedGeneration = tokenCacheGeneration();
 
 /**
  * Reset the cached secret. Used for testing only.
@@ -47,6 +52,34 @@ let cachedSecret: string | null = null;
  */
 export function _resetSecretCache(): void {
   cachedSecret = null;
+  cachedNotBefore = null;
+}
+
+/** Drop the caches when the machine-access journal has replaced what they hold (H3b). */
+function refreshCaches(): void {
+  const generation = tokenCacheGeneration();
+  if (generation === cachedGeneration) return;
+  cachedGeneration = generation;
+  _resetSecretCache();
+}
+
+/**
+ * Access tokens issued before this time (epoch ms) are refused: set when a restore is
+ * detected (H3b), so an externally supplied JWT_SECRET cannot keep earlier tokens alive.
+ */
+function tokensNotBefore(): number {
+  refreshCaches();
+  if (cachedNotBefore !== null) return cachedNotBefore;
+  const row = getDatabase().prepare("SELECT value FROM system_settings WHERE key = ?").get(TOKENS_NOT_BEFORE_SETTING) as { value: string } | undefined;
+  const value = row ? Number(row.value) : 0;
+  cachedNotBefore = Number.isFinite(value) ? value : 0;
+  return cachedNotBefore;
+}
+
+function decodeVerified(token: string): AccessTokenPayload & { iat: number; exp: number } {
+  const decoded = jwt.verify(token, getSecret(), { algorithms: ["HS256"] }) as AccessTokenPayload & { iat: number; exp: number };
+  if (typeof decoded.iat !== "number" || decoded.iat * 1000 < tokensNotBefore()) throw new jwt.JsonWebTokenError("token issued before dashboard authority was reset");
+  return decoded;
 }
 
 /**
@@ -54,6 +87,7 @@ export function _resetSecretCache(): void {
  * Priority: JWT_SECRET env var → system_settings table → generate and store new key.
  */
 export function getSecret(): string {
+  refreshCaches();
   if (cachedSecret) return cachedSecret;
 
   // 1. Check environment variable
@@ -121,11 +155,7 @@ export function generateAccessToken(
  * Returns the decoded payload or throws on invalid/expired tokens.
  */
 export function verifyAccessToken(token: string): AccessTokenPayload {
-  const secret = getSecret();
-  const decoded = jwt.verify(token, secret, { algorithms: ["HS256"] }) as AccessTokenPayload & {
-    iat: number;
-    exp: number;
-  };
+  const decoded = decodeVerified(token);
   return {
     userId: decoded.userId,
     username: decoded.username,
@@ -144,11 +174,7 @@ export function verifyAccessTokenWithExpiry(token: string): {
   payload: AccessTokenPayload;
   expiresAt: number;
 } {
-  const secret = getSecret();
-  const decoded = jwt.verify(token, secret, { algorithms: ["HS256"] }) as AccessTokenPayload & {
-    iat: number;
-    exp: number;
-  };
+  const decoded = decodeVerified(token);
   return {
     payload: {
       userId: decoded.userId,
@@ -161,6 +187,18 @@ export function verifyAccessTokenWithExpiry(token: string): {
   };
 }
 
+/**
+ * The account behind a verified access token, as the database holds it now (H3b).
+ * Null when the account no longer exists. The role and group come from the database,
+ * never the token, so a token issued before a demotion or deletion carries none of the
+ * authority the account has lost.
+ */
+export function currentAuthority(payload: AccessTokenPayload): Required<AccessTokenPayload> | null {
+  const row = getDatabase().prepare("SELECT username, role, group_id FROM users WHERE id = ?").get(payload.userId) as
+    { username: string; role: "admin" | "user"; group_id: string | null } | undefined;
+  if (!row) return null;
+  return { userId: payload.userId, username: row.username, role: row.role, groupId: row.group_id, sessionType: payload.sessionType ?? "normal" };
+}
 // ─── Refresh Token Operations ────────────────────────────────────────────────
 
 function dbSessionPolicy(userId: string): { sessionDays: number; inactivityMinutes: number } {
@@ -241,19 +279,25 @@ export function validateRefreshToken(token: string): RefreshTokenRecord | null {
   };
 }
 
+/** End sessions through the machine-access journal (H3b), by session id, never by token. */
+function revokeSessions(sessionIds: string[], userId: string | null): void {
+  const db = getDatabase();
+  const plan: ReductionPlan = { op: "sessions.revoke", targets: { sessionIds, userId, at: Date.now() } };
+  withAuthorityReduction(db, plan, () => applyReduction(db, plan));
+}
+
 /**
- * Revoke a specific refresh token by hashing and deleting from the database.
+ * Revoke a specific refresh token (logout). Journaled by its session id, so a restored
+ * database cannot bring the session back.
  */
 export function revokeRefreshToken(token: string): void {
-  const tokenHash = hashToken(token);
-  const db = getDatabase();
-  db.prepare("DELETE FROM refresh_tokens WHERE token_hash = ?").run(tokenHash);
+  const row = getDatabase().prepare("SELECT id FROM refresh_tokens WHERE token_hash = ?").get(hashToken(token)) as { id: string } | undefined;
+  if (row) revokeSessions([row.id], null);
 }
 
 /**
  * Revoke all refresh tokens for a given user.
  */
 export function revokeAllUserTokens(userId: string): void {
-  const db = getDatabase();
-  db.prepare("DELETE FROM refresh_tokens WHERE user_id = ?").run(userId);
+  revokeSessions([], userId);
 }

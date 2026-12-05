@@ -29,10 +29,11 @@ import { createExposedApiRouter } from "../project-api/exposed-router.js";
 import { createRequestLimiter } from "../project-api/request-limits.js";
 import { createAutomationRoutes } from "../api/routes/automation.routes.js";
 import { errorHandler } from "../api/middleware/error-handler.js";
-import { applyReduction } from "./reductions.js";
+import { applyReduction, checkTargets, emptyEffect, LOCKED_PASSWORD_HASH, passwordJournalContext, ReductionTargetError } from "./reductions.js";
+import { sealSecret } from "../secrets/envelope.js";
 import {
   ensureDurableConnection, installMachineAccess, MachineAccessError, MachineAccessService, SimulatedCrash,
-  unjournaledMachineAccessForTests, withReduction, type AccessPoint,
+  unjournaledMachineAccessForTests, withAuthorityReduction, withReduction, type AccessPoint,
 } from "./service.js";
 
 let testDb: DatabaseType;
@@ -482,16 +483,18 @@ describe("a restored database", () => {
     const backup = copyDatabase("before");
     if (how === "demote") await updateUser("u-pub", { role: "user" }, { userId: "u-admin", username: "admin" });
     else deleteUser("u-pub", { userId: "u-admin", username: "admin" });
+    // One intent for the whole change: the account, and the approvals it withdraws (H3b).
     expect(journal().entries.at(-1)).toMatchObject({
-      op: "publisher.withdrawn",
-      targets: { userId: "u-pub", reason: how === "demote" ? "publisher-demoted" : "publisher-deleted", grantIds: expect.arrayContaining(seeded.grantIds) },
+      op: how === "demote" ? "user.demote" : "user.delete",
+      targets: { userId: "u-pub", approvals: { userId: "u-pub", reason: how === "demote" ? "publisher-demoted" : "publisher-deleted", grantIds: expect.arrayContaining(seeded.grantIds) } },
     });
     const service = restoreDatabase(backup);
     expect(publications().resolve("tank-levels")).toMatchObject({ ok: false, reason: "unpublished" });
     for (const id of seeded.grantIds) expect(grantRevoked(id).revoke_reason).toBe("publication-withdrawn");
     expect(service.status().reason).toBe("restore-detected");
-    // H3a does not restore the role change itself: the restored user is an admin again.
-    expect(site.db.prepare("SELECT role FROM users WHERE id = 'u-pub'").pluck().get()).toBe("admin");
+    // H3b re-applies the account change too: the publisher is not an admin again.
+    const restored = site.db.prepare("SELECT role FROM users WHERE id = 'u-pub'").pluck().get();
+    expect(restored).toBe(how === "demote" ? "user" : undefined);
   });
 
   it("withdraws an API that served the publisher's snapshot in the restored database, though another admin republished it later", async () => {
@@ -636,7 +639,7 @@ describe("withdrawing an API's availability", () => {
     expect(slugOf(seeded.apiId)).toBe("tank-dials");
     for (const slug of ["tank-levels", "tank-gauges"]) expect(retiredBy(slug)).toBe(seeded.apiId);
     const plan = { op: "api.slug.retire" as const, targets: { apiId: seeded.apiId, slug: "tank-levels", newSlug: "tank-gauges", at: Date.now(), revokedBy: "u-admin" } };
-    expect(site.db.transaction(() => applyReduction(site.db, plan))()).toEqual({ credentials: 0, grants: 0, clients: 0, apis: 0 });
+    expect(site.db.transaction(() => applyReduction(site.db, plan))()).toEqual(emptyEffect());
     expect(slugOf(seeded.apiId)).toBe("tank-dials");
   });
 
@@ -713,6 +716,102 @@ describe("withdrawing an API's availability", () => {
     expect(enabled("a1")).toBe(0);
     expect(site.service!.suspended()).toBe(false);
     expect(journal().entries.map((entry) => [entry.op, entry.status])).toEqual([["api.slug.retire", "committed"], ["automation.disable", "committed"]]);
+  });
+});
+
+// ─── Dashboard and MQTT authority (H3b) ───────────────────────────────────────
+
+describe("dashboard and MQTT reductions (H3b)", () => {
+  const AT = 1_700_000_000_000;
+  const session = (id: string, userId: string, createdAt = AT - 1000) =>
+    site.db.prepare("INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)").run(id, userId, `h-${id}`, AT * 2, createdAt);
+  const sessionIds = () => (site.db.prepare("SELECT id FROM refresh_tokens ORDER BY id").pluck().all() as string[]);
+
+  it("checks the targets of every new operation", () => {
+    const cases: Array<[Parameters<typeof checkTargets>[0], Record<string, unknown>]> = [
+      ["user.delete", { userId: "u", at: AT, revokedBy: "a", approvals: { userId: "other", reason: "publisher-deleted", apis: [], grantIds: [], at: AT, revokedBy: "a" } }],
+      ["user.demote", { userId: "u", at: AT }],
+      ["user.password", { userId: "u", passwordHash: "$2b$12$plain", at: AT }],
+      ["sessions.revoke", { sessionIds: "s1", userId: null, at: AT }],
+      ["mqtt.credential.delete", { credentialId: "c", at: AT }],
+    ];
+    for (const [op, targets] of cases) expect(() => checkTargets(op, targets)).toThrow(ReductionTargetError);
+    expect(checkTargets("user.demote", { userId: "u", at: AT, revokedBy: "a", approvals: null }).op).toBe("user.demote");
+  });
+
+  it("ends sessions by id and by account, only those that existed at the time", () => {
+    session("s1", "u-admin");
+    session("s2", "u-pub");
+    session("s3", "u-pub", AT + 1000);
+    const effect = site.db.transaction(() => applyReduction(site.db, { op: "sessions.revoke", targets: { sessionIds: ["s1", "gone"], userId: "u-pub", at: AT } }))();
+    expect(effect.sessions).toBe(2);
+    expect(sessionIds()).toEqual(["s3"]);
+  });
+
+  it("never removes the last administrator on replay: the account is locked and its sessions ended", () => {
+    site.db.prepare("UPDATE users SET role = 'user' WHERE id = 'u-pub'").run();
+    session("s1", "u-admin");
+    for (const op of ["user.delete", "user.demote"] as const) {
+      site.db.transaction(() => applyReduction(site.db, { op, targets: { userId: "u-admin", at: AT, revokedBy: "x", approvals: null } }))();
+      expect(site.db.prepare("SELECT role, password_hash FROM users WHERE id = 'u-admin'").get()).toEqual({ role: "admin", password_hash: LOCKED_PASSWORD_HASH });
+    }
+    expect(sessionIds()).toEqual([]);
+  });
+
+  it("refuses a sealed password that is not a bcrypt hash, and opens one only at its own account", () => {
+    const ring = loadKeyring(site.keyringFile);
+    const keyFor = (id: string) => keyById(ring, id);
+    const notBcrypt = sealSecret("plaintext", activeKey(ring), "journal-secret", passwordJournalContext("u-pub"));
+    expect(() => applyReduction(site.db, { op: "user.password", targets: { userId: "u-pub", passwordHash: notBcrypt, at: AT } }, { keyFor })).toThrow(/not a bcrypt hash/);
+    const elsewhere = sealSecret("$2b$04$abcdefghijklmnopqrstuv", activeKey(ring), "journal-secret", passwordJournalContext("u-admin"));
+    expect(() => applyReduction(site.db, { op: "user.password", targets: { userId: "u-pub", passwordHash: elsewhere, at: AT } }, { keyFor })).toThrow();
+  });
+
+  it("removes an MQTT credential once, and reports it to the backend after a restore", () => {
+    start();
+    site.db.prepare("INSERT INTO mqtt_credentials (id, device_name, username, password_hash, created_at) VALUES ('m1', 'Gate', 'mqtt-gate', '$7$x', 1)").run();
+    const backup = copyDatabase("before");
+    const plan = { op: "mqtt.credential.delete" as const, targets: { credentialId: "m1", username: "mqtt-gate", at: Date.now() } };
+    withAuthorityReduction(site.db, plan, () => applyReduction(site.db, plan));
+    expect(site.db.transaction(() => applyReduction(site.db, plan))().mqttCredentials).toBe(0);
+    const restored = restoreDatabase(backup);
+    expect(restored.startupOutcome()).toMatchObject({ restoreDetected: true, revokedMqttUsernames: ["mqtt-gate"] });
+    expect(site.db.prepare("SELECT COUNT(*) FROM mqtt_credentials").pluck().get()).toBe(0);
+  });
+
+  it("while the journal is unusable, a session or credential change is still made, unjournaled; one that withdraws approvals is refused", async () => {
+    start();
+    await seed();
+    session("s1", "u-admin");
+    fs.appendFileSync(path.join(dir(), segments()[0]!), "garbage\n");
+    const service = restart();
+    expect(service.status().reason).toBe("journal-untrusted");
+    const lines = fs.readFileSync(path.join(dir(), segments()[0]!), "utf8");
+    session("s2", "u-admin");
+    const plan = { op: "sessions.revoke" as const, targets: { sessionIds: ["s2"], userId: null, at: Date.now() } };
+    withAuthorityReduction(site.db, plan, () => applyReduction(site.db, plan));
+    expect(sessionIds()).toEqual([]);
+    expect(fs.readFileSync(path.join(dir(), segments()[0]!), "utf8")).toBe(lines);
+    // A publisher's demotion withdraws Project API approvals: refused, as in H3a.
+    await expect(updateUser("u-pub", { role: "user" }, { userId: "u-admin", username: "admin" })).rejects.toThrow(MachineAccessError);
+    expect(site.db.prepare("SELECT role FROM users WHERE id = 'u-pub'").pluck().get()).toBe("admin");
+    // Other refusals are not swallowed.
+    expect(() => withAuthorityReduction(site.db, plan, () => { throw new Error("boom"); })).toThrow("boom");
+  });
+
+  it("ends dashboard authority once when the journal turns out untrusted, not at every start", () => {
+    start();
+    const before = site.db.prepare("SELECT value FROM system_settings WHERE key = 'jwt_secret'").pluck().get();
+    session("s1", "u-admin");
+    fs.appendFileSync(path.join(dir(), segments()[0]!), "garbage\n");
+    const service = restart();
+    expect(service.startupOutcome().dashboardInvalidated).toEqual({ sessions: 1, jwtSecretRotated: true });
+    const after = site.db.prepare("SELECT value FROM system_settings WHERE key = 'jwt_secret'").pluck().get();
+    expect(after).not.toBe(before);
+    expect(site.db.prepare("SELECT value FROM system_settings WHERE key = 'auth_tokens_not_before'").pluck().get()).toEqual(expect.any(String));
+    session("s2", "u-admin");
+    expect(restart().startupOutcome().dashboardInvalidated).toBeNull();
+    expect(sessionIds()).toEqual(["s2"]);
   });
 });
 

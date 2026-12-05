@@ -21,6 +21,8 @@ import { NotFoundError, ConflictError } from "../api/middleware/error-handler.js
 import { buildPasswordLine, hashMosquittoPassword } from "../mqtt/mosquitto-password-hash.js";
 import { MosquittoReloader } from "../mqtt/mosquitto-reloader.js";
 import logger from "../logger.js";
+import { applyReduction, type ReductionPlan } from "../access/reductions.js";
+import { withAuthorityReduction } from "../access/service.js";
 
 const PASSWORD_BYTES = 24;
 
@@ -210,12 +212,15 @@ export function listCredentials(): MqttCredentialListItem[] {
 export function deleteCredential(id: string): void {
   const db = getDatabase();
 
-  const existing = db.prepare("SELECT id FROM mqtt_credentials WHERE id = ?").get(id);
+  const existing = db.prepare("SELECT id, username FROM mqtt_credentials WHERE id = ?").get(id) as { id: string; username: string } | undefined;
   if (!existing) {
     throw new NotFoundError(`MQTT credential not found`);
   }
 
-  db.prepare("DELETE FROM mqtt_credentials WHERE id = ?").run(id);
+  // Journaled (H3b): a restored database cannot put the credential back in the
+  // password file. The broker refuses it only once it has reloaded the file.
+  const plan: ReductionPlan = { op: "mqtt.credential.delete", targets: { credentialId: id, username: existing.username, at: Date.now() } };
+  withAuthorityReduction(db, plan, () => applyReduction(db, plan));
 
   regeneratePasswordFile();
 

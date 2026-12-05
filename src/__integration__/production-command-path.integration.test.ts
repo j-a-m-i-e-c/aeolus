@@ -54,6 +54,12 @@ import { errorHandler } from "../api/middleware/error-handler.js";
 import type { Connector, ConnectorModule, CapabilityDescriptor } from "../connectors/connector.interface.js";
 import type { Action } from "../core/types.js";
 
+// authenticate checks the account behind a token against the database (H3b).
+const accounts = vi.hoisted(() => ({ db: null as unknown as import("better-sqlite3").Database }));
+vi.mock("../db/database.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../db/database.js")>()),
+  getDatabase: () => accounts.db,
+}));
 vi.mock("../logger.js", () => ({
   default: {
     info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), trace: vi.fn(), fatal: vi.fn(),
@@ -128,6 +134,7 @@ function seed(db: DatabaseType): void {
   db.prepare(
     "INSERT INTO users (id, username, password_hash, role, group_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
   ).run("u-user", "normaluser", "x", "user", "g-a", NOW);
+  db.prepare("INSERT INTO users (id, username, password_hash, role, created_at) VALUES ('u-admin', 'testuser', 'x', 'admin', ?)").run(NOW);
 
   const insertTab = db.prepare(
     'INSERT INTO tabs (id, name, icon, "order", pinned, created_at) VALUES (?, ?, ?, ?, ?, ?)',
@@ -180,6 +187,7 @@ describe("Production command-path composition (integration)", () => {
     executeCalls.kasa = [];
 
     db = createTestDatabase();
+    accounts.db = db;
     seed(db);
     eventBus = new EventEmitter();
     registry = new DeviceRegistry(db, eventBus);

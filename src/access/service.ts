@@ -17,16 +17,19 @@
 // fixed 503 until an admin runs recovery, which revokes every machine credential and
 // grant. Clearing the suspension never restores access.
 
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { Database as DatabaseType } from "better-sqlite3";
 import { activeKey, keyById, replaceKeyringAtomic, type Keyring } from "../secrets/keyring.js";
 import type { RootKey } from "../secrets/envelope.js";
 import { writeAudit, type AuditContext } from "../project-api/audit.js";
+import { createSecretCodec } from "../secrets/secret-store.js";
+import { invalidateTokenCache, TOKENS_NOT_BEFORE_SETTING } from "../auth/token-generation.js";
+import logger from "../logger.js";
 import {
   archiveJournal, cleanJournalTemporaryFiles, createJournal, journalDir, JournalWriteError, JournalWriter, readJournal,
   type JournalEntry, type JournalPoint, type VerifiedJournal,
 } from "./journal.js";
-import { applyReduction, checkTargets, liveMachineAuthority, type ReductionEffect, type ReductionPlan } from "./reductions.js";
+import { applyReduction, checkTargets, emptyEffect, liveMachineAuthority, type ReductionEffect, type ReductionPlan } from "./reductions.js";
 
 export type SuspensionReason =
   | "restore-detected"
@@ -40,9 +43,21 @@ export type SuspensionReason =
   | "recovery-in-progress"
   | "keyring-recovered";
 
+/** Suspensions whose journal cannot show whether the database was restored (H3b). */
+const UNVERIFIABLE: SuspensionReason[] = ["journal-missing", "journal-untrusted", "journal-replaced", "journal-older", "journal-mismatch"];
+
+/** What this start did beyond the machine-access decision, for the backend to act on (H3b). */
+export interface StartupOutcome {
+  restoreDetected: boolean;
+  /** Refresh sessions ended and whether the database JWT secret was replaced; null when neither happened. */
+  dashboardInvalidated: { sessions: number; jwtSecretRotated: boolean } | null;
+  /** MQTT device usernames whose credentials replay removed: the broker must refuse them. */
+  revokedMqttUsernames: string[];
+}
+
 /** Crash points for tests. A hook that throws SimulatedCrash stops there as a crash would. */
 export type AccessPoint =
-  | "after-intent" | "in-transaction" | "after-db-commit" | "after-mark"
+  | "after-intent" | "in-transaction" | "after-db-commit" | "after-mark" | "in-replay"
   | "recovery-revoked" | "recovery-archived" | "recovery-genesis" | "recovery-marker"
   | JournalPoint;
 
@@ -149,6 +164,7 @@ export class MachineAccessService implements MachineAccess {
   /** The database epoch this process last saw or wrote; nothing else writes it while running. */
   private epoch = 0;
   private cachedSuspended = true;
+  private readonly startup: StartupOutcome = { restoreDetected: false, dashboardInvalidated: null, revokedMqttUsernames: [] };
 
   constructor(private readonly db: DatabaseType, private readonly options: MachineAccessOptions) {
     this.ring = options.keyring;
@@ -229,7 +245,12 @@ export class MachineAccessService implements MachineAccess {
     const after = this.state();
     if (reason) {
       // An earlier suspension keeps its own reason, unless it was only an unwritable journal.
-      if (!after.suspended || after.suspended_reason === "journal-unwritable") this.setSuspended(reason, detail);
+      if (!after.suspended || after.suspended_reason === "journal-unwritable") {
+        // A journal that cannot be trusted cannot show whether this database was
+        // restored either: dashboard authority is ended once, on entering the suspension.
+        if (UNVERIFIABLE.includes(reason)) this.db.transaction(() => this.invalidateDashboardAuthority())();
+        this.setSuspended(reason, detail);
+      }
       if (reason === "journal-unwritable") this.broken = true;
     } else if (after.suspended && after.suspended_reason === "journal-unwritable") {
       this.clearSuspension();
@@ -284,22 +305,24 @@ export class MachineAccessService implements MachineAccess {
       ? [{ seq: journal.startEpoch, op: "access.recovery", targets: { recoveryId: journal.recoveryId, at: journal.genesisAt }, at: journal.genesisAt, status: "committed" }]
       : [];
     const effect = this.replay([...recovery, ...pending], J, true);
+    this.startup.restoreDetected = true;
     if (last && last.status === "unmarked") this.writer!.mark(last.seq, "commit", this.now());
     return { reason: "restore-detected", detail: { reapplied: pending.length, ...effect } };
   }
 
   private replay(entries: JournalEntry[], epoch: number, detected: boolean): ReductionEffect {
-    const total: ReductionEffect = { credentials: 0, grants: 0, clients: 0, apis: 0 };
+    const total = emptyEffect();
     this.db.transaction(() => {
       for (const entry of entries) {
-        const effect = applyReduction(this.db, checkTargets(entry.op, entry.targets));
-        total.credentials += effect.credentials;
-        total.grants += effect.grants;
-        total.clients += effect.clients;
-        total.apis += effect.apis;
+        const plan = checkTargets(entry.op, entry.targets);
+        const effect = applyReduction(this.db, plan, { keyFor: this.keyFor });
+        for (const key of Object.keys(total) as Array<keyof ReductionEffect>) total[key] += effect[key];
+        if (plan.op === "mqtt.credential.delete" && effect.mqttCredentials > 0) this.startup.revokedMqttUsernames.push(plan.targets.username);
       }
+      this.options.fault?.("in-replay");
       this.setEpoch(epoch);
       if (detected) {
+        this.invalidateDashboardAuthority(total);
         const current = this.state();
         // An unfinished recovery keeps its reason and id; the replay still applies.
         if (current.suspended !== 1 || current.suspended_reason === "journal-unwritable") this.setSuspended("restore-detected", { reapplied: entries.length, ...total });
@@ -307,6 +330,35 @@ export class MachineAccessService implements MachineAccess {
       }
     })();
     return total;
+  }
+
+  /**
+   * H3b: a restored database (or one whose journal cannot be trusted to show whether it
+   * was restored) may hold sessions, signing secrets and tokens that were ended after it
+   * was copied. End every refresh session, give the database-managed JWT secret a new
+   * value through H2, and refuse access tokens issued before now, so nobody keeps
+   * authority the database can no longer vouch for: everyone signs in again, against the
+   * replayed accounts. An externally supplied JWT_SECRET is not changed (and not claimed
+   * to be); the not-before time ends its tokens instead. Call inside a transaction.
+   */
+  private invalidateDashboardAuthority(total?: ReductionEffect): void {
+    const sessions = this.db.prepare("DELETE FROM refresh_tokens").run().changes;
+    if (total) total.sessions += sessions;
+    const external = Boolean(process.env.JWT_SECRET);
+    if (!external) {
+      const sealed = createSecretCodec(this.ring).sealSetting("jwt_secret", randomBytes(32).toString("base64url"));
+      this.db.prepare("INSERT INTO system_settings (key, value) VALUES ('jwt_secret', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(sealed);
+    }
+    const notBefore = Math.floor(this.now() / 1000) * 1000;
+    this.db.prepare("INSERT INTO system_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(TOKENS_NOT_BEFORE_SETTING, String(notBefore));
+    this.startup.dashboardInvalidated = { sessions, jwtSecretRotated: !external };
+    invalidateTokenCache();
+    logger.warn(
+      { sessions, jwtSecretRotated: !external },
+      external
+        ? "Dashboard sessions ended and access tokens issued before now refused. JWT_SECRET is set outside Aeolus and was not changed: replace it to end its signing authority (docs/reference/operations.md, Machine access after a restore)"
+        : "Dashboard sessions ended, the JWT signing secret replaced and earlier access tokens refused: everyone signs in again",
+    );
   }
 
   private initialise(startEpoch: number, recoveryId: string | null): string {
@@ -320,6 +372,11 @@ export class MachineAccessService implements MachineAccess {
 
   suspended(): boolean {
     return this.cachedSuspended;
+  }
+
+  /** What the last start() did for dashboard and broker authority. */
+  startupOutcome(): StartupOutcome {
+    return { ...this.startup, revokedMqttUsernames: [...this.startup.revokedMqttUsernames] };
   }
 
   /** The journal is trusted, writable and consistent with the database. */
@@ -454,7 +511,7 @@ export class MachineAccessService implements MachineAccess {
     const resuming = state.suspended === 1 && state.suspended_reason === "recovery-in-progress" && state.recovery_id !== null;
     const recoveryId = resuming ? state.recovery_id! : randomUUID();
     const at = this.now();
-    let effect: ReductionEffect = { credentials: 0, grants: 0, clients: 0, apis: 0 };
+    let effect: ReductionEffect = emptyEffect();
     // R1: revoke everything in the database and bump the epoch, still suspended. A copy
     // of the database from before this step is older than the new journal's start.
     this.db.transaction(() => {
@@ -538,6 +595,25 @@ export function suspendForKeyringRecovery(db: DatabaseType, at: number): void {
 export function withReduction<T>(db: DatabaseType, plan: ReductionPlan | null, body: () => T): T {
   const run = () => db.transaction(body)();
   return plan ? machineAccess().reduce(plan, run) : run();
+}
+
+/**
+ * Run a dashboard or MQTT credential reduction (H3b) through the journal. When the
+ * journal cannot record it (machine access is suspended for an unusable journal), the
+ * change is still made, unjournaled, with a warning: refusing a logout, a password change
+ * or a revocation would keep that authority usable now, while a journal that cannot be
+ * trusted already cannot prove a later restore. Machine access stays suspended until
+ * recovery. A change that also withdraws Project API approvals is not made this way: it
+ * goes through withReduction and is refused, as in H3a.
+ */
+export function withAuthorityReduction<T>(db: DatabaseType, plan: ReductionPlan, body: () => T): T {
+  try {
+    return withReduction(db, plan, body);
+  } catch (error) {
+    if (!(error instanceof MachineAccessError) || error.code !== "unavailable") throw error;
+    logger.warn({ op: plan.op }, "The access journal could not record this change, so it was made without a journal record: a database restored to before it may not undo it");
+    return db.transaction(body)();
+  }
 }
 
 /** Verify and settle the journal at startup. Throws only when durability cannot be established. */

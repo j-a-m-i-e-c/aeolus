@@ -1,6 +1,7 @@
 import express, { type Express } from "express";
 import type { Database as DatabaseType } from "better-sqlite3";
 import type { EventEmitter } from "node:events";
+import type { RequestHandler } from "express";
 import jwt from "jsonwebtoken";
 import cookieParser from "cookie-parser";
 import { corsMiddleware } from "../api/middleware/cors-config.js";
@@ -81,6 +82,7 @@ export function createTestApp(
   app.use(cookieParser());
   app.use(requestLogger);
   app.use(metricsMiddleware());
+  app.use(provisionTokenAccounts(db));
   app.use(authenticate);
 
   // ─── Dependencies ────────────────────────────────────────────────────────
@@ -208,6 +210,33 @@ export function createTestApp(
 
 // ─── Auth Token Factory ──────────────────────────────────────────────────────
 
+/**
+ * Test-only: create the dashboard account a test token names, when it does not exist.
+ * `authenticate` refuses a token whose account is gone and takes the role and group
+ * from the database (H3b), so tokens from createAuthToken() need a matching row. An
+ * existing account is left as it is: its database role wins, as in production. Never
+ * mounted outside tests.
+ */
+export function provisionTokenAccounts(db: DatabaseType): RequestHandler {
+  return (req, _res, next) => {
+    const header = req.headers.authorization;
+    const claims = header?.startsWith("Bearer ") ? jwt.decode(header.slice(7)) : null;
+    if (claims && typeof claims === "object" && typeof claims.userId === "string") ensureTestAccount(db, claims as Record<string, unknown>);
+    next();
+  };
+}
+
+/** Insert the account described by token claims unless one with that id exists. */
+export function ensureTestAccount(db: DatabaseType, claims: { userId?: unknown; username?: unknown; role?: unknown; groupId?: unknown }): void {
+  const id = String(claims.userId);
+  if (db.prepare("SELECT 1 FROM users WHERE id = ?").get(id)) return;
+  const role = claims.role === "admin" ? "admin" : "user";
+  const groupId = typeof claims.groupId === "string" && db.prepare("SELECT 1 FROM groups WHERE id = ?").get(claims.groupId) ? claims.groupId : null;
+  const username = typeof claims.username === "string" ? claims.username : id;
+  const taken = db.prepare("SELECT 1 FROM users WHERE username = ?").get(username);
+  db.prepare("INSERT INTO users (id, username, password_hash, role, group_id, created_at) VALUES (?, ?, 'x', ?, ?, ?)")
+    .run(id, taken ? `${username}#${id}` : username, role, groupId, Date.now());
+}
 /**
  * Generate a valid JWT token for test requests.
  * The token is signed with TEST_JWT_SECRET and will be accepted

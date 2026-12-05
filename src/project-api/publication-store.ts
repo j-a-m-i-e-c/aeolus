@@ -18,7 +18,7 @@ import type { CompiledProjectApi } from "./api-compiler.js";
 import { API_RUNTIME_CONTRACT } from "./api-sandbox.js";
 import { parseApiManifest, type CompiledApiRoute } from "./manifest.js";
 import { activeGrantsOf, auditGrantRevocations, routeFingerprint, writeAudit, type AuditContext, type AuditFields } from "./audit.js";
-import { applyReduction, type ReductionPlan } from "../access/reductions.js";
+import { applyReduction, type ReductionPlan, type ReductionTargets } from "../access/reductions.js";
 import { MachineAccessError, withReduction } from "../access/service.js";
 
 export const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,46})[a-z0-9]$/;
@@ -487,27 +487,46 @@ export function withdrawApprovalsBy(
   changeUser: () => void,
   now: () => number = Date.now,
 ): number {
+  const withdrawal = planApprovalWithdrawal(db, publisherUserId, ctx, reason, now());
+  const plan: ReductionPlan | null = withdrawal.approvals ? { op: "publisher.withdrawn", targets: withdrawal.approvals } : null;
+  withReduction(db, plan, () => {
+    withdrawal.audit();
+    if (plan) applyReduction(db, plan);
+    changeUser();
+  });
+  return withdrawal.count;
+}
+
+/**
+ * Plan the withdrawal of every publication `publisherUserId` approved: the
+ * `publisher.withdrawn` targets (null when nothing is approved, or the database has no
+ * API tables) and the audit records to write in the same transaction. User deletion and
+ * demotion carry these targets inside their own journaled operation (H3b), so one intent
+ * covers the whole change.
+ */
+export function planApprovalWithdrawal(
+  db: DatabaseType,
+  publisherUserId: string,
+  ctx: AuditContext,
+  reason: "publisher-demoted" | "publisher-deleted",
+  at: number,
+): { approvals: ReductionTargets["publisher.withdrawn"] | null; count: number; audit: () => void } {
   // Databases built without migrations (some unit-test schemas) have no API tables.
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_apis'").get()) {
-    db.transaction(changeUser)();
-    return 0;
+    return { approvals: null, count: 0, audit: () => undefined };
   }
   const approved = db.prepare(`SELECT a.id, a.automation_id, a.slug, s.id AS snapshot_id, s.content_hash
       FROM project_apis a JOIN project_api_snapshots s ON s.id = a.published_snapshot_id
       WHERE s.published_by = ?`).all(publisherUserId) as Array<{ id: string; automation_id: string; slug: string; snapshot_id: string; content_hash: string }>;
   const grantsByApi = new Map(approved.map((api) => [api.id, activeGrantsOf(db, api.id)]));
-  const at = now();
-  const plan: ReductionPlan | null = approved.length > 0
+  const approvals = approved.length > 0
     ? {
-      op: "publisher.withdrawn",
-      targets: {
-        userId: publisherUserId, reason, at, revokedBy: ctx.actor.userId,
-        apis: approved.map((api) => ({ apiId: api.id, snapshotId: api.snapshot_id })),
-        grantIds: [...grantsByApi.values()].flat().map((grant) => grant.id),
-      },
+      userId: publisherUserId, reason, at, revokedBy: ctx.actor.userId,
+      apis: approved.map((api) => ({ apiId: api.id, snapshotId: api.snapshot_id })),
+      grantIds: [...grantsByApi.values()].flat().map((grant) => grant.id),
     }
     : null;
-  withReduction(db, plan, () => {
+  const audit = () => {
     for (const api of approved) {
       const grants = grantsByApi.get(api.id)!;
       auditGrantRevocations(db, ctx, api.id, grants, "publication-withdrawn", at);
@@ -516,8 +535,6 @@ export function withdrawApprovalsBy(
         metadata: { reason, publisherUserId, slug: api.slug, revokedGrants: grants.length },
       }, at);
     }
-    if (plan) applyReduction(db, plan);
-    changeUser();
-  });
-  return approved.length;
+  };
+  return { approvals, count: approved.length, audit };
 }

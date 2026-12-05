@@ -19,6 +19,7 @@ vi.mock("../db/database.js", async (importOriginal) => {
 const { WsServer } = await import("./ws-server.js");
 const { generateAccessToken, _resetSecretCache } = await import("../auth/token-service.js");
 const { createDeviceExposureResolver } = await import("../auth/device-exposure-resolver.js");
+const { USER_AUTHORITY_REDUCED } = await import("../core/event-bus.js");
 
 // Minimal DeviceRegistry mock
 function createMockRegistry() {
@@ -178,6 +179,40 @@ describe("WsServer Authentication", () => {
       const { code, reason } = await waitForClose(ws);
       expect(code).toBe(4001);
       expect(reason).toBe("Authentication required");
+    });
+
+    it("rejects a valid token whose account was deleted (H3b)", async () => {
+      const token = generateAccessToken({ userId: "user-1", username: "user1", role: "user", groupId: "group-1" });
+      testDb.prepare("DELETE FROM users WHERE id = 'user-1'").run();
+      const { code, reason } = await waitForClose(authenticatedWebSocket(port, token));
+      expect(code).toBe(4001);
+      expect(reason).toBe("Invalid token");
+    });
+
+    it("observes with the account's current role, not the token's: a demoted admin gets no admin-only events (H3b)", async () => {
+      const token = generateAccessToken({ userId: "admin-1", username: "admin", role: "admin", groupId: null });
+      testDb.prepare("UPDATE users SET role = 'user' WHERE id = 'admin-1'").run();
+      const ws = authenticatedWebSocket(port, token);
+      const collected = collectMessages(ws);
+      await collected.waitForCount(1);
+      eventBus.emit("unscoped-event", { x: 1 });
+      eventBus.emit("public-event", { x: 2 });
+      await collected.waitForCount(2);
+      expect((collected.messages as Array<{ type: string }>).map((m) => m.type)).toEqual(["snapshot", "public"]);
+      ws.close();
+    });
+
+    it("closes every socket of an account whose authority was reduced, and no other (H3b)", async () => {
+      const admin = authenticatedWebSocket(port, generateAccessToken({ userId: "admin-1", username: "admin", role: "admin", groupId: null }));
+      const user = authenticatedWebSocket(port, generateAccessToken({ userId: "user-1", username: "user1", role: "user", groupId: "group-1" }));
+      const adminMessages = collectMessages(admin);
+      const userMessages = collectMessages(user);
+      await Promise.all([adminMessages.waitForCount(1), userMessages.waitForCount(1)]);
+      const closed = waitForClose(user);
+      eventBus.emit(USER_AUTHORITY_REDUCED, { userId: "user-1" });
+      expect(await closed).toEqual({ code: 4003, reason: "Authority changed" });
+      expect(admin.readyState).toBe(WebSocket.OPEN);
+      admin.close();
     });
 
     it("should reject connection with invalid token (close code 4001)", async () => {

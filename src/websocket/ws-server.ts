@@ -7,9 +7,9 @@ import type { EventEmitter } from "node:events";
 import type { DeviceRegistry } from "../core/device-registry.js";
 import type { Device } from "../core/types.js";
 import type { DeviceExposureResolver } from "../auth/device-exposure-resolver.js";
-import { verifyAccessTokenWithExpiry } from "../auth/token-service.js";
+import { currentAuthority, verifyAccessTokenWithExpiry } from "../auth/token-service.js";
 import { getUserAccessibleTabs } from "../auth/permission-service.js";
-import { WS_CLIENT_CONNECT, WS_CLIENT_DISCONNECT, WS_BROADCAST } from "../core/event-bus.js";
+import { WS_CLIENT_CONNECT, WS_CLIENT_DISCONNECT, WS_BROADCAST, USER_AUTHORITY_REDUCED } from "../core/event-bus.js";
 import logger from "../logger.js";
 
 /** Time (ms) a client has to send a valid auth message before disconnection */
@@ -135,6 +135,15 @@ export class WsServer {
       });
     });
 
+    // A deleted or demoted account, or one whose password changed, keeps no live
+    // socket: it closes as an expired token does, and a reconnect is authenticated anew.
+    eventBus.on(USER_AUTHORITY_REDUCED, (data: unknown) => {
+      const userId = (data as { userId?: unknown } | null)?.userId;
+      for (const [socket, client] of this.clients) {
+        if (client.userId === userId && socket.readyState === WebSocket.OPEN) socket.close(4003, "Authority changed");
+      }
+    });
+
     // Data-driven broadcast registration. Each mapping derives its own
     // server-side visibility; an absent resolver means the event is unscoped
     // and therefore admin-only (fail-closed).
@@ -154,7 +163,11 @@ export class WsServer {
     let expiresAt: number;
     try {
       const verified = verifyAccessTokenWithExpiry(token);
-      payload = verified.payload;
+      // The account as it is now (H3b): a deleted account is refused, and a demoted
+      // one observes only what its current role allows.
+      const account = currentAuthority(verified.payload);
+      if (!account) throw new Error("account no longer exists");
+      payload = account;
       expiresAt = verified.expiresAt;
     } catch {
       logger.debug("WebSocket connection rejected: invalid or expired token");

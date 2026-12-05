@@ -2,7 +2,7 @@
 // Implements: authenticate, requireAdmin, requireTabPermission, setupGuard
 
 import type { Request, Response, NextFunction, RequestHandler } from "express";
-import { verifyAccessToken } from "./token-service.js";
+import { currentAuthority, verifyAccessToken } from "./token-service.js";
 import { hasPermission, type PermissionLevel } from "./permission-service.js";
 import type { PermissionResolver, ResourceKind } from "./permission-resolver.js";
 import {
@@ -88,19 +88,17 @@ export function authenticate(
     throw new UnauthorizedError();
   }
 
+  let account: ReturnType<typeof currentAuthority>;
   try {
-    const payload = verifyAccessToken(token);
-    req.user = {
-      userId: payload.userId,
-      username: payload.username,
-      role: payload.role,
-      groupId: payload.groupId,
-      sessionType: payload.sessionType ?? "normal",
-    };
-    next();
+    account = currentAuthority(verifyAccessToken(token));
   } catch {
     throw new UnauthorizedError();
   }
+  // The account as it is now (H3b): a deleted account is refused, and a demoted one
+  // has only its current role, whatever the token says.
+  if (!account) throw new UnauthorizedError();
+  req.user = account;
+  next();
 }
 
 /**

@@ -11,12 +11,19 @@ import { createDeviceRoutes } from "./device.routes.js";
 import { authenticate } from "../../auth/auth-middleware.js";
 import { _resetSecretCache } from "../../auth/token-service.js";
 import { errorHandler } from "../middleware/error-handler.js";
+import { createTestDatabase } from "../../__test-helpers__/database-factory.js";
 import type { DeviceRegistry } from "../../core/device-registry.js";
 import type { CommandService } from "../../automations/command-service.js";
 import type { CapabilityDescriptor } from "../../connectors/connector.interface.js";
 import type { StateHistory } from "../../core/state-history.js";
 import type { Device } from "../../core/types.js";
 
+// authenticate checks the account behind a token against the database (H3b).
+const accounts = vi.hoisted(() => ({ db: null as unknown as import("better-sqlite3").Database }));
+vi.mock("../../db/database.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../db/database.js")>()),
+  getDatabase: () => accounts.db,
+}));
 // Mock logger — keep test output clean.
 vi.mock("../../logger.js", () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -91,6 +98,12 @@ describe("device.routes — destructive history routes require admin", () => {
   beforeEach(() => {
     process.env.JWT_SECRET = TEST_SECRET;
     _resetSecretCache();
+    accounts.db = createTestDatabase();
+    accounts.db.prepare("INSERT INTO groups (id, name, created_at) VALUES ('group-1', 'g', 1)").run();
+    for (const role of ["admin", "user"]) {
+      accounts.db.prepare("INSERT INTO users (id, username, password_hash, role, group_id, created_at) VALUES (?, ?, 'x', ?, ?, 1)")
+        .run(`user-${role}`, role, role, role === "admin" ? null : "group-1");
+    }
 
     mockRegistry = {
       getAll: vi.fn().mockReturnValue([]),

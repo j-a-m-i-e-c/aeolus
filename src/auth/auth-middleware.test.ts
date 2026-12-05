@@ -34,7 +34,14 @@ import { errorHandler } from "../api/middleware/error-handler.js";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
+/** Sign a token, and give it the account it names, with the same role (H3b checks it). */
 function createToken(payload: Record<string, unknown>, secret = TEST_SECRET): string {
+  if (typeof payload.userId === "string" && testDb.open) {
+    testDb.prepare("DELETE FROM users WHERE id = ?").run(payload.userId);
+    const groupId = typeof payload.groupId === "string" && testDb.prepare("SELECT 1 FROM groups WHERE id = ?").get(payload.groupId) ? payload.groupId : null;
+    testDb.prepare("INSERT INTO users (id, username, password_hash, role, group_id, created_at) VALUES (?, ?, 'x', ?, ?, 1)")
+      .run(payload.userId, String(payload.username ?? payload.userId), payload.role === "admin" ? "admin" : "user", groupId);
+  }
   return jwt.sign(payload, secret, { algorithm: "HS256", expiresIn: "15m" });
 }
 
@@ -150,6 +157,41 @@ describe("auth-middleware", () => {
       expect(res.status).toBe(200);
       expect(res.body.user.userId).toBe("user-1");
       expect(res.body.user.role).toBe("admin");
+    });
+
+    it("takes the role from the account, not the token: a demoted admin's token carries no admin role (H3b)", async () => {
+      const token = createToken({ userId: "user-1", username: "testuser", role: "admin", groupId: null });
+      testDb.prepare("UPDATE users SET role = 'user' WHERE id = 'user-1'").run();
+      const app = express();
+      app.use(authenticate);
+      app.get("/api/devices", (req, res) => res.json({ user: req.user }));
+      app.get("/api/admin", requireAdmin, (_req, res) => res.json({ ok: true }));
+      app.use(errorHandler);
+      expect((await request(app, "GET", "/api/devices", { Authorization: `Bearer ${token}` })).body.user.role).toBe("user");
+      expect((await request(app, "GET", "/api/admin", { Authorization: `Bearer ${token}` })).status).toBe(403);
+    });
+
+    it("refuses a valid token whose account was deleted (H3b)", async () => {
+      const token = createToken({ userId: "user-1", username: "testuser", role: "admin", groupId: null });
+      testDb.prepare("DELETE FROM users WHERE id = 'user-1'").run();
+      const app = express();
+      app.use(authenticate);
+      app.get("/api/devices", (_req, res) => res.json([]));
+      app.use(errorHandler);
+      expect((await request(app, "GET", "/api/devices", { Authorization: `Bearer ${token}` })).status).toBe(401);
+    });
+
+    it("refuses a token issued before the not-before time a detected restore sets (H3b)", async () => {
+      const token = createToken({ userId: "user-1", username: "testuser", role: "admin", groupId: null, iat: Math.floor(Date.now() / 1000) - 60 });
+      testDb.prepare("INSERT INTO system_settings (key, value) VALUES ('auth_tokens_not_before', ?)").run(String(Date.now() - 1000));
+      _resetSecretCache();
+      const app = express();
+      app.use(authenticate);
+      app.get("/api/devices", (_req, res) => res.json([]));
+      app.use(errorHandler);
+      expect((await request(app, "GET", "/api/devices", { Authorization: `Bearer ${token}` })).status).toBe(401);
+      const fresh = createToken({ userId: "user-1", username: "testuser", role: "admin", groupId: null });
+      expect((await request(app, "GET", "/api/devices", { Authorization: `Bearer ${fresh}` })).status).toBe(200);
     });
   });
 

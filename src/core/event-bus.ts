@@ -41,4 +41,6 @@ export const COMMAND_LIFECYCLE_TRANSITION = "command:lifecycle-transition" as co
 export const CONFIGURATION_INVALIDATED = "configuration:invalidated" as const;
 
 /** Typed event bus instance used across the application */
+/** A dashboard account was deleted, demoted or had its password changed (H3b): end its live sockets. */
+export const USER_AUTHORITY_REDUCED = "auth:authority-reduced" as const;
 export const eventBus = new EventEmitter();

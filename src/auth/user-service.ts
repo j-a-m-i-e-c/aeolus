@@ -5,8 +5,14 @@
 import crypto from "node:crypto";
 import bcrypt from "bcrypt";
 import { getDatabase } from "../db/database.js";
-import { withdrawApprovalsBy } from "../project-api/publication-store.js";
+import { planApprovalWithdrawal } from "../project-api/publication-store.js";
 import type { AuditContext } from "../project-api/audit.js";
+import { applyReduction, passwordJournalContext, type ReductionPlan } from "../access/reductions.js";
+import { withAuthorityReduction, withReduction } from "../access/service.js";
+import { activeKey } from "../secrets/keyring.js";
+import { sealSecret } from "../secrets/envelope.js";
+import { secretCodec } from "../secrets/secret-store.js";
+import { eventBus, USER_AUTHORITY_REDUCED } from "../core/event-bus.js";
 import {
   BadRequestError,
   ConflictError,
@@ -212,12 +218,9 @@ export async function updateUser(
   if (updates.role !== undefined && updates.role !== existing.role) {
     if (existing.role === "admin" && updates.role === "user") {
       assertNotLastAdmin();
-      // A demoted admin's Project API approvals are withdrawn in the same
-      // transaction, journaled first (H3a); promoting them back later restores none
-      // (ADR-0027).
-      withdrawApprovalsBy(db, id, auditContext(actor), "publisher-demoted", () => {
-        db.prepare("UPDATE users SET role = ? WHERE id = ?").run(updates.role, id);
-      });
+      // One journaled reduction (H3b) that also withdraws the demoted admin's Project
+      // API approvals (H3a); promoting them back later restores none (ADR-0027).
+      reduceAccount(db, "user.demote", id, auditContext(actor));
     } else {
       db.prepare("UPDATE users SET role = ? WHERE id = ?").run(updates.role, id);
     }
@@ -236,14 +239,10 @@ export async function updateUser(
   if (updates.password !== undefined) {
     validatePassword(updates.password);
     const passwordHash = await bcrypt.hash(updates.password, BCRYPT_COST);
-    db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(
-      passwordHash,
-      id,
-    );
-    // Revoke all existing refresh tokens so a stolen/old session cannot keep
-    // minting access tokens after an admin resets the password (audit High 2).
-    // Mirrors the self-service `changePassword` revocation.
-    db.prepare("DELETE FROM refresh_tokens WHERE user_id = ?").run(id);
+    // Also revokes every refresh session, so a stolen/old session cannot keep minting
+    // access tokens after an admin resets the password (audit High 2). Mirrors the
+    // self-service `changePassword`.
+    setPasswordHash(id, passwordHash);
   }
 
   if (updates.groupId !== undefined) {
@@ -275,12 +274,41 @@ export function deleteUser(id: string, actor?: UserChangeActor): void {
     assertNotLastAdmin();
   }
 
-  // Delete user — refresh_tokens cascade via ON DELETE CASCADE. A deleted admin's
-  // Project API approvals are withdrawn in the same transaction, journaled first
-  // (H3a, ADR-0027).
-  const remove = () => { db.prepare("DELETE FROM users WHERE id = ?").run(id); };
-  if (user.role === "admin") withdrawApprovalsBy(db, id, auditContext(actor), "publisher-deleted", remove);
-  else db.transaction(remove)();
+  // One journaled reduction (H3b): the account and its sessions, and a deleted admin's
+  // Project API approvals (H3a, ADR-0027).
+  reduceAccount(db, "user.delete", id, auditContext(actor));
+}
+
+/**
+ * Delete or demote an account through the machine-access journal, with the Project API
+ * approvals it withdraws in the same intent. With approvals the change is refused when
+ * the journal cannot record it (H3a); without, it is made unjournaled with a warning
+ * (H3b, see withAuthorityReduction). Live sessions and sockets of the account end.
+ */
+function reduceAccount(db: ReturnType<typeof getDatabase>, op: "user.delete" | "user.demote", userId: string, ctx: AuditContext): void {
+  const at = Date.now();
+  const withdrawal = planApprovalWithdrawal(db, userId, ctx, op === "user.delete" ? "publisher-deleted" : "publisher-demoted", at);
+  const plan: ReductionPlan = { op, targets: { userId, at, revokedBy: ctx.actor.userId, approvals: withdrawal.approvals } };
+  const body = () => {
+    withdrawal.audit();
+    applyReduction(db, plan);
+  };
+  if (withdrawal.approvals) withReduction(db, plan, body);
+  else withAuthorityReduction(db, plan, body);
+  eventBus.emit(USER_AUTHORITY_REDUCED, { userId });
+}
+
+/**
+ * Store a new password hash and end every refresh session of the account, journaled
+ * (H3b). The intent carries the new bcrypt hash sealed under the keyring, never the
+ * password, so a restored database gets the new verifier back, not the old one.
+ */
+function setPasswordHash(userId: string, passwordHash: string): void {
+  const db = getDatabase();
+  const sealed = sealSecret(passwordHash, activeKey(secretCodec().keyring), "journal-secret", passwordJournalContext(userId));
+  const plan: ReductionPlan = { op: "user.password", targets: { userId, passwordHash: sealed, at: Date.now() } };
+  withAuthorityReduction(db, plan, () => applyReduction(db, plan));
+  eventBus.emit(USER_AUTHORITY_REDUCED, { userId });
 }
 
 /** Who made a user-management change, for the Project API audit history. */
@@ -321,14 +349,8 @@ export async function changePassword(
   validatePassword(newPassword);
 
   const passwordHash = await bcrypt.hash(newPassword, BCRYPT_COST);
-  const db = getDatabase();
-  db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(
-    passwordHash,
-    userId,
-  );
-
-  // Revoke all refresh tokens for this user
-  db.prepare("DELETE FROM refresh_tokens WHERE user_id = ?").run(userId);
+  // Also revokes every refresh session of the user.
+  setPasswordHash(userId, passwordHash);
 }
 
 /**

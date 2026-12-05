@@ -23,7 +23,7 @@ const KEY_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const B64URL = /^[A-Za-z0-9_-]+$/;
 
 /** What a data key is for. A new purpose gets a new HKDF info string. */
-export type SecretPurpose = "connector-secret" | "setting-secret";
+export type SecretPurpose = "connector-secret" | "setting-secret" | "journal-secret";
 
 export class EnvelopeError extends Error {
   constructor(readonly reason: "malformed" | "unsupported-version" | "unknown-key" | "authentication-failed", message: string) {
@@ -110,3 +110,5 @@ export function openSecret(value: string, keyFor: (id: string) => RootKey | unde
 export const connectorContext = (instanceId: string, fieldId: string): string => `connector:${instanceId}:${fieldId}`;
 /** Where a system setting is stored. */
 export const settingContext = (key: string): string => `setting:${key}`;
+/** Where a secret carried by a machine-access journal record belongs (H3b). */
+export const journalContext = (what: string, id: string): string => `journal:${what}:${id}`;

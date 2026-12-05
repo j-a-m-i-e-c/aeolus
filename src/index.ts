@@ -61,7 +61,7 @@ import { createPublicDemoGuard } from "./demo/public-demo-guard.js";
 import { createDemoScrubMiddleware } from "./demo/demo-scrub.js";
 import { createDemoRuleAccessReader } from "./demo/demo-rule-access.js";
 import { createAuthRoutes } from "./api/routes/auth.routes.js";
-import { ensureBackendCredential } from "./auth/mqtt-credential-service.js";
+import { ensureBackendCredential, regeneratePasswordFile } from "./auth/mqtt-credential-service.js";
 
 import { createSystemRoutes } from "./api/routes/system.routes.js";
 import { createProjectApiRoutes } from "./api/routes/project-api.routes.js";
@@ -162,6 +162,9 @@ async function main(): Promise<void> {
       );
     } else {
       logger.info("Machine-access journal verified");
+    }
+    if (machineAccessService.startupOutcome().restoreDetected) {
+      logger.error("A restored database was detected: account, password, session and credential withdrawals made after the backup were applied again (H3b)");
     }
   }
 
@@ -293,6 +296,22 @@ async function main(): Promise<void> {
     await provisioningService.initialize();
   } else {
     logger.info("MQTT broker management unavailable in this runtime (live broker paths not configured)");
+  }
+  // H3b: device credentials the journal removed again from a restored database. The
+  // password file was rebuilt above from the replayed database; the broker refuses them
+  // only once it has reloaded it, which this does not confirm.
+  {
+    const revoked = machineAccessService.startupOutcome().revokedMqttUsernames;
+    if (revoked.length > 0) {
+      if (!brokerManagementAvailable) regeneratePasswordFile();
+      const level = provisioningService.getStatus().level;
+      logger.warn(
+        { usernames: revoked, level, reloadStrategy: process.env.MQTT_RELOAD_STRATEGY ?? "none" },
+        level === "open"
+          ? "MQTT device credentials revoked after the database backup were removed again, but the broker is in open mode and checks no password"
+          : "MQTT device credentials revoked after the database backup were removed again and the broker password file rewritten without them; the broker refuses them once it has reloaded the file",
+      );
+    }
   }
 
   // 4. Connector Framework (needed before CommandService)
