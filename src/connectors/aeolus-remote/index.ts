@@ -7,7 +7,7 @@
 
 import type { Connector, ConnectorConfigSchema, ConnectorContext, ConnectorMetadata } from "../connector.interface.js";
 import { AeolusRemoteConnector, CONNECTOR_ID } from "./connector.js";
-import { MAX_RESPONSE_KIB, POLL_SECONDS, STALE_AFTER_SECONDS, parseRemoteConfig } from "./config.js";
+import { MAX_RESPONSE_KIB, MAX_TRUSTED_CERTIFICATE_BYTES, MAX_TRUSTED_CERTIFICATES, POLL_SECONDS, STALE_AFTER_SECONDS, parseRemoteConfig } from "./config.js";
 
 export const metadata: ConnectorMetadata = {
   id: CONNECTOR_ID,
@@ -50,6 +50,15 @@ export const configSchema: ConnectorConfigSchema = [
     required: false,
     default: false,
     helpText: "Only for a trusted LAN or VPN: over plain HTTP the key and readings cross the network unencrypted. HTTPS is never downgraded.",
+  },
+  {
+    id: "trustedCertificate",
+    label: "Trusted certificate (PEM, optional)",
+    type: "text",
+    multiline: true,
+    required: false,
+    placeholder: "-----BEGIN CERTIFICATE----- …",
+    helpText: `For a remote that uses a private CA or a self-signed certificate: paste the CA certificate (or the remote's own certificate) in PEM form. It replaces the public CAs for this connection only; the certificate and host name are still verified, and verification is never turned off. Certificates only, never a private key; up to ${MAX_TRUSTED_CERTIFICATES}, ${MAX_TRUSTED_CERTIFICATE_BYTES / 1024} KiB in all. Leave empty for a publicly trusted certificate.`,
   },
   {
     id: "pollIntervalSeconds",

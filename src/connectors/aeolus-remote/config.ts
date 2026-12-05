@@ -1,6 +1,7 @@
 // src/connectors/aeolus-remote/config.ts — parse and validate one remote instance's
 // configuration. Problems are described without ever echoing the API key.
 
+import { X509Certificate } from "node:crypto";
 import { isIP } from "node:net";
 import { literalAllowed, normaliseAddress } from "./address-policy.js";
 
@@ -12,6 +13,16 @@ export const MAX_RESPONSE_KIB = { min: 1, max: 1024, default: 256 } as const;
 const API_KEY = /^aeo_[0-9a-f]{16}_[A-Za-z0-9_-]{43}$/;
 /** `/api/exposed/v1/<slug>/<route path>`: plain path segments, no query or fragment. */
 const ENDPOINT_PATH = /^\/api\/exposed\/v1\/[a-z0-9](?:[a-z0-9-]{0,62})(?:\/[A-Za-z0-9._~-]+)+$/;
+/** Trusted certificates for one instance (F6): at most this many, this many bytes in all. */
+export const MAX_TRUSTED_CERTIFICATES = 8;
+export const MAX_TRUSTED_CERTIFICATE_BYTES = 32 * 1024;
+const PEM_BLOCK = /-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\s]+?)-----END CERTIFICATE-----/g;
+
+/** One certificate block in canonical form (64-column base64), whatever whitespace it was pasted with. */
+function canonicalPem(body: string): string {
+  const base64 = body.replace(/\s+/g, "");
+  return `-----BEGIN CERTIFICATE-----\n${base64.match(/.{1,64}/g)!.join("\n")}\n-----END CERTIFICATE-----`;
+}
 const FIELD_PATH = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*){0,3}$/;
 
 export interface RemoteConfig {
@@ -32,6 +43,40 @@ export interface RemoteConfig {
   sourceTimeField: string | null;
   requireSourceTime: boolean;
   displayName: string;
+  /**
+   * PEM certificates this instance trusts instead of the public CAs: a private CA, or the
+   * peer's own self-signed certificate. Null for the public CAs. Host names are verified
+   * either way.
+   */
+  trustedCertificates: string | null;
+}
+
+/**
+ * Parse the optional trusted-certificate field. Returns the normalised PEM, null when
+ * empty, or a problem that never quotes the certificate.
+ */
+export function parseTrustedCertificates(value: unknown, now = Date.now()): { pem: string | null } | { problem: string } {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw) return { pem: null };
+  if (Buffer.byteLength(raw, "utf8") > MAX_TRUSTED_CERTIFICATE_BYTES) {
+    return { problem: `trustedCertificate must be at most ${MAX_TRUSTED_CERTIFICATE_BYTES / 1024} KiB of PEM certificates` };
+  }
+  const blocks = [...raw.matchAll(PEM_BLOCK)].map((match) => canonicalPem(match[1]!));
+  const rest = raw.replace(PEM_BLOCK, "").trim();
+  if (blocks.length === 0 || rest.length > 0) {
+    return { problem: "trustedCertificate must contain only PEM certificates (-----BEGIN CERTIFICATE----- …); a private key or other text is not accepted" };
+  }
+  if (blocks.length > MAX_TRUSTED_CERTIFICATES) return { problem: `trustedCertificate may hold at most ${MAX_TRUSTED_CERTIFICATES} certificates` };
+  for (const [index, block] of blocks.entries()) {
+    let certificate: X509Certificate;
+    try {
+      certificate = new X509Certificate(block);
+    } catch {
+      return { problem: `trustedCertificate: certificate ${index + 1} is not a valid X.509 certificate` };
+    }
+    if (Date.parse(certificate.validTo) < now) return { problem: `trustedCertificate: certificate ${index + 1} expired on ${new Date(certificate.validTo).toISOString().slice(0, 10)}` };
+  }
+  return { pem: `${blocks.join("\n")}\n` };
 }
 
 export type ParseResult = { ok: true; config: RemoteConfig } | { ok: false; problems: string[] };
@@ -106,6 +151,9 @@ export function parseRemoteConfig(raw: Record<string, unknown>): ParseResult {
   if (requireSourceTime && !sourceTimeField) problems.push("requireSourceTime needs sourceTimeField");
 
   const displayName = text(raw.displayName).slice(0, 80);
+  const trusted = parseTrustedCertificates(raw.trustedCertificate);
+  if ("problem" in trusted) problems.push(trusted.problem);
+  else if (trusted.pem && url?.protocol === "http:") problems.push("trustedCertificate applies only to an https baseUrl");
 
   if (problems.length > 0 || !url) return { ok: false, problems };
   const hostname = url.hostname.replace(/^\[|\]$/g, "");
@@ -128,6 +176,7 @@ export function parseRemoteConfig(raw: Record<string, unknown>): ParseResult {
       sourceTimeField: sourceTimeField || null,
       requireSourceTime,
       displayName: displayName || `Remote ${slug}`,
+      trustedCertificates: "pem" in trusted ? trusted.pem : null,
     },
   };
 }

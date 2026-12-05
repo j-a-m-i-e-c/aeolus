@@ -28,6 +28,8 @@ interface ConfigField {
   default?: string | number | boolean;
   placeholder?: string;
   helpText?: string;
+  /** For text fields: a multi-line text area (pasted PEM certificates). */
+  multiline?: boolean;
   options?: Array<{ label: string; value: string }>;
 }
 
@@ -152,6 +154,16 @@ function ConfigForm({
                 <option key={opt.value} value={opt.value}>{opt.label}</option>
               ))}
             </select>
+          ) : field.type === "text" && field.multiline ? (
+            <textarea
+              id={controlId(field.id)}
+              rows={5}
+              spellCheck={false}
+              placeholder={field.placeholder}
+              value={String(values[field.id] ?? field.default ?? "")}
+              onChange={(e) => update(field.id, e.target.value)}
+              className="w-full text-[10px] bg-background border border-[#2A3441] rounded px-2 py-1.5 text-[#E6EDF3] placeholder-[#6B7785] font-mono focus:outline-none focus:border-primary"
+            />
           ) : (
             <input
               id={controlId(field.id)}

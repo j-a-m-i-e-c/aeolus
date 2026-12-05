@@ -1,6 +1,8 @@
 // src/connectors/aeolus-remote/config.test.ts — what an admin may configure.
 import { describe, expect, it } from "vitest";
-import { parseRemoteConfig } from "./config.js";
+import { MAX_TRUSTED_CERTIFICATES, parseRemoteConfig, parseTrustedCertificates } from "./config.js";
+import { EXPIRED_CERT, PEER_KEY, PRIVATE_CA_CERT } from "./private-ca.fixture.js";
+import { SELF_SIGNED_CERT } from "./self-signed.fixture.js";
 import { classifyAddress, literalAllowed, normaliseAddress, resolvedAllowed } from "./address-policy.js";
 
 const KEY = "aeo_0123456789abcdef_" + "S".repeat(43);
@@ -114,5 +116,42 @@ describe("address policy", () => {
     expect(normaliseAddress("[fe80::1%eth0]")).toEqual({ address: "fe80::1", family: 6 });
     expect(normaliseAddress("::ffff:10.0.0.1")).toEqual({ address: "10.0.0.1", family: 4 });
     expect(normaliseAddress("host.lan")).toBeNull();
+  });
+});
+
+describe("trusted certificate (F6)", () => {
+  const cert = (over: Record<string, unknown>) => {
+    const parsed = parseRemoteConfig({ ...base, ...over });
+    return parsed.ok ? parsed.config.trustedCertificates : null;
+  };
+  it("is absent by default: the public CAs apply", () => {
+    expect(cert({})).toBeNull();
+    expect(cert({ trustedCertificate: "   " })).toBeNull();
+  });
+  it("accepts PEM certificates, normalising pasted line breaks and whitespace", () => {
+    expect(cert({ trustedCertificate: PRIVATE_CA_CERT })).toBe(`${PRIVATE_CA_CERT}\n`);
+    expect(cert({ trustedCertificate: PRIVATE_CA_CERT.replace(/\n/g, "\r\n") })).toBe(`${PRIVATE_CA_CERT}\n`);
+    // A single-line paste (line breaks stripped) is rewrapped.
+    expect(cert({ trustedCertificate: PRIVATE_CA_CERT.replace(/\n/g, "") })).toBe(`${PRIVATE_CA_CERT}\n`);
+    expect(cert({ trustedCertificate: `${PRIVATE_CA_CERT}\n\n${SELF_SIGNED_CERT}` })).toBe(`${PRIVATE_CA_CERT}\n${SELF_SIGNED_CERT}\n`);
+  });
+  it.each([
+    ["text that is not PEM", "hello", /only PEM certificates/],
+    ["a private key", PEER_KEY, /only PEM certificates/],
+    ["a certificate with a private key", `${PRIVATE_CA_CERT}\n${PEER_KEY}`, /only PEM certificates/],
+    ["a damaged certificate", PRIVATE_CA_CERT.replace(/[A-Za-z]{20}\n/, "AAAAAAAAAAAAAAAAAAAA\n"), /not a valid X\.509 certificate/],
+    ["an expired certificate", EXPIRED_CERT, /certificate 1 expired on 2021-01-01/],
+    ["too many certificates", Array(MAX_TRUSTED_CERTIFICATES + 1).fill(PRIVATE_CA_CERT).join("\n"), /at most 8 certificates/],
+    ["too much text", `${PRIVATE_CA_CERT}\n${"A".repeat(40 * 1024)}`, /at most 32 KiB/],
+  ])("refuses %s, without quoting it", (_name, value, problem) => {
+    const found = problems({ trustedCertificate: value }).join("; ");
+    expect(found).toMatch(problem);
+    expect(found).not.toMatch(/MII|PRIVATE KEY/);
+  });
+  it("applies only to https", () => {
+    expect(problems({ baseUrl: "http://192.168.1.20:3001", allowPlaintextHttp: true, trustedCertificate: PRIVATE_CA_CERT }).join()).toMatch(/only to an https baseUrl/);
+  });
+  it("checks expiry against the given time", () => {
+    expect(parseTrustedCertificates(EXPIRED_CERT, Date.UTC(2020, 5, 1))).toEqual({ pem: `${EXPIRED_CERT}\n` });
   });
 });

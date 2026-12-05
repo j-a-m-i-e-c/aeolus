@@ -58,6 +58,7 @@ const AVAILABLE = [
       { id: "pass", label: "Password", type: "password", required: false },
       { id: "tls", label: "TLS", type: "boolean", required: false, helpText: "use TLS" },
       { id: "mode", label: "Mode", type: "select", required: false, options: [{ label: "A", value: "a" }, { label: "B", value: "b" }] },
+      { id: "ca", label: "Trusted certificate", type: "text", multiline: true, required: false, placeholder: "-----BEGIN CERTIFICATE-----" },
     ],
   },
   {
@@ -171,12 +172,16 @@ describe("ConnectorsPage — enable flow + ConfigForm", () => {
     fireEvent.click(screen.getByRole("button", { name: "Disabled" })); // boolean toggle → Enabled
     expect(screen.getByRole("button", { name: "Enabled" })).toBeInTheDocument();
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "b" } }); // select
+    // A multiline text field is a text area that keeps line breaks (a pasted PEM).
+    const area = screen.getByLabelText("Trusted certificate");
+    expect(area.tagName).toBe("TEXTAREA");
+    fireEvent.change(area, { target: { value: "line one\nline two" } });
 
     fireEvent.click(screen.getByRole("button", { name: "Enable Connector" }));
     await waitFor(() => expect(api.enableConnector).toHaveBeenCalled());
     const [type, cfg] = api.enableConnector.mock.calls[0];
     expect(type).toBe("mqtt");
-    expect(cfg).toMatchObject({ host: "broker.local", port: 1883, tls: true, mode: "b" });
+    expect(cfg).toMatchObject({ host: "broker.local", port: 1883, tls: true, mode: "b", ca: "line one\nline two" });
   });
 
   it("launches the setup wizard for a connector that requires setup", async () => {

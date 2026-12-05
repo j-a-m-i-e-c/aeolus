@@ -10,6 +10,8 @@
 // - every DNS answer is checked inside the connection's own lookup, and the connected
 //   address is checked again;
 // - TLS verification is Node's default against the configured host name, never off;
+//   an instance may name its own trusted certificates (a private CA), which replace the
+//   public CAs for that instance's requests only;
 // - per-request dual-stack attempts of 2.5 s (Node's 250 ms default can miss a distant
 //   dual-stack peer, see e3a8db9); nothing process-wide changes;
 // - separate connection and request deadlines; a byte cap; no compression.
@@ -70,7 +72,7 @@ export interface FetchDeps {
   resolve?: Resolver;
   /** Test hook for the deadlines. */
   deadlines?: { connectMs?: number; requestMs?: number };
-  /** Test-only trust anchor; never reachable from connector config. */
+  /** Test-only trust anchor. Connector config uses RemoteConfig.trustedCertificates instead. */
   ca?: string;
 }
 
@@ -94,7 +96,9 @@ function guardedOptions(config: RemoteConfig, signal: AbortSignal, deps: FetchDe
     decode: false,
     signal,
     resolve: deps.resolve,
-    ca: deps.ca,
+    // This instance's own trust anchors (F6), for this request only; verification and the
+    // host-name check stay on. Otherwise Node's public CAs.
+    ca: config.trustedCertificates ?? deps.ca,
   };
 }
 

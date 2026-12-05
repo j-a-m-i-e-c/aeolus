@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parseRemoteConfig, type RemoteConfig } from "./config.js";
 import { CONNECT_ATTEMPT_MS, USER_AGENT, fetchRemote, policyLookup, requestOptions, type Resolver } from "./transport.js";
 import { SELF_SIGNED_CERT, SELF_SIGNED_KEY } from "./self-signed.fixture.js";
+import { EXPIRED_CERT, EXPIRED_KEY, OTHER_CA_CERT, PEER_CERT, PEER_KEY, PRIVATE_CA_CERT, WRONG_HOST_CERT, WRONG_HOST_KEY } from "./private-ca.fixture.js";
 
 const KEY = "aeo_0123456789abcdef_" + "K".repeat(43);
 const PATH = "/api/exposed/v1/site-a/conditions/summary";
@@ -160,6 +161,56 @@ describe("fetchRemote", () => {
   it("refuses an untrusted certificate and has no way to skip verification", async () => {
     const port = await listen(https.createServer({ cert: SELF_SIGNED_CERT, key: SELF_SIGNED_KEY }, (_req, res) => res.end("{}")));
     expect(await fetchRemote(cfg(`https://127.0.0.1:${port}`), signal())).toEqual({ kind: "failure", reason: "tls" });
+  });
+
+  describe("a trusted private CA (F6)", () => {
+    const tlsServer = (cert: string, key: string) => listen(https.createServer({ cert, key }, (req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ auth: req.headers.authorization === `Bearer ${KEY}` }));
+    }));
+    const withCa = (port: number, ca: string) => cfg(`https://127.0.0.1:${port}`, { trustedCertificate: ca });
+
+    it("connects, verified, to a peer whose certificate the instance's CA signed", async () => {
+      const port = await tlsServer(PEER_CERT, PEER_KEY);
+      const result = await fetchRemote(withCa(port, PRIVATE_CA_CERT), signal());
+      expect(result).toMatchObject({ kind: "response", status: 200 });
+      expect(JSON.parse((result as { body: Buffer }).body.toString())).toEqual({ auth: true });
+    });
+
+    it("trusts a peer's own self-signed certificate pasted as the trust anchor", async () => {
+      const port = await listen(https.createServer({ cert: SELF_SIGNED_CERT, key: SELF_SIGNED_KEY }, (_req, res) => res.end("{}")));
+      expect(await fetchRemote(withCa(port, SELF_SIGNED_CERT), signal())).toMatchObject({ kind: "response", status: 200 });
+    });
+
+    it("refuses a certificate the instance's CA did not sign", async () => {
+      const port = await tlsServer(PEER_CERT, PEER_KEY);
+      expect(await fetchRemote(withCa(port, OTHER_CA_CERT), signal())).toEqual({ kind: "failure", reason: "tls" });
+    });
+
+    it("still verifies the host name: a certificate for another name is refused", async () => {
+      const port = await tlsServer(WRONG_HOST_CERT, WRONG_HOST_KEY);
+      expect(await fetchRemote(withCa(port, PRIVATE_CA_CERT), signal())).toEqual({ kind: "failure", reason: "tls" });
+    });
+
+    it("refuses an expired server certificate signed by the trusted CA", async () => {
+      const port = await tlsServer(EXPIRED_CERT, EXPIRED_KEY);
+      expect(await fetchRemote(withCa(port, PRIVATE_CA_CERT), signal())).toEqual({ kind: "failure", reason: "tls" });
+    });
+
+    it("without a trusted certificate, the public CAs apply and a private-CA peer is refused", async () => {
+      const port = await tlsServer(PEER_CERT, PEER_KEY);
+      expect(await fetchRemote(cfg(`https://127.0.0.1:${port}`), signal())).toEqual({ kind: "failure", reason: "tls" });
+    });
+
+    it("is used for that instance only, never process-wide", async () => {
+      const port = await tlsServer(PEER_CERT, PEER_KEY);
+      expect(await fetchRemote(withCa(port, PRIVATE_CA_CERT), signal())).toMatchObject({ kind: "response" });
+      expect(await fetchRemote(cfg(`https://127.0.0.1:${port}`), signal())).toEqual({ kind: "failure", reason: "tls" });
+      const options = requestOptions(withCa(port, PRIVATE_CA_CERT), signal());
+      expect(options).not.toHaveProperty("rejectUnauthorized");
+      expect(options).not.toHaveProperty("checkServerIdentity");
+      expect(https.globalAgent.options.ca).toBeUndefined();
+    });
   });
 
   it("refuses a host name that resolves to loopback, before connecting", async () => {

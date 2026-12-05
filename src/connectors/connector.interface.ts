@@ -106,6 +106,9 @@ export interface ConfigFieldDescriptor {
    */
   default?: string | number | boolean;
 
+  /** For `"text"`: render a multi-line text area (for pasted PEM certificates and the like). */
+  multiline?: boolean;
+
   /**
    * Placeholder text shown inside the input when it is empty.
    * @example "192.168.1.100", "10000"
