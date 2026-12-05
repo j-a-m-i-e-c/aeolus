@@ -337,7 +337,7 @@ sudo cp "$HOME/backups/aeolus/aeolus-20260717-030000.db" \
 docker compose up -d
 ```
 
-If any Project API key or grant was revoked after the backup was taken, the backend applies those revocations again and **suspends Project API access**: API clients get `503` until an admin recovers it from the warning banner, which revokes every Project API key and grant. Leave the secrets volume as it is when you restore the database; it holds the record of those revocations. See [Machine access after a restore](reference/operations.md#machine-access-after-a-restore).
+If anything was revoked after the backup was taken (a Project API key or grant, a user, a password, a session, an MQTT device credential), the backend applies those revocations again, ends every dashboard session (everyone signs in again), replaces the stored JWT secret and **suspends Project API access**: API clients get `503` until an admin recovers it from the warning banner, which revokes every Project API key and grant. Leave the secrets volume as it is when you restore the database; it holds the record of those revocations. See [Machine access after a restore](reference/operations.md#machine-access-after-a-restore).
 
 ### Automatic pre-migration backups
 

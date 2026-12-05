@@ -1,6 +1,6 @@
 # Project APIs security and release hardening
 
-Status: **H0a, H1, F5 and H2 (H2a–H2c) implemented; H3a implemented and on `main` (`3f0b997`), reviewed after the push; H3b not started.** Baseline `ad5155e`
+Status: **H0a, H1, F5 and H2 (H2a–H2c) implemented; H3 (H3a and H3b) implemented and on `main`; reviewed after each push.** Baseline `ad5155e`
 (Project APIs Phases 0–5).
 
 | Commit | Phase | Finding |
@@ -732,16 +732,42 @@ The review of revision 2 against the H2 implementation raised twelve integration
 
 **Availability reductions audited (code review, 2026-12-05).** Every condition `resolve()` and the exposed router check was traced to the code that can change it: unpublished (journaled), automation deleted (journaled), automation disabled (now journaled), slug retired (now journaled), publisher no longer an admin (journaled through `user-service`; the migration 022 triggers cover direct changes), grant revoked or route changed (journaled), key revoked, expired early or client disabled (journaled). `authored_unrestricted` is never cleared after an automation is created, so `authority-lost` has no live path. `contract-mismatch` and `integrity` follow the running code and the stored bundle, not an admin action. A republish replaces the served snapshot without reducing access (grants survive only on unchanged route contracts, and the ones that end are journaled), so a restored database can serve the earlier snapshot's code to the same grants: that is a content rollback, not restored authority, and is not journaled.
 
-**Not protected.** A direct database change outside the journaled paths (the migration 022 triggers keep it consistent, not rollback-resistant); a rollback of the database and the secrets volume together (use `access-recovery --force`); restored dashboard sessions, passwords and admin roles (H3b). Restoring a keyring backup alone does not establish a trusted history: the journal is on the secrets volume and is not in `aeolus-secrets backup`.
+**Not protected.** A direct database change outside the journaled paths (the migration 022 triggers keep it consistent, not rollback-resistant); a rollback of the database and the secrets volume together (use `access-recovery --force`). Restored dashboard sessions, passwords and admin roles were not protected by H3a; H3b covers them (below). Restoring a keyring backup alone does not establish a trusted history: the journal is on the secrets volume and is not in `aeolus-secrets backup`.
 
 **Tests.** `src/access/journal.test.ts`, `src/access/service.test.ts` (startup table, crash matrix, every operation against a restored copy, key rotation, both recovery modes, H2 recover), `src/__integration__/access-journal-crash.integration.test.ts` (SIGKILL), `src/__integration__/project-api-exposed.integration.test.ts` (the 401/404/503 contract), `src/__integration__/project-api-remote-suspended.integration.test.ts` (the Remote consumer), H2 prune and CLI tests, the admin route tests and the dashboard tests.
+
+### H3b as built
+
+H3b extends the H3a journal, coordinator and replay; there is no second journal.
+
+**Operations.** Each is planned before the intent, applied by `applyReduction` on the live path and on replay, and idempotent.
+
+| Operation | Written by | Replay |
+|---|---|---|
+| `user.delete` | `deleteUser` | Deletes the account and its sessions, and withdraws its Project API approvals (`approvals`, the `publisher.withdrawn` targets, in the same intent) |
+| `user.demote` | `updateUser` (admin to user) | Sets the role to `user` and withdraws approvals likewise |
+| `user.password` | `changePassword`, `updateUser` (admin reset) | Sets the new bcrypt hash and ends the account's sessions that existed then. The hash is sealed (AES-256-GCM, H2 envelope, purpose `journal-secret`, context `journal:user-password:<id>`) under the key that signs the segment; it never appears in logs, responses or audit metadata |
+| `sessions.revoke` | logout (`revokeRefreshToken`), `revokeAllUserTokens` | Deletes the listed refresh sessions by row id (never the token or its hash), and with `userId` every session of that account that existed then |
+| `mqtt.credential.delete` | `deleteCredential` (both delete routes) | Deletes the credential row; startup then rebuilds the broker password file without it |
+
+A replay never removes the last administrator (that would reopen first-run setup): it locks that account (`password_hash` that no comparison accepts, sessions ended) instead.
+
+**Restore handling.** On `restore-detected`, inside the replay transaction, and on first entering an unverifiable suspension (`journal-missing`, `journal-untrusted`, `journal-replaced`, `journal-older`, `journal-mismatch`): every refresh session is deleted; the stored `jwt_secret` is replaced through the H2 codec unless `JWT_SECRET` is set; `auth_tokens_not_before` is set to now, and access tokens issued earlier are refused whatever signed them; the token service's caches are invalidated. Later starts do none of this again. After provisioning has rebuilt the password file and requested a reload, the backend logs the MQTT usernames replay removed, without claiming the broker has refused them.
+
+**Current authority.** `authenticate` and the WebSocket handshake look the account up: a missing account is refused, and the role and group come from the database, not the token. Deleting, demoting or changing the password of an account emits `auth:authority-reduced`, and the WebSocket server closes that account's sockets (`4003`).
+
+**When the journal cannot record a change.** Dashboard and MQTT reductions without Project API approvals use `withAuthorityReduction`: they are made unjournaled, with a warning, because refusing a logout or password change keeps that authority usable now. Those that withdraw approvals keep H3a's refusal.
+
+**Not protected.** Direct database edits (including the documented admin password reset by `sqlite3`); offline `aeolus-secrets rotate-credentials` (not journaled); the shared MQTT password; a restore of both volumes together.
+
+**Tests.** `src/__integration__/dashboard-rollback.integration.test.ts`: a deleted admin cannot sign in; a demoted admin's earlier token loses admin access at once and is refused after the restore; a changed or reset password does not revert; a revoked refresh cookie and every restored session are refused; a token signed with the earlier stored secret is refused; with an external `JWT_SECRET` the secret is not changed and earlier tokens are still refused; repeated starts and a replay interrupted by a crash; a password change interrupted by a crash; and a removed MQTT credential refused by a real Mosquitto broker even after the old password file was restored with the database. Unit tests in `src/access/service.test.ts`, `src/auth/auth-middleware.test.ts` and `src/websocket/ws-server.test.ts`. With the H3b replay and invalidation removed, 11 of the 12 rollback tests fail.
 
 ## Phases and approvals after this checkpoint
 
 | Next | Needs |
 |---|---|
 | H3a | Done: on `main` at `3f0b997`. Material findings from the post-push review are fixed in follow-up commits |
-| H3b | Next: dashboard sessions, passwords and admin roles after a restore |
+| H3b | Done: see "H3b as built". H3 is complete |
 | Later | The automation-disable fallback while machine access is suspended (above) |
 | H4 | Peer CA option for Aeolus Remote (F6), the HTTPS-only test route, `/try` path parameters (F8), metrics auth (F9) |
 | H5, H6 | As planned |

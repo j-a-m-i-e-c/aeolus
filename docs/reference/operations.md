@@ -454,16 +454,20 @@ Published Project APIs ([reference](project-apis.md)) are served by the backend 
 
 ### Machine access after a restore
 
-Every change that reduces Project API access (revoking or rotating a key, disabling a client, revoking a grant, a republish that ends grants, unpublishing, changing a published API's slug, disabling the automation that serves a published API, deleting an API, demoting or deleting its publisher) is first written to a journal on the secrets volume, `AEOLUS_SECRETS_DIR/access-journal/`, then committed to the database. The journal is protected with a key derived from the keyring and is never in a database backup. The database must run in WAL mode with `synchronous=FULL`; the backend sets and checks both, and refuses to start without them.
+Every change that reduces Project API access (revoking or rotating a key, disabling a client, revoking a grant, a republish that ends grants, unpublishing, changing a published API's slug, disabling the automation that serves a published API, deleting an API, demoting or deleting its publisher), and every change that reduces dashboard or MQTT authority (deleting or demoting a user, a password change or reset, signing out, removing an MQTT device credential), is first written to a journal on the secrets volume, `AEOLUS_SECRETS_DIR/access-journal/`, then committed to the database. The journal is protected with a key derived from the keyring and is never in a database backup. The database must run in WAL mode with `synchronous=FULL`; the backend sets and checks both, and refuses to start without them.
 
 At each start, after the secrets checks, the backend compares the database with the journal before it serves any Project API request:
 
 - **Consistent:** normal. A change interrupted by a crash is finished.
-- **The database is older than revocations in the journal** (a database backup was restored): every missed revocation is applied again, then machine access is **suspended**.
-- **The journal cannot be trusted** (missing, damaged, replaced, from another installation, older than the database, or signed with keys the keyring no longer holds), or the keyring was replaced by `recover`: **suspended**.
+- **The database is older than revocations in the journal** (a database backup was restored): every missed revocation is applied again: deleted and demoted users, new passwords, ended sessions, removed MQTT credentials and Project API withdrawals. Then:
+  - every refresh session is ended, so everyone signs in again;
+  - the stored JWT signing secret is replaced, so earlier access tokens stop verifying, and access tokens issued before this start are refused in any case;
+  - the broker password file is rewritten from the database without the removed MQTT credentials. The broker refuses them once it reloads the file (the backend requests the reload as at every start; it does not confirm it). In `open` mode the broker checks no password at all;
+  - machine access is **suspended**.
+- **The journal cannot be trusted** (missing, damaged, replaced, from another installation, older than the database, or signed with keys the keyring no longer holds), or the keyring was replaced by `recover`: **suspended**. The journal cannot show whether the database was restored, so the first such start also ends every refresh session and replaces the JWT secret, as above.
 - **No journal yet, but keys or grants exist** (for example a database from before this feature): **suspended** until an administrator decides.
 
-While suspended, every caller with a valid key and grant gets `503` with `Retry-After: 300`, and no endpoint handler runs; a bad key is still `401` and an ungranted route `404`. Dashboard users are not affected. Admins see a warning on every page, and **Review** (or the Endpoints section of any project) explains the cause and offers recovery.
+While suspended, every caller with a valid key and grant gets `503` with `Retry-After: 300`, and no endpoint handler runs; a bad key is still `401` and an ungranted route `404`. Dashboard users can sign in again as normal. Admins see a warning on every page, and **Review** (or the Endpoints section of any project) explains the cause and offers recovery.
 
 **Recovery** revokes **every** Project API key and grant, including ones that were never revoked: the restored database cannot show which are still meant to work. Clients are kept. Afterwards, issue new keys, grant routes again, and give the new keys to every consumer, including Aeolus Remote connectors on other installations. Nothing is restored. From the dashboard, confirm on the recovery view. Offline, with the backend stopped:
 
@@ -490,6 +494,15 @@ docker compose start backend
 
 While the journal cannot record a change, the change is refused with `503` and nothing happens: this includes renaming a published API and disabling an automation that serves one. Recover machine access first. **Operational safety:** until then, an automation that serves a published API cannot be disabled or deleted from Aeolus and keeps running, so if it controls hardware, be ready to recover machine access (or make the secrets volume writable and restart) promptly, or stop the device another way. Enabling is never journaled, so after a restore an automation disabled since the backup stays disabled even if it was enabled again later.
 
-**Not covered.** A change made directly in the database, outside Aeolus, is not journaled and so not protected against a later restore. Neither is the code of an earlier publication: a restored database serves the snapshot it recorded, to the grants that survived each republish. Restored dashboard sessions, passwords and admin roles are not yet protected (planned as H3b).
+**`JWT_SECRET` set outside Aeolus.** The backend cannot change it, and does not claim to. After a detected restore it still ends every refresh session and refuses access tokens issued before that start, and every request checks the account's current role. To also end the old secret's signing authority (for example if the secret itself may have leaked), set a new `JWT_SECRET` and restart the backend; everyone signs in again.
+
+**Dashboard and credential changes while the journal is unusable.** Signing out, a password change, deleting or demoting a user without published Project APIs, and removing an MQTT credential are still made, without a journal record and with a warning in the log: refusing them would keep that authority usable now. A database restored to before such a change can bring it back. Demoting or deleting a user whose Project API approvals must be withdrawn is refused, as other machine-access changes are.
+
+**Not covered.**
+
+- A change made directly in the database, outside Aeolus, is not journaled and so not protected against a later restore. This includes the [admin password reset](../how-to/reset-admin-password.md), which deletes users with `sqlite3`.
+- The code of an earlier publication: a restored database serves the snapshot it recorded, to the grants that survived each republish.
+- `aeolus-secrets rotate-credentials` runs offline and is not journaled. A database restored to before it brings back the earlier JWT secret and shared MQTT password, unless a journaled change made after the backup lets the restore be detected. After rotating a credential because it leaked, keep no database backup from before the rotation, or rotate again after restoring one.
+- The shared MQTT password (`shared_password` mode) is a single credential: it is not journaled.
 
 **Public demo.** The demo cannot publish or grant Project APIs, so its database never has journaled changes. `create-golden.sh` refuses a database that has any, and `reset.sh` fails if the backend suspends machine access after a reset.

@@ -13,6 +13,8 @@ They contain:
 
 The lifetime is 15 minutes. The frontend keeps the access token in memory rather than localStorage.
 
+The claims identify the account; they do not grant authority. Every request, and every WebSocket connection, looks the account up: a token whose account was deleted is refused (`401`), and the role and group are the account's current ones, so a demoted admin's token carries no admin rights from the next request. Deleting or demoting an account, or changing its password, also closes its open WebSocket connections. Tokens issued before a detected database restore are refused (see [Machine access after a restore](../reference/operations.md#machine-access-after-a-restore)).
+
 Dashboard clients send:
 
 ```http
@@ -47,7 +49,7 @@ Resolution order:
 
 When `JWT_SECRET` is set, a stored `jwt_secret` is still kept encrypted, so removing the variable later keeps the same sessions.
 
-Changing the secret invalidates existing access tokens. Refresh tokens remain in the database, but refresh requires the current user and then produces tokens signed by the current secret.
+Changing the secret invalidates existing access tokens. Refresh tokens remain in the database, but refresh requires the current user and then produces tokens signed by the current secret. After a detected database restore the backend replaces the stored secret itself (when `JWT_SECRET` is not set) and ends every refresh session.
 
 ## Public HTTP routes
 
