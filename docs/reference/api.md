@@ -19,7 +19,7 @@ Exact request schemas are defined under `src/api/schemas/` and tested with the r
 | `POST` | `/api/auth/setup` | Create the initial admin |
 | `POST` | `/api/auth/login` | Sign in |
 | `POST` | `/api/auth/refresh` | Refresh an access token using the cookie |
-| `GET` | `/metrics` | Prometheus output, optionally protected by `METRICS_TOKEN` |
+| `GET` | `/metrics` | Prometheus output with `Authorization: Bearer <METRICS_TOKEN>`. `503` until `METRICS_TOKEN` is set, `401` without the token |
 
 ## Devices and MQTT
 
@@ -229,7 +229,7 @@ refused recovery is `409` with `not-suspended`, `needs-discard` or `not-allowed`
 | `GET` | `/api/project-apis/:automationId` | What the saved source declares (routes, files, `contentHash`, compile errors), the slug, the published snapshot and its routes (`publishedRoutes`), `unpublishedChanges`, `routeChanges` (each published or declared route as `unchanged`, `changed`, `removed` or `added`, which decides whether its grants survive a republish), why it is or is not being served (`status`), and the last publish, unpublish or withdrawn approval (`lastPublicationEvent`) |
 | `GET` | `/api/project-apis/:automationId/openapi.json` | An OpenAPI 3.1 document of the published snapshot, never the editable source. `404` when nothing is published |
 | `GET` | `/api/project-apis/:automationId/grants` | The API's live grants, with each client's name and status |
-| `POST` | `/api/project-apis/:automationId/try` | `{ routeId, params?, key }`: call one published route through this server's own `/api/exposed` pipeline over loopback, as a client would, and return `{ path, status, durationMs, requestId, retryAfter, body }`. The key is used for that request only: not stored, logged, audited or returned. It counts against the key's rate limit. With `EXPOSED_API_REQUIRE_HTTPS=true` the loopback request is plain HTTP, so it reports `403` |
+| `POST` | `/api/project-apis/:automationId/try` | `{ routeId, params?, key }`: call one published route through this server's own `/api/exposed` pipeline, as a client would, and return `{ path, status, durationMs, requestId, retryAfter, body }`. The key is used for that request only: not stored, logged, audited or returned. It counts against the key's rate limit. It goes over loopback HTTP, or with `EXPOSED_API_REQUIRE_HTTPS=true` to `EXPOSED_API_TEST_URL` through the proxy ([operations](operations.md#project-apis-in-operation)). `400` for a parameter that is `.` or `..`, contains `/`, `\` or a control character, or exceeds 128 bytes; `409` (`details.reason` `test-url-required` or `test-url-invalid`) when HTTPS-only mode has no usable test URL; `502` when the endpoint cannot be reached or its certificate does not verify |
 | `PUT` | `/api/project-apis/:automationId/slug` | `{ slug, reclaim? }`: create the API or change its slug. A changed slug is retired; reusing one requires `reclaim: true`, and the response's `reclaimedFrom` names the previous API |
 | `POST` | `/api/project-apis/:automationId/publish` | `{ contentHash }`: publish the current source as a new immutable snapshot. `contentHash` must be the hash returned by `GET`; if the source changed since, `409` |
 | `POST` | `/api/project-apis/:automationId/unpublish` | Stop serving and revoke every grant to the API. Returns `revokedGrants` |

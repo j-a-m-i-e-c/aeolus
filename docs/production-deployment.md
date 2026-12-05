@@ -359,11 +359,13 @@ Returns MQTT connection state, device count, uptime, and memory usage. Use it fo
 
 The backend exposes `/metrics` in Prometheus text-exposition format (MQTT throughput, device counts, automation execution, HTTP stats, WebSocket connections, system resources).
 
+The endpoint is closed by default. Set `METRICS_TOKEN` to a random value (for example `openssl rand -hex 32`) and restart the backend; until then `/metrics` answers `503` and serves nothing. With the token set, the endpoint requires `Authorization: Bearer <token>` and bypasses JWT auth so Prometheus can scrape it without a user account:
+
 ```bash
-curl http://localhost:3001/metrics
+curl -H "Authorization: Bearer $METRICS_TOKEN" http://localhost:3001/metrics
 ```
 
-If you set `METRICS_TOKEN`, the endpoint requires `Authorization: Bearer <token>` and bypasses JWT auth so Prometheus can scrape it without a user account. When unset, the endpoint is open (fine for local-only deployments). Aeolus also has a built-in two-tier metrics history with charts in the **Data** tab, so Grafana is optional.
+In Prometheus, keep the token in a file only Prometheus can read and reference it with `authorization.credentials_file` ([example](reference/operations.md#metrics)). Aeolus also has a built-in two-tier metrics history with charts in the **Data** tab, so Grafana is optional.
 
 ### Docker health checks
 
@@ -417,7 +419,7 @@ Or run [Uptime Kuma](https://github.com/louislam/uptime-kuma) on the same Pi for
 | `JWT_SECRET` | _(auto-generated)_ | _(your 256-bit key)_ | JWT signing key; auto-generated and stored in the DB if unset |
 | `MQTT_PASSWORD_FILE` | `mosquitto/password_file` | set by the standard Compose stack | Live broker password-file path; only set this by hand in a custom runtime |
 | `AEOLUS_PROJECT_DIR` | _(process.cwd())_ | deployment-specific | Project/config root used to locate Mosquitto files in a custom runtime |
-| `METRICS_TOKEN` | _(empty)_ | _(your token)_ | Bearer token to protect `/metrics`; open when unset |
+| `METRICS_TOKEN` | _(empty)_ | _(your token)_ | Bearer token for `/metrics`; the endpoint answers `503` until it is set |
 | `FRONTEND_PORT` | `3000` | `3000` | Frontend container host port |
 | `VITE_API_URL` | `http://<host>:3001` | site URL | Build-time frontend API URL, required for HTTPS deployments |
 | `VITE_WS_URL` | `ws://<host>:3001/ws` | site WebSocket URL | Build-time frontend WebSocket URL, required for HTTPS deployments |

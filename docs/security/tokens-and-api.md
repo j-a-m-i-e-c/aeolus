@@ -64,7 +64,7 @@ The authentication middleware allows these routes without a dashboard access tok
 | `POST` | `/api/auth/refresh` |
 | `GET` | `/metrics` |
 
-`/metrics` has its own optional bearer-token guard through `METRICS_TOKEN`.
+`/metrics` has its own bearer-token guard through `METRICS_TOKEN`, compared in constant time. It is closed by default: until the token is set, it answers `503` with a body that does not say why, and serves no metrics. `/api/metrics/summary` needs a dashboard session like the rest of `/api`.
 
 ## WebSocket authentication
 

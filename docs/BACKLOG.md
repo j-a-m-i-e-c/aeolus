@@ -194,9 +194,6 @@ model, but should remain visible:
   policy — acceptable for admin-authored code; scoped (non-admin) automations are
   already denied raw publish by the `AutomationScopeResolver`. A per-automation
   publish namespace (see Planned above) would let them publish safely.
-- `/metrics` is deliberately open when `METRICS_TOKEN` is unset — fine on
-  LAN-only installs; remotely reachable deployments should set a token or fail
-  closed in production.
 - The Mosquitto healthcheck probes anonymously, so it reports the broker
   unhealthy once managed provisioning switches it to `allow_anonymous false`.
   It is observability-only (the backend does not gate startup on it), but the

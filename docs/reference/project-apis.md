@@ -178,7 +178,7 @@ refused, and keys, query strings and response bodies are never logged.
   - make the proxy **overwrite** `X-Forwarded-Proto` rather than pass a client's value on;
   - firewall the backend port so callers cannot bypass the proxy.
 
-  With `TRUST_PROXY_HOPS=0`, a client-sent `X-Forwarded-Proto` is ignored.
+  With `TRUST_PROXY_HOPS=0`, a client-sent `X-Forwarded-Proto` is ignored. To use the Endpoints view's test request in this mode, set `EXPOSED_API_TEST_URL` to the proxy's HTTPS address ([operations](operations.md#project-apis-in-operation)).
 - **Limits:**
   - 60 requests per minute per key and per client;
   - 2 concurrent requests per client;

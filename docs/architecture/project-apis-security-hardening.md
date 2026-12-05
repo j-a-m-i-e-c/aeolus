@@ -1,6 +1,6 @@
 # Project APIs security and release hardening
 
-Status: **H0a, H1, F5 and H2 (H2a–H2c) implemented; H3 (H3a and H3b) implemented and on `main`; reviewed after each push.** Baseline `ad5155e`
+Status: **H0a, H1, F5 and H2 (H2a–H2c) implemented; H3 (H3a and H3b) and H4 implemented and on `main`; reviewed after each push.** Baseline `ad5155e`
 (Project APIs Phases 0–5).
 
 | Commit | Phase | Finding |
@@ -25,11 +25,11 @@ users.
 | F2 | **High** | Restoring an older database restores machine access revoked since, and rolls back the audit trail | An operator restoring a backup, or someone who can replace the database file | H3 |
 | F3 | **High** on multi-user installs, Medium otherwise | Authored HTTP checks DNS, then `fetch()` resolves again on connect. A rebinding DNS answer reaches loopback, LAN or metadata addresses, and the response body goes back to the author. Non-admin tab writers can use `http.*` | Any user who can write an automation, plus a DNS name they control | H1 |
 | F4 | **High** (raised at review; fixed in H0a) | A malformed JSON body is logged verbatim. Express's parse error carries `body`, the error handler logs `err` at error level, and the line lands in stdout and in the admin-visible log buffer. That includes passwords sent to `/api/auth/login`, connector keys and `/try` keys (reproduced) | Anyone who can read logs (admins via `/api/system/logs`, operators via `docker logs`). Needs a malformed request, which a buggy or hostile client can send | H1b |
-| F5 | **Medium**, depends on configuration | Proxy trust is set by hop count while the backend listens on every interface (host networking in the default Compose). With `TRUST_PROXY_HOPS≥1`, a client reaching port 3001 directly can forge `X-Forwarded-For` (bypassing the per-IP login limiter) and `X-Forwarded-Proto` (HTTPS detection and the secure cookie) | Any LAN host, when a reverse proxy is configured | H4 |
-| F6 | **Medium** | The Remote connector can verify only public-CA certificates. A LAN peer with a private CA or a self-signed certificate cannot use HTTPS, which pushes operators towards plain HTTP | Passive LAN observers, once plain HTTP is chosen | H4 (decision) |
+| F5 | **Medium**, depends on configuration | Proxy trust is set by hop count while the backend listens on every interface (host networking in the default Compose). With `TRUST_PROXY_HOPS≥1`, a client reaching port 3001 directly can forge `X-Forwarded-For` (bypassing the per-IP login limiter) and `X-Forwarded-Proto` (HTTPS detection and the secure cookie) | Any LAN host, when a reverse proxy is configured | Fixed (`601bc7b`); re-verified in H4 |
+| F6 | **Medium** | The Remote connector can verify only public-CA certificates. A LAN peer with a private CA or a self-signed certificate cannot use HTTPS, which pushes operators towards plain HTTP | Passive LAN observers, once plain HTTP is chosen | Fixed in H4 |
 | F7 | **Medium** | Backup documentation: Option A copies only `aeolus.db`; restoring does not say to remove stale `-wal`/`-shm` files; nothing says which secrets a backup holds | Operators following the guide | H2/H3 |
-| F8 | Low | `POST /api/project-apis/:id/try` URL-encodes path parameters, but `.` and `..` survive encoding, so the loopback request can leave `/api/exposed/...` | Admin only, using credentials they supply; no escalation | H4 |
-| F9 | Low | `/metrics` is unauthenticated unless `METRICS_TOKEN` is set, and the token comparison is not constant-time | LAN hosts (operational metrics only) | H4 |
+| F8 | Low | `POST /api/project-apis/:id/try` URL-encodes path parameters, but `.` and `..` survive encoding, so the loopback request can leave `/api/exposed/...` | Admin only, using credentials they supply; no escalation | Fixed in H4 |
+| F9 | Low | `/metrics` is unauthenticated unless `METRICS_TOKEN` is set, and the token comparison is not constant-time | LAN hosts (operational metrics only) | Fixed in H4 |
 | F10 | Low | A failed authored HTTP request logs the full URL, so an author's query-string token reaches the logs | Log readers | H1b |
 | F11 | Low | `GET /api/connectors` and its status route are open to every signed-in user, exposing non-secret config: Remote base URL and endpoint, Hue bridge IP | Non-admin users | H2 |
 | F12 | Low | On failure, the daily E2E workflow prints backend logs to the CI log without the credential scan | Readers of the CI logs (combined with F4) | H1b |
@@ -764,6 +764,31 @@ A replay never removes the last administrator (that would reopen first-run setup
 
 **Tests.** `src/__integration__/dashboard-rollback.integration.test.ts`: a deleted admin cannot sign in; a demoted admin's earlier token loses admin access at once and is refused after the restore; a changed or reset password does not revert; a revoked refresh cookie and every restored session are refused; a token signed with the earlier stored secret is refused; with an external `JWT_SECRET` the secret is not changed and earlier tokens are still refused; repeated starts and a replay interrupted by a crash; a password change interrupted by a crash; and a removed MQTT credential refused by a real Mosquitto broker even after the old password file was restored with the database. Unit tests in `src/access/service.test.ts`, `src/auth/auth-middleware.test.ts` and `src/websocket/ws-server.test.ts`. With the H3b replay and invalidation removed, 11 of the 12 rollback tests fail.
 
+## H4 as built
+
+H4 closes F6, F8 and F9, makes the Endpoints test request work with `EXPOSED_API_REQUIRE_HTTPS=true`, and re-verifies F5. It adds no authentication system and no second request pipeline.
+
+**F6: a trusted certificate per Aeolus Remote instance.** The optional `trustedCertificate` field (a multi-line text field) takes PEM `CERTIFICATE` blocks only: at most 8 and 32 KiB, each parsed as X.509 and refused when expired; any other text, including a private key, is refused with a message that never quotes the input. It needs an `https` base URL. The certificates become the `ca` of that instance's own requests, replacing the public CAs for it; nothing process-wide changes (no global agent, no `NODE_EXTRA_CA_CERTS`). `rejectUnauthorized` and `checkServerIdentity` are never set, so the chain, expiry and host name are verified as before. The destination-address policy and the plain-HTTP opt-in are unchanged. Tests (`transport.test.ts`, real `https` servers and certificates from a test CA in `private-ca.fixture.ts`): a peer signed by the trusted CA connects; a self-signed peer pasted as its own anchor connects; a certificate from another CA, a certificate for another host name, and an expired certificate signed by the trusted CA are refused (`tls`); without the field a private-CA peer is refused as before; the field affects only its own instance. `config.test.ts` covers the validation.
+
+**F8: test request path parameters.** `tryPath` (`src/project-api/try-request.ts`) refuses a parameter that is `.` or `..`, contains `/` or `\` or a control character, or exceeds 128 bytes, with `400` naming the parameter, before any request is sent. Anything else is encoded with `encodeURIComponent`, so text such as `%2e%2e` or `%2F` is sent as literal characters (`%252e%252e`) and reaches only the tested route as that value. The built path must then survive WHATWG URL normalisation unchanged on the target's origin. Route tests send `.`, `..`, `north/1`, `..\..\level`, a control character, an over-long value, and encoded separators and dots through the real `/try` route, and record every request the exposed router receives: refused values send nothing, and encoded values arrive at the tested route only.
+
+**The HTTPS-only test route.** The test request still goes through the server's own `/api/exposed` pipeline; only its destination changes, and it is always one the operator configured, never one the browser sends.
+
+| Configuration | Test request |
+|---|---|
+| LAN mode (default) | Plain HTTP to `http://127.0.0.1:<PORT>`, as before |
+| `EXPOSED_API_REQUIRE_HTTPS=true`, `EXPOSED_API_TEST_URL` set | HTTPS to that origin through the TLS proxy, verified against the public CAs or `EXPOSED_API_TEST_CA_FILE`. Aeolus adds no forwarding header; the proxy sets `X-Forwarded-Proto` and must connect from `TRUSTED_PROXY_ADDRESSES` |
+| `EXPOSED_API_REQUIRE_HTTPS=true`, no test URL | `409`, `details.reason: "test-url-required"`, with a message naming `EXPOSED_API_TEST_URL`; nothing is sent |
+| Test URL not an `https` origin, or the CA file unreadable or not certificates | `409`, `test-url-invalid`; the backend also logs it at startup |
+| The proxy's certificate does not verify | `502`, "failed certificate verification"; never retried over HTTP |
+
+Tests (`project-api.endpoints.routes.test.ts`): LAN mode over loopback; HTTPS-only mode with no URL; a real TLS front proxy using a private-CA certificate that sets `X-Forwarded-Proto` to an app that trusts loopback, trusted through the private CA (the route answers `200`, while the same server still refuses a plain-HTTP test with `403`) and refused with another CA (`502`, nothing forwarded); and `resolveTryTarget`'s configuration cases.
+
+**F9: `/metrics` closed by default.** Without `METRICS_TOKEN` (or with a blank one) `/metrics` answers `503` `{"error":"Metrics are not available"}` and serves nothing; startup logs that it is disabled. With a token, `Authorization: Bearer <token>` is required: both sides are hashed with SHA-256 and compared with `crypto.timingSafeEqual`, so unequal lengths are compared safely; anything else is `401` with `WWW-Authenticate: Bearer`. `/api/metrics/summary` stays behind dashboard authentication. Tests: `src/metrics/metrics-auth.test.ts`, including the real route over a socket.
+
+**F5, re-verified without changes.** `src/api/proxy-trust.test.ts` (real Express, the real exposed router and an `express-rate-limit` limiter over real sockets from two source addresses) covers each property asked for: a direct LAN client's forged `X-Forwarded-For` and `X-Forwarded-Proto` are ignored; a trusted proxy's forwarded address and scheme are used, taking only the nearest hop's view of a chain; a forged `X-Forwarded-Proto` cannot satisfy `EXPOSED_API_REQUIRE_HTTPS` (`403`); and the login limiter counts the trusted proxy's forwarded client, while a direct client cannot escape it by rotating `X-Forwarded-For`. The production login limiter uses the default key (`req.ip`), and no route reads forwarding headers itself. No regression was found.
+
+**Limitations.** Testing from the dashboard in HTTPS-only mode needs the reverse proxy and `EXPOSED_API_TEST_URL`; the backend must be able to resolve and reach that name. A trusted certificate is checked for expiry when the connector parses its configuration (at start); one that expires while it runs makes the polls fail with `tls`, and the next start reports the configuration invalid. Prometheus scrapers of existing installations that relied on the open endpoint get `503` until `METRICS_TOKEN` is set.
 ## Phases and approvals after this checkpoint
 
 | Next | Needs |
@@ -771,5 +796,5 @@ A replay never removes the last administrator (that would reopen first-run setup
 | H3a | Done: on `main` at `3f0b997`. Material findings from the post-push review are fixed in follow-up commits |
 | H3b | Done: see "H3b as built". H3 is complete |
 | Later | The automation-disable fallback while machine access is suspended (above) |
-| H4 | Peer CA option for Aeolus Remote (F6), the HTTPS-only test route, `/try` path parameters (F8), metrics auth (F9) |
+| H4 | Done: see "H4 as built" |
 | H5, H6 | As planned |

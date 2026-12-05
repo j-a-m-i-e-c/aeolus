@@ -405,7 +405,7 @@ Common environment variables include:
 | `LOG_LEVEL` | `debug` (`info` in Compose) | Application logging level |
 | `NODE_ENV` | `development` (`production` in Compose) | Runtime environment |
 | `JWT_SECRET` | generated and persisted in SQLite if absent | Access token signing secret |
-| `METRICS_TOKEN` | unset | Optional bearer token for `/metrics` |
+| `METRICS_TOKEN` | unset | Bearer token for `/metrics`, which is closed until it is set |
 
 See [`.env.example`](.env.example), [`frontend/.env.example`](frontend/.env.example) and [`docker-compose.yml`](docker-compose.yml) for deployment starting points.
 

@@ -32,9 +32,11 @@ The backend uses host networking in Docker so it can reach LAN products and perf
 | `EXPOSED_API_REQUIRE_HTTPS` | `false` | Serve published Project APIs only when Express establishes HTTPS: direct TLS, or `X-Forwarded-Proto` from a hop trusted by `TRUST_PROXY_HOPS` |
 | `EXPOSED_API_REQUESTS_PER_MINUTE` | `60` | Project API requests per key and per client per minute (1–600). In memory: resets on restart |
 | `EXPOSED_API_CONCURRENT_PER_CLIENT` | `2` | Project API requests one client may have running at once (1–8) |
+| `EXPOSED_API_TEST_URL` | unset | HTTPS origin of this installation through its reverse proxy, such as `https://aeolus.example.lan`, for the Endpoints test request when `EXPOSED_API_REQUIRE_HTTPS=true`. An origin only: no path, query or credentials. Without it, testing from the UI is unavailable in HTTPS-only mode |
+| `EXPOSED_API_TEST_CA_FILE` | unset | PEM file of CA certificates to verify `EXPOSED_API_TEST_URL` with, for a proxy certificate from a private CA. Replaces the public CAs for the test request only |
 | `AUTH_COOKIE_SECURE` | `auto` | Refresh-cookie `Secure` policy (`auto`, `true`, `false`) |
 | `JWT_SECRET` | generated and stored | Optional explicit JWT signing key |
-| `METRICS_TOKEN` | unset | Optional bearer token for `/metrics` |
+| `METRICS_TOKEN` | unset | Bearer token for `/metrics`. Until it is set, `/metrics` answers `503` and serves nothing |
 | `AEOLUS_PROJECT_DIR` | process working directory | Mosquitto config root used to locate broker files in a custom runtime |
 | `MQTT_PASSWORD_FILE` | `<project>/mosquitto/password_file` | Live broker password-file path; the standard Compose stack sets this itself |
 | `AEOLUS_E2E` | unset | `true` only on the disposable E2E stack (`e2e/docker-compose.e2e.yml`). Adds `"e2e": true` to `/api/health` so the destructive Playwright suite will run; changes no behaviour. Never set it on a real installation |
@@ -242,7 +244,16 @@ Free-form secrets such as passwords have no recognisable shape, so the last pass
 - device and automation counts;
 - automation execution data.
 
-Prometheus output is served at `/metrics`. When `METRICS_TOKEN` is set, requests require its bearer token.
+Prometheus output is served at `/metrics`. The endpoint is closed until `METRICS_TOKEN` is set: without it every request gets `503` with `{"error":"Metrics are not available"}`. With it, a request needs `Authorization: Bearer <METRICS_TOKEN>` (compared in constant time); anything else gets `401`. A scrape configuration:
+
+```yaml
+scrape_configs:
+  - job_name: aeolus
+    authorization:
+      credentials_file: /etc/prometheus/aeolus-metrics-token
+    static_configs:
+      - targets: ["aeolus.local:3001"]
+```
 
 The authenticated dashboard summary is served at `/api/metrics/summary`.
 
@@ -448,9 +459,15 @@ Published Project APIs ([reference](project-apis.md)) are served by the backend 
   expiry and how long the old one overlaps; revoke a key the moment it may have leaked.
   Both take effect on the next request, without a restart.
 - **Limits** are in memory and reset when the backend restarts.
-- **Testing from the UI** sends the request from the backend to itself over loopback HTTP.
-  With `EXPOSED_API_REQUIRE_HTTPS=true` such a test reports `403`; test through the proxy
-  with `curl` instead.
+- **Testing from the UI** sends the request from the backend through the same `/api/exposed`
+  pipeline a client meets. In LAN mode it goes to the backend itself over loopback HTTP. With
+  `EXPOSED_API_REQUIRE_HTTPS=true` that would be refused as plain HTTP, so the backend instead
+  sends it to `EXPOSED_API_TEST_URL` through the proxy, verifying the proxy's certificate
+  (public CAs, or `EXPOSED_API_TEST_CA_FILE`). The proxy must reach the backend from an
+  address in `TRUSTED_PROXY_ADDRESSES` and set `X-Forwarded-Proto`; the backend adds no
+  forwarding header of its own. Without a test URL, the test answers `409`
+  (`test-url-required`) with a message naming the setting; a certificate failure answers
+  `502` and is never retried over HTTP.
 
 ### Machine access after a restore
 
