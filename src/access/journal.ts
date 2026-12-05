@@ -30,7 +30,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import fs from "node:fs";
 import path from "node:path";
 import { accessJournalMacKey, type RootKey } from "../secrets/envelope.js";
-import { fsyncDirectory } from "../secrets/keyring.js";
+import { fsyncDirectory, keyById, type Keyring } from "../secrets/keyring.js";
 
 export const JOURNAL_DIR_NAME = "access-journal";
 export const SEGMENT_MAX_BYTES = 1024 * 1024;
@@ -125,9 +125,13 @@ function macMatches(line: string, key: Buffer): Record<string, unknown> | null {
 
 const isInt = (value: unknown, min = 0): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= min;
 
-function listSegments(dir: string): Array<{ number: number; file: string }> | "gap" {
-  const found = fs.readdirSync(dir).map((name) => SEGMENT_FILE.exec(name)).filter((m): m is RegExpExecArray => m !== null)
+function listSegmentFiles(dir: string): Array<{ number: number; file: string }> {
+  return fs.readdirSync(dir).map((name) => SEGMENT_FILE.exec(name)).filter((m): m is RegExpExecArray => m !== null)
     .map((m) => ({ number: Number(m[1]), file: path.join(dir, m[0]) })).sort((a, b) => a.number - b.number);
+}
+
+function listSegments(dir: string): Array<{ number: number; file: string }> | "gap" {
+  const found = listSegmentFiles(dir);
   return found.every((segment, index) => segment.number === index + 1) ? found : "gap";
 }
 
@@ -229,11 +233,16 @@ export function readJournal(dir: string, keyFor: (id: string) => RootKey | undef
   return { status: "ok", journal: { dir, genesisHash, startEpoch, recoveryId, genesisAt, entries, lastSeq, lastHash, segments: info, tornTail } };
 }
 
-/** The H2 key ids that sign the journal's segments, for H2 pruning. Throws when they cannot all be read. */
-export function journalKeyIds(dir: string): string[] {
+/**
+ * The H2 key ids named by a journal's segment headers. Throws when one cannot be read.
+ * With `allowGaps` (an archived journal) a missing segment is skipped: it names nothing
+ * that is still kept.
+ */
+export function journalKeyIds(dir: string, options: { allowGaps?: boolean } = {}): string[] {
   if (!fs.existsSync(dir)) return [];
-  const segments = listSegments(dir);
-  if (segments === "gap") throw new JournalWriteError("a journal segment is missing");
+  const listed = options.allowGaps ? listSegmentFiles(dir) : listSegments(dir);
+  if (listed === "gap") throw new JournalWriteError("a journal segment is missing");
+  const segments = listed;
   const ids = new Set<string>();
   for (const segment of segments) {
     const first = fs.readFileSync(segment.file, "utf8").split("\n", 1)[0] ?? "";
@@ -247,6 +256,52 @@ export function journalKeyIds(dir: string): string[] {
     ids.add(header.keyId);
   }
   return [...ids].sort();
+}
+
+/** Archived journals (moved aside by a recovery) in the secrets directory. */
+export function archivedJournalDirs(secretsDir: string): string[] {
+  if (!fs.existsSync(secretsDir)) return [];
+  const prefix = `${JOURNAL_DIR_NAME}.untrusted-`;
+  return fs.readdirSync(secretsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix))
+    .map((entry) => path.join(secretsDir, entry.name)).sort();
+}
+
+export class JournalKeyUsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "JournalKeyUsageError";
+  }
+}
+
+/**
+ * For H2 pruning: key id → where a retained journal segment names it. The live journal
+ * must verify in full under `ring` (a journal the keyring records must exist); archived
+ * journals are kept as evidence and every key their segment headers name is kept too.
+ * Throws JournalKeyUsageError when this cannot be established, and then no key may go.
+ */
+export function journalKeyUsage(secretsDir: string, ring: Keyring): Map<string, string[]> {
+  const usage = new Map<string, string[]>();
+  const add = (id: string, where: string) => usage.set(id, [...(usage.get(id) ?? []), where]);
+  const dir = journalDir(secretsDir);
+  const read = readJournal(dir, (id) => keyById(ring, id), ring.installationId);
+  if (read.status === "untrusted") {
+    throw new JournalKeyUsageError(`The machine-access journal cannot be verified (${read.problem}), so the keys it uses cannot be established. Nothing was removed. Run aeolus-secrets access-status, and access-recovery if it is suspended, then prune again.`);
+  }
+  if (read.status === "absent" && ring.accessJournal) {
+    throw new JournalKeyUsageError("The keyring records a machine-access journal that is missing, so the keys it used cannot be established. Nothing was removed. Run aeolus-secrets access-recovery first.");
+  }
+  if (read.status === "ok") for (const segment of read.journal.segments) add(segment.keyId, `access journal segment ${segment.number}`);
+  for (const archive of archivedJournalDirs(secretsDir)) {
+    let ids: string[];
+    try {
+      ids = journalKeyIds(archive, { allowGaps: true });
+    } catch (error) {
+      throw new JournalKeyUsageError(`The archived access journal ${path.basename(archive)} cannot be read (${(error as Error).message}), so the keys it names cannot be established. Nothing was removed. Keep a copy of it outside the secrets volume and remove it there, or repair it, then prune again.`);
+    }
+    for (const id of ids) add(id, `archived access journal ${path.basename(archive)}`);
+  }
+  return usage;
 }
 
 /** Remove temporary files a crash during segment creation left behind. They never become segments. */

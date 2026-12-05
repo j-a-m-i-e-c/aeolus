@@ -8,7 +8,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readBinding } from "./binding.js";
 import { connectorContext, sealSecret, settingContext } from "./envelope.js";
 import { SecretsUnavailableError } from "./errors.js";
-import { activeKey, generateKeyring, keyById, loadKeyring } from "./keyring.js";
+import { activeKey, generateKeyring, keyById, loadKeyring, replaceKeyringAtomic } from "./keyring.js";
+import { createJournal, journalDir, JournalWriter, readJournal } from "../access/journal.js";
 import { pruneKeys, readRotationMarker, rotateKey, ROTATION_SETTING, type PrunePoint, type RotationPoint } from "./key-rotation.js";
 import { findUnrecognisedEnvelopes } from "./locations.js";
 import { openDatabaseExclusive } from "./offline.js";
@@ -381,6 +382,68 @@ describe("prune", () => {
     db.prepare("INSERT INTO system_settings (key, value) VALUES ('legacy_token', 'aeolus-enc:v9:???')").run();
     expect(refused(() => prune({ apply: true, force: true }))).toMatch(/do not name a readable key \(setting legacy_token\).*Nothing was removed/s);
     expect(fs.readFileSync(inst.keyringFile, "utf8")).toBe(text);
+  });
+
+  describe("the machine-access journal (H3a)", () => {
+    const journal = () => journalDir(inst.secretsDir);
+    /** A journal begun under `keyId`, with one intent appended under the active key (a new segment when they differ). */
+    function journalUnder(keyId: string): void {
+      createJournal(journal(), keyById(ring(), keyId)!, ring().installationId, { startEpoch: 0, recoveryId: null }, Date.now());
+      const read = readJournal(journal(), (id) => keyById(ring(), id), ring().installationId);
+      if (read.status !== "ok") throw new Error("journal did not verify");
+      const writer = new JournalWriter(read.journal, activeKey(ring()), (id) => keyById(ring(), id), ring().installationId);
+      writer.intent(1, "key.revoke", { credentialId: "c1", at: Date.now() }, Date.now());
+      writer.mark(1, "commit", Date.now());
+    }
+    const unchanged = (work: () => unknown) => {
+      const text = fs.readFileSync(inst.keyringFile, "utf8");
+      const message = refused(work);
+      expect(fs.readFileSync(inst.keyringFile, "utf8")).toBe(text);
+      expect(readBinding(db)!.keys).toHaveLength(3);
+      return message;
+    };
+
+    it("never removes a key that signs a retained journal segment, even when forced, across key changes", () => {
+      const { first, second, active } = twoRotations();
+      journalUnder(first);
+      const report = prune({ apply: true, force: true });
+      expect(report.pruned).toEqual([second]);
+      expect(report.decisions.find((d) => d.id === first)!.reason).toBe("signs retained machine-access journal records (access journal segment 1); never pruned");
+      expect(Object.keys(keyStatuses(inst.keyringFile))).toEqual([first, active]);
+      expect(readJournal(journal(), (id) => keyById(ring(), id), ring().installationId).status).toBe("ok");
+    });
+
+    it("keeps every key an archived journal names", () => {
+      const { first, second, active } = twoRotations();
+      journalUnder(second);
+      fs.renameSync(journal(), `${journal()}.untrusted-2026-01-01T00-00-00-000Z-abc123`);
+      journalUnder(first);
+      const report = prune({ apply: true, force: true });
+      expect(report.pruned).toEqual([]);
+      expect(report.decisions.find((d) => d.id === second)!.reason).toMatch(/archived access journal access-journal\.untrusted-/);
+      expect(Object.keys(keyStatuses(inst.keyringFile))).toEqual([first, second, active]);
+    });
+
+    it("refuses, removing nothing, when the live journal does not verify", () => {
+      const { first } = twoRotations();
+      journalUnder(first);
+      fs.appendFileSync(path.join(journal(), "segment-000001.jsonl"), "garbage\n");
+      expect(unchanged(() => prune({ apply: true, force: true }))).toMatch(/journal cannot be verified.*Nothing was removed/s);
+    });
+
+    it("refuses, removing nothing, when the keyring records a journal that is missing", () => {
+      twoRotations();
+      replaceKeyringAtomic(inst.keyringFile, { ...ring(), accessJournal: { genesis: "0".repeat(64), initialisedAt: 1 } });
+      expect(unchanged(() => prune({ apply: true, force: true }))).toMatch(/journal that is missing.*Nothing was removed/s);
+    });
+
+    it("refuses, removing nothing, when an archived journal cannot be read", () => {
+      twoRotations();
+      const archive = `${journal()}.untrusted-2026-01-01T00-00-00-000Z-abc123`;
+      fs.mkdirSync(archive, { recursive: true });
+      fs.writeFileSync(path.join(archive, "segment-000001.jsonl"), "{not json\n");
+      expect(unchanged(() => prune({ apply: true, force: true }))).toMatch(/archived access journal .* cannot be read.*Nothing was removed/s);
+    });
   });
 
   it("rotate → prune → restart: the binding, keyring and keyring.prev.json drop the removed keys, and every value still decrypts", () => {

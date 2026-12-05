@@ -31,6 +31,10 @@
 // configuration, an unexpected setting) cannot be re-encrypted, so rotation refuses
 // while any exists. Pruning keeps every key they name, and refuses when one names no
 // readable key id.
+//
+// Pruning also keeps, even with --force, every key that signs a retained segment of the
+// machine-access journal (H3a), live or archived, and refuses when the live journal
+// cannot be verified or an archived one cannot be read.
 
 import type { Database as DatabaseType } from "better-sqlite3";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -45,6 +49,7 @@ import {
 } from "./keyring.js";
 import { collectSecretValues, describeLocation, findUnrecognisedEnvelopes, locationId, purposeOf, summariseEnvelopes, type LocatedValue, type SecretInventory } from "./locations.js";
 import { readMarker } from "./migration.js";
+import { journalKeyUsage, JournalKeyUsageError } from "../access/journal.js";
 import type { SecretFieldLookup } from "./secret-store.js";
 
 export const ROTATION_SETTING = "secrets_rotation";
@@ -432,6 +437,8 @@ function decide(ring: Keyring, usage: KeyUsage, options: PruneOptions, now: numb
     if (count > 0) return { ...base, prune: false, reason: `still used by ${count} stored secret(s)` };
     const elsewhere = usage.unrecognised.get(key.id);
     if (elsewhere) return { ...base, prune: false, reason: `still used by an encrypted value outside the recognised secret locations (${elsewhere.join("; ")})` };
+    const journal = usage.journal.get(key.id);
+    if (journal) return { ...base, prune: false, reason: `signs retained machine-access journal records (${journal.join("; ")}); never pruned` };
     const age = now - (key.retiredAt ?? now);
     if (!options.force && age < options.retentionDays * DAY_MS) {
       return { ...base, prune: false, reason: `retired ${Math.floor(age / DAY_MS)} day(s) ago; the retention period is ${options.retentionDays} days (--force ignores it)` };
@@ -445,6 +452,8 @@ interface KeyUsage {
   secrets: Map<string, number>;
   /** Key id → unrecognised encrypted values that name it. Such a key is never pruned. */
   unrecognised: Map<string, string[]>;
+  /** Key id → retained machine-access journal segments it signs (H3a). Never pruned, even with --force. */
+  journal: Map<string, string[]>;
 }
 
 /**
@@ -452,8 +461,15 @@ interface KeyUsage {
  * value outside them. Refuses when an unrecognised value names no readable key id: then
  * usage cannot be established, and no key may be removed.
  */
-function keyUsage(db: DatabaseType, inventory: SecretInventory, lookup: SecretFieldLookup): KeyUsage {
-  const usage: KeyUsage = { secrets: new Map(), unrecognised: new Map() };
+function keyUsage(db: DatabaseType, inventory: SecretInventory, lookup: SecretFieldLookup, keyringFile: string, ring: Keyring): KeyUsage {
+  let journal: Map<string, string[]>;
+  try {
+    journal = journalKeyUsage(path.dirname(keyringFile), ring);
+  } catch (error) {
+    if (error instanceof JournalKeyUsageError) throw unavailable(error.message);
+    throw unavailable(`The machine-access journal cannot be read (${(error as Error).message}), so the keys it uses cannot be established. Nothing was removed.`);
+  }
+  const usage: KeyUsage = { secrets: new Map(), unrecognised: new Map(), journal };
   for (const item of inventory.values) {
     if (!isEnvelope(item.value)) continue;
     const id = keyIdOf(item.value);
@@ -470,7 +486,7 @@ function keyUsage(db: DatabaseType, inventory: SecretInventory, lookup: SecretFi
   return usage;
 }
 
-const inUse = (usage: KeyUsage, id: string): boolean => (usage.secrets.get(id) ?? 0) > 0 || usage.unrecognised.has(id);
+const inUse = (usage: KeyUsage, id: string): boolean => (usage.secrets.get(id) ?? 0) > 0 || usage.unrecognised.has(id) || usage.journal.has(id);
 
 function previousHoldsOtherKeys(keyringFile: string, ring: Keyring): boolean {
   const previous = path.join(path.dirname(keyringFile), "keyring.prev.json");
@@ -491,7 +507,7 @@ export function pruneKeys(db: DatabaseType, keyringFile: string, options: PruneO
   if (rotationState(db, ring, inventory).kind !== "idle") {
     throw unavailable("A key rotation is incomplete. Run aeolus-secrets rotate (or start the backend) to finish it before pruning.");
   }
-  const decisions = decide(ring, keyUsage(db, inventory, options.lookup), options, now);
+  const decisions = decide(ring, keyUsage(db, inventory, options.lookup, keyringFile, ring), options, now);
   const pruned = decisions.filter((decision) => decision.prune).map((decision) => decision.id);
   const report: PruneReport = { applied: false, decisions, pruned: [], previousCopyReplaced: false };
   if (!options.apply) return report;
@@ -501,7 +517,7 @@ export function pruneKeys(db: DatabaseType, keyringFile: string, options: PruneO
   if (pruned.length > 0) {
     // P1: the binding stops naming the keys, re-checked inside the transaction.
     db.transaction(() => {
-      const usedNow = keyUsage(db, collectSecretValues(db, options.lookup), options.lookup);
+      const usedNow = keyUsage(db, collectSecretValues(db, options.lookup), options.lookup, keyringFile, ring);
       const stillUsed = pruned.filter((id) => inUse(usedNow, id));
       if (stillUsed.length > 0) throw unavailable(`Key(s) ${stillUsed.join(", ")} became used during pruning; nothing was removed`);
       writeBinding(db, bindingFor(remaining));
