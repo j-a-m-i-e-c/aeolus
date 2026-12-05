@@ -79,6 +79,10 @@ export interface Config {
      * X-Forwarded-Proto from a hop trusted by TRUST_PROXY_HOPS. Default false (LAN).
      */
     requireHttps: boolean;
+    /** EXPOSED_API_TEST_URL: the HTTPS origin, through the reverse proxy, for the Endpoints test request (H4). */
+    testUrl: string | undefined;
+    /** EXPOSED_API_TEST_CA_FILE: PEM certificates to verify the test URL with (a private CA). */
+    testCaFile: string | undefined;
     /** Per key and per client, fixed one-minute window. Default 60, 1–600. */
     requestsPerMinute: number;
     /** Requests one client may have running at once. Default 2, 1–8. */
@@ -144,6 +148,8 @@ export const config: Config = {
   },
   exposedApi: {
     requireHttps: process.env.EXPOSED_API_REQUIRE_HTTPS === "true",
+    testUrl: process.env.EXPOSED_API_TEST_URL || undefined,
+    testCaFile: process.env.EXPOSED_API_TEST_CA_FILE || undefined,
     requestsPerMinute: boundedInt(process.env.EXPOSED_API_REQUESTS_PER_MINUTE, 60, 1, 600),
     concurrentPerClient: boundedInt(process.env.EXPOSED_API_CONCURRENT_PER_CLIENT, 2, 1, 8),
   },

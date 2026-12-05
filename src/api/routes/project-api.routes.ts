@@ -22,6 +22,7 @@ import { routeFingerprint } from "../../project-api/audit.js";
 import type { ApiRoute, CompiledApiRoute } from "../../project-api/manifest.js";
 import { buildOpenApiDocument } from "../../project-api/openapi.js";
 import { describeSuspension, type MachineAccessService } from "../../access/service.js";
+import { sendTryRequest, tryPath, TryPathError, type TryTarget } from "../../project-api/try-request.js";
 
 /**
  * Nothing here may be cached: responses carry one-time API keys, and every other one
@@ -124,6 +125,11 @@ export interface ProjectApiRouteOptions {
    */
   exposedBaseUrl?: string | (() => string);
   /**
+   * Where the test request goes (H4), as resolved from EXPOSED_API_TEST_URL and
+   * EXPOSED_API_REQUIRE_HTTPS. Takes precedence over exposedBaseUrl.
+   */
+  tryTarget?: TryTarget | (() => TryTarget);
+  /**
    * A public-demo server refuses every management route, to every session including a
    * real admin's: its /api/exposed serves nothing, so nothing may be published there.
    */
@@ -209,40 +215,44 @@ export function createProjectApiRoutes(db: DatabaseType, store: ProjectApiStore,
    */
   router.post("/:automationId/try", validate({ body: tryRequestBodySchema }), asyncHandler(async (req, res) => {
     const base = typeof options.exposedBaseUrl === "function" ? options.exposedBaseUrl() : options.exposedBaseUrl;
-    if (!base) throw new NotFoundError("Not found");
+    const configured = typeof options.tryTarget === "function" ? options.tryTarget() : options.tryTarget;
+    const target: TryTarget | null = configured ?? (base ? { kind: "ready", baseUrl: base } : null);
+    if (!target) throw new NotFoundError("Not found");
+    if (target.kind === "unavailable") {
+      const error = new ConflictError(target.message);
+      error.details = { reason: target.reason };
+      throw error;
+    }
     const body = req.body as { routeId: string; params?: Record<string, string>; key: string };
     const published = store.published(String(req.params.automationId));
     if (!published) throw new ConflictError("Publish the API before testing it");
     const route = published.routes.find((candidate) => candidate.id === body.routeId);
     if (!route) throw new NotFoundError(`The published API has no route ${body.routeId}`);
-    const parts: string[] = [];
-    for (const segment of route.segments) {
-      if (segment.kind === "literal") { parts.push(segment.value); continue; }
-      const value = body.params?.[segment.name];
-      if (value === undefined) throw new BadRequestError(`Fill in the path parameter ${segment.name}`);
-      parts.push(encodeURIComponent(value));
-    }
-    const path = `/api/exposed/v1/${published.api.slug}/${parts.join("/")}`;
-    const started = Date.now();
-    let response: globalThis.Response;
+    let path: string;
     try {
-      response = await fetch(`${base}${path}`, {
-        headers: { Authorization: `Bearer ${body.key}`, Accept: "application/json" },
-        redirect: "manual",
-        signal: AbortSignal.timeout(TRY_TIMEOUT_MS),
-      });
-    } catch {
-      throw new AppError(502, "The test request could not reach this server's API endpoint");
+      path = tryPath(published.api.slug, route, body.params, target.baseUrl);
+    } catch (error) {
+      if (error instanceof TryPathError) throw new BadRequestError(error.message);
+      throw error;
     }
-    const text = (await response.text()).slice(0, TRY_MAX_BODY_CHARS);
+    const started = Date.now();
+    let response: Awaited<ReturnType<typeof sendTryRequest>>;
+    try {
+      response = await sendTryRequest(target, path, body.key, { timeoutMs: TRY_TIMEOUT_MS, maxChars: TRY_MAX_BODY_CHARS });
+    } catch (failure) {
+      throw new AppError(502, failure === "tls"
+        ? "The test request's HTTPS connection to this server's API endpoint failed certificate verification. Check EXPOSED_API_TEST_URL and its certificate (EXPOSED_API_TEST_CA_FILE for a private CA)."
+        : "The test request could not reach this server's API endpoint");
+    }
+    const text = response.text;
     let parsed: unknown = text;
     try { parsed = JSON.parse(text); } catch { /* reported as text */ }
     res.json({
       path,
       status: response.status,
       durationMs: Date.now() - started,
-      requestId: response.headers.get("x-request-id"),
-      retryAfter: response.headers.get("retry-after"),
+      requestId: response.requestId,
+      retryAfter: response.retryAfter,
       body: parsed,
     });
   }));

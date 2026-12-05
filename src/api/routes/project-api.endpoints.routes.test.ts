@@ -17,6 +17,11 @@ import { createExposedApiRouter } from "../../project-api/exposed-router.js";
 import { createRequestLimiter } from "../../project-api/request-limits.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { createProjectApiRoutes } from "./project-api.routes.js";
+import https from "node:https";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { resolveTryTarget, type TryTarget } from "../../project-api/try-request.js";
+import { OTHER_CA_CERT, PEER_CERT, PEER_KEY, PRIVATE_CA_CERT } from "../../connectors/aeolus-remote/private-ca.fixture.js";
 
 vi.mock("../../logger.js", () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
@@ -55,20 +60,32 @@ async function save(files: AutomationProjectFile[]) {
   saveAutomationProject(db, "a1", compiled);
 }
 
-async function request(method: string, path: string, body?: unknown, options: { exposed?: boolean } = {}) {
+interface HarnessOptions {
+  exposed?: boolean;
+  /** EXPOSED_API_REQUIRE_HTTPS on the exposed router, with loopback trusted as the proxy. */
+  requireHttps?: boolean;
+  /** The test target, resolved from the app's port (or the TLS front's). */
+  tryTarget?: (appPort: number) => TryTarget;
+}
+/** Every path the exposed router was asked for, so a test can see where a key went. */
+const exposedHits: string[] = [];
+
+async function request(method: string, path: string, body?: unknown, options: HarnessOptions = {}) {
   const app = express();
   let port = 0;
+  if (options.requireHttps) app.set("trust proxy", "loopback");
+  app.use("/api/exposed", (req, _res, next) => { exposedHits.push(req.originalUrl); next(); });
   const publications = createProjectApiStore(db);
   const access = createApiAccessStore(db);
   // The real /api/exposed router, mounted before authentication as in src/index.ts.
   app.use("/api/exposed", createExposedApiRouter({
     publications, access, machineAccessSuspended: () => false, stateFor: () => ({ get: () => 7, getAll: () => ({}) }),
-    limiter: createRequestLimiter({ perMinute: 60, concurrentPerClient: 2 }), requireHttps: false, logger: exposedLogger,
+    limiter: createRequestLimiter({ perMinute: 60, concurrentPerClient: 2 }), requireHttps: options.requireHttps === true, logger: exposedLogger,
   }));
   app.use(express.json());
   app.use((req, _res, next) => { if (user) (req as unknown as { user: User }).user = user; next(); });
   app.use("/api/project-apis", createProjectApiRoutes(db, publications, access,
-    options.exposed === false ? {} : { exposedBaseUrl: () => `http://127.0.0.1:${port}` }));
+    options.exposed === false ? {} : options.tryTarget ? { tryTarget: () => options.tryTarget!(port) } : { exposedBaseUrl: () => `http://127.0.0.1:${port}` }));
   app.use(errorHandler);
   const server = app.listen(0);
   port = (server.address() as { port: number }).port;
@@ -306,9 +323,6 @@ describe("testing a published route from the UI", () => {
   realIt("goes through the real pipeline and reports what a client receives", async () => {
     await publishCurrent();
     const { key } = await grantedKey(["tank"]);
-    const ok = await request("POST", "/api/project-apis/a1/try", { routeId: "tank", params: { id: "north/1" }, key });
-    expect(ok.status).toBe(200);
-    expect(ok.body).toMatchObject({ path: "/api/exposed/v1/tank-levels/tanks/north%2F1", status: 404 });
     const plain = await request("POST", "/api/project-apis/a1/try", { routeId: "tank", params: { id: "north" }, key });
     expect(plain.body).toMatchObject({ status: 200, body: { id: "north", level: 2 }, requestId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
     expect(plain.body.durationMs).toBeGreaterThanOrEqual(0);
@@ -393,6 +407,155 @@ describe("testing a published route from the UI", () => {
       expect(res.status).toBe(502);
     } finally {
       await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+describe("test request path parameters (F8)", () => {
+  async function grantedKey() {
+    const client = (await request("POST", "/api/project-apis/clients", { name: "Tester" })).body;
+    const { key } = (await request("POST", `/api/project-apis/clients/${client.id}/keys`, { expiresAt: null })).body;
+    await request("POST", "/api/project-apis/a1/grants", { clientId: client.id, routeId: "tank" });
+    await request("POST", "/api/project-apis/a1/grants", { clientId: client.id, routeId: "level" });
+    return key as string;
+  }
+
+  it.each([
+    [".", /cannot be \. or \.\./],
+    ["..", /cannot be \. or \.\./],
+    ["north/1", /cannot contain \/ or \\/],
+    ["..\\..\\level", /cannot contain \/ or \\/],
+    ["a\u0000b", /control characters/],
+    ["\u00e9".repeat(65), /at most 128 bytes/],
+  ])("refuses %j before any request is sent with the key", async (value, message) => {
+    await publishCurrent();
+    const key = await grantedKey();
+    exposedHits.length = 0;
+    const res = await request("POST", "/api/project-apis/a1/try", { routeId: "tank", params: { id: value }, key });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/^The path parameter id /);
+    expect(res.body.error).toMatch(message);
+    expect(exposedHits).toEqual([]);
+  });
+
+  realIt("passes encoded-looking text through as text: it reaches only the route tested", async () => {
+    await publishCurrent();
+    const key = await grantedKey();
+    for (const value of ["%2e%2e", "%2E", ".%2e", "%2F", "a.b", "...", "north 1", "ü"]) {
+      exposedHits.length = 0;
+      const res = await request("POST", "/api/project-apis/a1/try", { routeId: "tank", params: { id: value }, key });
+      expect(res.body, value).toMatchObject({ status: 200, body: { id: value, level: 2 } });
+      expect(exposedHits, value).toEqual([`/api/exposed/v1/tank-levels/tanks/${encodeURIComponent(value)}`]);
+    }
+  });
+});
+
+describe("the test request with EXPOSED_API_REQUIRE_HTTPS (H4)", () => {
+  let front: https.Server | null = null;
+  /** A TLS-terminating reverse proxy in front of the app: sets X-Forwarded-Proto itself, as nginx or Caddy would. */
+  async function tlsFront(appPort: () => number): Promise<number> {
+    front = https.createServer({ cert: PEER_CERT, key: PEER_KEY }, (req, res) => {
+      const upstream = http.request({ host: "127.0.0.1", port: appPort(), method: req.method, path: req.url, headers: { ...req.headers, "x-forwarded-proto": "https" } }, (reply) => {
+        res.writeHead(reply.statusCode ?? 502, reply.headers);
+        reply.pipe(res);
+      });
+      upstream.on("error", () => { res.statusCode = 502; res.end(); });
+      req.pipe(upstream);
+    });
+    await new Promise<void>((resolve) => front!.listen(0, "127.0.0.1", resolve));
+    return (front.address() as AddressInfo).port;
+  }
+  afterEach(async () => {
+    if (front) await new Promise((resolve) => front!.close(resolve));
+    front = null;
+  });
+  async function key() {
+    const client = (await request("POST", "/api/project-apis/clients", { name: "Tester" })).body;
+    const issued = (await request("POST", `/api/project-apis/clients/${client.id}/keys`, { expiresAt: null })).body;
+    await request("POST", "/api/project-apis/a1/grants", { clientId: client.id, routeId: "level" });
+    return issued.key as string;
+  }
+
+  realIt("in LAN mode the test request uses loopback, as before", async () => {
+    await publishCurrent();
+    const res = await request("POST", "/api/project-apis/a1/try", { routeId: "level", key: await key() }, {
+      tryTarget: (port) => resolveTryTarget({ port, requireHttps: false }),
+    });
+    expect(res.body).toMatchObject({ status: 200, body: { level: 1 } });
+  });
+
+  it("without a test URL it is unavailable with an actionable message, and nothing is sent", async () => {
+    await publishCurrent();
+    exposedHits.length = 0;
+    const res = await request("POST", "/api/project-apis/a1/try", { routeId: "level", key: "aeo_0000000000000000_" + "A".repeat(43) }, {
+      requireHttps: true, tryTarget: (port) => resolveTryTarget({ port, requireHttps: true }),
+    });
+    expect(res).toMatchObject({ status: 409, body: { details: { reason: "test-url-required" } } });
+    expect(res.body.error).toMatch(/EXPOSED_API_TEST_URL/);
+    expect(exposedHits).toEqual([]);
+  });
+
+  realIt("through the HTTPS proxy it runs the real pipeline, with the certificate verified", async () => {
+    await publishCurrent();
+    const apiKey = await key();
+    let appPort = 0;
+    const frontPort = await tlsFront(() => appPort);
+    const res = await request("POST", "/api/project-apis/a1/try", { routeId: "level", key: apiKey }, {
+      requireHttps: true,
+      tryTarget: (port) => { appPort = port; return { kind: "ready", baseUrl: `https://127.0.0.1:${frontPort}`, ca: PRIVATE_CA_CERT }; },
+    });
+    expect(res.body).toMatchObject({ status: 200, body: { level: 1 } });
+    // Without the proxy, the same server still refuses plain HTTP: the test did not bypass it.
+    const direct = await request("POST", "/api/project-apis/a1/try", { routeId: "level", key: apiKey }, {
+      requireHttps: true, tryTarget: (port) => ({ kind: "ready", baseUrl: `http://127.0.0.1:${port}` }),
+    });
+    expect(direct.body).toMatchObject({ status: 403, body: { error: "HTTPS is required" } });
+  });
+
+  realIt("a certificate it cannot verify fails clearly; it never falls back to HTTP", async () => {
+    await publishCurrent();
+    const apiKey = await key();
+    let appPort = 0;
+    const frontPort = await tlsFront(() => appPort);
+    exposedHits.length = 0;
+    const res = await request("POST", "/api/project-apis/a1/try", { routeId: "level", key: apiKey }, {
+      requireHttps: true,
+      tryTarget: (port) => { appPort = port; return { kind: "ready", baseUrl: `https://127.0.0.1:${frontPort}`, ca: OTHER_CA_CERT }; },
+    });
+    expect(res.status).toBe(502);
+    expect(res.body.error).toMatch(/certificate verification/);
+    expect(exposedHits).toEqual([]);
+  });
+});
+
+describe("resolveTryTarget", () => {
+  it.each([
+    [{ requireHttps: false }, { kind: "ready", baseUrl: "http://127.0.0.1:3001" }],
+    [{ requireHttps: true }, { kind: "unavailable", reason: "test-url-required" }],
+    [{ requireHttps: true, testUrl: "https://aeolus.example.lan" }, { kind: "ready", baseUrl: "https://aeolus.example.lan" }],
+    [{ requireHttps: false, testUrl: "https://aeolus.example.lan:8443/" }, { kind: "ready", baseUrl: "https://aeolus.example.lan:8443" }],
+    [{ requireHttps: true, testUrl: "http://aeolus.example.lan" }, { kind: "unavailable", reason: "test-url-invalid", message: expect.stringMatching(/https origin only/) }],
+    [{ requireHttps: true, testUrl: "https://aeolus.example.lan/api" }, { kind: "unavailable", reason: "test-url-invalid", message: expect.stringMatching(/origin only/) }],
+    [{ requireHttps: true, testUrl: "https://u:p@aeolus.example.lan" }, { kind: "unavailable", reason: "test-url-invalid", message: expect.stringMatching(/origin only/) }],
+    [{ requireHttps: true, testUrl: "not a url" }, { kind: "unavailable", reason: "test-url-invalid", message: expect.stringMatching(/not a valid URL/) }],
+    [{ requireHttps: true, testUrl: "https://aeolus.example.lan", testCaFile: "/no/such/file.pem" }, { kind: "unavailable", reason: "test-url-invalid", message: expect.stringMatching(/cannot be read/) }],
+  ])("%j", (input, expected) => {
+    expect(resolveTryTarget({ port: 3001, ...input })).toMatchObject(expected);
+  });
+
+  it("reads a CA file of PEM certificates, and refuses anything else", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const dir = fs.mkdtempSync(`${os.tmpdir()}/aeolus-try-ca-`);
+    try {
+      fs.writeFileSync(`${dir}/ca.pem`, PRIVATE_CA_CERT);
+      fs.writeFileSync(`${dir}/key.pem`, PEER_KEY);
+      expect(resolveTryTarget({ port: 1, requireHttps: true, testUrl: "https://a.lan", testCaFile: `${dir}/ca.pem` })).toEqual({ kind: "ready", baseUrl: "https://a.lan", ca: `${PRIVATE_CA_CERT}\n` });
+      const refused = resolveTryTarget({ port: 1, requireHttps: true, testUrl: "https://a.lan", testCaFile: `${dir}/key.pem` });
+      expect(refused).toMatchObject({ kind: "unavailable", reason: "test-url-invalid", message: expect.stringMatching(/^EXPOSED_API_TEST_CA_FILE: .*only PEM certificates/) });
+      expect(JSON.stringify(refused)).not.toContain("PRIVATE KEY-----");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

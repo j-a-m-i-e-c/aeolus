@@ -69,6 +69,7 @@ import { createProjectApiStore } from "./project-api/publication-store.js";
 import { createApiAccessStore } from "./project-api/access-store.js";
 import { automationStateReader, createDisabledExposedApiRouter, createExposedApiRouter } from "./project-api/exposed-router.js";
 import { createRequestLimiter } from "./project-api/request-limits.js";
+import { resolveTryTarget } from "./project-api/try-request.js";
 import { createLayoutRoutes } from "./api/routes/layout.routes.js";
 import { createDataStoreRoutes } from "./api/routes/data-store.routes.js";
 import { createSharedStateRoutes } from "./api/routes/shared-state.routes.js";
@@ -595,9 +596,16 @@ async function main(): Promise<void> {
   const sandboxTypesPath = path.resolve(import.meta.dirname, "automations/sandbox-types.d.ts");
   // Project API management (ADR-0027): real admins only.
   // Test requests from the Endpoints UI go back through this server's own /api/exposed
-  // router over loopback, so they meet exactly what a client would.
+  // router, so they meet exactly what a client would.
+  // The Endpoints test request (H4): loopback in LAN mode; with EXPOSED_API_REQUIRE_HTTPS,
+  // the operator's HTTPS URL through the proxy, or unavailable with an actionable message.
+  const projectApiTryTarget = resolveTryTarget({
+    port: config.port, requireHttps: config.exposedApi.requireHttps,
+    testUrl: config.exposedApi.testUrl, testCaFile: config.exposedApi.testCaFile,
+  });
+  if (projectApiTryTarget.kind === "unavailable") logger.warn({ reason: projectApiTryTarget.message }, "The Endpoints test request is unavailable");
   app.use("/api/project-apis", createProjectApiRoutes(db, projectApis, projectApiAccess, {
-    exposedBaseUrl: `http://127.0.0.1:${config.port}`,
+    tryTarget: projectApiTryTarget,
     publicDemo: config.publicDemo.enabled,
     machineAccess: machineAccessService,
   }));
