@@ -86,6 +86,7 @@ import { MqttProvisioningService } from "./mqtt/mqtt-provisioning-service.js";
 import { metricsService } from "./metrics/metrics-service.js";
 import { metricsMiddleware } from "./metrics/metrics-middleware.js";
 import { createPrometheusMetricsRoute, createMetricsSummaryRoute } from "./api/routes/metrics.routes.js";
+import { configuredMetricsToken } from "./metrics/metrics-auth.js";
 import { MetricsHistoryService } from "./metrics/metrics-history-service.js";
 
 
@@ -479,8 +480,9 @@ async function main(): Promise<void> {
   app.set("trust proxy", proxyTrust.setting);
   app.use(untrustedForwardingNotice(proxyTrust));
 
-  // Prometheus metrics endpoint — BEFORE authenticate (uses its own bearer token auth)
+  // Prometheus metrics endpoint (closed until METRICS_TOKEN is set) — BEFORE authenticate (uses its own bearer token auth)
   app.use(createPrometheusMetricsRoute(metricsService));
+  if (configuredMetricsToken() === null) logger.info("Prometheus /metrics is disabled until METRICS_TOKEN is set");
 
   // CORS is for the dashboard. Machine callers of /api/exposed send no Origin and get no
   // CORS approval, preflight included (ADR-0027).
