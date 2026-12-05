@@ -39,6 +39,7 @@ const { errorHandler } = await import("../api/middleware/error-handler.js");
 const authService = await import("../auth/auth-service.js");
 const userService = await import("../auth/user-service.js");
 const mqttCredentials = await import("../auth/mqtt-credential-service.js");
+const dashboardLockModule = await import("../auth/dashboard-lock.js");
 const { MqttProvisioningService } = await import("../mqtt/mqtt-provisioning-service.js");
 
 type Service = InstanceType<typeof MachineAccessService>;
@@ -265,6 +266,49 @@ describe("a restored database cannot bring back dashboard authority", () => {
     expect(service.status().suspended).toBe(false);
     expect(await canLogIn("bob", PASSWORDS.bob)).toBe(false);
     expect(await canLogIn("bob", "bob-password-2")).toBe(true);
+  });
+
+  it("with an unverifiable journal, a restored deleted admin cannot sign in: sign-in stays locked through machine-access recovery until dashboard recovery", async () => {
+    const alice = await authService.login("alice", PASSWORDS.alice);
+    const backup = copyDatabase("before-delete");
+    userService.deleteUser("u-alice", ACTOR);
+    // The older database comes back, and the journal that recorded the deletion is damaged.
+    fs.appendFileSync(path.join(inst.secretsDir, "access-journal", "segment-000001.jsonl"), "garbage\n");
+    const restored = restoreDatabase(backup);
+    expect(restored.status()).toMatchObject({ suspended: true, reason: "journal-untrusted" });
+    expect(restored.startupOutcome()).toMatchObject({ dashboardLocked: true, dashboardInvalidated: { jwtSecretRotated: true } });
+    expect(userRow("u-alice")).toMatchObject({ role: "admin" });
+
+    const locked = (attempt: Promise<unknown>) => expect(attempt).rejects.toMatchObject({ statusCode: 503, details: { reason: "dashboard-locked" } });
+    await locked(authService.login("alice", PASSWORDS.alice));
+    await locked(authService.login("boss", PASSWORDS.boss));
+    expect((await http("POST", "/api/auth/refresh", { cookie: alice.refreshToken })).status).toBe(503);
+    expect((await http("POST", "/api/auth/login", { body: { username: "boss", password: PASSWORDS.boss } })).body).toMatchObject({ details: { reason: "dashboard-locked" } });
+
+    // Recovering machine access does not reauthorise the accounts, nor does a restart.
+    restored.recover({ discardUntrustedJournal: true, actor: { actor: ACTOR, requestId: "test" } });
+    expect(restored.suspended()).toBe(false);
+    await locked(authService.login("boss", PASSWORDS.boss));
+    restart();
+    await locked(authService.login("boss", PASSWORDS.boss));
+
+    // The offline administrative path: one administrator, everything else locked and demoted.
+    const report = dashboardLockModule.recoverDashboard(current.db, "boss", bcrypt.hashSync("boss-password-2", 4));
+    expect(report).toMatchObject({ admin: { username: "boss", created: false }, demotedAdmins: expect.arrayContaining(["admin", "alice"]) });
+    expect(report.lockedAccounts).toEqual(expect.arrayContaining(["admin", "alice", "bob"]));
+    expect(await canLogIn("boss", PASSWORDS.boss)).toBe(false);
+    expect(await canLogIn("boss", "boss-password-2")).toBe(true);
+    expect(await canLogIn("alice", PASSWORDS.alice)).toBe(false);
+    expect(userRow("u-alice")).toMatchObject({ role: "user" });
+    expect(() => dashboardLockModule.recoverDashboard(current.db, "boss", bcrypt.hashSync("x-password-3", 4))).toThrow(/not locked/);
+    expect(restart().startupOutcome().dashboardLocked).toBe(false);
+    expect(await canLogIn("boss", "boss-password-2")).toBe(true);
+
+    // A database from before that recovery is locked again: its accounts are still unverifiable.
+    const older = restoreDatabase(backup);
+    expect(older.status()).toMatchObject({ suspended: true, reason: "restore-detected" });
+    expect(older.startupOutcome().dashboardLocked).toBe(true);
+    await locked(authService.login("alice", PASSWORDS.alice));
   });
 
   it("never leaves the restored database without an administrator", async () => {

@@ -76,9 +76,23 @@ function tokensNotBefore(): number {
   return cachedNotBefore;
 }
 
+/**
+ * When a token was issued, in epoch milliseconds. Tokens carry `iatMs`, which must lie in
+ * the second `iat` names; a token without it (signed before it existed) counts as issued
+ * at the start of its `iat` second, the earliest it can have been, so a cutoff inside
+ * that second refuses it.
+ */
+function issuedAtMs(decoded: { iat?: unknown; iatMs?: unknown }): number | null {
+  if (typeof decoded.iat !== "number") return null;
+  const ms = decoded.iatMs;
+  return typeof ms === "number" && Number.isSafeInteger(ms) && Math.floor(ms / 1000) === decoded.iat ? ms : decoded.iat * 1000;
+}
+
 function decodeVerified(token: string): AccessTokenPayload & { iat: number; exp: number } {
-  const decoded = jwt.verify(token, getSecret(), { algorithms: ["HS256"] }) as AccessTokenPayload & { iat: number; exp: number };
-  if (typeof decoded.iat !== "number" || decoded.iat * 1000 < tokensNotBefore()) throw new jwt.JsonWebTokenError("token issued before dashboard authority was reset");
+  const decoded = jwt.verify(token, getSecret(), { algorithms: ["HS256"] }) as AccessTokenPayload & { iat: number; exp: number; iatMs?: unknown };
+  const issued = issuedAtMs(decoded);
+  // Issued at or after the cutoff is accepted; anything earlier, even in the same second, is not.
+  if (issued === null || issued < tokensNotBefore()) throw new jwt.JsonWebTokenError("token issued before dashboard authority was reset");
   return decoded;
 }
 
@@ -131,11 +145,15 @@ export function generateAccessToken(
   options?: { expiresInMinutes?: number },
 ): string {
   const secret = getSecret();
+  const now = Date.now();
   const claims: Record<string, unknown> = {
     userId: payload.userId,
     username: payload.username,
     role: payload.role,
     groupId: payload.groupId,
+    // The issue time to the millisecond (H3b): the restore cutoff compares against it.
+    iat: Math.floor(now / 1000),
+    iatMs: now,
   };
   // Only include the claim when it is a demo session, so normal tokens are
   // byte-for-byte identical to the pre-feature output.

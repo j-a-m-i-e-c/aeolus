@@ -55,6 +55,8 @@ import { createKeyringBackup, openKeyringBackup, parseKeyringBackup } from "../s
 import { createKeyringExclusive, generateKeyring, keyById, KeyringError, loadKeyring, type Keyring } from "../secrets/keyring.js";
 import { DEFAULT_RETENTION_DAYS, loadKeyringForOperation, pruneKeys, requireReadyState, rotateKey } from "../secrets/key-rotation.js";
 import { describeSuspension, MachineAccessService, type AccessStatus } from "../access/service.js";
+import { dashboardLock, recoverDashboard } from "../auth/dashboard-lock.js";
+import bcrypt from "bcrypt";
 import { rotateCredentials as replaceCredentials, type CredentialKind } from "../secrets/credential-rotation.js";
 import { openDatabaseExclusive } from "../secrets/offline.js";
 import { recoverLostKeyring } from "../secrets/recovery.js";
@@ -96,6 +98,9 @@ commands:
   access-recovery --db <path>  revoke every Project API key and grant, then lift the suspension
           [--discard-untrusted-journal]  archive an untrusted access journal and start a new one
           [--force]  also when access is not suspended
+  dashboard-recovery --db <path> --admin <username> [--password-file <path>]
+                               dashboard sign-in is locked (accounts unverifiable): keep one
+                               administrator with a new password, lock and demote the rest
   access-init --db <path> --trust-current-state
                                trust the current keys and grants of an installation that has
                                never recorded revocations
@@ -122,7 +127,7 @@ function parseArgs(argv: string[]): { command: string; options: Map<string, stri
       options.set(name, "true");
       continue;
     }
-    if (!["--db", "--keyring", "--out", "--in", "--passphrase-file", "--retention-days"].includes(name)) throw new UsageError(`Unknown option ${name}\n${USAGE}`);
+    if (!["--db", "--keyring", "--out", "--in", "--passphrase-file", "--retention-days", "--admin", "--password-file"].includes(name)) throw new UsageError(`Unknown option ${name}\n${USAGE}`);
     const value = rest[i + 1];
     if (value === undefined || value.startsWith("--")) throw new UsageError(`${name} needs a value`);
     options.set(name, value);
@@ -397,6 +402,7 @@ function recover(options: Map<string, string>, io: CliIo): number {
     io.out(`Unaffected (stored as hashes): ${report.unaffected.users} user password(s), ${report.unaffected.perDeviceMqttCredentials} per-device MQTT credential(s).`);
     io.out(`Project API (machine) access is SUSPENDED: callers get 503. The record of revoked access was protected by the lost keys, so a key or grant revoked earlier could work again. ${report.machineAccessSuspended.credentials} key(s) and ${report.machineAccessSuspended.grants} grant(s) are not trusted and stay unusable.`);
     io.out(`Required next: aeolus-secrets access-recovery --db ${dbFile} --discard-untrusted-journal (or the recovery page in Endpoints). It revokes every Project API key and grant and starts a new record; then issue new keys and grants. Recover alone never makes them usable again.`);
+    io.out("Dashboard sign-in is LOCKED as well: the accounts cannot be verified. With the backend stopped, run: aeolus-secrets dashboard-recovery --db <path> --admin <username>.");
     if (report.disabledConnectors.length === 0) io.out("No connector held an encrypted credential.");
     for (const item of report.disabledConnectors) io.out(`connector ${item.id} (${item.type}) disabled, ${item.fields.join(", ")} cleared; add it again in the dashboard with a new credential`);
     io.out("Not recoverable here: Aeolus Remote keys must be re-issued on the publishing installation; Hue bridges must be paired again. Devices using the shared MQTT password need its new value. Per-device MQTT credentials are unchanged.");
@@ -411,14 +417,14 @@ function recover(options: Map<string, string>, io: CliIo): number {
  * Open the database exclusively and settle machine access as a backend start would,
  * after checking the keyring and database belong together (H2).
  */
-function withMachineAccess<T>(command: string, options: Map<string, string>, io: CliIo, work: (service: MachineAccessService) => T): T {
+function withMachineAccess<T>(command: string, options: Map<string, string>, io: CliIo, work: (service: MachineAccessService, db: Database.Database) => T): T {
   const { dbFile, keyringFile } = offlineTarget(command, options, io);
   const db = openDatabaseExclusive(dbFile);
   try {
     const keyring = loadKeyringForOperation(keyringFile);
     requireReadyState(db, keyring, lookup);
     const service = new MachineAccessService(db, { secretsDir: path.dirname(keyringFile), keyringFile, keyring }).start();
-    return work(service);
+    return work(service, db);
   } finally {
     db.close();
   }
@@ -440,9 +446,48 @@ function printStatus(status: AccessStatus, io: CliIo): void {
       : "To recover: aeolus-secrets access-recovery --db <path> --discard-untrusted-journal (the untrusted record is archived beside it, never deleted).");
 }
 
+function printDashboardLock(db: Database.Database, io: CliIo): void {
+  const lock = dashboardLock(db);
+  if (!lock) return;
+  io.out(`Dashboard sign-in: LOCKED (${lock.reason}). The accounts could not be verified after a possible database restore, so nobody can sign in. Run: aeolus-secrets dashboard-recovery --db <path> --admin <username>. Machine-access recovery does not lift this.`);
+}
+
 function accessStatus(options: Map<string, string>, io: CliIo): number {
-  return withMachineAccess("access-status", options, io, (service) => {
+  return withMachineAccess("access-status", options, io, (service, db) => {
     printStatus(service.status(), io);
+    printDashboardLock(db, io);
+    return 0;
+  });
+}
+
+async function readNewPassword(options: Map<string, string>, io: CliIo): Promise<string> {
+  const file = options.get("--password-file");
+  const password = file
+    ? fs.readFileSync(file, "utf8").replace(/\r?\n$/, "")
+    : await (async () => {
+      if (!io.prompt) throw new UsageError("No terminal for a password prompt; use --password-file <path>");
+      const first = await io.prompt("New administrator password: ");
+      if ((await io.prompt("Repeat the password: ")) !== first) throw new UsageError("The passwords do not match");
+      return first;
+    })();
+  if (password.length < 8) throw new UsageError("The password must be at least 8 characters");
+  return password;
+}
+
+/**
+ * Lift the dashboard lock (H3b) offline: one named administrator with a new password;
+ * every other account locked and made a user. Never prints a password or hash.
+ */
+async function dashboardRecovery(options: Map<string, string>, io: CliIo): Promise<number> {
+  const admin = options.get("--admin");
+  if (!admin) throw new UsageError("dashboard-recovery needs --admin <username>: the one account that will be an administrator afterwards");
+  const passwordHash = await bcrypt.hash(await readNewPassword(options, io), 12);
+  return withMachineAccess("dashboard-recovery", options, io, (_service, db) => {
+    const report = recoverDashboard(db, admin, passwordHash);
+    io.out(`${report.admin.created ? "Created" : "Kept"} ${report.admin.username} as the only administrator, with the new password. ${report.sessionsEnded} session(s) ended.`);
+    io.out(`Locked (cannot sign in until an administrator resets their password): ${report.lockedAccounts.length ? report.lockedAccounts.join(", ") : "none"}.`);
+    io.out(`Made users (were administrators): ${report.demotedAdmins.length ? report.demotedAdmins.join(", ") : "none"}.`);
+    io.out("Start the backend, sign in, and review every account: delete those that should not exist, reset the passwords and restore the roles of those that should.");
     return 0;
   });
 }
@@ -488,6 +533,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       case "access-status": return accessStatus(options, io);
       case "access-recovery": return accessRecovery(options, io);
       case "access-init": return accessInit(options, io);
+      case "dashboard-recovery": return await dashboardRecovery(options, io);
       default: throw new UsageError(`Unknown command ${command}\n${USAGE}`);
     }
   } catch (error) {

@@ -1,6 +1,7 @@
 // src/cli/aeolus-secrets.test.ts — the keyring CLI: init, verify (read-only), backup,
 // restore and failed recovery. Output must never carry a key or a passphrase.
 import Database from "better-sqlite3";
+import bcrypt from "bcrypt";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -358,6 +359,41 @@ describe("aeolus-secrets", () => {
       expect(revoked()).toBe(true);
     });
 
+    it("an unverifiable journal locks dashboard sign-in; only dashboard-recovery lifts it, and prints no password (H3b)", async () => {
+      expect(await runCli(["access-status", "--db", inst.dbPath], io())).toBe(0);
+      fs.appendFileSync(path.join(inst.secretsDir, "access-journal", "segment-000001.jsonl"), "garbage\n");
+      lines = [];
+      expect(await runCli(["access-status", "--db", inst.dbPath], io())).toBe(0);
+      expect(text()).toMatch(/Dashboard sign-in: LOCKED \(journal-untrusted\)[\s\S]*dashboard-recovery --db <path> --admin <username>/);
+      expect(await runCli(["access-recovery", "--db", inst.dbPath, "--discard-untrusted-journal"], io())).toBe(0);
+      lines = [];
+      expect(await runCli(["access-status", "--db", inst.dbPath], io())).toBe(0);
+      expect(text()).toMatch(/Dashboard sign-in: LOCKED/);
+
+      const passwordFile = path.join(root, "new-admin-password.txt");
+      fs.writeFileSync(passwordFile, "a-new-admin-password\n");
+      expect(await runCli(["dashboard-recovery", "--db", inst.dbPath, "--password-file", passwordFile], io())).toBe(2);
+      fs.writeFileSync(path.join(root, "short.txt"), "short\n");
+      expect(await runCli(["dashboard-recovery", "--db", inst.dbPath, "--admin", "admin", "--password-file", path.join(root, "short.txt")], io())).toBe(2);
+      lines = [];
+      expect(await runCli(["dashboard-recovery", "--db", inst.dbPath, "--admin", "admin", "--password-file", passwordFile], io())).toBe(0);
+      expect(text()).toMatch(/Kept admin as the only administrator/);
+      expect(everything()).not.toContain("a-new-admin-password");
+      expect(everything()).not.toMatch(/\$2[aby]\$/);
+      const db = new Database(inst.dbPath, { readonly: true });
+      try {
+        const hash = db.prepare("SELECT password_hash FROM users WHERE username = 'admin'").pluck().get() as string;
+        expect(await bcrypt.compare("a-new-admin-password", hash)).toBe(true);
+      } finally {
+        db.close();
+      }
+      lines = [];
+      expect(await runCli(["access-status", "--db", inst.dbPath], io())).toBe(0);
+      expect(text()).not.toMatch(/Dashboard sign-in/);
+      expect(await runCli(["dashboard-recovery", "--db", inst.dbPath, "--admin", "admin", "--password-file", passwordFile], io())).toBe(1);
+      expect(errors.join()).toMatch(/not locked/);
+    });
+
     it("refuses while the backend has the database open", async () => {
       const held = new Database(inst.dbPath);
       held.prepare("SELECT 1 FROM system_settings").get();
@@ -378,6 +414,7 @@ describe("aeolus-secrets", () => {
       expect(await runCli(["recover", "--db", inst.dbPath, "--discard-undecryptable"], io())).toBe(0);
       expect(text()).toMatch(/Project API \(machine\) access is SUSPENDED: callers get 503[\s\S]*1 key\(s\) and 0 grant\(s\) are not trusted/);
       expect(text()).toMatch(/Required next: aeolus-secrets access-recovery --db .* --discard-untrusted-journal/);
+      expect(text()).toMatch(/Dashboard sign-in is LOCKED as well[\s\S]*dashboard-recovery/);
       expect(text()).not.toMatch(/Unaffected[^\n]*Project API/);
 
       lines = [];

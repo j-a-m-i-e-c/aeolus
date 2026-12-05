@@ -5,10 +5,12 @@ import crypto from "node:crypto";
 import bcrypt from "bcrypt";
 import { getDatabase } from "../db/database.js";
 import {
+  AppError,
   ConflictError,
   UnauthorizedError,
   BadRequestError,
 } from "../api/middleware/error-handler.js";
+import { dashboardLock } from "./dashboard-lock.js";
 import {
   generateAccessToken,
   generateRefreshToken,
@@ -42,6 +44,18 @@ const MIN_PASSWORD_LENGTH = 8;
 const DUMMY_HASH =
   "$2b$12$LJ3m4sMKfRzlTfMNpCz0OOKbGnGZfOGzRqQoXoFNT.VYj5L1IpDKi";
 
+/**
+ * Refuse to mint dashboard authority while sign-in is locked (H3b): after a journal that
+ * cannot vouch for the accounts, no account, restored or not, may sign in until an
+ * operator runs `aeolus-secrets dashboard-recovery` offline.
+ */
+function assertSignInOpen(): void {
+  if (!dashboardLock(getDatabase())) return;
+  const error = new AppError(503, "Dashboard sign-in is locked: the accounts could not be verified after a possible database restore. An administrator must run aeolus-secrets dashboard-recovery with the backend stopped.");
+  error.details = { reason: "dashboard-locked" };
+  throw error;
+}
+
 // ─── Service Functions ───────────────────────────────────────────────────────
 
 /**
@@ -69,6 +83,7 @@ export async function setupAdmin(
   username: string,
   password: string,
 ): Promise<LoginResult> {
+  assertSignInOpen();
   // Check no admin exists
   if (!needsSetup()) {
     throw new ConflictError("Setup already completed");
@@ -152,6 +167,7 @@ export async function login(
   username: string,
   password: string,
 ): Promise<LoginResult> {
+  assertSignInOpen();
   const user = getUserByUsername(username);
 
   if (!user) {
@@ -190,6 +206,7 @@ export async function login(
  * - Generates and returns a new access token string
  */
 export function refresh(refreshToken: string, active = false): string {
+  assertSignInOpen();
   const tokenRecord = validateRefreshToken(refreshToken);
   if (!tokenRecord) {
     throw new UnauthorizedError("Invalid or expired refresh token");
@@ -243,6 +260,7 @@ export interface DemoSessionResult {
  * admin — the public demo must never be handed an admin token.
  */
 export function createDemoSession(): DemoSessionResult {
+  assertSignInOpen();
   const user = getUserByUsername(DEMO_USERNAME);
   if (!user) {
     throw new UnauthorizedError("Public demo user is not provisioned");

@@ -29,7 +29,7 @@ import {
   createSetupGuard,
   PUBLIC_ROUTES,
 } from "./auth-middleware.js";
-import { _resetSecretCache } from "./token-service.js";
+import { _resetSecretCache, generateAccessToken } from "./token-service.js";
 import { errorHandler } from "../api/middleware/error-handler.js";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -179,6 +179,40 @@ describe("auth-middleware", () => {
       app.get("/api/devices", (_req, res) => res.json([]));
       app.use(errorHandler);
       expect((await request(app, "GET", "/api/devices", { Authorization: `Bearer ${token}` })).status).toBe(401);
+    });
+
+    it("draws the restore cutoff to the millisecond, inside one second, without blocking later tokens (H3b)", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const second = 1_900_000_000_000;
+        testDb.prepare("INSERT INTO users (id, username, password_hash, role, created_at) VALUES ('u-cut', 'cut', 'x', 'admin', 1)").run();
+        const claims = { userId: "u-cut", username: "cut", role: "admin" as const, groupId: null };
+        vi.setSystemTime(second + 100);
+        const before = generateAccessToken(claims);
+        // A token signed without iatMs, earlier in the same second.
+        const legacy = jwt.sign({ ...claims, iat: Math.floor((second + 100) / 1000) }, TEST_SECRET, { algorithm: "HS256", expiresIn: "15m" });
+        // The cutoff a detected restore sets, later in the same second.
+        testDb.prepare("INSERT INTO system_settings (key, value) VALUES ('auth_tokens_not_before', ?)").run(String(second + 500));
+        _resetSecretCache();
+        vi.setSystemTime(second + 500);
+        const atCutoff = generateAccessToken(claims);
+        vi.setSystemTime(second + 900);
+        const after = generateAccessToken(claims);
+        const app = express();
+        app.use(authenticate);
+        app.get("/api/devices", (_req, res) => res.json([]));
+        app.use(errorHandler);
+        const status = async (token: string) => (await request(app, "GET", "/api/devices", { Authorization: `Bearer ${token}` })).status;
+        expect(await status(before)).toBe(401);
+        expect(await status(legacy)).toBe(401);
+        expect(await status(atCutoff)).toBe(200);
+        expect(await status(after)).toBe(200);
+        // An iatMs that disagrees with iat counts from the start of the iat second.
+        const forged = jwt.sign({ ...claims, iat: Math.floor(second / 1000), iatMs: second + 999_000 }, TEST_SECRET, { algorithm: "HS256", expiresIn: "15m" });
+        expect(await status(forged)).toBe(401);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("refuses a token issued before the not-before time a detected restore sets (H3b)", async () => {

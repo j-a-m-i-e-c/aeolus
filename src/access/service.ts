@@ -24,6 +24,7 @@ import type { RootKey } from "../secrets/envelope.js";
 import { writeAudit, type AuditContext } from "../project-api/audit.js";
 import { createSecretCodec } from "../secrets/secret-store.js";
 import { invalidateTokenCache, TOKENS_NOT_BEFORE_SETTING } from "../auth/token-generation.js";
+import { lockDashboard } from "../auth/dashboard-lock.js";
 import logger from "../logger.js";
 import {
   archiveJournal, cleanJournalTemporaryFiles, createJournal, journalDir, JournalWriteError, JournalWriter, readJournal,
@@ -51,6 +52,8 @@ export interface StartupOutcome {
   restoreDetected: boolean;
   /** Refresh sessions ended and whether the database JWT secret was replaced; null when neither happened. */
   dashboardInvalidated: { sessions: number; jwtSecretRotated: boolean } | null;
+  /** Dashboard sign-in was locked until an offline dashboard recovery (the accounts cannot be verified). */
+  dashboardLocked: boolean;
   /** MQTT device usernames whose credentials replay removed: the broker must refuse them. */
   revokedMqttUsernames: string[];
 }
@@ -164,7 +167,7 @@ export class MachineAccessService implements MachineAccess {
   /** The database epoch this process last saw or wrote; nothing else writes it while running. */
   private epoch = 0;
   private cachedSuspended = true;
-  private readonly startup: StartupOutcome = { restoreDetected: false, dashboardInvalidated: null, revokedMqttUsernames: [] };
+  private readonly startup: StartupOutcome = { restoreDetected: false, dashboardInvalidated: null, dashboardLocked: false, revokedMqttUsernames: [] };
 
   constructor(private readonly db: DatabaseType, private readonly options: MachineAccessOptions) {
     this.ring = options.keyring;
@@ -248,7 +251,15 @@ export class MachineAccessService implements MachineAccess {
       if (!after.suspended || after.suspended_reason === "journal-unwritable") {
         // A journal that cannot be trusted cannot show whether this database was
         // restored either: dashboard authority is ended once, on entering the suspension.
-        if (UNVERIFIABLE.includes(reason)) this.db.transaction(() => this.invalidateDashboardAuthority())();
+        // The accounts themselves cannot be vouched for either, so dashboard sign-in is
+        // locked until an offline dashboard recovery; machine-access recovery does not lift it.
+        if (UNVERIFIABLE.includes(reason)) {
+          this.db.transaction(() => {
+            this.invalidateDashboardAuthority();
+            lockDashboard(this.db, reason, this.now());
+          })();
+          this.startup.dashboardLocked = true;
+        }
         this.setSuspended(reason, detail);
       }
       if (reason === "journal-unwritable") this.broken = true;
@@ -304,13 +315,15 @@ export class MachineAccessService implements MachineAccess {
     const recovery: JournalEntry[] = olderThanJournal && journal.recoveryId
       ? [{ seq: journal.startEpoch, op: "access.recovery", targets: { recoveryId: journal.recoveryId, at: journal.genesisAt }, at: journal.genesisAt, status: "committed" }]
       : [];
-    const effect = this.replay([...recovery, ...pending], J, true);
+    // A database older than a recovery journal predates the untrusted history that recovery
+    // replaced: its accounts cannot be vouched for, so dashboard sign-in stays locked.
+    const effect = this.replay([...recovery, ...pending], J, true, recovery.length > 0);
     this.startup.restoreDetected = true;
     if (last && last.status === "unmarked") this.writer!.mark(last.seq, "commit", this.now());
     return { reason: "restore-detected", detail: { reapplied: pending.length, ...effect } };
   }
 
-  private replay(entries: JournalEntry[], epoch: number, detected: boolean): ReductionEffect {
+  private replay(entries: JournalEntry[], epoch: number, detected: boolean, lockAccounts = false): ReductionEffect {
     const total = emptyEffect();
     this.db.transaction(() => {
       for (const entry of entries) {
@@ -323,6 +336,10 @@ export class MachineAccessService implements MachineAccess {
       this.setEpoch(epoch);
       if (detected) {
         this.invalidateDashboardAuthority(total);
+        if (lockAccounts) {
+          lockDashboard(this.db, "older-than-recovery", this.now());
+          this.startup.dashboardLocked = true;
+        }
         const current = this.state();
         // An unfinished recovery keeps its reason and id; the replay still applies.
         if (current.suspended !== 1 || current.suspended_reason === "journal-unwritable") this.setSuspended("restore-detected", { reapplied: entries.length, ...total });
@@ -349,7 +366,8 @@ export class MachineAccessService implements MachineAccess {
       const sealed = createSecretCodec(this.ring).sealSetting("jwt_secret", randomBytes(32).toString("base64url"));
       this.db.prepare("INSERT INTO system_settings (key, value) VALUES ('jwt_secret', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(sealed);
     }
-    const notBefore = Math.floor(this.now() / 1000) * 1000;
+    // To the millisecond: tokens carry their issue time in ms, so none issued earlier in this second survives.
+    const notBefore = this.now();
     this.db.prepare("INSERT INTO system_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(TOKENS_NOT_BEFORE_SETTING, String(notBefore));
     this.startup.dashboardInvalidated = { sessions, jwtSecretRotated: !external };
     invalidateTokenCache();
@@ -586,6 +604,8 @@ export class MachineAccessService implements MachineAccess {
 export function suspendForKeyringRecovery(db: DatabaseType, at: number): void {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'machine_access_state'").get()) return;
   db.prepare("UPDATE machine_access_state SET suspended = 1, suspended_reason = 'keyring-recovered', suspended_detail = NULL, recovery_id = NULL, updated_at = ? WHERE id = 1").run(at);
+  // Nor can the dashboard accounts be vouched for: sign-in is locked until dashboard recovery.
+  lockDashboard(db, "keyring-recovered", at);
 }
 
 /**
