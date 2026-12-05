@@ -104,6 +104,30 @@ describe("demo reset — runtime ownership contract", () => {
     expect(RESET_SCRIPT).not.toMatch(/rm -f "\$ACTIVE_DB"/);
   });
 
+  it("never snapshots machine-access history into a golden, before anything is copied (H3a)", () => {
+    // A golden taken after a journaled revocation would be older than that revocation
+    // on every reset. The check runs on the checkpointed database, before the copy.
+    const checkpointed = lineOf(GOLDEN_SCRIPT, /PRAGMA wal_checkpoint\(TRUNCATE\)/);
+    const checked = lineOf(GOLDEN_SCRIPT, /SELECT epoch \|\| ":" \|\| suspended FROM machine_access_state/);
+    const copied = lineOf(GOLDEN_SCRIPT, /^cp "\$ACTIVE_DB" "\$tmp"$/);
+    expect(checkpointed).toBeLessThan(checked);
+    expect(checked).toBeLessThan(copied);
+    expect(GOLDEN_SCRIPT).toMatch(/""\|"0:0"\) ;;/);
+    expect(GOLDEN_SCRIPT).toMatch(/\*\) die "the active database has journaled machine-access changes/);
+  });
+  it("fails the reset, once the backend is up, if it suspended machine access (H3a)", () => {
+    // The backend decides at startup; only after the health gate is that decision made.
+    const healthy = lineOf(RESET_SCRIPT, /^  COMPOSE_FILE="\$DEMO_COMPOSE_FILE" "\$HEALTH_SCRIPT"$/);
+    const checked = lineOf(RESET_SCRIPT, /SELECT suspended_reason FROM machine_access_state WHERE id = 1 AND suspended = 1/);
+    const complete = lineOf(RESET_SCRIPT, /Reset complete/);
+    expect(healthy).toBeLessThan(checked);
+    expect(checked).toBeLessThan(complete);
+    expect(RESET_SCRIPT).toMatch(/Machine access is SUSPENDED after the reset/);
+    // Services are running again by then: the failure trap must not restart them.
+    const unflagged = RESET_SCRIPT.split("\n").findIndex((line, index) => index > healthy && /^services_stopped=0$/.test(line));
+    expect(unflagged).toBeGreaterThan(healthy);
+    expect(unflagged).toBeLessThan(checked);
+  });
   it("recovers, loudly, if the reset aborts after stopping the services", () => {
     // Fail-fast plus a stopped backend is an outage. The trap must attempt a
     // restart and make the failure obvious in the journal.

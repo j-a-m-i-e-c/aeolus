@@ -64,6 +64,19 @@ log "Checkpointing SQLite WAL and checking integrity…"
 sqlite3 "$ACTIVE_DB" 'PRAGMA wal_checkpoint(TRUNCATE);' >/dev/null
 integrity="$(sqlite3 "$ACTIVE_DB" 'PRAGMA integrity_check;' | tail -n 1)"
 [ "$integrity" = "ok" ] || die "active database integrity check failed: $integrity"
+# A golden snapshot must never carry machine-access history (H3a). Every reset puts
+# it back while the access journal on the secrets volume stays as it is, so a
+# golden taken after a journaled revocation would be an older database than that
+# revocation on every restore. The public demo cannot publish or grant Project
+# APIs, so a demo database always has epoch 0 and is never suspended; anything else
+# means this is not a demo database, or something went wrong, and is refused.
+if [ "$(sqlite3 "$ACTIVE_DB" "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'machine_access_state';")" = "1" ]; then
+  access_state="$(sqlite3 "$ACTIVE_DB" 'SELECT epoch || ":" || suspended FROM machine_access_state WHERE id = 1;')"
+  case "$access_state" in
+    ""|"0:0") ;;
+    *) die "the active database has journaled machine-access changes or suspended machine access (epoch:suspended = ${access_state}); a golden snapshot must not carry them. Rebuild the demo database from the seed instead." ;;
+  esac
+fi
 
 if [ -f "$GOLDEN_DB" ]; then
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"

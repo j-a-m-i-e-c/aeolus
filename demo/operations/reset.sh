@@ -129,4 +129,20 @@ else
   log "health-check script not found/executable ($HEALTH_SCRIPT); skipping gate"
 fi
 
+services_stopped=0
+# The reset must never quietly bring back Project API authority that was revoked
+# (H3a). The golden snapshot carries no machine-access history (create-golden.sh
+# refuses one that does), so after a reset the backend finds the database and the
+# access journal consistent. If it suspended machine access instead, the journal
+# recorded revocations this golden predates: callers are refused (503), and an
+# administrator must review it. Fail the reset so that is seen.
+if command -v sqlite3 >/dev/null 2>&1; then
+  suspended="$(sqlite3 "file:${ACTIVE_DB}?mode=ro" "SELECT suspended_reason FROM machine_access_state WHERE id = 1 AND suspended = 1;" 2>/dev/null || true)"
+  if [ -n "$suspended" ]; then
+    printf '[reset-demo] Machine access is SUSPENDED after the reset (%s): the access journal records revocations the golden snapshot predates. Project API callers get 503. Review it (aeolus-secrets access-status) before the next reset.\n' "$suspended" >&2
+    exit 3
+  fi
+else
+  log "sqlite3 not found; skipping the machine-access check"
+fi
 log "Reset complete — demo restored from golden snapshot."
