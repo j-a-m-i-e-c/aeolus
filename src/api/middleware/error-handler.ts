@@ -17,6 +17,7 @@ const BODY_ERROR_MESSAGES: Record<string, string> = {
   "stream.encoding.set": "The request body could not be read",
 };
 import { config } from "../../config.js";
+import { MachineAccessError } from "../../access/service.js";
 
 export class AppError extends Error {
   public details?: unknown;
@@ -111,6 +112,14 @@ export function errorHandler(
       error: "Validation failed",
       details: err.issues,
     });
+    return;
+  }
+
+  // The machine-access journal refused a change (machine access is suspended, or the
+  // journal is not writable) or a recovery (H3a). Expected, so never reported as a bug.
+  if (err instanceof MachineAccessError) {
+    const status = err.code === "unavailable" || err.code === "durability" ? 503 : 409;
+    res.status(status).json({ error: err.message, details: { reason: err.code } });
     return;
   }
 

@@ -16,11 +16,12 @@ import { asyncHandler } from "../middleware/async-handler.js";
 import { AppError, BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "../middleware/error-handler.js";
 import { mutationIdFromRequest } from "../middleware/revision-precondition.js";
 import { validate } from "../middleware/validate.js";
-import { auditQuerySchema, clientBodySchema, grantBodySchema, issueKeyBodySchema, publishBodySchema, rotateKeyBodySchema, slugBodySchema, tryRequestBodySchema } from "../schemas/project-api.schemas.js";
+import { accessRecoveryBodySchema, auditQuerySchema, clientBodySchema, grantBodySchema, issueKeyBodySchema, publishBodySchema, rotateKeyBodySchema, slugBodySchema, tryRequestBodySchema } from "../schemas/project-api.schemas.js";
 import type { ApiAccessStore } from "../../project-api/access-store.js";
 import { routeFingerprint } from "../../project-api/audit.js";
 import type { ApiRoute, CompiledApiRoute } from "../../project-api/manifest.js";
 import { buildOpenApiDocument } from "../../project-api/openapi.js";
+import { describeSuspension, type MachineAccessService } from "../../access/service.js";
 
 /**
  * Nothing here may be cached: responses carry one-time API keys, and every other one
@@ -127,6 +128,8 @@ export interface ProjectApiRouteOptions {
    * real admin's: its /api/exposed serves nothing, so nothing may be published there.
    */
   publicDemo?: boolean;
+  /** The machine-access journal (H3a): status and recovery for the Endpoints recovery page. */
+  machineAccess?: Pick<MachineAccessService, "status" | "recover">;
 }
 
 const TRY_TIMEOUT_MS = 10_000;
@@ -141,6 +144,7 @@ export function createProjectApiRoutes(db: DatabaseType, store: ProjectApiStore,
   }
   router.use(requireRealAdmin);
 
+  if (options.machineAccess) mountMachineAccessRoutes(router, options.machineAccess);
   if (access) mountAccessRoutes(router, access);
 
   /** GET /api/project-apis/audit — publication history, newest first, with storage use. */
@@ -314,6 +318,40 @@ export function createProjectApiRoutes(db: DatabaseType, store: ProjectApiStore,
   });
 
   return router;
+}
+
+/**
+ * Machine-access status and recovery (H3a). Registered before /:automationId. The
+ * explanation is plain language without journal internals; the counts are what recovery
+ * would revoke now.
+ */
+function mountMachineAccessRoutes(router: Router, machineAccess: Pick<MachineAccessService, "status" | "recover">): void {
+  /** GET /api/project-apis/access — whether machine access is suspended, why, and what recovery would revoke. */
+  router.get("/access", (_req, res) => {
+    const status = machineAccess.status();
+    res.json({ ...status, explanation: describeSuspension(status.reason) });
+  });
+
+  /**
+   * POST /api/project-apis/access/recovery — revoke every Project API key and grant and
+   * lift the suspension. Refused unless suspended; an untrusted journal needs
+   * `discardUntrustedJournal`. The offline CLI (aeolus-secrets access-recovery) does the same.
+   */
+  router.post("/access/recovery", validate({ body: accessRecoveryBodySchema }), (req, res) => {
+    const body = req.body as { discardUntrustedJournal?: boolean };
+    try {
+      const report = machineAccess.recover({ discardUntrustedJournal: body.discardUntrustedJournal === true, actor: auditContext(req) });
+      res.json({
+        mode: report.mode,
+        revokedCredentials: report.revokedCredentials,
+        revokedGrants: report.revokedGrants,
+        archivedJournal: report.archivedJournal !== null,
+        status: machineAccess.status(),
+      });
+    } catch (error) {
+      rethrow(error);
+    }
+  });
 }
 
 /** Clients and keys. Registered before /:automationId so /clients is never read as an id. */

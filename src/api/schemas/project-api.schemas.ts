@@ -45,3 +45,13 @@ export const grantBodySchema = z.object({
   clientId: z.string().min(1).max(64),
   routeId: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
 }).strict();
+/**
+ * Access recovery revokes every machine credential and grant (H3a). The confirmation is a
+ * fixed phrase, so no accidental or replayed empty request can trigger it; replacing an
+ * untrusted access journal is a second, separate consent.
+ */
+export const ACCESS_RECOVERY_CONFIRMATION = "revoke-all-machine-access";
+export const accessRecoveryBodySchema = z.object({
+  confirm: z.literal(ACCESS_RECOVERY_CONFIRMATION),
+  discardUntrustedJournal: z.boolean().optional(),
+}).strict();

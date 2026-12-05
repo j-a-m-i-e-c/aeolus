@@ -580,6 +580,7 @@ async function main(): Promise<void> {
   app.use("/api/project-apis", createProjectApiRoutes(db, projectApis, projectApiAccess, {
     exposedBaseUrl: `http://127.0.0.1:${config.port}`,
     publicDemo: config.publicDemo.enabled,
+    machineAccess: machineAccessService,
   }));
   app.use("/api/automations", createAutomationRoutes(engine, db, registry, commandService, executionLog, sandboxTypesPath, requireAutomation, permissionResolver, connectorRegistry, stateStore, conditionRegistry, commandHistoryStore, projectApis));
   app.use("/api/connectors", createConnectorRoutes(connectorManager, connectorRegistry));
