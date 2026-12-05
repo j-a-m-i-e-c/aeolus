@@ -175,6 +175,38 @@ export const rotateKey = (clientId: string, credentialId: string, expiresAt: num
   post<IssuedKey>(`/clients/${id(clientId)}/keys/${id(credentialId)}/rotate`, { expiresAt, overlapSeconds });
 export const revokeKey = (clientId: string, credentialId: string) => post<ApiCredential>(`/clients/${id(clientId)}/keys/${id(credentialId)}/revoke`);
 
+/** Why machine access is suspended (server codes). The server also sends a plain explanation. */
+export type MachineAccessReason =
+  | "restore-detected" | "keyring-recovered" | "journal-missing" | "journal-untrusted" | "journal-replaced"
+  | "journal-older" | "journal-mismatch" | "initialisation-required" | "journal-unwritable" | "recovery-in-progress";
+
+export interface MachineAccessStatus {
+  suspended: boolean;
+  reason: MachineAccessReason | null;
+  explanation: string;
+  /** "discard-untrusted-journal": recovery must also replace the damaged record, with separate consent. */
+  recovery: "journaled" | "discard-untrusted-journal";
+  /** What recovery would revoke now. */
+  invalidates: { credentials: number; grants: number };
+  /** Revocations re-applied to a restored database, when one was detected. */
+  reapplied: number | null;
+}
+
+export interface MachineAccessRecoveryResult {
+  mode: MachineAccessStatus["recovery"];
+  revokedCredentials: number;
+  revokedGrants: number;
+  archivedJournal: boolean;
+  status: MachineAccessStatus;
+}
+
+/** The phrase the server requires before it revokes every machine credential and grant. */
+export const ACCESS_RECOVERY_CONFIRMATION = "revoke-all-machine-access";
+
+export const fetchMachineAccess = () => call<MachineAccessStatus>("/access");
+export const recoverMachineAccess = (discardUntrustedJournal: boolean) =>
+  post<MachineAccessRecoveryResult>("/access/recovery", { confirm: ACCESS_RECOVERY_CONFIRMATION, discardUntrustedJournal });
+
 export interface TryResult {
   path: string;
   status: number;

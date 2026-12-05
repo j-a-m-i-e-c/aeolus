@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Menu } from "lucide-react";
 import { Sidebar } from "./Sidebar";
 import { DemoBanner } from "./DemoBanner";
+import { MachineAccessBanner } from "./MachineAccessBanner";
 import { AeolusLogo } from "./AeolusLogo";
 import { AeolusWordmark } from "./AeolusWordmark";
 import { useDashboardStore } from "../store/dashboard-store";
@@ -16,6 +17,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-background">
       <div className="shrink-0"><DemoBanner /></div>
+      <MachineAccessBanner />
       {layoutConflict && (
         <div className="shrink-0 flex items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-100">
           <span>The dashboard changed in another browser. Your unsaved layout was not overwritten.</span>

@@ -12,10 +12,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { History, Loader2, Network, RefreshCw } from "lucide-react";
 import {
-  createClient, fetchApiAudit, fetchApiGrants, fetchClients, fetchEndpointStatus, grantRoute, issueKey, ProjectApiRequestError,
+  createClient, fetchApiAudit, fetchApiGrants, fetchClients, fetchEndpointStatus, fetchMachineAccess, grantRoute, issueKey, ProjectApiRequestError,
   publishApi, revokeKey, revokeRouteGrant, rotateKey, setApiSlug, setClientEnabled, unpublishApi,
   type ApiClientSummary, type ApiCredential, type ApiGrantWithClient, type AuditEvent, type EndpointStatus, type IssuedKey,
+  type MachineAccessStatus,
 } from "../../lib/project-api";
+import { MACHINE_ACCESS_CHANGED, notifyMachineAccessChanged, recoveryOutcome } from "../../lib/machine-access";
+import { MachineAccessRecovery } from "./MachineAccessRecovery";
 import { AccessSection } from "./AccessSection";
 import { ClientsSection } from "./ClientsSection";
 import { DeveloperSection } from "./DeveloperSection";
@@ -38,6 +41,8 @@ interface Loaded {
   grants: ApiGrantWithClient[];
   clients: ApiClientSummary[];
   audit: AuditEvent[];
+  /** Null when it could not be read; the rest of the section still works. */
+  machineAccess: MachineAccessStatus | null;
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : "The request failed");
@@ -58,10 +63,12 @@ export function EndpointsPanel({ automationId, savedRevision, unsavedChanges }: 
     const request = ++latest.current;
     setLoading(true);
     try {
-      const [status, grants, clients] = await Promise.all([fetchEndpointStatus(automationId), fetchApiGrants(automationId), fetchClients()]);
+      const [status, grants, clients, machineAccess] = await Promise.all([
+        fetchEndpointStatus(automationId), fetchApiGrants(automationId), fetchClients(), fetchMachineAccess().catch(() => null),
+      ]);
       const audit = status.api ? await fetchApiAudit(status.api.id) : [];
       if (request !== latest.current) return;
-      setData({ status, grants, clients, audit });
+      setData({ status, grants, clients, audit, machineAccess });
       setLoadError(null);
     } catch (error) {
       if (request !== latest.current) return;
@@ -72,6 +79,12 @@ export function EndpointsPanel({ automationId, savedRevision, unsavedChanges }: 
   }, [automationId]);
 
   useEffect(() => { void load(); }, [load, savedRevision]);
+  // A recovery from the admin banner changes what this section shows.
+  useEffect(() => {
+    const onChange = () => void load();
+    window.addEventListener(MACHINE_ACCESS_CHANGED, onChange);
+    return () => window.removeEventListener(MACHINE_ACCESS_CHANGED, onChange);
+  }, [load]);
   // Drop a revealed key if the section goes away with the dialog still open.
   useEffect(() => () => setRevealed(null), []);
 
@@ -114,7 +127,7 @@ export function EndpointsPanel({ automationId, savedRevision, unsavedChanges }: 
     );
   }
 
-  const { status, grants, clients, audit } = data;
+  const { status, grants, clients, audit, machineAccess } = data;
   const clientName = (id: string | null) => clients.find((client) => client.id === id)?.name ?? "a client";
 
   const onSetSlug = (slug: string, reclaim: boolean) => void run(async () => {
@@ -264,6 +277,19 @@ export function EndpointsPanel({ automationId, savedRevision, unsavedChanges }: 
             {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
             {loadError && <Notice tone="error">Could not refresh: {loadError}</Notice>}
           </div>
+        )}
+        {machineAccess?.suspended && (
+          <Section title="Machine access suspended" hint="Applies to every Project API on this installation, not only this one.">
+            <MachineAccessRecovery
+              status={machineAccess}
+              onRecovered={(result) => {
+                setNotice({ tone: "ok", text: recoveryOutcome(result) });
+                notifyMachineAccessChanged();
+                setRefreshToken((value) => value + 1);
+                void load();
+              }}
+            />
+          </Section>
         )}
         <PublicationSection
           status={status}

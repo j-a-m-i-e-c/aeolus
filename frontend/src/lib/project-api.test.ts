@@ -47,6 +47,9 @@ describe("project-api client", () => {
     ["issueKey", () => api.issueKey("c1", 5000), "POST", "/clients/c1/keys", { expiresAt: 5000 }],
     ["rotateKey", () => api.rotateKey("c1", "k1", null, 3600), "POST", "/clients/c1/keys/k1/rotate", { expiresAt: null, overlapSeconds: 3600 }],
     ["revokeKey", () => api.revokeKey("c1", "k1"), "POST", "/clients/c1/keys/k1/revoke", undefined],
+    ["fetchMachineAccess", () => api.fetchMachineAccess(), undefined, "/access", undefined],
+    ["recoverMachineAccess", () => api.recoverMachineAccess(false), "POST", "/access/recovery", { confirm: "revoke-all-machine-access", discardUntrustedJournal: false }],
+    ["recoverMachineAccess discarding", () => api.recoverMachineAccess(true), "POST", "/access/recovery", { confirm: "revoke-all-machine-access", discardUntrustedJournal: true }],
     ["tryRoute", () => api.tryRoute("a1", "tank", { id: "main" }, "aeo_k"), "POST", "/a1/try", { routeId: "tank", params: { id: "main" }, key: "aeo_k" }],
   ] as const)("%s calls the right route", async (_name, invoke, method, path, body) => {
     await invoke();

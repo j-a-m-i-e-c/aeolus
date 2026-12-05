@@ -8,7 +8,7 @@ const api = vi.hoisted(() => ({
   fetchEndpointStatus: vi.fn(), fetchApiGrants: vi.fn(), fetchClients: vi.fn(), fetchApiAudit: vi.fn(),
   setApiSlug: vi.fn(), publishApi: vi.fn(), unpublishApi: vi.fn(), grantRoute: vi.fn(), revokeRouteGrant: vi.fn(),
   createClient: vi.fn(), fetchClient: vi.fn(), setClientEnabled: vi.fn(), issueKey: vi.fn(), rotateKey: vi.fn(), revokeKey: vi.fn(),
-  fetchOpenApiDocument: vi.fn(), tryRoute: vi.fn(),
+  fetchOpenApiDocument: vi.fn(), tryRoute: vi.fn(), fetchMachineAccess: vi.fn(), recoverMachineAccess: vi.fn(),
 }));
 const clip = vi.hoisted(() => ({ copyTextToClipboard: vi.fn() }));
 const env = vi.hoisted(() => ({ API_URL: "http://aeolus.local:3001", PUBLIC_DEMO: false }));
@@ -26,6 +26,7 @@ const ROUTES: ApiRouteInfo[] = [
   { id: "level", method: "GET", path: "/level", handler: "getLevel", description: "Current level", response: { type: "object" } },
   { id: "tank", method: "GET", path: "/tanks/:id", handler: "getTank", response: { type: "object", properties: { level: { type: "number" } } } },
 ];
+const WORKING = { suspended: false, reason: null, explanation: "Machine access is working normally.", recovery: "journaled", invalidates: { credentials: 1, grants: 1 }, reapplied: null };
 const SECRET = "aeo_0123456789abcdef_S3cretS3cretS3cretS3cretS3cretS3cretS3cr";
 
 function status(over: Partial<EndpointStatus> = {}): EndpointStatus {
@@ -63,6 +64,7 @@ function serve({ s = status(), grants = [grant()], clients = [client()], audit =
   api.fetchApiGrants.mockResolvedValue(grants);
   api.fetchClients.mockResolvedValue(clients);
   api.fetchApiAudit.mockResolvedValue(audit);
+  api.fetchMachineAccess.mockResolvedValue(WORKING);
   api.fetchClient.mockResolvedValue(detail ?? { client: clients[0], credentials: [credential()], grants: [grant()] });
 }
 
@@ -664,6 +666,36 @@ describe("activity", () => {
   it("says when nothing is recorded", async () => {
     show();
     expect(await screen.findByText("No changes recorded yet.")).toBeInTheDocument();
+  });
+});
+describe("machine access", () => {
+  const SUSPENDED = { ...WORKING, suspended: true, reason: "restore-detected", explanation: "The database was restored from an earlier copy.", reapplied: 2 };
+  it("shows no recovery section while access works, or when its status cannot be read", async () => {
+    show();
+    await screen.findByRole("region", { name: "Publication" });
+    expect(screen.queryByRole("region", { name: "Machine access suspended" })).toBeNull();
+    api.fetchMachineAccess.mockImplementation(async () => { throw new Error("offline"); });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh endpoints" }));
+    await waitFor(() => expect(api.fetchMachineAccess).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("region", { name: "Publication" })).toBeInTheDocument();
+  });
+  it("shows the recovery section first while suspended, and reports what recovery did", async () => {
+    api.fetchMachineAccess.mockResolvedValue(SUSPENDED);
+    const changed = vi.fn();
+    window.addEventListener("aeolus:machine-access-changed", changed);
+    show();
+    const section = await region("Machine access suspended");
+    expect(section.getByText("The database was restored from an earlier copy.")).toBeInTheDocument();
+    expect(section.getByText(/2 earlier revocations were applied/)).toBeInTheDocument();
+    api.recoverMachineAccess.mockResolvedValue({ mode: "journaled", revokedCredentials: 1, revokedGrants: 1, archivedJournal: false, status: WORKING });
+    api.fetchMachineAccess.mockResolvedValue(WORKING);
+    fireEvent.click(section.getByRole("checkbox"));
+    fireEvent.click(section.getByRole("button", { name: "Revoke all machine access and resume" }));
+    expect(await screen.findByText(/Machine access is working again\. 1 API key and 1 grant were revoked/)).toBeInTheDocument();
+    expect(api.recoverMachineAccess).toHaveBeenCalledWith(false);
+    expect(changed).toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Machine access suspended" })).toBeNull());
+    window.removeEventListener("aeolus:machine-access-changed", changed);
   });
 });
 
