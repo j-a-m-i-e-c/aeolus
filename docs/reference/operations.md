@@ -488,7 +488,7 @@ docker compose start backend
 - `aeolus-secrets backup` holds the keys, not the journal. Restoring a keyring backup alone does not restore a trusted history: if the journal is gone, access is suspended until recovery.
 - `prune` never removes a key the journal still needs.
 
-While the journal cannot record a change, the change is refused with `503` and nothing happens: this includes renaming a published API and disabling an automation that serves one. Recover machine access first. Enabling is never journaled, so after a restore an automation disabled since the backup stays disabled even if it was enabled again later.
+While the journal cannot record a change, the change is refused with `503` and nothing happens: this includes renaming a published API and disabling an automation that serves one. Recover machine access first. **Operational safety:** until then, an automation that serves a published API cannot be disabled or deleted from Aeolus and keeps running, so if it controls hardware, be ready to recover machine access (or make the secrets volume writable and restart) promptly, or stop the device another way. Enabling is never journaled, so after a restore an automation disabled since the backup stays disabled even if it was enabled again later.
 
 **Not covered.** A change made directly in the database, outside Aeolus, is not journaled and so not protected against a later restore. Neither is the code of an earlier publication: a restored database serves the snapshot it recorded, to the grants that survived each republish. Restored dashboard sessions, passwords and admin roles are not yet protected (planned as H3b).
 

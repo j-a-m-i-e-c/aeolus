@@ -1,6 +1,6 @@
 # Project APIs security and release hardening
 
-Status: **H0a, H1, F5 and H2 (H2a–H2c) implemented; H3a implemented on `security/h3a-revocation-journal` and awaiting review; H3b not started.** Baseline `ad5155e`
+Status: **H0a, H1, F5 and H2 (H2a–H2c) implemented; H3a implemented and on `main` (`3f0b997`), reviewed after the push; H3b not started.** Baseline `ad5155e`
 (Project APIs Phases 0–5).
 
 | Commit | Phase | Finding |
@@ -728,6 +728,8 @@ The review of revision 2 against the H2 implementation raised twelve integration
 
 **Replaying the availability reductions.** `api.slug.retire` acts only while the API still answers to the old slug. It renames it to the new slug as the live change did (removing a retired row for the new slug, which that change reclaimed; the rename trigger retires the old one). If another API holds the new slug in that database, it unpublishes the API and revokes its grants (`slug-retired`) instead. `automation.disable` sets `enabled = 0`. Both are no-ops when re-applied. While the journal cannot record them, renaming a published API and disabling a serving automation are refused with `503`, changing nothing; an automation without a published API is disabled as before.
 
+**Operational safety consideration (later work).** Because of that refusal, while the journal cannot record a change (machine access suspended for an untrusted, missing or replaced journal, after a keyring recovery, or while the secrets volume is not writable), an administrator cannot disable an automation that serves a published API. The automation keeps running, and may keep driving hardware, until machine access is recovered or the secrets volume is writable again and the backend restarted. Deleting that automation and unpublishing its API are refused for the same reason. Machine access itself stays safe: no API is served while suspended. A fallback that disables the automation without a journal record while access is suspended was considered and deferred: it would keep the automation controllable, at the cost of a narrow window in which a later database restore could serve that API again. Until then, the dashboard and CLI recovery paths are the way to regain control, and the refusal message says so.
+
 **Availability reductions audited (code review, 2026-12-05).** Every condition `resolve()` and the exposed router check was traced to the code that can change it: unpublished (journaled), automation deleted (journaled), automation disabled (now journaled), slug retired (now journaled), publisher no longer an admin (journaled through `user-service`; the migration 022 triggers cover direct changes), grant revoked or route changed (journaled), key revoked, expired early or client disabled (journaled). `authored_unrestricted` is never cleared after an automation is created, so `authority-lost` has no live path. `contract-mismatch` and `integrity` follow the running code and the stored bundle, not an admin action. A republish replaces the served snapshot without reducing access (grants survive only on unchanged route contracts, and the ones that end are journaled), so a restored database can serve the earlier snapshot's code to the same grants: that is a content rollback, not restored authority, and is not journaled.
 
 **Not protected.** A direct database change outside the journaled paths (the migration 022 triggers keep it consistent, not rollback-resistant); a rollback of the database and the secrets volume together (use `access-recovery --force`); restored dashboard sessions, passwords and admin roles (H3b). Restoring a keyring backup alone does not establish a trusted history: the journal is on the secrets volume and is not in `aeolus-secrets backup`.
@@ -738,7 +740,8 @@ The review of revision 2 against the H2 implementation raised twelve integration
 
 | Next | Needs |
 |---|---|
-| H3a | Implemented on `security/h3a-revocation-journal`; review and approval before merge |
-| H3b | H3a reviewed and accepted |
+| H3a | Done: on `main` at `3f0b997`. Material findings from the post-push review are fixed in follow-up commits |
+| H3b | Next: dashboard sessions, passwords and admin roles after a restore |
+| Later | The automation-disable fallback while machine access is suspended (above) |
 | H4 | Peer CA option for Aeolus Remote (F6), the HTTPS-only test route, `/try` path parameters (F8), metrics auth (F9) |
 | H5, H6 | As planned |
