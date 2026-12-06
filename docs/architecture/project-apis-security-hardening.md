@@ -1,6 +1,6 @@
 # Project APIs security and release hardening
 
-Status: **H0a, H1, F5 and H2 (H2a–H2c) implemented; H3 (H3a and H3b) and H4 implemented and on `main`; reviewed after each push.** Baseline `ad5155e`
+Status: **H0a, H1, F5 and H2 (H2a–H2c) implemented; H3 (H3a and H3b) and H4 implemented and on `main`; H5 validation complete; reviewed after each push.** Baseline `ad5155e`
 (Project APIs Phases 0–5).
 
 | Commit | Phase | Finding |
@@ -175,7 +175,7 @@ F4, F10 and F12. Planned changes:
 | H3 design | Restore detection and machine-access recovery (F2, F7) | **Approval before implementation** |
 | H3 | Implementation, with the copied-database regression scenario | Review |
 | H4 | HTTPS, proxy and transport matrix; bind address and proxy trust by address (F5); peer CA (F6); `/try` (F8, and the HTTPS-only test route); metrics auth (F9) | Decision points on the peer CA and the HTTPS test route |
-| H5 | Extended adverse-condition runs on disposable stacks | Review |
+| H5 | Extended adverse-condition runs on disposable stacks | Done: see "H5 validation" |
 | H6 | Raspberry Pi validation package (scripts and instructions; results unverified until run) | Review |
 
 ## Checkpoint review: H0a, H1 and F5
@@ -789,6 +789,55 @@ Tests (`project-api.endpoints.routes.test.ts`): LAN mode over loopback; HTTPS-on
 **F5, re-verified without changes.** `src/api/proxy-trust.test.ts` (real Express, the real exposed router and an `express-rate-limit` limiter over real sockets from two source addresses) covers each property asked for: a direct LAN client's forged `X-Forwarded-For` and `X-Forwarded-Proto` are ignored; a trusted proxy's forwarded address and scheme are used, taking only the nearest hop's view of a chain; a forged `X-Forwarded-Proto` cannot satisfy `EXPOSED_API_REQUIRE_HTTPS` (`403`); and the login limiter counts the trusted proxy's forwarded client, while a direct client cannot escape it by rotating `X-Forwarded-For`. The production login limiter uses the default key (`req.ip`), and no route reads forwarding headers itself. No regression was found.
 
 **Limitations.** Testing from the dashboard in HTTPS-only mode needs the reverse proxy and `EXPOSED_API_TEST_URL`; the backend must be able to resolve and reach that name. A trusted certificate is checked for expiry when the connector parses its configuration (at start); one that expires while it runs makes the polls fail with `tls`, and the next start reports the configuration invalid. Prometheus scrapers of existing installations that relied on the open endpoint get `503` until `METRICS_TOKEN` is set.
+## H5 validation
+
+H5 validated H0–H4 under adverse conditions without new product features. It found no security or correctness defect in the product, so no product code changed. It added one disposable-installation drill, and the `sandbox-browser-boundary` CI job now runs on pushes to `main` as well as on pull requests, printing container logs on failure only after the credential scan.
+
+**Method.**
+
+- **The drill**, `scripts/h5/adverse-drill.mjs` (`npm run test:h5-drill`), runs the built backend image as an operator would: its own containers, volumes and network (all `aeolus-h5-*`, refused for any other name, removed afterwards), a Mosquitto broker, the separate data and secrets volumes, `docker kill -s KILL` for hard kills, and the documented offline CLI. It writes `test-results/h5-drill/report.md` and exits non-zero on any failed check. Run on Docker Desktop (Windows host, Linux containers): **85 of 85 checks passed**.
+- **The existing suites**, unchanged: the backend security, access, secrets, CLI, auth, connector and Project API suites plus the crash, rollback, resilience, boundary, sandbox and log-safety integration suites in a Linux container (Node 24.20.0, where the crash tests end the child with a real `SIGKILL`): 1,383 passed, 2 skipped (the real-broker test, which needs Docker inside the container, and the Windows-only keyring permission test). The full backend and frontend coverage runs, the Docker integration suite and the Playwright suite on the disposable E2E stack are listed under the gates below.
+
+**Scenarios and outcomes.**
+
+| Area | Scenario | Where | Outcome |
+|---|---|---|---|
+| Process failures | SIGKILL straight after an acknowledged key revocation, then restart | Drill | Key still `401`; machine access not suspended (a crash is not taken for a restore) |
+| | SIGKILL 4 ms into six concurrent revocations | Drill | Three acknowledged: all revoked. Three cut off without a response: one had committed and stayed revoked, two had not and stayed valid. The key list matched what `/api/exposed` enforced for every key; not suspended |
+| | SIGKILL after a sign-out | Drill | The signed-out refresh cookie stays `401` |
+| | Kill at every journal step of a revocation and of access recovery | `access-journal-crash` | Each boundary converges at the next start; no revoked key returns |
+| | Kill at every boundary of key rotation, prune, recover and the secrets migration | `secrets-rotation-crash`, `secrets-migration-crash` | The old key is kept until the new one is verified; each operation resumes |
+| | A restore replay, and a password change, interrupted by a crash | `dashboard-rollback` | Applied once, completely, at the next start |
+| Restores | Database restored to before a key revocation, an admin deletion and a password reset, by the documented procedure | Drill | Revoked key `401`; never-revoked keys `503` (suspended, `restore-detected`); bad keys still `401`; the deleted admin and the old password refused; earlier access tokens refused; recovery from the dashboard revokes every earlier key; a new key works and survives a restart |
+| | A journal line other than the last altered | Drill | Sign-in `503` (locked), valid keys `503`; `access-status` names `journal-untrusted`; recovery without `--discard-untrusted-journal` refused; with it the journal is archived, not deleted; `dashboard-recovery` restores sign-in; earlier keys revoked |
+| | The journal directory deleted | Drill | The same lock and suspension (`journal-missing`), and the same recovery |
+| | The keyring deleted (`keyring.prev.json` still present) | Drill | Startup exits `1` naming the keyring; no replacement is created; putting the file back restores service with nothing suspended |
+| | Another installation's keyring | Drill | Startup exits `1`; the right keyring restores service |
+| | Torn tail, broken chain, MAC failure, replaced, older and foreign journals; an H2 `recover` | `journal.test.ts`, `service.test.ts`, `access-journal-crash` | Each fails closed with its own reason |
+| Network | Plain HTTP and a forged `X-Forwarded-Proto` from an untrusted peer, `EXPOSED_API_REQUIRE_HTTPS=true` | Drill | `403` for both; the same request from the trusted loopback address is served |
+| | The dashboard test request in HTTPS-only mode with no test URL | Drill | `409` `test-url-required`; nothing sent over HTTP |
+| | Rotating forged `X-Forwarded-For` at the login limiter | Drill, `proxy-trust.test.ts` | `429` from the sixth attempt: the forged header is ignored |
+| | DNS rebinding (an answer that changes between check and connect), refused and mixed answers | `guarded-request.test.ts`, `outbound-http.test.ts`, `transport.test.ts` | Refused destinations are never connected to (connections counted) |
+| | Unreachable and silent peers, connection and request deadlines | `transport.test.ts`, `guarded-request.test.ts`, `remote-connector.spec.ts` (peer container stopped) | Bounded failures; the reading goes stale and recovers |
+| | Untrusted, wrong-host, expired and self-signed certificates; a redirect | `transport.test.ts`, `guarded-request.test.ts`, `project-api.endpoints.routes.test.ts` | Refused (`tls`); redirects never followed; no fallback to HTTP |
+| Authentication | Revoked keys, deleted or demoted users, changed passwords, ended sessions after restart and restore | Drill, `dashboard-rollback` | Denied |
+| | A removed MQTT credential after the older database and password file are restored | `dashboard-rollback` (real Mosquitto) | The broker refuses it |
+| | Expired keys and expired or inactive sessions | `access.unit.test.ts`, `token-service.test.ts` | Refused |
+| Resource limits | A handler that never returns, one that exhausts its memory (three times), an oversized response, in the built image | Drill | `504` after 5.0 s; `500` each time; `500` with a 26-byte body; the next request served; container memory 81 → 83 MiB |
+| | Per-minute and per-client concurrency limits | Drill, `project-api-resilience` | `429` with `Retry-After`; slots released afterwards |
+| | A caller that disconnects, mixed failures, the server-wide isolate cap | `project-api-resilience` | Isolates disposed and slots returned |
+| Credential safety | Backend logs of every container run, every non-issuing response, the journal files and CLI output | Drill | `credential-scan.mjs` finds no key, and no password, access, refresh or metrics token appears in any artifact |
+| | Playwright artifacts and both E2E backends' logs and journals | E2E suite | Clean |
+| | Secrets in malformed bodies, errors and URLs | `log-safety.integration.test.ts` | Never logged |
+
+**Remaining limitations** (unchanged by H5; documented in operations):
+
+- Restoring the database **and** the secrets volume from the same snapshot is a full rollback that nothing on the host can detect; the procedure is `access-recovery --force`.
+- `aeolus-secrets rotate-credentials` and direct database edits are not journaled.
+- Rate and concurrency limits are in memory and reset on restart (seen in the drill each time its container was recreated).
+- Kill timing in the drill is not deterministic; the exact boundaries are covered by the fault-injection suites. DNS rebinding is tested with a controlled resolver, not a real rebinding DNS server, and session expiry by elapsed time only in unit tests.
+- The drill's broker is anonymous, so MQTT credential refusal is covered by the integration test with a real authenticating broker, not the drill.
+- The drill and the crash suites ran on x86-64 only. Raspberry Pi validation is H6.
 ## Phases and approvals after this checkpoint
 
 | Next | Needs |
@@ -797,4 +846,5 @@ Tests (`project-api.endpoints.routes.test.ts`): LAN mode over loopback; HTTPS-on
 | H3b | Done: see "H3b as built". H3 is complete |
 | Later | The automation-disable fallback while machine access is suspended (above) |
 | H4 | Done: see "H4 as built" |
-| H5, H6 | As planned |
+| H5 | Done: see "H5 validation" |
+| H6 | As planned |
