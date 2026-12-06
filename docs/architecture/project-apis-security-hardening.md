@@ -1,6 +1,6 @@
 # Project APIs security and release hardening
 
-Status: **H0a, H1, F5 and H2 (H2a–H2c) implemented; H3 (H3a and H3b) and H4 implemented and on `main`; H5 validation complete; reviewed after each push.** Baseline `ad5155e`
+Status: **H0a, H1, F5 and H2 (H2a–H2c) implemented; H3 (H3a and H3b) and H4 implemented and on `main`; H5 validation complete; H6 package complete and validated on emulated ARM64, Raspberry Pi hardware run outstanding; reviewed after each push.** Baseline `ad5155e`
 (Project APIs Phases 0–5).
 
 | Commit | Phase | Finding |
@@ -176,7 +176,7 @@ F4, F10 and F12. Planned changes:
 | H3 | Implementation, with the copied-database regression scenario | Review |
 | H4 | HTTPS, proxy and transport matrix; bind address and proxy trust by address (F5); peer CA (F6); `/try` (F8, and the HTTPS-only test route); metrics auth (F9) | Decision points on the peer CA and the HTTPS test route |
 | H5 | Extended adverse-condition runs on disposable stacks | Done: see "H5 validation" |
-| H6 | Raspberry Pi validation package (scripts and instructions; results unverified until run) | Review |
+| H6 | Raspberry Pi validation package (scripts and instructions; results unverified until run) | Package done, emulated ARM64 verified; hardware run outstanding: see "H6 Raspberry Pi validation" |
 
 ## Checkpoint review: H0a, H1 and F5
 
@@ -838,6 +838,75 @@ H5 validated H0–H4 under adverse conditions without new product features. It f
 - Kill timing in the drill is not deterministic; the exact boundaries are covered by the fault-injection suites. DNS rebinding is tested with a controlled resolver, not a real rebinding DNS server, and session expiry by elapsed time only in unit tests.
 - The drill's broker is anonymous, so MQTT credential refusal is covered by the integration test with a real authenticating broker, not the drill.
 - The drill and the crash suites ran on x86-64 only. Raspberry Pi validation is H6.
+## H6 Raspberry Pi validation
+
+H6 adds a validation package for a Raspberry Pi or another Linux ARM64 host. It adds no features. **It has not yet run on Raspberry Pi hardware.** The development environment has no Pi and no ARM64 host, so everything below that ran did so in linux/arm64 containers under QEMU user-mode emulation on an x86-64 Windows host (Docker Desktop 29.2.1). The QEMU handler was installed in Docker's VM for the run (`tonistiigi/binfmt --install arm64`) and removed afterwards.
+
+**The package.**
+
+- `scripts/h6/pi-validation.mjs` is the entry point. The operator command and checklist are in [Validate Aeolus on a Raspberry Pi](../how-to/validate-on-raspberry-pi.md):
+
+  ```bash
+  npm ci && node scripts/h6/pi-validation.mjs
+  ```
+
+  `--emulate` runs it elsewhere under emulation.
+- **Preflight.** The script identifies the hardware (device-tree model, OS, CPUs, RAM, disk, Docker architecture, throttling and temperature) and lists the existing Aeolus containers and volumes, which it leaves alone. It refuses a non-ARM64 Docker unless `--emulate` is given, and refuses less than 4 GiB of free disk.
+- **Resources.** It creates only `aeolus-h6-<run id>-*` resources through `scripts/h5/run-resources.mjs`. It refuses a name that already exists and removes only what it created.
+- **Results.** It classifies the run as `raspberry-pi` only when the device-tree model names a Pi and Docker is native ARM64. The other classes are `arm64-linux` and `arm64-emulated`. Results go to `test-results/h6/<run id>/`.
+- `scripts/h6/native-smoke.mjs` runs inside the image and checks the native dependencies and SQLite durability.
+- **Reuse.** The package runs the existing security suites and the H5 drill (`H5_DRILL_IMAGE`, `H5_DRILL_PLATFORM`) on the ARM64 image instead of reimplementing them.
+
+**Verification status.**
+
+| Area | Raspberry Pi hardware | ARM64 emulation (QEMU) | Notes |
+|---|---|---|---|
+| ARM64 image build and startup | Not yet | Verified | Backend and frontend images build as `linux/arm64`. First start (keyring creation) 6.0 s, restart 7.1 s |
+| `isolated-vm`, `better-sqlite3`, `bcrypt`, `esbuild` | Not yet | Verified | Load and work under `process.arch` `arm64`: an isolate runs code, ends at its timeout (274 ms for 250 ms) and at its memory limit, and a fresh one runs afterwards |
+| SQLite WAL and `synchronous=FULL` | Not yet | Verified for process crashes | 200 rows committed one transaction at a time survive a `SIGKILL` of the writer, `integrity_check` ok. The installation's database is in WAL mode, and the backend refuses to start without both settings. **Power loss is not tested** and depends on the storage honouring `fsync` (SD card or SSD) |
+| Secrets volume, encryption, keyring binding | Not yet | Verified | Secrets directory `700` and keyring `600`, owned by the app user; the backend runs as UID 999; stored secrets are envelopes (2), none plaintext; the keyring is not on the data volume; `aeolus-secrets verify` confirms the binding |
+| Journal, revocation, crash/restart, restore detection | Not yet | Verified | The H5 drill on the ARM64 image: 85/85, including hard kills, an older-database restore, a damaged and a missing journal, and a lost and a foreign keyring |
+| MQTT broker authentication, credential revocation and reload | Not yet | **Not verified** | The real-broker suites (`mqtt-broker-provisioning`, the broker part of `dashboard-rollback`) need Docker on the host. They skip inside the emulated test container, and the drill's broker is anonymous |
+| Project API limits, timeouts, sandbox cleanup | Not yet | Verified, with two timing exceptions | 200 requests at 4 concurrent were all served. Endless handlers ended at 5.0 s, the fifth was refused at the per-client cap (`429`), and slots were released. Two `project-api-resilience` assertions failed under emulation, see below |
+| A real Aeolus Remote connection | Not yet | Verified | Two disposable installations on one bridge network: B read A's published route, A's key was not visible in B's connector API, and after A revoked the key B failed closed (`401`, no reading) within 5.1 s |
+| Login, dashboard access, automation execution | Not yet | Verified | Sign-in; dashboard API with and without a session; the nginx frontend serves its page and script; 10 MQTT-triggered script runs, each recorded, state `ticks: 10` |
+| Security suites (Vitest) on ARM64 | Not yet | 1,350 passed, 13 skipped, 2 failed | See below |
+| Credential safety | Not yet | Verified | No API key, password or token in the run's logs, responses or CLI output |
+| CPU, RAM, disk | Not yet | Measured, not representative | Below |
+
+**Emulation-only failures.** In `project-api-resilience`, the deadline test expects a spinning handler to end within 1,000 ms of a short test deadline, and took 1,690 ms. The mixed-failures test expects a memory-exhausting handler to fail on memory, and under emulation it reached its deadline first (`504` instead of `500`). Both pass natively on x86-64 Linux (the H5 run). They are tight timing assertions slowed by QEMU, not a weakened control: the deadline was still enforced and every slot was released. They must pass on the Pi run for this row to count as verified there.
+
+**Behaviour noted, not a defect.** Twenty MQTT messages sent at once on one topic ran the automation twice. This is the engine's documented keep-latest coalescing per source (`execution-gate.ts`). The first version of the package's check expected one run per message; the check now sends one trigger at a time and records the coalescing separately.
+
+**Measurements (emulated).** QEMU on a 16-core x86-64 host makes these neither a lower nor an upper bound for a Pi, and emulation adds memory overhead. They are recorded so that the Pi run can be compared.
+
+| Measurement | Value |
+|---|---|
+| Backend memory idle / peak (Project API load, 5 endless handlers) | 245 MiB / 344 MiB; 343 MiB after the sandbox runs |
+| Mosquitto / nginx frontend memory | 8 MiB / 46 MiB |
+| Backend CPU, 200 Project API requests 4 at a time | Peak 156 % of one core, 6.1 s; latency p50 77 ms, p95 134 ms, max 162 ms |
+| Backend CPU, 4 endless handlers at once | 401 %: each running isolate holds a core until its 5 s deadline |
+| MQTT publish to recorded automation run | p50 154 ms, max 303 ms |
+| Database / secrets volume after the run | 0.4 MiB / 0.02 MiB |
+| Backend / frontend image on disk | 608 MB / 48 MB |
+| Cold ARM64 image builds | Backend 488 s, frontend 252 s |
+| Security suites / H5 drill duration | 22.9 min / 3.8 min |
+
+**Resource constraints to check on the Pi.**
+
+- **Memory:** the backend uses about 250–350 MiB. A 2 GB Pi has headroom; the preflight refuses less than 1.5 GiB of RAM.
+- **CPU:** each concurrently running handler isolate can hold a full core for up to the 5 s deadline. On a 4-core Pi 4, `EXPOSED_API_CONCURRENT_PER_CLIENT` (default 2) and the server-wide isolate cap bound how much of the CPU one client can take.
+- **Storage:** SD-card write latency affects the `synchronous=FULL` commits and the journal. The Pi run's timings show whether that matters.
+
+**Outstanding, hardware only.** A full `node scripts/h6/pi-validation.mjs` on a Raspberry Pi 4 or 5 (64-bit OS), with every check passing and the report reading "Verified on Raspberry Pi hardware". That run includes:
+
+- the real-broker MQTT suites;
+- the two resilience timing tests;
+- the Pi's own measurements and throttling state.
+
+Power-loss durability (cutting power during writes) is not part of the package: it risks the SD card and needs a deliberate, separate test.
+
+**Defects.** None found in the product. Running the drill on the ARM64 image showed that its own name guard refused the `aeolus-h6-` image tag; that is fixed.
 ## Phases and approvals after this checkpoint
 
 | Next | Needs |
@@ -847,4 +916,4 @@ H5 validated H0–H4 under adverse conditions without new product features. It f
 | Later | The automation-disable fallback while machine access is suspended (above) |
 | H4 | Done: see "H4 as built" |
 | H5 | Done: see "H5 validation" |
-| H6 | As planned |
+| H6 | Package done and verified on emulated ARM64 (see "H6 Raspberry Pi validation"); the run on Raspberry Pi hardware is outstanding |

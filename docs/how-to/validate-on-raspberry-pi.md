@@ -1,0 +1,70 @@
+# Validate Aeolus on a Raspberry Pi
+
+Run the H6 validation package on a Raspberry Pi (or another Linux ARM64 host) to check that the security architecture works there: native modules, SQLite durability, the secrets volume and keyring, the access journal, crash and restore handling, MQTT broker authentication, Project API limits and the sandbox, an Aeolus Remote connection, and resource use.
+
+The package runs only on disposable containers and volumes that it creates for the run (`aeolus-h6-<run id>-*` and `aeolus-h5-<run id>-*`). It never stops, changes or removes an existing Aeolus installation or its data, and it refuses to continue if a resource name it needs already exists.
+
+## Before you start
+
+- A Raspberry Pi 4 or 5 with at least 2 GB of RAM (4 GB or more recommended), on a 64-bit OS such as Raspberry Pi OS (Bookworm or later). Check with `uname -m`, which must print `aarch64`.
+- Docker Engine running natively on the Pi (`docker info --format '{{.Architecture}}'` prints `aarch64`), with your user in the `docker` group.
+- Node.js 24.20.0 (the version in `.nvmrc`), npm and git.
+- At least 4 GB of free disk, and internet access to pull `node`, `eclipse-mosquitto` and `alpine` images.
+- The official power supply and some cooling. The run keeps the CPU busy for a long time.
+- About 1–2 hours on a Pi 4; less on a Pi 5.
+
+The package does not need to stop an existing installation. Use a separate checkout so that it cannot read that installation's `.env` file.
+
+## Steps
+
+```bash
+git clone https://github.com/j-a-m-i-e-c/aeolus.git ~/aeolus-h6
+cd ~/aeolus-h6
+git checkout <commit to validate>
+npm ci
+node scripts/h6/pi-validation.mjs
+```
+
+The script prints each check as it runs. It exits `0` only when every check passed.
+
+Options:
+
+- `--skip-suites` skips the Vitest security suites and `--skip-drill` skips the H5 drill. Use them only to re-run one part; a full validation needs both.
+- `--keep` leaves this run's containers and volumes in place, labelled `aeolus.h6.run=<run id>`, for inspection. Remove them afterwards with `docker rm -f`, `docker volume rm` and `docker network rm`.
+
+## Checklist
+
+1. The report's first line reads **Verified on Raspberry Pi hardware**. If it reads "ARM64 Linux host (not a Raspberry Pi)", `/proc/device-tree/model` did not name a Pi.
+2. Every check passed, including these sections:
+   - native dependencies and SQLite durability;
+   - the disposable installation;
+   - sign-in, dashboard and automation;
+   - Project API load, timeouts and sandbox cleanup;
+   - Aeolus Remote;
+   - the security suites, with "MQTT broker authentication, revocation and reload ran against a real broker";
+   - offline checks;
+   - credential safety;
+   - the H5 drill (`85/85`).
+3. Note the measurements: start times, peak CPU and memory, Project API latency and volume sizes.
+4. After the run, `vcgencmd get_throttled` prints `throttled=0x0`. Any other value means under-voltage or heat throttling, which can make timings fail.
+5. `docker ps -a` and `docker volume ls` show no `aeolus-h6-*` or `aeolus-h5-*` resources (unless you used `--keep`), and your existing containers and volumes are unchanged. Compare with `untouched.txt` in the results.
+
+## Results
+
+Each run writes `test-results/h6/<run id>/`:
+
+| File | Contents |
+|---|---|
+| `report.md` | Environment, hardware, every check and every measurement |
+| `results.json` | The same, machine-readable |
+| `hardware.json` | Board model, OS, CPU, RAM, disk, Docker and throttling state |
+| `untouched.txt` | The existing Aeolus containers and volumes, which the run left alone |
+| `suites.txt`, `drill.txt` | Full output of the security suites and the H5 drill |
+
+Before writing the results, the script scans its own logs, responses and CLI output and fails if they contain an API key, password or token. `report.md`, `results.json` and `hardware.json` are safe to share. Attach them when you report the result. The outcome is recorded in [the hardening plan](../architecture/project-apis-security-hardening.md#h6-raspberry-pi-validation).
+
+## If a check fails
+
+- **A timing check fails** (a `504` that took too long, a start that timed out). Check `vcgencmd get_throttled` and the storage. SD cards are much slower than USB SSDs, and the measurements show where the time went.
+- **The native dependency checks fail.** Nothing else can be trusted on that host. Report the `native dependencies` lines and `hardware.json`.
+- **A leftover name is refused.** An earlier run was kept or interrupted. Remove only the resources with that run's label after checking them.
