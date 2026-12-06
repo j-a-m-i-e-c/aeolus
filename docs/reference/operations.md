@@ -285,7 +285,8 @@ GitHub Actions runs:
   `__integration__` suite serially via `npm run test:integration` — the Docker-gated
   tests self-skip on dev machines without Docker);
 - frontend typecheck;
-- frontend tests with coverage.
+- frontend tests with coverage;
+- the custom UI iframe boundary in Chromium (`e2e/sandbox-boundary.spec.ts`) on the disposable E2E stack; failure logs are printed only after an API-key scan.
 
 ### On main pushes
 

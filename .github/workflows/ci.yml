@@ -117,8 +117,8 @@ jobs:
         # this job is the only place the Docker-gated files run.
         run: npm run test:integration
 
+  # Runs on every trigger (pushes to main included): work lands on main directly.
   sandbox-browser-boundary:
-    if: github.event_name == 'pull_request'
     needs: [backend, frontend]
     runs-on: ubuntu-latest
     steps:
@@ -136,9 +136,18 @@ jobs:
         run: docker compose --project-directory . -f e2e/docker-compose.e2e.yml up -d --build
       - name: Verify custom UI iframe boundary in Chromium
         run: npx playwright test e2e/sandbox-boundary.spec.ts --project=chromium
+      # As in e2e.yml: logs are printed only if the credential scan finds no API key in them.
       - name: Container logs
         if: failure()
-        run: docker compose --project-directory . -f e2e/docker-compose.e2e.yml logs --no-color
+        run: |
+          mkdir -p e2e-logs
+          docker compose --project-directory . -f e2e/docker-compose.e2e.yml logs --no-color --tail 200 > e2e-logs/stack.log 2>&1 || true
+          if node scripts/e2e/credential-scan.mjs e2e-logs; then
+            cat e2e-logs/stack.log
+          else
+            echo "Container logs withheld: the credential scan found an API key in them."
+            exit 1
+          fi
       - name: Remove disposable E2E stack
         if: always()
         run: docker compose --project-directory . -f e2e/docker-compose.e2e.yml down -v
