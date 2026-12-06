@@ -60,6 +60,9 @@ jobs:
       - name: E2E artifact safety tests
         # The scanner that keeps API keys out of Playwright artifacts (scripts/e2e).
         run: npm run test:e2e-safety
+      - name: H5 drill harness tests
+        # The drill removes only Docker resources its own run created (scripts/h5).
+        run: npm run test:h5-harness
 
   frontend:
     runs-on: ubuntu-latest

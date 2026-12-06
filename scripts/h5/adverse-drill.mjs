@@ -7,32 +7,40 @@
 // lost or foreign keyring, proxy-header spoofing on an HTTPS-only server, and handler
 // resource limits. It finishes with a credential scan of everything it collected.
 //
-// It never touches another stack: it refuses to run unless every container and volume
-// it would create is absent or already one of its own, and removes them all at the end.
+// It never touches another stack. Each run names its containers, volumes and network
+// aeolus-h5-<run id>-… (scripts/h5/run-resources.mjs), refuses a name that already
+// exists instead of clearing it, and at the end removes only what it created. With
+// --keep it removes nothing and prints what it kept.
 //
 //   docker build -t aeolus-h5-app:local .        (or let the drill build it)
-//   node scripts/h5/adverse-drill.mjs [--keep] [--no-build]
+//   node scripts/h5/adverse-drill.mjs [--keep] [--no-build] [--run-id <id>]
 //
 // Exit code 0 only when every check passed. A Markdown report and the collected logs,
-// responses and journal copies are written to test-results/h5-drill/.
+// responses and journal copies are written to test-results/h5-drill/<run id>/.
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { scanPaths } from "../e2e/credential-scan.mjs";
+import { createRunResources } from "./run-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const OUT = path.join(ROOT, "test-results", "h5-drill");
-const IMAGE = "aeolus-h5-app:local";
-const PREFIX = "aeolus-h5-";
-const NET = `${PREFIX}net`;
-const BROKER = `${PREFIX}mosquitto`;
-const BACKEND = `${PREFIX}backend`;
-const OTHER = `${PREFIX}other`;
-const VOL = { data: `${PREFIX}data`, secrets: `${PREFIX}secrets`, backupData: `${PREFIX}backup-data`, backupSecrets: `${PREFIX}backup-secrets`, otherData: `${PREFIX}other-data`, otherSecrets: `${PREFIX}other-secrets` };
-const PORT = 3013;
-const BASE = `http://127.0.0.1:${PORT}`;
+// H5_DRILL_IMAGE and H5_DRILL_PLATFORM let H6 run the same drill on an ARM64 image (scripts/h6).
+const IMAGE = process.env.H5_DRILL_IMAGE || "aeolus-h5-app:local";
+const PLATFORM = process.env.H5_DRILL_PLATFORM || "";
+/** The image, preceded by --platform when one is set: always the last options of a docker run. */
+const IMG = [...(PLATFORM ? ["--platform", PLATFORM] : []), IMAGE];
+const runIdArg = process.argv.indexOf("--run-id");
+const run = createRunResources({ docker: (argv) => docker(argv), ...(runIdArg > 0 ? { runId: process.argv[runIdArg + 1] } : {}) });
+const OUT = path.join(ROOT, "test-results", "h5-drill", run.runId);
+const NET = run.name("net");
+const BROKER = run.name("mosquitto");
+const BACKEND = run.name("backend");
+const OTHER = run.name("other");
+const VOL = Object.fromEntries(["data", "secrets", "backup-data", "backup-secrets", "other-data", "other-secrets"].map((suffix) => [suffix.replace(/-(\w)/g, (_m, c) => c.toUpperCase()), run.name(suffix)]));
+/** The backend's published port, chosen by Docker for each container so no fixed port can collide. */
+let BASE = "";
 const KEY_PATTERN = /aeo_[0-9a-f]{16}_[A-Za-z0-9_-]{43}/g;
 const args = new Set(process.argv.slice(2));
 
@@ -68,17 +76,17 @@ function tryDocker(argv) {
 }
 /** Run a shell command as root in a throwaway container with the named volumes mounted. */
 function volumeShell(mounts, script, env = {}) {
-  const argv = ["run", "--rm", "--network", "none", "--entrypoint", "sh"];
+  const argv = ["run", "--rm", "--network", "none", "--entrypoint", "sh"]; // the image follows, via IMG
   for (const [volume, target] of mounts) argv.push("-v", `${volume}:${target}`);
   for (const [name, value] of Object.entries(env)) argv.push("-e", `${name}=${value}`);
-  return docker([...argv, IMAGE, "-c", script]);
+  return docker([...argv, ...IMG, "-c", script]);
 }
 /** The offline CLI, run the way the operations guide runs it: as the app user, backend stopped. */
 function cli(cliArgs, env = {}) {
   const argv = ["run", "--rm", "--network", "none", "-v", `${VOL.data}:/app/data`, "-v", `${VOL.secrets}:/app/secrets`, "-e", "DB_PATH=/app/data/aeolus.db", "-e", "LOG_LEVEL=warn"];
   for (const [name, value] of Object.entries(env)) argv.push("-e", `${name}=${value}`);
   try {
-    const out = docker([...argv, IMAGE, ...cliArgs], { timeout: 180_000 });
+    const out = docker([...argv, ...IMG, ...cliArgs], { timeout: 180_000 });
     fs.appendFileSync(path.join(OUT, "cli.txt"), `$ ${cliArgs.join(" ")}\n${out}\n`);
     return { ok: true, out };
   } catch (error) {
@@ -113,14 +121,19 @@ function saveLogs(container) {
 /** Replace the backend container (same volumes) and wait until it serves, or until it exits. */
 async function startBackend(env = {}, { expectExit = false } = {}) {
   stopBackend();
-  const argv = ["run", "-d", "--name", BACKEND, "--network", NET, "-p", `127.0.0.1:${PORT}:3001`, "-v", `${VOL.data}:/app/data`, "-v", `${VOL.secrets}:/app/secrets`];
+  const argv = ["--network", NET, "-p", "127.0.0.1::3001", "-v", `${VOL.data}:/app/data`, "-v", `${VOL.secrets}:/app/secrets`];
   for (const [name, value] of Object.entries({ ...BASE_ENV, ...env })) argv.push("-e", `${name}=${value}`);
-  docker([...argv, IMAGE]);
+  run.runContainer(BACKEND, [...argv, ...IMG]);
+  BASE = "";
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline) {
     const state = tryDocker(["inspect", "-f", "{{.State.Running}} {{.State.ExitCode}}", BACKEND])?.trim() ?? "";
     if (state.startsWith("false")) return { exited: true, exitCode: Number(state.split(" ")[1]) };
-    if (!expectExit) {
+    if (!BASE) {
+      const published = tryDocker(["port", BACKEND, "3001/tcp"])?.trim().split("\n")[0];
+      if (published) BASE = `http://${published}`;
+    }
+    if (!expectExit && BASE) {
       try {
         const health = await fetch(`${BASE}/api/health`);
         if (health.ok && (await health.json()).e2e === true) return { exited: false };
@@ -132,11 +145,11 @@ async function startBackend(env = {}, { expectExit = false } = {}) {
   throw new Error("the backend did not become healthy");
 }
 function stopBackend({ kill = false } = {}) {
-  if (tryDocker(["inspect", BACKEND]) === null) return;
+  if (!run.owned().some((resource) => resource.name === BACKEND)) return;
   if (kill) docker(["kill", "-s", "KILL", BACKEND]);
   else tryDocker(["stop", "-t", "20", BACKEND]);
   saveLogs(BACKEND);
-  docker(["rm", "-f", BACKEND]);
+  run.removeContainer(BACKEND);
 }
 
 // ─── HTTP ────────────────────────────────────────────────────────────────────
@@ -215,23 +228,17 @@ const PROJECT = {
 
 function preflight() {
   docker(["version", "--format", "{{.Server.Version}}"]);
-  fs.rmSync(OUT, { recursive: true, force: true });
   fs.mkdirSync(OUT, { recursive: true });
-  cleanup();
+  console.log(`Run ${run.runId}: resources are named ${run.name("…")}`);
   if (!args.has("--no-build")) {
     console.log("Building the backend image…");
-    execFileSync("docker", ["build", "-q", "-t", IMAGE, "."], { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"], timeout: 1_200_000 });
+    execFileSync("docker", ["build", "-q", ...(PLATFORM ? ["--platform", PLATFORM] : []), "-t", IMAGE, "."], { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"], timeout: 1_200_000 });
   }
-  docker(["network", "create", NET]);
-  for (const volume of Object.values(VOL)) docker(["volume", "create", volume]);
-  docker(["run", "-d", "--name", BROKER, "--network", NET, "-v", `${path.join(ROOT, "demo/config/mosquitto.conf")}:/mosquitto/config/mosquitto.conf:ro`, "eclipse-mosquitto:2"]);
+  run.createNetwork(NET);
+  for (const volume of Object.values(VOL)) run.createVolume(volume);
+  run.runContainer(BROKER, ["--network", NET, "-v", `${path.join(ROOT, "demo/config/mosquitto.conf")}:/mosquitto/config/mosquitto.conf:ro`, "eclipse-mosquitto:2"]);
 }
 
-function cleanup() {
-  for (const container of [BACKEND, OTHER, BROKER]) tryDocker(["rm", "-f", container]);
-  for (const volume of Object.values(VOL)) tryDocker(["volume", "rm", "-f", volume]);
-  tryDocker(["network", "rm", NET]);
-}
 
 async function main() {
   preflight();
@@ -427,11 +434,11 @@ async function main() {
 
   begin("2. keyring from another installation");
   stopBackend();
-  docker(["run", "-d", "--name", OTHER, "--network", NET, "-v", `${VOL.otherData}:/app/data`, "-v", `${VOL.otherSecrets}:/app/secrets`, ...Object.entries(BASE_ENV).flatMap(([n, v]) => ["-e", `${n}=${v}`]), IMAGE]);
+  run.runContainer(OTHER, ["--network", NET, "-v", `${VOL.otherData}:/app/data`, "-v", `${VOL.otherSecrets}:/app/secrets`, ...Object.entries(BASE_ENV).flatMap(([n, v]) => ["-e", `${n}=${v}`]), ...IMG]);
   for (let i = 0; i < 60 && !volumeShell([[VOL.otherSecrets, "/s"]], "ls /s").includes("keyring.json"); i += 1) await sleep(1000);
   await sleep(2000);
   saveLogs(OTHER);
-  docker(["rm", "-f", OTHER]);
+  run.removeContainer(OTHER);
   volumeShell([[VOL.secrets, "/s"], [VOL.otherSecrets, "/o"]], "cp /o/keyring.json /s/keyring.json && chown aeolus:aeolus /s/keyring.json && chmod 600 /s/keyring.json");
   const foreign = await startBackend({}, { expectExit: true });
   check("startup refuses a keyring this database is not bound to", foreign.exited && foreign.exitCode !== 0, `exit ${foreign.exitCode}`);
@@ -495,7 +502,7 @@ async function main() {
   // ── 6. Credential safety ───────────────────────────────────────────────────
   begin("6. credential safety");
   stopBackend();
-  const journal = docker(["run", "--rm", "--network", "none", "-v", `${VOL.secrets}:/s`, "--entrypoint", "sh", IMAGE, "-c", "find /s -path '*access-journal*' -type f -exec cat {} +"]);
+  const journal = docker(["run", "--rm", "--network", "none", "-v", `${VOL.secrets}:/s`, "--entrypoint", "sh", ...IMG, "-c", "find /s -path '*access-journal*' -type f -exec cat {} +"]);
   fs.writeFileSync(path.join(OUT, "journal.txt"), journal);
   fs.writeFileSync(path.join(OUT, "responses.json"), JSON.stringify(responses, null, 1));
   const scan = scanPaths([OUT]);
@@ -530,7 +537,13 @@ try {
   check("the drill ran to completion", false, error instanceof Error ? error.message : String(error));
   report();
 } finally {
-  try { stopBackend(); } catch { /* already gone */ }
-  if (!args.has("--keep")) cleanup();
+  const keep = args.has("--keep");
+  if (!keep) {
+    try { stopBackend(); } catch { /* already gone */ }
+  }
+  const { removed, kept, failed } = run.cleanup({ keep });
+  if (kept.length) console.log(`Kept (--keep): ${kept.join(", ")}. Remove them with: docker rm -f / docker volume rm / docker network rm, or filter on label ${run.label}.`);
+  if (removed.length) console.log(`Removed ${removed.length} resources created by run ${run.runId}.`);
+  if (failed.length) { console.error(`Could not remove: ${failed.join(", ")}`); ok = false; }
 }
 process.exit(ok ? 0 : 1);

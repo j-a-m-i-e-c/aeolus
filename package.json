@@ -31,6 +31,7 @@
     "test:radar": "node --test \"scripts/radar/*.test.mjs\"",
     "test:e2e-safety": "node --test \"scripts/e2e/*.test.mjs\"",
     "test:h5-drill": "node scripts/h5/adverse-drill.mjs",
+    "test:h5-harness": "node --test \"scripts/h5/*.test.mjs\"",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
     "prepare": "husky"
