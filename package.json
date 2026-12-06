@@ -30,6 +30,7 @@
     "test:integration": "vitest run __integration__ --no-file-parallelism",
     "test:radar": "node --test \"scripts/radar/*.test.mjs\"",
     "test:e2e-safety": "node --test \"scripts/e2e/*.test.mjs\"",
+    "test:h5-drill": "node scripts/h5/adverse-drill.mjs",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
     "prepare": "husky"

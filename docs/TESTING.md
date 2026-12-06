@@ -62,6 +62,10 @@ To run against dev servers instead of Docker, start the backend with `AEOLUS_E2E
 
 Pixels cannot be scanned, which is why screenshots rely on masking. `npm run test:e2e-safety` tests the scanner and checks statically that every screenshot goes through the masked helper.
 
+#### Adverse-condition drill
+
+`npm run test:h5-drill` (`scripts/h5/adverse-drill.mjs`) builds the backend image and runs it in its own containers, volumes and network, all named `aeolus-h5-*`. It hard-kills the backend around revocations and sign-outs, restores an older database, damages and deletes the access journal, removes the keyring and substitutes another installation's, recovers each time with the documented CLI or dashboard steps, and checks proxy-header spoofing on an HTTPS-only server and the handler limits. It ends by scanning its logs, responses, journal and CLI output for credentials. It needs Docker, takes a few minutes, removes everything it created (`--keep` leaves it), and writes `test-results/h5-drill/report.md`. Results are recorded in `docs/architecture/project-apis-security-hardening.md` (H5).
+
 ## Test pyramid
 
 ```text
@@ -180,7 +184,8 @@ make e2e-down
 - backend tests with coverage, excluding the seven Docker-gated suites from this parallel pass (the other `__integration__` suites stay in it, because the 90% branch threshold depends on them);
 - broker-backed integration and simulator vertical tests in a dedicated serial job;
 - frontend TypeScript check;
-- frontend tests with coverage.
+- frontend tests with coverage;
+- the custom UI iframe boundary in Chromium (`e2e/sandbox-boundary.spec.ts`) on the disposable E2E stack, after the backend and frontend jobs pass. On failure it prints container logs only if the credential scan finds no API key in them.
 
 ### Pushes to `main`
 
