@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { describe, it } from "node:test";
-import { createRunResources, ResourceCollisionError } from "./run-resources.mjs";
+import { createRunResources, labelFor, ResourceCollisionError } from "./run-resources.mjs";
 
 /** A fake docker CLI over in-memory containers, volumes and networks. */
 function fakeDocker(existing = {}) {
@@ -115,6 +115,16 @@ describe("drill run resources", () => {
     assert.deepEqual(run.cleanup().failed, ["aeolus-h5-retry001-data"]);
     failOn.clear();
     assert.deepEqual(run.cleanup().removed, ["aeolus-h5-retry001-data"]);
+  });
+
+  it("labels resources for their prefix", () => {
+    assert.equal(labelFor("aeolus-h5-"), "aeolus.h5.run");
+    assert.equal(labelFor("aeolus-h6-"), "aeolus.h6.run");
+    const { docker, calls } = fakeDocker();
+    const run = createRunResources({ docker, runId: "lab00001", prefix: "aeolus-h6-" });
+    run.createVolume(run.name("data"));
+    assert.equal(run.label, "aeolus.h6.run=lab00001");
+    assert.ok(calls.includes("volume create --label aeolus.h6.run=lab00001 aeolus-h6-lab00001-data"));
   });
 
   it("refuses to create a resource that is not named for this run", () => {

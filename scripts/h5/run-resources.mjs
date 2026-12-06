@@ -1,7 +1,8 @@
 // scripts/h5/run-resources.mjs — Docker resources owned by one drill run.
 //
 // Every run gets its own id, and every container, volume and network it creates is
-// named aeolus-h5-<run id>-… and labelled aeolus.h5.run=<run id>. A resource is
+// named <prefix><run id>-… (aeolus-h5-… by default) and labelled with the run id
+// (aeolus.h5.run=<run id>; aeolus.h6.run for the prefix aeolus-h6-). A resource is
 // created only if no resource of that name exists (a collision is refused, never
 // cleared), and cleanup removes only what this run created and has not already
 // removed. With keep, nothing is removed. Nothing here depends on a running Docker:
@@ -9,6 +10,8 @@
 import { randomBytes } from "node:crypto";
 
 export const LABEL = "aeolus.h5.run";
+/** The label key for a prefix: aeolus-h5- gives aeolus.h5.run. */
+export const labelFor = (prefix) => `${prefix.replace(/-$/, "").replace(/-/g, ".")}.run`;
 const INSPECT = { container: ["inspect", "--type", "container"], volume: ["volume", "inspect"], network: ["network", "inspect"] };
 const REMOVE = { container: ["rm", "-f"], volume: ["volume", "rm"], network: ["network", "rm"] };
 /** Containers go first: a volume or network in use cannot be removed. */
@@ -27,6 +30,7 @@ export function newRunId() {
 export function createRunResources({ docker, runId = newRunId(), prefix = "aeolus-h5-" }) {
   if (!/^[a-z0-9]{4,16}$/.test(runId)) throw new Error(`invalid run id ${runId}`);
   const base = `${prefix}${runId}-`;
+  const labelKey = labelFor(prefix);
   /** @type {Map<string, "container" | "volume" | "network">} */
   const owned = new Map();
   const name = (suffix) => `${base}${suffix}`;
@@ -51,18 +55,18 @@ export function createRunResources({ docker, runId = newRunId(), prefix = "aeolu
 
   return {
     runId,
-    label: `${LABEL}=${runId}`,
+    label: `${labelKey}=${runId}`,
     name,
     owned: () => [...owned.entries()].map(([resource, kind]) => ({ kind, name: resource })),
     createNetwork(resource) {
       claim("network", resource);
-      docker(["network", "create", "--label", `${LABEL}=${runId}`, resource]);
+      docker(["network", "create", "--label", `${labelKey}=${runId}`, resource]);
       owned.set(resource, "network");
       return resource;
     },
     createVolume(resource) {
       claim("volume", resource);
-      docker(["volume", "create", "--label", `${LABEL}=${runId}`, resource]);
+      docker(["volume", "create", "--label", `${labelKey}=${runId}`, resource]);
       owned.set(resource, "volume");
       return resource;
     },
@@ -71,7 +75,7 @@ export function createRunResources({ docker, runId = newRunId(), prefix = "aeolu
       claim("container", resource);
       owned.set(resource, "container");
       try {
-        return docker(["run", "-d", "--name", resource, "--label", `${LABEL}=${runId}`, ...argv]);
+        return docker(["run", "-d", "--name", resource, "--label", `${labelKey}=${runId}`, ...argv]);
       } catch (error) {
         // docker run may have created the container before failing (a port in use).
         if (!exists("container", resource)) owned.delete(resource);

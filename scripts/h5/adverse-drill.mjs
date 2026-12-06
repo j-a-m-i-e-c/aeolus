@@ -67,7 +67,7 @@ const secret = (value) => { secrets.add(value); return value; };
 
 function docker(argv, options = {}) {
   for (const value of argv) {
-    if (/^aeolus-(?!h5-)/.test(value)) throw new Error(`refusing to touch ${value}`);
+    if (/^aeolus-(?!h[56]-)/.test(value)) throw new Error(`refusing to touch ${value}`); // h6: the ARM64 image
   }
   return execFileSync("docker", argv, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: options.timeout ?? 120_000, input: options.input });
 }
