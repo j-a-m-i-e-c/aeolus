@@ -149,6 +149,7 @@ durable home outside the database, complementing the deletion-recoverability ite
 above. One of the highest-value adoption features after the safety fixes:
 applications can move between systems, live in source control and become
 shareable examples without a full marketplace.
+Now being built as Portable Automation Projects: see [the F1 design](architecture/portable-automation-projects.md).
 
 ---
 
