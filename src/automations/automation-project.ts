@@ -62,7 +62,8 @@ export interface CompiledAutomationProject {
   api: CompiledProjectApi | null;
 }
 
-function normalizeProjectPath(input: string): string {
+/** A project file path in canonical form, or AutomationProjectCompileError. Also used to validate imported packages. */
+export function normalizeProjectPath(input: string): string {
   if (!input || input.includes("\\") || input.startsWith("/") || input.includes("\0")) {
     throw new AutomationProjectCompileError([{ line: 1, column: 0, message: `Invalid project path: ${input || "<empty>"}` }]);
   }
