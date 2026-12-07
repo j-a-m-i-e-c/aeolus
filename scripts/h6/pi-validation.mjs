@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { scanPaths } from "../e2e/credential-scan.mjs";
 import { createRunResources } from "../h5/run-resources.mjs";
+import { fileResults, parseMemUsage, parseVmRss, skippedTests, suiteVerdict } from "./report-parsing.mjs";
 
 const execFileAsync = promisify(execFile);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -80,21 +81,28 @@ const read = (file) => { try { return fs.readFileSync(file, "utf8").replace(/\0/
 
 // ─── Resource sampling ───────────────────────────────────────────────────────
 
-/** docker stats for this run's running containers: CPU % and memory MiB per container. */
+/**
+ * docker stats for this run's running containers: CPU % and memory MiB per container.
+ * Without the kernel's memory cgroup (the Raspberry Pi kernel default) docker stats
+ * reports "0B / 0B"; memory is then the resident size of the container's PID 1 from
+ * /proc (`rss: true`), or null if that cannot be read. Never a made-up zero.
+ */
 async function stats() {
   const names = run.owned().filter((r) => r.kind === "container").map((r) => r.name);
   if (names.length === 0) return [];
   try {
     const { stdout } = await execFileAsync("docker", ["stats", "--no-stream", "--format", "{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}", ...names], { timeout: 30_000 });
-    return stdout.trim().split("\n").filter(Boolean).map((line) => {
+    return await Promise.all(stdout.trim().split("\n").filter(Boolean).map(async (line) => {
       const [name, cpu, mem] = line.split("\t");
-      const [used] = mem.split("/");
-      const value = Number.parseFloat(used);
-      const mib = /GiB/.test(used) ? value * 1024 : /KiB/.test(used) ? value / 1024 : /MB/.test(used) ? value / 1.048576 : value;
-      return { name, cpu: Number.parseFloat(cpu), mib };
-    });
+      const mib = parseMemUsage(mem);
+      if (mib !== null) return { name, cpu: Number.parseFloat(cpu), mib, rss: false };
+      const status = await execFileAsync("docker", ["exec", name, "cat", "/proc/1/status"], { timeout: 15_000 }).then((r) => r.stdout, () => "");
+      return { name, cpu: Number.parseFloat(cpu), mib: parseVmRss(status), rss: true };
+    }));
   } catch { return []; }
 }
+/** A memory reading for the report: MiB, labelled when it is PID 1's RSS, or "unavailable". */
+const memoryText = (s) => (s?.mib == null ? "unavailable" : `${s.mib.toFixed(0)} MiB${s.rss ? " (PID 1 RSS; docker stats has no memory accounting)" : ""}`);
 /** Sample while `work` runs; record the peak CPU and memory of each container. */
 async function sampled(label, work) {
   const peaks = new Map();
@@ -102,8 +110,8 @@ async function sampled(label, work) {
   const loop = (async () => {
     while (running) {
       for (const s of await stats()) {
-        const peak = peaks.get(s.name) ?? { cpu: 0, mib: 0 };
-        peaks.set(s.name, { cpu: Math.max(peak.cpu, s.cpu || 0), mib: Math.max(peak.mib, s.mib || 0) });
+        const peak = peaks.get(s.name) ?? { cpu: 0, mib: null, rss: s.rss };
+        peaks.set(s.name, { cpu: Math.max(peak.cpu, s.cpu || 0), mib: s.mib == null ? peak.mib : Math.max(peak.mib ?? 0, s.mib), rss: peak.rss || s.rss });
       }
       await sleep(1000);
     }
@@ -116,7 +124,7 @@ async function sampled(label, work) {
     for (const [name, peak] of peaks) {
       const short = name.replace(`${run.name("")}`, "");
       measure(`${label}: ${short} peak CPU`, peak.cpu.toFixed(0), "% of one core");
-      measure(`${label}: ${short} peak memory`, peak.mib.toFixed(0), "MiB");
+      measure(`${label}: ${short} peak memory`, memoryText(peak));
     }
   }
 }
@@ -204,7 +212,7 @@ function preflight() {
     model, os: osRelease ?? `${os.type()} ${os.release()}`, kernel: os.release(), hostArch: os.arch(),
     cpus: os.cpus().length, cpuModel: os.cpus()[0]?.model ?? null, totalRamGiB: +(os.totalmem() / 2 ** 30).toFixed(2),
     freeDiskGiB: +freeDiskGiB.toFixed(1), node: process.versions.node,
-    docker: { server: info.ServerVersion, arch: info.Architecture, os: info.OperatingSystem, ncpu: info.NCPU, memGiB: +(info.MemTotal / 2 ** 30).toFixed(2), storageDriver: info.Driver },
+    docker: { server: info.ServerVersion, arch: info.Architecture, os: info.OperatingSystem, ncpu: info.NCPU, memGiB: +(info.MemTotal / 2 ** 30).toFixed(2), storageDriver: info.Driver, memoryLimitSupport: info.MemoryLimit, cgroup: `${info.CgroupDriver ?? "?"} v${info.CgroupVersion ?? "?"}` },
     throttled: spawnSync("vcgencmd", ["get_throttled"], { encoding: "utf8" }).stdout?.trim() || null,
     temperatureC: read("/sys/class/thermal/thermal_zone0/temp") ? Number(read("/sys/class/thermal/thermal_zone0/temp")) / 1000 : null,
   };
@@ -290,7 +298,7 @@ async function installation(admin) {
   check("the database runs in WAL mode", atRest.mode === "wal", atRest.mode);
   check("stored secrets are encrypted envelopes, none plaintext", atRest.envelopes > 0 && atRest.plaintext === 0, `${atRest.envelopes} envelopes, ${atRest.plaintext} plaintext`);
   check("the keyring is not on the database volume", atRest.keyringInDataVolume === false);
-  measure("idle sample", JSON.stringify(await stats()));
+  for (const s of await stats()) measure(`idle: ${s.name.replace(run.name(""), "")}`, `CPU ${s.cpu}%, memory ${memoryText(s)}`);
 }
 
 async function functional(admin) {
@@ -412,7 +420,7 @@ async function projectApi(token) {
   check("endless handlers end at the 5 s deadline; past the per-client cap they are refused", ended.length >= 1 && ended.every((s) => s.ms < 15_000) && ended.length + limited.length === 5, spins.map((s) => `${s.status}/${s.ms}ms`).join(" "));
   check("the server answers normally afterwards (slots released)", (await exposed("level")).status === 200);
   const after = await stats();
-  measure("backend memory after the sandbox runs", after.find((s) => s.name === B)?.mib.toFixed(0) ?? "?", "MiB");
+  measure("backend memory after the sandbox runs", memoryText(after.find((s) => s.name === B)));
   return api;
 }
 
@@ -457,30 +465,39 @@ function suites() {
     "__integration__/project-api-exposed", "__integration__/project-api-sandbox", "__integration__/sandbox-real-isolate", "__integration__/log-safety",
   ];
   let output;
+  let status;
+  let signal = null;
+  const jsonFile = path.join(OUT, "suites.json");
   const started = Date.now();
   if (!EMULATE) {
     // On the ARM64 host itself, with Docker, so the real-broker MQTT suites run too.
-    const result = spawnSync("npx", ["vitest", "run", ...list, "--no-file-parallelism"], { cwd: ROOT, encoding: "utf8", timeout: 5_400_000, env: { ...process.env, LOG_LEVEL: "silent" }, shell: process.platform === "win32" });
+    const result = spawnSync("npx", ["vitest", "run", ...list, "--no-file-parallelism", "--reporter=default", "--reporter=json", `--outputFile.json=${jsonFile}`], { cwd: ROOT, encoding: "utf8", timeout: 5_400_000, env: { ...process.env, LOG_LEVEL: "silent" }, shell: process.platform === "win32" });
     output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+    ({ status, signal } = result);
   } else {
     // Emulated: in a linux/arm64 Node container from the committed tree. No Docker inside,
-    // so the suites that need a real broker skip themselves.
+    // so the suites that need a real broker skip themselves. pipefail keeps vitest's exit status.
     const tar = path.join(OUT, "tree.tar");
     execFileSync("git", ["archive", "--format=tar", "-o", tar, "HEAD"], { cwd: ROOT });
-    const script = `set -e; mkdir /w && cd /w && tar xf /in/tree.tar && npm ci --no-audit --no-fund > /tmp/ci.log 2>&1 || { tail -40 /tmp/ci.log; exit 1; }; LOG_LEVEL=silent npx vitest run ${list.join(" ")} --no-file-parallelism 2>&1 | tail -60`;
+    const script = `set -eo pipefail; mkdir /w && cd /w && tar xf /in/tree.tar && npm ci --no-audit --no-fund > /tmp/ci.log 2>&1 || { tail -40 /tmp/ci.log; exit 1; }; LOG_LEVEL=silent npx vitest run ${list.join(" ")} --no-file-parallelism --reporter=default --reporter=json --outputFile.json=/in/suites.json 2>&1 | tail -200`;
     const result = spawnSync("docker", ["run", "--rm", ...PLATFORM_ARGS, "-v", `${OUT}:/in`, "node:24.20.0", "bash", "-c", script], { encoding: "utf8", timeout: 10_800_000 });
     output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+    ({ status, signal } = result);
     fs.rmSync(tar, { force: true });
   }
   fs.writeFileSync(path.join(OUT, "suites.txt"), output);
-  const last = (pattern) => [...output.matchAll(pattern)].at(-1)?.[1]?.trim() ?? "no summary";
-  const files = last(/^\s*Test Files\s+(.+)$/gm);
-  const tests = last(/^\s*Tests\s+(\d.+)$/gm);
-  const failing = [...output.matchAll(/^\s*FAIL\s+(\S+ > .+)$/gm)].map((m) => m[1].trim());
-  check("security suites pass", files !== "no summary" && !/failed/.test(`${files} ${tests}`), `${files}; ${tests}${failing.length ? `; failing: ${failing.join(" | ")}` : ""}`);
-  const brokerRan = !/mqtt-broker-provisioning[^\n]*skipped/.test(output) && /mqtt-broker-provisioning/.test(output);
-  check(EMULATE ? "MQTT broker suites (skipped without Docker in the emulated container)" : "MQTT broker authentication, revocation and reload ran against a real broker", EMULATE ? true : brokerRan, EMULATE ? "not verified here" : "");
-  measure("suites duration", ((Date.now() - started) / 60_000).toFixed(1), "min");
+  const verdict = suiteVerdict({ status, signal, text: output });
+  check("security suites pass", verdict.ok, verdict.detail);
+  let report = null;
+  try { report = JSON.parse(fs.readFileSync(jsonFile, "utf8")); } catch { /* reported below */ }
+  const skipped = report ? skippedTests(report) : [];
+  check("the JSON report names every skipped test", report !== null, report ? (skipped.join(" | ") || "none skipped") : "no suites.json");
+  // The real-broker tests: all of mqtt-broker-provisioning, and dashboard-rollback's broker test.
+  const broker = fileResults(report, ["__integration__/mqtt-broker-provisioning.integration.test.ts", "__integration__/dashboard-rollback.integration.test.ts"]);
+  const brokerDetail = broker.map((b) => `${b.file.replace("__integration__/", "")}: ${b.missing ? "missing" : `${b.passed} passed, ${b.failed} failed, ${b.skipped} skipped`}`).join("; ");
+  const brokerRan = broker.every((b) => !b.missing && b.passed > 0 && b.failed === 0 && b.skipped === 0);
+  if (EMULATE) check("MQTT broker suites (skipped without Docker in the emulated container)", true, `not verified here: ${brokerDetail}`);
+  else check("MQTT broker authentication, revocation and reload ran against a real broker", brokerRan, brokerDetail);  measure("suites duration", ((Date.now() - started) / 60_000).toFixed(1), "min");
 }
 
 function drill() {

@@ -45,7 +45,7 @@ Options:
    - offline checks;
    - credential safety;
    - the H5 drill (`85/85`).
-3. Note the measurements: start times, peak CPU and memory, Project API latency and volume sizes.
+3. Note the measurements: start times, peak CPU and memory, Project API latency and volume sizes. Raspberry Pi kernels disable the memory cgroup by default, so `docker stats` has no memory figures; the report then gives each container's PID 1 resident size, labelled as such. For container-level figures, add `cgroup_enable=memory` to `/boot/firmware/cmdline.txt` and reboot.
 4. After the run, `vcgencmd get_throttled` prints `throttled=0x0`. Any other value means under-voltage or heat throttling, which can make timings fail.
 5. `docker ps -a` and `docker volume ls` show no `aeolus-h6-*` or `aeolus-h5-*` resources (unless you used `--keep`), and your existing containers and volumes are unchanged. Compare with `untouched.txt` in the results.
 
@@ -59,9 +59,11 @@ Each run writes `test-results/h6/<run id>/`:
 | `results.json` | The same, machine-readable |
 | `hardware.json` | Board model, OS, CPU, RAM, disk, Docker and throttling state |
 | `untouched.txt` | The existing Aeolus containers and volumes, which the run left alone |
-| `suites.txt`, `drill.txt` | Full output of the security suites and the H5 drill |
+| `suites.txt`, `suites.json`, `drill.txt` | Output of the security suites (text, and Vitest's JSON report naming every skipped test) and of the H5 drill |
 
 Before writing the results, the script scans its own logs, responses and CLI output and fails if they contain an API key, password or token. `report.md`, `results.json` and `hardware.json` are safe to share. Attach them when you report the result. The outcome is recorded in [the hardening plan](../architecture/project-apis-security-hardening.md#h6-raspberry-pi-validation).
+
+To re-read a saved suite summary without repeating the run: `node scripts/h6/report-parsing.mjs test-results/h6/<run id>/suites.txt test-results/h6/<run id>/suites.json`.
 
 ## If a check fails
 

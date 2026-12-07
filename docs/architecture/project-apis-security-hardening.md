@@ -1,6 +1,6 @@
 # Project APIs security and release hardening
 
-Status: **H0a, H1, F5 and H2 (H2a–H2c) implemented; H3 (H3a and H3b) and H4 implemented and on `main`; H5 validation complete; H6 package complete and validated on emulated ARM64, Raspberry Pi hardware run outstanding; reviewed after each push.** Baseline `ad5155e`
+Status: **H0a, H1, F5 and H2 (H2a–H2c) implemented; H3 (H3a and H3b) and H4 implemented and on `main`; H5 validation complete; H6 validated on a Raspberry Pi 5 and closed. The H0–H6 programme is complete.** Baseline `ad5155e`
 (Project APIs Phases 0–5).
 
 | Commit | Phase | Finding |
@@ -176,7 +176,7 @@ F4, F10 and F12. Planned changes:
 | H3 | Implementation, with the copied-database regression scenario | Review |
 | H4 | HTTPS, proxy and transport matrix; bind address and proxy trust by address (F5); peer CA (F6); `/try` (F8, and the HTTPS-only test route); metrics auth (F9) | Decision points on the peer CA and the HTTPS test route |
 | H5 | Extended adverse-condition runs on disposable stacks | Done: see "H5 validation" |
-| H6 | Raspberry Pi validation package (scripts and instructions; results unverified until run) | Package done, emulated ARM64 verified; hardware run outstanding: see "H6 Raspberry Pi validation" |
+| H6 | Raspberry Pi validation package (scripts and instructions; results unverified until run) | Done: verified on a Raspberry Pi 5, see "H6 Raspberry Pi validation" |
 
 ## Checkpoint review: H0a, H1 and F5
 
@@ -840,7 +840,7 @@ H5 validated H0–H4 under adverse conditions without new product features. It f
 - The drill and the crash suites ran on x86-64 only. Raspberry Pi validation is H6.
 ## H6 Raspberry Pi validation
 
-H6 adds a validation package for a Raspberry Pi or another Linux ARM64 host. It adds no features. **It has not yet run on Raspberry Pi hardware.** The development environment has no Pi and no ARM64 host, so everything below that ran did so in linux/arm64 containers under QEMU user-mode emulation on an x86-64 Windows host (Docker Desktop 29.2.1). The QEMU handler was installed in Docker's VM for the run (`tonistiigi/binfmt --install arm64`) and removed afterwards.
+H6 adds a validation package for a Raspberry Pi or another Linux ARM64 host. It adds no features. It was first run in linux/arm64 containers under QEMU user-mode emulation on an x86-64 Windows host (Docker Desktop 29.2.1), because the development environment has no Pi; those results are kept below. It then ran on a Raspberry Pi 5: see "Raspberry Pi 5 run". The QEMU handler was installed in Docker's VM for the run (`tonistiigi/binfmt --install arm64`) and removed afterwards.
 
 **The package.**
 
@@ -859,20 +859,20 @@ H6 adds a validation package for a Raspberry Pi or another Linux ARM64 host. It 
 
 **Verification status.**
 
-| Area | Raspberry Pi hardware | ARM64 emulation (QEMU) | Notes |
+| Area | Raspberry Pi 5 (first run) | ARM64 emulation (QEMU) | Notes (emulation) |
 |---|---|---|---|
-| ARM64 image build and startup | Not yet | Verified | Backend and frontend images build as `linux/arm64`. First start (keyring creation) 6.0 s, restart 7.1 s |
-| `isolated-vm`, `better-sqlite3`, `bcrypt`, `esbuild` | Not yet | Verified | Load and work under `process.arch` `arm64`: an isolate runs code, ends at its timeout (274 ms for 250 ms) and at its memory limit, and a fresh one runs afterwards |
-| SQLite WAL and `synchronous=FULL` | Not yet | Verified for process crashes | 200 rows committed one transaction at a time survive a `SIGKILL` of the writer, `integrity_check` ok. The installation's database is in WAL mode, and the backend refuses to start without both settings. **Power loss is not tested** and depends on the storage honouring `fsync` (SD card or SSD) |
-| Secrets volume, encryption, keyring binding | Not yet | Verified | Secrets directory `700` and keyring `600`, owned by the app user; the backend runs as UID 999; stored secrets are envelopes (2), none plaintext; the keyring is not on the data volume; `aeolus-secrets verify` confirms the binding |
-| Journal, revocation, crash/restart, restore detection | Not yet | Verified | The H5 drill on the ARM64 image: 85/85, including hard kills, an older-database restore, a damaged and a missing journal, and a lost and a foreign keyring |
-| MQTT broker authentication, credential revocation and reload | Not yet | **Not verified** | The real-broker suites (`mqtt-broker-provisioning`, the broker part of `dashboard-rollback`) need Docker on the host. They skip inside the emulated test container, and the drill's broker is anonymous |
-| Project API limits, timeouts, sandbox cleanup | Not yet | Verified, with two timing exceptions | 200 requests at 4 concurrent were all served. Endless handlers ended at 5.0 s, the fifth was refused at the per-client cap (`429`), and slots were released. Two `project-api-resilience` assertions failed under emulation, see below |
-| A real Aeolus Remote connection | Not yet | Verified | Two disposable installations on one bridge network: B read A's published route, A's key was not visible in B's connector API, and after A revoked the key B failed closed (`401`, no reading) within 5.1 s |
-| Login, dashboard access, automation execution | Not yet | Verified | Sign-in; dashboard API with and without a session; the nginx frontend serves its page and script; 10 MQTT-triggered script runs, each recorded, state `ticks: 10` |
-| Security suites (Vitest) on ARM64 | Not yet | 1,350 passed, 13 skipped, 2 failed | See below |
-| Credential safety | Not yet | Verified | No API key, password or token in the run's logs, responses or CLI output |
-| CPU, RAM, disk | Not yet | Measured, not representative | Below |
+| ARM64 image build and startup | Passed | Verified | Backend and frontend images build as `linux/arm64`. First start (keyring creation) 6.0 s, restart 7.1 s |
+| `isolated-vm`, `better-sqlite3`, `bcrypt`, `esbuild` | Passed | Verified | Load and work under `process.arch` `arm64`: an isolate runs code, ends at its timeout (274 ms for 250 ms) and at its memory limit, and a fresh one runs afterwards |
+| SQLite WAL and `synchronous=FULL` | Passed (process crashes) | Verified for process crashes | 200 rows committed one transaction at a time survive a `SIGKILL` of the writer, `integrity_check` ok. The installation's database is in WAL mode, and the backend refuses to start without both settings. **Power loss is not tested** and depends on the storage honouring `fsync` (SD card or SSD) |
+| Secrets volume, encryption, keyring binding | Passed | Verified | Secrets directory `700` and keyring `600`, owned by the app user; the backend runs as UID 999; stored secrets are envelopes (2), none plaintext; the keyring is not on the data volume; `aeolus-secrets verify` confirms the binding |
+| Journal, revocation, crash/restart, restore detection | Passed (drill 85/85) | Verified | The H5 drill on the ARM64 image: 85/85, including hard kills, an older-database restore, a damaged and a missing journal, and a lost and a foreign keyring |
+| MQTT broker authentication, credential revocation and reload | Passed (12 real-broker tests, see below) | **Not verified** | The real-broker suites (`mqtt-broker-provisioning`, the broker part of `dashboard-rollback`) need Docker on the host. They skip inside the emulated test container, and the drill's broker is anonymous |
+| Project API limits, timeouts, sandbox cleanup | Passed, including both resilience timing tests | Verified, with two timing exceptions | 200 requests at 4 concurrent were all served. Endless handlers ended at 5.0 s, the fifth was refused at the per-client cap (`429`), and slots were released. Two `project-api-resilience` assertions failed under emulation, see below |
+| A real Aeolus Remote connection | Passed | Verified | Two disposable installations on one bridge network: B read A's published route, A's key was not visible in B's connector API, and after A revoked the key B failed closed (`401`, no reading) within 5.1 s |
+| Login, dashboard access, automation execution | Passed | Verified | Sign-in; dashboard API with and without a session; the nginx frontend serves its page and script; 10 MQTT-triggered script runs, each recorded, state `ticks: 10` |
+| Security suites (Vitest) on ARM64 | 1,364 passed, 1 skipped, 0 failed; reported as a failure by a parser defect | 1,350 passed, 13 skipped, 2 failed | See below |
+| Credential safety | Passed | Verified | No API key, password or token in the run's logs, responses or CLI output |
+| CPU, RAM, disk | CPU and disk measured; memory unavailable (reported as 0 MiB) | Measured, not representative | Below |
 
 **Emulation-only failures.** In `project-api-resilience`, the deadline test expects a spinning handler to end within 1,000 ms of a short test deadline, and took 1,690 ms. The mixed-failures test expects a memory-exhausting handler to fail on memory, and under emulation it reached its deadline first (`504` instead of `500`). Both pass natively on x86-64 Linux (the H5 run). They are tight timing assertions slowed by QEMU, not a weakened control: the deadline was still enforced and every slot was released. They must pass on the Pi run for this row to count as verified there.
 
@@ -898,15 +898,53 @@ H6 adds a validation package for a Raspberry Pi or another Linux ARM64 host. It 
 - **CPU:** each concurrently running handler isolate can hold a full core for up to the 5 s deadline. On a 4-core Pi 4, `EXPOSED_API_CONCURRENT_PER_CLIENT` (default 2) and the server-wide isolate cap bound how much of the CPU one client can take.
 - **Storage:** SD-card write latency affects the `synchronous=FULL` commits and the journal. The Pi run's timings show whether that matters.
 
-**Outstanding, hardware only.** A full `node scripts/h6/pi-validation.mjs` on a Raspberry Pi 4 or 5 (64-bit OS), with every check passing and the report reading "Verified on Raspberry Pi hardware". That run includes:
-
-- the real-broker MQTT suites;
-- the two resilience timing tests;
-- the Pi's own measurements and throttling state.
+**Outstanding at the time of the emulated run** (now done on the Pi 5, below): the real-broker MQTT suites, the two resilience timing tests, and the Pi's own measurements.
 
 Power-loss durability (cutting power during writes) is not part of the package: it risks the SD card and needs a deliberate, separate test.
 
 **Defects.** None found in the product. Running the drill on the ARM64 image showed that its own name guard refused the `aeolus-h6-` image tag; that is fixed.
+
+### Raspberry Pi 5 run
+
+**Hardware.** Raspberry Pi 5 Rev 1.1, 16 GB RAM, Debian 12, Node 24.20.0, Docker running natively on ARM64. The package from `9e402a5` ran natively (no `--emulate`), so the report was classified `raspberry-pi`.
+
+**What the run reported.** 49 of 50 checks passed. The one failure was "security suites pass", and it was a reporting defect, not a test failure.
+
+**What actually happened.** The Vitest output the run saved shows:
+
+- 74 test files passed and none failed;
+- 1,364 tests passed, 1 skipped and none failed, in 244.92 s.
+
+The native modules, SQLite durability, the disposable installation, sign-in, the dashboard and automation, Project API limits and the sandbox, the Aeolus Remote connection and revocation, the offline checks and the credential scan all passed. The H5 drill on the Pi's own ARM64 image passed 85/85.
+
+**The reporting defect.** On the Pi, Vitest coloured its summary with ANSI escape codes. The parser matched `^\s*Test Files` against the raw text, so the escape code before "Test Files" stopped it from finding a summary. It reported "no summary" as a failure. The parser also ignored the child process's exit status. Both are fixed in `scripts/h6/report-parsing.mjs`:
+
+- the parser strips ANSI codes first;
+- a suite now passes only when the process exits `0` **and** its summary shows no failed file or test.
+
+Regression tests (`scripts/h6/report-parsing.test.mjs`, run in CI by `npm run test:h5-harness`) use the Pi run's summary in Vitest 5's coloured format and a real Vitest 5.0.1 capture. They show that the old parser finds nothing in that format. The fix was checked against the saved summary, so the Pi run was not repeated.
+
+**The skipped test, and the real-broker tests.** The skipped test is `secrets/keyring.test.ts` › "permissions (Windows development) does not claim to have checked permissions". It runs only on Windows (`describe.skipIf(posix)`).
+
+The real-broker tests did run, and passed. These are the 11 tests in `__integration__/mqtt-broker-provisioning.integration.test.ts` (anonymous access refused, the backend and device credentials accepted, a device credential surviving a backend restart, a revoked credential refused) and the broker test in `__integration__/dashboard-rollback.integration.test.ts` (a removed credential refused after the older database and password file are restored). The evidence is the counts:
+
+- **Same test list.** Both runs ran the same 1,365 tests.
+- **Emulated run, 13 skipped.** The 11 broker-provisioning tests, the rollback broker test and the Windows-only keyring test. The broker-provisioning file was the "1 skipped" file.
+- **Pi run, 1 skipped, 0 failed.** Only the Windows-only test can still skip on Linux, so the 12 Docker-gated tests ran and passed.
+
+Future runs no longer depend on counts. The suite step now also writes Vitest's JSON report (`suites.json`), and the report names every skipped test. The broker check passes only if both files are present in it with every test passed and none skipped. The earlier check searched the text output for the file name.
+
+**Memory readings of 0 MiB.** Every `docker stats` memory sample on the Pi read 0 MiB, so the Pi's memory figures are unavailable rather than zero. The likely cause is that Raspberry Pi kernels ship with the memory cgroup disabled: Docker then reports `0B / 0B` and `docker info` warns "No memory limit support". The old parser turned `0B` into 0 MiB.
+
+Now `0B / 0B` counts as unavailable. Memory is then read as the resident size (VmRSS) of each container's PID 1 from `/proc`, labelled as such, or reported as "unavailable"; it is never zero. The preflight records `docker info`'s `MemoryLimit` in `hardware.json`.
+
+For container-level figures on a Pi, add `cgroup_enable=memory` to `/boot/firmware/cmdline.txt` and reboot. The validation does not require it, because PID 1's RSS measures the backend's Node process.
+
+**Measurements.** The Pi report's memory figures are void for the reason above. Its timings, CPU and disk figures are in that run's `report.md` and were not copied into this repository.
+
+The emulated figures above remain the only memory measurements. For the backend they are 245 MiB idle and about 344 MiB peak under load; the Pi 5's 16 GB leaves ample headroom.
+
+**Defects.** None in the product. The two package defects (the summary parser, and the memory reading) are fixed. Neither affected a security control.
 ## Phases and approvals after this checkpoint
 
 | Next | Needs |
@@ -916,4 +954,4 @@ Power-loss durability (cutting power during writes) is not part of the package: 
 | Later | The automation-disable fallback while machine access is suspended (above) |
 | H4 | Done: see "H4 as built" |
 | H5 | Done: see "H5 validation" |
-| H6 | Package done and verified on emulated ARM64 (see "H6 Raspberry Pi validation"); the run on Raspberry Pi hardware is outstanding |
+| H6 | Done: verified on a Raspberry Pi 5 (see "Raspberry Pi 5 run"). The H0–H6 programme is closed; the validation tools stay for future hardware |
