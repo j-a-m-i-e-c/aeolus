@@ -90,6 +90,23 @@ or `TIMED_OUT` (504).
 | `GET` | `/api/automations/:id/state` | Read private automation state |
 | `PUT` | `/api/automations/:id/state` | Save a state value |
 | `DELETE` | `/api/automations/:id/state/:key` | Delete a state value |
+| `GET` | `/api/automations/:id/package-metadata` | The package identity and requirements set on a script automation (read on the automation). `404` when none is set |
+| `PUT` | `/api/automations/:id/package-metadata` | Set them: `{ package: { id, name, version, description?, license? }, requirements: { roles, connectors } }`. Write on the automation; `If-Match` is the project revision, which this advances like a source save (`428` without it, `409` when stale). `422` with `problems` for invalid declarations, any unknown field or a key shape |
+| `GET` | `/api/automations/:id/package` | Export as a [portable package](../architecture/portable-automation-projects.md), `application/vnd.aeolus.project-package+json`, with the project revision as `ETag`. An `If-Match` the project has moved on from is `409`. `409` with `details.reason` `no-package-metadata`, `not-a-project` or `has-condition`; `422` when the source holds a key shape |
+
+Package routes are refused in the public demo.
+
+### Portable packages (admin only)
+
+Inspecting or importing a package never creates, enables or runs an automation, and never publishes an API, sends a command, publishes MQTT or grants access. Uploads are the package document itself as `application/vnd.aeolus.project-package+json`, at most 2 MiB (`415` for another type, `413` when larger). A package that fails validation or the compile check is `422` with `details: { reason: "package-refused", stage: "validation" | "compile", problems }`; compiling bundles the source and never evaluates it. At most two compile checks run at once; more get `503` (`details.reason: "busy"`).
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/project-packages/inspect` | Verify a package and report `summary`, `connectors` (whether each is built in and enabled here), `roles` with candidate local devices (matching `deviceType` and every capability), any Library entry with the same id and version, and `notices`. Writes nothing |
+| `POST` | `/api/project-packages/library` | Verify and store in the inert Library: `201` when new, `200` with the existing entry for the same id, version and content, `409` (`version-conflict`) for the same id and version with different content |
+| `GET` | `/api/project-packages/library` | Entries without their documents |
+| `GET` | `/api/project-packages/library/:libraryId` | One entry, verified again, with its read-only source, trigger and requirements. `409` (`stored-package-invalid`) when the stored document no longer verifies |
+| `DELETE` | `/api/project-packages/library/:libraryId` | Remove the stored document (`204`) |
 
 `POST /api/automations/:id/fire` exposes bounded interaction forms to ordinary `interact` users: `{ "eventName": "...", ...payload }` for a named UI event, or `{ "stateSet": { "key": "...", "value": ... } }` for an atomic persist-and-fire operation. `stateSet` applies the same key bound as `PUT /api/automations/:id/state`. Supplying an arbitrary `{ "context": { "topic": "...", "state": ... } }` envelope, or firing with no named UI event, is an admin-only authoring/debug capability.
 

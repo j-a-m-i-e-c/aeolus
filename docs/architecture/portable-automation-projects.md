@@ -1,6 +1,6 @@
 # Portable Automation Projects (F1)
 
-Status: **checkpoint 1: design reconciliation and package codec.** The codec (`src/project-package/package-codec.ts`) is implemented and tested. Nothing else is built yet: no migration, route, runtime or editor change. Checkpoint 2 below needs approval first.
+Status: **checkpoint 2: export, package metadata, inspect and the inert Library are implemented.** Checkpoint 1 delivered the codec (`src/project-package/package-codec.ts`). Checkpoint 2 added migration 024, `src/project-package/package-store.ts` and `src/api/routes/project-package.routes.ts`: see "Checkpoint 2 as built". Nothing creates or enables an automation from a package yet; checkpoint 3 needs approval first. The v3 programme (`AEOLUS_FIVE_PLATFORM_FEATURES_V3`, 7 December 2026) is the planning reference.
 
 Roadmap: "Reusable Aeolus applications" ([ROADMAP](../ROADMAP.md)), issue #141, and the backlog item "Export and import individual automations".
 
@@ -12,7 +12,7 @@ Importing never enables an automation, starts a trigger, runs user code, sends a
 
 ## Inputs reconciled
 
-- **The blueprint.** `AEOLUS_FIVE_PLATFORM_FEATURES_ENGINEERING_BLUEPRINT_2026-11-23.md` is not in the repository or the workspace, so this document could not be checked against it line by line. The design below follows the brief's nine boundaries, #141, the roadmap and backlog items, and the Feature 05 spec. That spec says a package may name `aeolus-remote` as a dependency but never copies remote keys, grants, endpoints or peer links. Where the blueprint differs, the merged code wins, as agreed.
+- **The blueprint.** The November blueprint was not available when checkpoint 1 was written. Its successor, the v3 programme of 7 December 2026, was reconciled at checkpoint 2; see "Reconciliation with the v3 programme". The design below follows the brief's nine boundaries, #141, the roadmap and backlog items, and the Feature 05 spec. That spec says a package may name `aeolus-remote` as a dependency but never copies remote keys, grants, endpoints or peer links. Where the blueprint differs, the merged code wins, as agreed.
 - **The merged code.** Automation Projects (`src/automations/automation-project.ts`, migrations 015 and 016), automation routes (`src/api/routes/automation.routes.ts`), Project APIs (`src/project-api/`, migrations 021 and 022), the access journal (023) and the sandbox globals (`src/automations/sandbox-types.d.ts`).
 
 ## Conflicts with the current implementation
@@ -105,7 +105,7 @@ Project sources are text and at most 512 KiB, so JSON is enough.
 3. **Project, with the same rules as saving a project** (`normalizeProjectPath`, now exported):
    - relative paths in canonical form: no `..`, no leading `/`, no backslash or NUL;
    - `.ts .tsx .js .jsx .json` only;
-   - no duplicates, listed in sorted order;
+   - no duplicates and no two paths that differ only by letter case (they collide on Windows and macOS), listed in sorted order;
    - ≤64 files, ≤128 KiB each, ≤512 KiB in all;
    - the Logic and UI entries exist.
 4. **Declarations:**
@@ -126,7 +126,7 @@ Compiling remains a server-side step after decoding. Import compiles with esbuil
   - A bound device must exist and report every required capability, and match `deviceType` when one is declared.
   - Optional roles may stay unbound.
   - Candidate devices are offered by those rules; the operator chooses.
-- **Storage:** bindings are stored per automation (migration 024), never in automation state. State is writable by the automation and, through `fire` with `stateSet`, by `interact` users, who could otherwise redirect a role to another device.
+- **Storage:** bindings are stored per automation (a checkpoint 3 migration), never in automation state. State is writable by the automation and, through `fire` with `stateSet`, by `interact` users, who could otherwise redirect a role to another device.
 - **Runtime:** Logic reads bindings through a new read-only sandbox global, `roles.device(name): string | undefined` (with `roles.list()`), then uses the existing `devices.*` calls.
   - A binding grants nothing. Device access is still decided by the automation's authority: unrestricted for admin-authored automations, the tab's exposed devices for scoped ones.
   - Binding a scoped automation to a device outside its tab is refused, so that it does not fail later.
@@ -140,12 +140,12 @@ The host and the operator decide authority; package metadata never does.
 - **Scoped activation:** creating from the library into a tab the user may write would follow the existing `requireTabPermission("write")` rule. It is a later step, because today an admin cannot create a scoped automation and that is a permission-model decision.
 - **Project APIs** stay unpublished. The Endpoints view shows the imported API as `no-api`; publishing is the normal admin flow (slug, review, publish), and grants and keys are issued locally.
 
-## Import and export API (proposed, checkpoint 2)
+## Import and export API (checkpoint 2 implemented; the create route is checkpoint 3)
 
 | Method | Path | Auth | Does |
 |---|---|---|---|
 | `GET` | `/api/automations/:id/package` | read on the automation | Export: the project with its stored package metadata, as `application/vnd.aeolus.project-package+json`. Fails if no metadata is set or a credential shape is found |
-| `PUT` | `/api/automations/:id/package-metadata` | write on the automation | Set id, name, version, description, licence, roles and connectors |
+| `GET`, `PUT` | `/api/automations/:id/package-metadata` | read / write on the automation | Read or set id, name, version, description, licence, roles and connectors. `PUT` takes the project revision as `If-Match` and advances it |
 | `POST` | `/api/project-packages/inspect` | admin | Decode and compile-check a package body; report its summary, problems, connectors missing here and the candidate devices for each role. Stores nothing |
 | `POST` | `/api/project-packages/library` | admin | Decode and compile-check, then store an inert library entry: the document, digest, package id and version, importer and time |
 | `GET` | `/api/project-packages/library`, `…/:id` | admin | List, and show one entry's summary and read-only source |
@@ -154,6 +154,64 @@ The host and the operator decide authority; package metadata never does.
 
 Library entries live in their own table, `library_projects`, not in `automation_rules`. Nothing in the engine, the automation list, the toggle route, Project APIs or the dashboard can reach a library entry, so it is inert by construction rather than by a flag every path must respect.
 
+## Reconciliation with the v3 programme
+
+The v3 programme (7 December 2026) matches this design on every boundary that checkpoint 2 touches. The differences:
+
+- **ADR-0012 is superseded for the wire format.** ADR-0012 (Proposed, September 2026) describes a `*.aeolus` envelope with a `manifest`, and lets a re-import of the same version replace the library copy. The shipped format is the one above (`.aeolus-project.json`, `format: aeolus.project-package`, `formatVersion: 1`). Same id and version with different content is a conflict, as v3 requires. ADR-0012 now carries a note to that effect. Its other proposals remain open and undecided: declared permissions narrowing an automation's scope by intersection (§5a), egress declarations (§9) and `devices.role()` versus `roles.device()`. They belong to checkpoint 3's review, and checkpoint 3 claims no least-privilege ceiling until one is designed.
+- **The role-binding table is deferred to checkpoint 3**, as v3 asks; this document's checkpoint 2 plan had listed it.
+- **Letter-case collisions** are now refused, from v3's acceptance matrix.
+- **v3 names `ProjectApiPublicationStore` and `RuleRegistry` for F2.** The publication store is `createProjectApiStore` in `src/project-api/publication-store.ts`, and the engine's rule table is `RuleRegistry` in `src/automations/rule-registry.ts`. No conflict; recorded so F2 starts from the right names.
+
+## Checkpoint 2 as built
+
+**Migration 024** (`src/db/migrations/024-project-packages.ts`) adds two tables and changes nothing else:
+
+- `automation_package_metadata`: one row per automation (FK to `automation_rules`, `ON DELETE CASCADE`). It holds the package id, name, version, description, licence, requirements as JSON, and who updated it and when. It is indexed by package id but not unique by it, so several automations may carry one package. Existing automations get no row; no package id is invented for them.
+- `library_projects`: the imported document exactly as received, with its digest, package id, version, name, byte size, importer and time. `UNIQUE (package_id, version)`, and checks on the digest length and the 2 MiB size.
+
+On upgrade it adds those two tables and leaves every existing row unchanged; there is no backfill. Rolling back to an older binary is refused by the migration runner (newer schema), as for every migration; the two tables are otherwise harmless to older code.
+
+**Metadata and export.**
+
+- The metadata is part of the authored project. `PUT …/package-metadata` takes the project revision as `If-Match`, refuses a stale one with `409` and advances it, like a source save. An edit of the source and an edit of the metadata therefore conflict with each other, as two source edits do.
+- Export reads the source, trigger and metadata in one transaction and returns that revision as the `ETag`. An `If-Match` on export that the project has moved on from is refused. An export can therefore never mix one revision's source with another's metadata.
+- Permissions are the existing ones: read on the automation to read or export, write to edit, and a non-admin can never edit an admin-authored automation.
+- **Not exportable yet:** form rules (`not-a-project`), and automations with a trigger condition (`has-condition`), because the package format has no field for one. Source that holds an API-key or private-key shape is refused, as the codec refuses it.
+
+**Inspect and the Library** (admin only, closed in the public demo).
+
+- **Uploads** are the document itself as `application/vnd.aeolus.project-package+json`, parsed as text up to 2 MiB by `express.text` on these two routes only. The general JSON parser does not match the type, and its 1 MiB limit is unchanged. Another type is `415`; a larger body is `413` with the fixed body-parser message.
+- **Checking.** Every upload is decoded, then compile-checked with the normal project compiler. Compiling bundles the source and never evaluates it, and a test shows that top-level side effects do not run. At most two checks run at once; a third gets `503` `busy`. Compile problems are capped at 20 and 300 characters each.
+- **Inspect writes nothing.** It reports the summary, whether each connector is built in and has enabled instances, the candidate local devices for each role (matching `deviceType` and every listed capability, at most 50 each), any Library entry with the same id and version, and notices. The notices say that:
+  - checksums are not authorship;
+  - the key-shape check cannot prove the source holds no secrets;
+  - installed code runs with its automation's authority;
+  - a declared API stays unpublished.
+- **Importing** stores the received bytes and nothing else. The same id, version and content returns the existing entry (`200`); the same id and version with other content is `409` `version-conflict`. The unique key decides concurrent imports, inside one transaction.
+- **Reading** an entry decodes and verifies the stored document again, and checks it still matches its row. A row edited behind the application's back is refused (`stored-package-invalid`), not shown as verified.
+- **Deleting** removes the stored document only.
+- **Logging and audit.** Import, deletion and export are logged at info with the package id, version, digest and actor, never the document. There is no separate audit table: Library entries carry no authority, and the importer and time are on the row.
+
+**Tests.**
+
+- `src/__integration__/project-package-library.integration.test.ts` (22 tests) runs the real stack: authentication, permission guards, routes and error handler, on a database built by the versioned migrations. It covers the metadata CAS and its interaction with source saves, permissions and the public demo, export content and determinism, and refusals (wrong type, oversize, tampering, authority fields, `__proto__`, invalid JSON, compile errors).
+  - **Isolation:** after an import, every table except `library_projects` is unchanged row for row. The engine holds no new rule, nothing is emitted on the event bus, and no automation, API, snapshot, client, key, grant or command row exists. A Library id is `404` on every automation route.
+  - **Imports:** duplicate and conflicting versions, a simultaneous conflicting pair, and a burst of six uploads.
+  - **Round trip:** export to a second installation.
+- Unit tests: `package-store.test.ts` (trigger mapping, CAS failure, tampered rows), `024-project-packages.test.ts` (a fresh database, and an upgrade from 023 with representative content compared row for row), and the codec tests (now 46).
+- **Docker upgrade check, outside the repository.** The pre-024 image built on 6 December (schema 23) ran on disposable `aeolus-h5-up024-*` volumes:
+  - it published and granted a Project API;
+  - the checkpoint-2 image then started on the same volumes;
+  - 18 of 18 checks passed: the schema at 24, only the two tables added, no existing row changed, sign-in working, the old key still served, machine access not suspended, no invented metadata, and export and import working with no automation created.
+
+  The backend's own MQTT password hash is regenerated at every start by design, and was excluded from the row comparison. No existing container or volume was touched.
+
+**Risks and limits.**
+
+- The compile check is CPU work on the Pi. It is bounded by the project limits and two concurrent checks, but it runs within the request. Measure it on the Pi at checkpoint 4.
+- Library entries are not limited in number. They are admin-only and at most 2 MiB each; a count or size quota can follow if needed.
+- Package ids are not reserved. Anyone can export a package with any id, and `package.id` is a label, not an identity proof.
 ## Out of scope for F1
 
 - A marketplace, registry, cloud catalogue, signing, dynamic npm loading or a new service.
@@ -165,20 +223,8 @@ Library entries live in their own table, `library_projects`, not in `automation_
 ## Checkpoints
 
 1. **Done.** This reconciliation; `src/project-package/package-codec.ts` (format, identity fields, validation and checksums) with `package-codec.test.ts` (43 tests). `normalizeProjectPath` is exported, with no behaviour change.
-2. **Next, for approval.** Migration 024:
-   - `library_projects`;
-   - `automation_package_metadata` (automation id, package id, name, version, description, licence, roles, connectors);
-   - `automation_role_bindings` (automation id, role, device id, bound by and when).
-
-   Export and metadata routes, and inspect and library routes with the dedicated media type and the 2 MiB text parser. Tests through the real routes:
-   - import stores nothing outside the library tables;
-   - no rule is registered, no automation row exists, no API row is created, nothing is published to MQTT or the event bus;
-   - a library entry is refused by every automation route;
-   - duplicate and conflicting versions are handled;
-   - export to import round-trips.
-
-   Docs in `reference/api.md` and `reference/data-and-storage.md`.
-3. **Then.** Creating a disabled automation from a library entry:
+2. **Done.** Export, package metadata, inspect and the inert Library: see "Checkpoint 2 as built".
+3. **Next, for approval.** Creating a disabled automation from a library entry, with migration 025 for `automation_role_bindings`:
    - an internal create function shared with `POST /api/automations` that inserts `enabled = 0` and does not register;
    - binding validation against the registry;
    - the `roles` sandbox global and its types;
