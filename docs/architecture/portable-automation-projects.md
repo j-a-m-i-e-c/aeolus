@@ -1,6 +1,6 @@
 # Portable Automation Projects (F1)
 
-Status: **checkpoint 3: installing as a disabled automation, device role bindings and the enable guard are implemented.** Checkpoints 1 and 2 delivered the codec, export, metadata, inspect and the inert Library. Checkpoint 3 added migration 025, `src/project-package/role-bindings.ts`, the install and bindings routes, the `roles` sandbox global and the guard on enabling: see "Checkpoint 3 as built". Frontend work (checkpoint 4) needs approval first. The v3 programme (`AEOLUS_FIVE_PLATFORM_FEATURES_V3`, 7 December 2026) is the planning reference.
+Status: **checkpoint 4: the dashboard flow is implemented, awaiting review.** Checkpoints 1 and 2 delivered the codec, export, metadata, inspect and the inert Library. Checkpoint 3 added migration 025, `src/project-package/role-bindings.ts`, the install and bindings routes, the `roles` sandbox global and the guard on enabling. Checkpoint 4 added the reviewed revision on enable, the activation review route, the dashboard (Export, the Library, the install form and the activation screen), the two-installation Playwright walkthrough and a package compile measurement: see "Checkpoint 4 as built". F2 has not started. The v3 programme (`AEOLUS_FIVE_PLATFORM_FEATURES_V3`, 7 December 2026) is the planning reference.
 
 Roadmap: "Reusable Aeolus applications" ([ROADMAP](../ROADMAP.md)), issue #141, and the backlog item "Export and import individual automations".
 
@@ -211,7 +211,7 @@ On upgrade it adds those two tables and leaves every existing row unchanged; the
 
 **Risks and limits.**
 
-- The compile check is CPU work on the Pi. It is bounded by the project limits and two concurrent checks, but it runs within the request. Measure it on the Pi at checkpoint 4.
+- The compile check is CPU work on the Pi. It is bounded by the project limits and two concurrent checks, but it runs within the request. Checkpoint 4 measured it natively and under ARM64 emulation; see "Checkpoint 4 as built".
 - Library entries are not limited in number. They are admin-only and at most 2 MiB each; a count or size quota can follow if needed.
 - Package ids are not reserved. Anyone can export a package with any id, and `package.id` is a label, not an identity proof.
 ## Checkpoint 3 as built
@@ -276,11 +276,12 @@ Startup does not disable automations whose required device is missing, because c
 
 **Tests:**
 
-- `src/__integration__/project-package-install.integration.test.ts` (17 tests), through the real stack on a migrated database. It covers:
+- `src/__integration__/project-package-install.integration.test.ts` (18 tests), through the real stack on a migrated database. It covers:
   - **Installing:** no registration, no cron timer, no command, nothing on either event bus but `configuration:invalidated`, and no API rows.
   - **Refusals:** a missing trigger, an `enabled` or authority field, invalid bindings, non-admins; and nothing committed on refusal.
   - **The enable guard:** an unbound role, changed capabilities, and a device removed between inspection and enabling.
   - **Enabling against the reviewed revision:** `428` without `If-Match`, `409 revision-changed` after a source or binding change, the revision checked before the bindings, and disabling with any or no revision.
+  - **The activation review:** revision, provenance digest, readiness, candidates and the exact trust notice; nothing written; nothing offered to a non-admin; the list's `package` mark and the Library entry's candidates.
   - **Optional roles** left unbound.
   - **Two installations** with independent bindings.
   - **Bindings out of reach** of state, interact and metadata.
@@ -294,8 +295,54 @@ Startup does not disable automations whose required device is missing, because c
 **Limits:**
 
 - Requirements and bindings do not confine an installed automation (above).
-- The trust notice is returned by the API; showing it and requiring confirmation is checkpoint 4.
 - Enabling is logged at info, as other configuration changes are, with no separate audit table.
+
+## Checkpoint 4 as built
+
+**Enabling takes the reviewed revision.** `PATCH /api/automations/:id/toggle` reads `If-Match` when enabling. It is required (`428` without it) for an automation installed from a package, and optional but checked for every other automation, because the dashboard's list toggle sends none. The revision is compared inside the existing enable transaction, before the binding guard, and a stale one is `409` with `details: { reason: "revision-changed", revision }`. Enabling does not advance the revision. Disabling takes none and is never refused.
+
+**The activation review** (`GET /api/automations/:id/activation`, read on the automation, writes nothing) returns, from one synchronous read: the current revision, the package identity, the digest the automation was installed from, each role's binding and status with candidate devices chosen by the guard's own rule, readiness, and `trustNotice`, the server's exact text for an installed package. The screen shows the notice from here rather than a copy in the frontend. Candidates for a scoped automation are limited to its tab's devices, and only admins are offered devices for an unrestricted automation. `GET /api/automations` now marks each automation with package metadata as `package: { installed }`, and `GET /api/project-packages/library/:id` adds the same `roles` and `connectors` report as inspect, for the install form.
+
+**Dashboard** (`frontend/src/lib/package-api.ts`, `frontend/src/components/packages/`, `frontend/src/pages/LibraryPage.tsx`; see the [dashboard reference](../reference/dashboard.md#library)):
+
+- **Export:** an action on each script automation in the list. With no metadata it asks for the identity, version, roles and connectors first; saving them advances the revision. The download is for exactly the revision shown (`If-Match`). The file name comes from the document, because a cross-origin dashboard cannot read `Content-Disposition`.
+- **Library** (`/library`, admins, not in the public demo): a file is inspected first and stored only on **Add to Library**. Entries open read-only, file by file, and can be removed.
+- **Install:** name, the package's trigger as a starting point to review, and a device picker per role from the server's candidates. A required role may be left unbound; the form says that will block enabling.
+- **Activation screen:** opened after installing, and from every enable control for an automation with package metadata (the list, the automation pane and the schedule viewer). It shows the trust notice verbatim, the provenance digest, each role's readiness with a picker to rebind, and the source on request. **Enable project** stays disabled until every required role is usable, the bindings are saved and the confirmation is ticked, and it sends the reviewed revision. On `revision-changed` or `bindings-incomplete` nothing is enabled: the screen reloads the review, shows why, clears the confirmation and asks again.
+
+The two wording rules are fixed strings in the components, tested verbatim:
+
+> A binding chooses which local device the project's Logic receives from roles.device(). It does not limit what the project can do: an admin-authored project can still command any device this installation's automations can reach.
+
+> This is the digest of the package document the project was installed from. It records where the project came from. It does not show that the source is unchanged: edits made after installing are not checked against it.
+
+**Tests:**
+
+- Backend: the enable precondition (5 tests) and the activation review (1, plus assertions in 2 existing tests) in `project-package-install.integration.test.ts`; `isInstalledPackage` and `packageKinds` in `role-bindings.test.ts`.
+- Frontend: `package-api.test.ts` (11), `ActivationDialog.test.tsx` (15), `ExportPackageDialog.test.tsx` (5), `LibraryPage.test.tsx` (12, which also cover the install form and the package report), 4 in `AutomationsPage.test.tsx` and 1 in `Sidebar.test.tsx`.
+- End to end: `e2e/project-package.spec.ts` between the stack's two installations. A authors the project with a `pump` role and a Project API, binds its own pump, publishes the API and exports. B's dashboard inspects (nothing stored), imports, and installs with a changed trigger and the role unbound. The server refuses to enable it (`428` without a revision, `409 bindings-incomplete` while unbound, `fire` `404`). On the activation screen the trust notice matches the server's text, B binds its own pump, the source is changed behind the review and the enable is refused with `revision-changed`, and the second confirmation enables it. A second copy bound to a different pump stays disabled and unregistered across a restart of B, then is enabled from the automation list through the activation screen. Fired, each copy's Logic reports its own pump. Neither copy has a Project API record, snapshot, grant or client on B, and A's slug serves nothing there. B's dashboard then exports a copy: the file has the edited source, no binding, and a different digest from the original.
+
+**Package compilation on ARM64.** `scripts/h6/package-compile-bench.mjs` runs inside a backend image and bundles the codec and compiler from the checkout's source with the image's own esbuild. Each scenario runs in a fresh Node process: decode and verify the package, then compile it as inspect, import and install do, once cold and four times warm. `scripts/h6/pi-validation.mjs` runs it as a step.
+
+Measured on 8 December 2026 on one development host (AMD Ryzen 7 9700X, Docker Desktop): natively as linux/amd64, and as linux/arm64 under QEMU user-mode emulation on the same host. **Neither is a Raspberry Pi.** Times are compile latency (Logic, UI and API, after verification); warm is the median of four repeats. Memory is peak RSS.
+
+| Scenario | Files, source | Compile cold / warm, native | Compile cold / warm, ARM64 emulated | Node / Node and esbuild, native | Node / Node and esbuild, emulated |
+|---|---|---|---|---|---|
+| Modules loaded, nothing compiled | | | | 68 / 83 MiB | 176 / 255 MiB |
+| Small (the E2E project) | 3, 0.7 KiB | 15 / 5 ms | 436 / 46 ms | 74 / 104 MiB | 202 / 295 MiB |
+| Typical, with a UI | 16, 39 KiB | 25 / 13 ms | 626 / 98 ms | 78 / 119 MiB | 208 / 312 MiB |
+| Near the limits | 64, 434 KiB | 52 / 35 ms | 736 / 167 ms | 94 / 210 MiB | 231 / 373 MiB |
+| Two near-limit compiles at once | 64, 434 KiB each | 85 / 40 ms | 1,142 / 250 ms | 95 / 284 MiB | 235 / 427 MiB |
+
+Decoding and verifying took at most 4 ms natively and 32 ms emulated (warm median, near-limit). The cold figure includes starting esbuild's service process, which every server pays once. Most of the memory is esbuild's: natively it grows from 16 MiB idle to 116 MiB for one near-limit compile and 190 MiB for two, while Node grows by about 27 MiB. Under emulation the memory figures include QEMU's translation buffers and overstate a native ARM64 process, and the times are QEMU's, not a Pi's CPU.
+
+**Limits:**
+
+- The measurements above are not from Raspberry Pi hardware. On the Pi, run the command in [Validate Aeolus on a Raspberry Pi](../how-to/validate-on-raspberry-pi.md) or the full validation, which records them.
+- Memory is sampled every 10 ms. A peak shorter than that can be missed; the esbuild service keeps most of its heap between builds, so its figure is close.
+- The activation screen offers at most 50 candidates per role, and says how many more exist.
+- A device that returns after the screen reported it missing shows only after the screen is opened again.
+
 ## Out of scope for F1
 
 - A marketplace, registry, cloud catalogue, signing, dynamic npm loading or a new service.
@@ -309,4 +356,4 @@ Startup does not disable automations whose required device is missing, because c
 1. **Done.** This reconciliation; `src/project-package/package-codec.ts` (format, identity fields, validation and checksums) with `package-codec.test.ts` (43 tests). `normalizeProjectPath` is exported, with no behaviour change.
 2. **Done.** Export, package metadata, inspect and the inert Library: see "Checkpoint 2 as built".
 3. **Done.** Installing as a disabled automation, device role bindings and the enable guard: see "Checkpoint 3 as built".
-4. **Next, for approval.** Editor and dashboard: Export from the project menu, a Library page with an inspect view, bindings and the trust notice, and Playwright coverage of export, import, binding and enable between the two E2E installations.
+4. **Done, for review.** Enabling against the reviewed revision, the activation review route, Export, the Library, the install form and the activation screen, the two-installation Playwright walkthrough and the package compile measurement: see "Checkpoint 4 as built".

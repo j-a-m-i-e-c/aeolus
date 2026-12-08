@@ -39,6 +39,8 @@ Frontend Vitest tests cover stores, utilities and practical component behaviour.
 
 Playwright runs against the disposable E2E stack (`e2e/docker-compose.e2e.yml`) and exercises first-run setup, authentication and user-visible workflows in a real browser.
 
+`e2e/project-package.spec.ts` moves a project between the stack's two installations (the `peer` service is A, the backend under test is B). A authors, binds, publishes and exports it through the API; B's dashboard inspects and imports it, installs it with a reviewed trigger and an unbound role, and enables it on the activation screen after one refusal for a changed revision. A second copy with a different local pump stays disabled across a restart of B, each copy's Logic receives its own pump, neither copy has a Project API on B, and B's dashboard exports a copy. It issues no API key.
+
 #### Disposable stack only
 
 The specs are destructive: they replace the whole dashboard layout, delete test automations by name and create API clients and keys. So the suite never runs against an everyday installation:
@@ -68,7 +70,7 @@ Pixels cannot be scanned, which is why screenshots rely on masking. `npm run tes
 
 #### ARM64 and Raspberry Pi validation
 
-`node scripts/h6/pi-validation.mjs` (H6) runs on a Raspberry Pi or another ARM64 Docker host, or with `--emulate` under QEMU elsewhere. It builds the ARM64 images, checks the native modules and SQLite durability inside the image, exercises a disposable installation, an automation, Project API limits and an Aeolus Remote connection, and runs the security suites and the H5 drill on that image. Its report states whether the results come from Pi hardware, another ARM64 host or emulation. See [Validate Aeolus on a Raspberry Pi](how-to/validate-on-raspberry-pi.md).
+`node scripts/h6/pi-validation.mjs` (H6) runs on a Raspberry Pi or another ARM64 Docker host, or with `--emulate` under QEMU elsewhere. It builds the ARM64 images, checks the native modules and SQLite durability inside the image, exercises a disposable installation, an automation, Project API limits and an Aeolus Remote connection, and runs the security suites and the H5 drill on that image. It also measures project package verification and compilation (`scripts/h6/package-compile-bench.mjs`), which can run on its own inside any backend image. Its report states whether the results come from Pi hardware, another ARM64 host or emulation. See [Validate Aeolus on a Raspberry Pi](how-to/validate-on-raspberry-pi.md).
 
 ## Test pyramid
 

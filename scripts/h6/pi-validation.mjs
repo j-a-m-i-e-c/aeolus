@@ -4,11 +4,12 @@
 //
 //   node scripts/h6/pi-validation.mjs                    on the Pi (native ARM64 Docker)
 //   node scripts/h6/pi-validation.mjs --emulate          elsewhere: linux/arm64 under QEMU
-//   options: --skip-suites --skip-drill --keep --run-id <id>
+//   options: --skip-suites --skip-drill --skip-package-compile --keep --run-id <id>
 //
 // Steps: preflight (hardware, isolation, free resources) → ARM64 image builds → native
-// dependency and SQLite durability smoke → a disposable installation (start time, secrets
-// volume permissions, encryption at rest, WAL) → sign-in, dashboard and an automation →
+// dependency and SQLite durability smoke → project package compilation (latency, memory)
+// → a disposable installation (start time, secrets volume permissions, encryption at rest,
+// WAL) → sign-in, dashboard and an automation →
 // Project API load, timeouts and sandbox cleanup → a real Aeolus Remote connection
 // between two disposable installations, then revocation → the existing security suites
 // (MQTT broker authentication, crash, restore) → the H5 drill on the ARM64 image →
@@ -263,6 +264,36 @@ function nativeSmoke() {
     check(c.name, c.ok, c.detail);
     measure(`${c.name} time`, c.ms.toFixed(0), "ms");
   }
+}
+
+/**
+ * F1: verifying and compiling project packages in the image, as inspect, import and
+ * install do (scripts/h6/package-compile-bench.mjs): latency cold and warm, and peak
+ * memory of Node and of the esbuild service, up to two concurrent near-limit compiles.
+ */
+function packageCompile() {
+  begin("project package compilation");
+  const result = spawnSync("docker", ["run", "--rm", "--network", "none", "-v", `${path.join(ROOT, "scripts/h6")}:/h6:ro`, "-v", `${path.join(ROOT, "src")}:/bench-src:ro`, "-w", "/app", "--entrypoint", "node", ...IMG, "/h6/package-compile-bench.mjs"], { encoding: "utf8", timeout: 1_200_000 });
+  const line = (result.stdout ?? "").trim().split("\n").at(-1) ?? "";
+  let report = null;
+  try { report = JSON.parse(line); } catch { /* reported below */ }
+  fs.writeFileSync(path.join(OUT, "package-compile.json"), `${line}\n`);
+  if (!check("package compile benchmark ran in the image", report?.ok === true, report?.error ?? `${result.stdout}${result.stderr}`.slice(-400))) return;
+  for (const scenario of report.scenarios) {
+    if (scenario.name === "baseline") {
+      measure("modules loaded, nothing compiled: Node peak RSS", scenario.childMaxRssMiB, "MiB");
+      continue;
+    }
+    const label = `${scenario.name} (${scenario.files} files, ${scenario.sourceKiB} KiB)`;
+    measure(`${label} compile, cold`, scenario.compileMs.cold, "ms");
+    measure(`${label} compile, warm median`, scenario.compileMs.median, "ms");
+    measure(`${label} compile, warm max`, scenario.compileMs.max, "ms");
+    measure(`${label} decode and verify, warm median`, scenario.decodeMs.median, "ms");
+    measure(`${label} peak RSS, Node`, scenario.childMaxRssMiB, "MiB");
+    measure(`${label} peak RSS, esbuild`, scenario.esbuildPeakRssMiB, "MiB");
+    measure(`${label} peak RSS, Node and esbuild`, scenario.peakContainerRssMiB, "MiB");
+  }
+  if (report.cgroupPeakMiB !== null) measure("benchmark container memory peak (cgroup)", report.cgroupPeakMiB, "MiB");
 }
 
 async function installation(admin) {
@@ -567,6 +598,7 @@ try {
   hardware = preflight();
   buildImages();
   nativeSmoke();
+  if (!flag("--skip-package-compile")) packageCompile();
   const admin = { username: "h6-admin", password: secret(`h6-${randomBytes(12).toString("hex")}`) };
   await installation(admin);
   const { token } = await functional(admin);
