@@ -101,7 +101,8 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
   // demo can present the whole platform; the backend serves those reads scrubbed
   // and blocks writes, and the admin pages render read-only (useReadOnlyDemo).
   const canSeeAdminTabs = isAdmin || PUBLIC_DEMO;
-  const pinnedTabs = tabs.filter((t) => t.pinned && (canSeeAdminTabs || hasTabAccess(t.id)) && (t.id !== "default-security" || canSeeAdminTabs)).sort((a, b) => a.order - b.order);
+  // The Library is admin only and has no public-demo view: the server refuses packages there.
+  const pinnedTabs = tabs.filter((t) => t.pinned && (canSeeAdminTabs || hasTabAccess(t.id)) && (t.id !== "default-security" || canSeeAdminTabs) && (t.id !== "default-library" || (isAdmin && !PUBLIC_DEMO))).sort((a, b) => a.order - b.order);
   const customTabs = tabs.filter((t) => !t.pinned && (isAdmin || hasTabAccess(t.id))).sort((a, b) => a.order - b.order);
 
   // Tab arranging (add, rename, reorder, delete). Showcase capture mode hides it so a
@@ -115,6 +116,7 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
     "default-connectors": "/connectors",
     "default-data-store": "/data-store",
     "default-security": "/security",
+    "default-library": "/library",
   };
 
   const getTabRoute = (tab: { id: string; name: string; pinned: boolean }): string => {
@@ -154,7 +156,7 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
   // ---- Add tab handlers ----
 
   const newTabSlug = tabNameToSlug(newTabName);
-  const RESERVED_SLUGS = new Set(["dashboard", "connectors", "data-store", "security"]);
+  const RESERVED_SLUGS = new Set(["dashboard", "connectors", "data-store", "security", "library"]);
   const existingSlugs = new Set(tabs.map((t) => tabNameToSlug(t.name)));
   const isNameTaken = !!newTabSlug && (existingSlugs.has(newTabSlug) || RESERVED_SLUGS.has(newTabSlug));
 

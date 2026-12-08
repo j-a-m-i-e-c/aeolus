@@ -52,6 +52,7 @@ export const DEFAULT_TABS: Tab[] = [
   { id: "default-connectors",     name: "Connectors",    icon: "plug",      order: 1, pinned: true,  createdAt: NOW },
   { id: "default-data-store",     name: "Data",          icon: "database",  order: 2, pinned: true,  createdAt: NOW },
   { id: "default-security",       name: "Security",      icon: "shield",    order: 3, pinned: true,  createdAt: NOW },
+  { id: "default-library",        name: "Library",       icon: "package",   order: 4, pinned: true,  createdAt: NOW },
 ];
 
 /** Default panes — empty, users add their own via PanePicker. */

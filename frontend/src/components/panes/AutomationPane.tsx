@@ -19,6 +19,7 @@ import { FlowDiagram } from "../FlowDiagram";
 import { ActivityFeed } from "../ActivityFeed";
 import { AutomationAuthoringFields } from "../AutomationAuthoringFields";
 import { CommandEvidenceInspector } from "../CommandEvidenceInspector";
+import { ActivationDialog } from "../packages/ActivationDialog";
 import { createDefaultAutomationProject, describeAutomationTrigger, isAutomationTriggerType, triggerCarriesPattern, triggerIsConfigured, type AutomationTriggerType, type TranspileError } from "../automation-authoring";
 import { SandboxHost } from "../../sandbox/SandboxHost";
 import type { PropsPayload } from "../../sandbox/rpc-types";
@@ -55,6 +56,8 @@ interface AutomationRule {
   triggerType?: AutomationTriggerType;
   cronExpression?: string | null;
   revision: number;
+  /** Present when the automation carries package metadata. */
+  package?: { installed: boolean } | null;
   structured?: {
     trigger: string;
     conditions: string[];
@@ -437,9 +440,15 @@ export function AutomationPane({ config, paneId }: Props) {
   }, [name, triggerTopic, triggerType, cronExpression, triggerValid, projectSource, rule, saving, ruleId, fetchRule, paneId, config, updatePaneConfig, isPublicVisitor]);
 
   // ── Toggle handler ──
+  // Enabling an automation that carries a package goes through the activation screen.
+  const [activating, setActivating] = useState(false);
   const handleToggle = useCallback(async () => {
     if (!rule || toggling) return;
     const newEnabled = !rule.enabled;
+    if (newEnabled && rule.package) {
+      setActivating(true);
+      return;
+    }
     setToggling(true);
     // Optimistic update
     setRule({ ...rule, enabled: newEnabled });
@@ -662,6 +671,13 @@ export function AutomationPane({ config, paneId }: Props) {
         ruleName={rule.name}
         onClose={() => setEvidenceOpen(false)}
       />
+      {activating && (
+        <ActivationDialog
+          automationId={rule.id}
+          onClose={() => { setActivating(false); void fetchRule(); }}
+          onEnabled={() => { setActivating(false); void fetchRule(); }}
+        />
+      )}
       </>
     );
   }

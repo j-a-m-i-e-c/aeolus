@@ -49,6 +49,24 @@ There is no automation-level acknowledgement setting. A single automation may co
 
 Form rules are runtime-only. Existing `rule_type = 'form'` automations continue to load, run, toggle and delete, but the dashboard no longer authors them; the Logic editor is the single authoring surface.
 
+Each script automation in the list has an **Export package** action. It sets the package identity, version and declared device roles first when none are set (saving them advances the project revision), then downloads `<id>-<version>.aeolus-project.json` for exactly the revision shown. An automation installed from the Library is marked **imported**. Enabling any automation that carries package metadata, from the list, the automation pane or the schedule viewer, opens the activation screen instead of toggling it. Disabling is always direct. See [Portable Automation Projects](../architecture/portable-automation-projects.md).
+
+### Library
+
+Admins see a **Library** page (`/library`; not in the public demo). Importing a package file inspects it first: format, checksums, the compile check, what it declares (trigger, device roles, connectors, a Project API) and which local devices could fill each role. Nothing is stored until **Add to Library**, and nothing in the Library runs. An entry opens read-only, file by file, and can be removed without affecting automations installed from it.
+
+**Install** creates a new, disabled automation from an entry. The package's trigger is only a starting point to review for this site. Each role gets a device picker of suitable local devices; a required role may be left unbound, which the form says will block enabling.
+
+### Activation screen
+
+Enabling an installed project is a separate screen. It shows:
+
+- the server's trust notice, verbatim;
+- the package and the digest of the document it was installed from, worded as original provenance: later edits are not checked against it;
+- each role's binding and readiness, with a picker to bind or rebind (saving advances the revision), and the note that a binding selects hardware but does not limit what an admin-authored project can do;
+- the current source, on request.
+
+**Enable project** stays disabled until every required role is usable, the bindings are saved, and the confirmation checkbox is ticked. It sends the reviewed revision as `If-Match`. If the project changed after review, or a role stopped being usable, nothing is enabled: the screen reloads the review, shows why, and asks for confirmation again.
 ### Users and MQTT security
 
 Admin pages manage:

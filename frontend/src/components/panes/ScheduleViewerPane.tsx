@@ -5,6 +5,7 @@ import { CalendarClock, Search, Loader2 } from "lucide-react";
 import type { PaneConfig } from "../../types/dashboard";
 import { describeCron } from "../../lib/cron-utils";
 import { authFetch } from "../../lib/auth-fetch";
+import { ActivationDialog } from "../packages/ActivationDialog";
 
 const API_URL = import.meta.env.VITE_API_URL || `http://${window.location.hostname}:3001`;
 
@@ -14,6 +15,8 @@ interface Automation {
   triggerType: string;
   cronExpression?: string | null;
   enabled: boolean;
+  /** Present when the automation carries package metadata. */
+  package?: { installed: boolean } | null;
 }
 
 type FilterMode = "all" | "enabled" | "disabled";
@@ -30,6 +33,7 @@ export function ScheduleViewerPane({ config: _config }: Props) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<FilterMode>("all");
   const [togglingIds, setTogglingIds] = useState<Set<string>>(new Set());
+  const [activationId, setActivationId] = useState<string | null>(null);
 
   const fetchAutomations = useCallback(async () => {
     try {
@@ -74,16 +78,24 @@ export function ScheduleViewerPane({ config: _config }: Props) {
   }, [fetchAutomations]);
 
   const handleToggle = async (id: string, currentEnabled: boolean) => {
+    // Enabling an automation that carries a package goes through the activation screen.
+    if (!currentEnabled && automations.find((a) => a.id === id)?.package) {
+      setActivationId(id);
+      return;
+    }
     setTogglingIds((prev) => new Set(prev).add(id));
     try {
-      await authFetch(`${API_URL}/api/automations/${id}/toggle`, {
+      const res = await authFetch(`${API_URL}/api/automations/${id}/toggle`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: !currentEnabled }),
       });
-      setAutomations((prev) =>
-        prev.map((a) => (a.id === id ? { ...a, enabled: !currentEnabled } : a)),
-      );
+      // Show only what the server accepted.
+      if (!res || res.ok) {
+        setAutomations((prev) =>
+          prev.map((a) => (a.id === id ? { ...a, enabled: !currentEnabled } : a)),
+        );
+      }
     } catch {}
     setTogglingIds((prev) => {
       const next = new Set(prev);
@@ -233,6 +245,13 @@ export function ScheduleViewerPane({ config: _config }: Props) {
           })
         )}
       </div>
+      {activationId && (
+        <ActivationDialog
+          automationId={activationId}
+          onClose={() => { setActivationId(null); void fetchAutomations(); }}
+          onEnabled={() => { setActivationId(null); void fetchAutomations(); }}
+        />
+      )}
     </div>
   );
 }

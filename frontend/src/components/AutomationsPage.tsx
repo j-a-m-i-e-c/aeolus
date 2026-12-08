@@ -23,10 +23,14 @@ import {
   Code,
   FormInput,
   Pencil,
+  Download,
+  PackageCheck,
 } from "lucide-react";
 const AutomationProjectEditor = lazy(() => import("./AutomationProjectEditor").then(m => ({ default: m.AutomationProjectEditor })));
 import type { AutomationProjectSource } from "./AutomationProjectEditor";
 import { AutomationAuthoringFields } from "./AutomationAuthoringFields";
+import { ActivationDialog } from "./packages/ActivationDialog";
+import { ExportPackageDialog } from "./packages/ExportPackageDialog";
 import {
   createDefaultAutomationProject,
   describeAutomationTrigger,
@@ -65,6 +69,8 @@ interface AutomationRule {
   triggerType?: AutomationTriggerType;
   cronExpression?: string | null;
   revision: number;
+  /** Present when the automation carries package metadata; installed means it came from the Library. */
+  package?: { installed: boolean } | null;
 }
 
 export function AutomationsPage() {
@@ -316,12 +322,27 @@ export function AutomationsPage() {
     await fetchRules();
   };
 
-  const toggleRule = async (id: string, enabled: boolean) => {
-    await authFetch(`${API_URL}/api/automations/${id}/toggle`, {
+  // Enabling an automation that carries a package is a reviewed decision, made on the
+  // activation screen: it shows the trust notice and bindings and sends the reviewed
+  // revision. Disabling, and enabling anything else, stays a direct toggle.
+  const [activationId, setActivationId] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<AutomationRule | null>(null);
+
+  const toggleRule = async (rule: AutomationRule) => {
+    const enabled = !rule.enabled;
+    if (enabled && rule.package) {
+      setActivationId(rule.id);
+      return;
+    }
+    const res = await authFetch(`${API_URL}/api/automations/${rule.id}/toggle`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ enabled }),
     });
+    if (res && !res.ok) {
+      const data = await res.json().catch(() => ({})) as { error?: string };
+      setProjectLoadError(data.error || `The automation could not be ${enabled ? "enabled" : "disabled"}.`);
+    }
     fetchRules();
   };
 
@@ -564,6 +585,25 @@ export function AutomationsPage() {
 
                 {rule.source === "ui" && (
                   <>
+                    {rule.package?.installed && (
+                      <span className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-[#6B7785]/20 text-[#9AA6B2]" title="Installed from a Library package">
+                        <PackageCheck size={10} />
+                        imported
+                      </span>
+                    )}
+                    {rule.ruleType === "script" && !PUBLIC_DEMO && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setExporting(rule);
+                        }}
+                        className="p-1 text-[#6B7785] hover:text-primary transition-colors"
+                        title="Export package"
+                        aria-label={`Export ${rule.name} as a package`}
+                      >
+                        <Download size={14} />
+                      </button>
+                    )}
                     {rule.ruleType === "script" && (
                       <button
                         onClick={(e) => {
@@ -579,14 +619,14 @@ export function AutomationsPage() {
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        toggleRule(rule.id, !rule.enabled);
+                        toggleRule(rule);
                       }}
                       className={`p-1 rounded transition-colors ${
                         rule.enabled
                           ? "text-[#22C55E] hover:text-[#22C55E]/70"
                           : "text-[#6B7785] hover:text-[#9AA6B2]"
                       }`}
-                      title={rule.enabled ? "Disable" : "Enable"}
+                      title={rule.enabled ? "Disable" : rule.package ? "Review and enable" : "Enable"}
                     >
                       {rule.enabled ? <Power size={14} /> : <PowerOff size={14} />}
                     </button>
@@ -607,6 +647,23 @@ export function AutomationsPage() {
           ))
         )}
       </div>
+
+      {activationId && (
+        <ActivationDialog
+          automationId={activationId}
+          onClose={() => { setActivationId(null); fetchRules(); }}
+          onEnabled={() => { setActivationId(null); fetchRules(); }}
+        />
+      )}
+      {exporting && (
+        <ExportPackageDialog
+          automationId={exporting.id}
+          automationName={exporting.name}
+          revision={exporting.revision}
+          onClose={() => { setExporting(null); fetchRules(); }}
+          onChanged={fetchRules}
+        />
+      )}
     </div>
   );
 }

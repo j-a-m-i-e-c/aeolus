@@ -130,6 +130,17 @@ describe("Sidebar", () => {
     expect(screen.getByText("Security")).toBeInTheDocument();
   });
 
+  it("shows the Library only to an admin, linked to its page", () => {
+    dashboardState.tabs = [...PINNED, { id: "default-library", name: "Library", icon: "package", order: 4, pinned: true }];
+    const { unmount } = render(<Sidebar />);
+    fireEvent.click(screen.getByText("Library"));
+    expect(mockNavigate).toHaveBeenCalledWith("/library");
+    unmount();
+    authState.user = { username: "bob", role: "user" };
+    permissionsState.accessibleTabs = [{ tabId: "default-library", permission: "read" }];
+    render(<Sidebar />);
+    expect(screen.queryByText("Library")).toBeNull();
+  });
   it("shows MQTT connected and WebSocket live indicators from device state", () => {
     render(<Sidebar />);
     expect(screen.getByText("MQTT Connected")).toBeInTheDocument();

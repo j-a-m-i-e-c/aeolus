@@ -9,6 +9,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { ConnectorsPage } from "./components/ConnectorsPage";
 import { DataStorePage } from "./pages/DataStorePage";
 import SecurityPage from "./pages/SecurityPage";
+import LibraryPage from "./pages/LibraryPage";
 import { SystemPage } from "./components/SystemPage";
 import { TabLayout } from "./components/TabLayout";
 import { LoginPage } from "./pages/LoginPage";
@@ -114,6 +115,7 @@ function AuthenticatedApp() {
         <Route path="/users" element={<Navigate to="/security" replace />} />
         <Route path="/mqtt-security" element={<Navigate to="/security" replace />} />
         <Route path="/security" element={<SecurityPage />} />
+        <Route path="/library" element={<LibraryPage />} />
         <Route path="/system" element={<Navigate to="/dashboard" replace />} />
         <Route path="/tab/:slug" element={<CustomTabPage />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />

@@ -22,6 +22,18 @@ vi.mock("./AutomationProjectEditor", () => ({
   ),
 }));
 
+// The package dialogs have their own tests; here only that the list opens them.
+vi.mock("./packages/ActivationDialog", () => ({
+  ActivationDialog: ({ automationId, onClose, onEnabled }: { automationId: string; onClose: () => void; onEnabled: () => void }) => (
+    <div role="dialog" aria-label="activation">activation {automationId}<button onClick={onEnabled}>stub-enabled</button><button onClick={onClose}>stub-close</button></div>
+  ),
+}));
+vi.mock("./packages/ExportPackageDialog", () => ({
+  ExportPackageDialog: ({ automationId, revision, onClose }: { automationId: string; revision: number; onClose: () => void }) => (
+    <div role="dialog" aria-label="export">export {automationId} at {revision}<button onClick={onClose}>stub-close-export</button></div>
+  ),
+}));
+
 // framer-motion: render children synchronously, strip animation-only props.
 // The component type per key MUST be stable (cached) — returning a fresh
 // function each access would remount the subtree on every render.
@@ -389,5 +401,65 @@ describe("AutomationsPage", () => {
     await screen.findByText("Form Rule");
     expect(screen.queryByRole("button", { name: "New Automation" })).not.toBeInTheDocument();
     expect(screen.getByText("Authoring requires write access to a tab.")).toBeInTheDocument();
+  });
+});
+
+describe("AutomationsPage packages", () => {
+  const PACKAGED = [
+    { id: "p1", name: "Imported", topic: "", hasCondition: false, source: "ui", ruleType: "script", enabled: false, revision: 2, package: { installed: true } },
+    { id: "p2", name: "Plain", topic: "x/y", hasCondition: false, source: "ui", ruleType: "script", enabled: false, revision: 4, package: null },
+  ];
+  beforeEach(() => {
+    mockAuthFetch.mockReset();
+    useAuthStore.setState({ user: { id: "admin", username: "admin", role: "admin", groupId: null } });
+    usePermissionsStore.setState({ accessibleTabs: [], loaded: true });
+    useDashboardStore.setState({ tabs: [] });
+    useConfigurationInvalidationStore.setState({ automationById: {}, automationSequence: 0, reconcileSequence: 0 });
+  });
+
+  it("sends enabling an imported project to the activation screen instead of toggling it", async () => {
+    mockAuthFetch.mockImplementation(() => Promise.resolve(jsonResponse(PACKAGED)));
+    render(<AutomationsPage />);
+    expect(await screen.findByText("imported")).toBeInTheDocument();
+    fireEvent.click(screen.getAllByTitle("Review and enable")[0]!);
+    expect(screen.getByRole("dialog", { name: "activation" })).toHaveTextContent("activation p1");
+    expect(lastCallWithMethod("PATCH")).toBeUndefined();
+    fireEvent.click(screen.getByRole("button", { name: "stub-enabled" }));
+    expect(screen.queryByRole("dialog", { name: "activation" })).toBeNull();
+    fireEvent.click(screen.getAllByTitle("Review and enable")[0]!);
+    fireEvent.click(screen.getByRole("button", { name: "stub-close" }));
+    expect(screen.queryByRole("dialog", { name: "activation" })).toBeNull();
+  });
+
+  it("still toggles other automations directly, and reports a refused toggle", async () => {
+    mockAuthFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === "PATCH") return Promise.resolve(jsonResponse({ error: "Refused by the server" }, 409));
+      return Promise.resolve(jsonResponse(PACKAGED));
+    });
+    render(<AutomationsPage />);
+    await screen.findByText("Plain");
+    fireEvent.click(screen.getByTitle("Enable"));
+    expect(await screen.findByText("Refused by the server")).toBeInTheDocument();
+    expect(lastCallWithMethod("PATCH")![0]).toMatch(/\/api\/automations\/p2\/toggle$/);
+  });
+
+  it("falls back to a plain message when a refused toggle has no error text", async () => {
+    mockAuthFetch.mockImplementation((_url: string, init?: RequestInit) => {
+      if (init?.method === "PATCH") return Promise.resolve(new Response("", { status: 500 }));
+      return Promise.resolve(jsonResponse(PACKAGED));
+    });
+    render(<AutomationsPage />);
+    await screen.findByText("Plain");
+    fireEvent.click(screen.getByTitle("Enable"));
+    expect(await screen.findByText("The automation could not be enabled.")).toBeInTheDocument();
+  });
+
+  it("opens Export for a script automation at its listed revision", async () => {
+    mockAuthFetch.mockImplementation(() => Promise.resolve(jsonResponse(PACKAGED)));
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Export Plain as a package" }));
+    expect(screen.getByRole("dialog", { name: "export" })).toHaveTextContent("export p2 at 4");
+    fireEvent.click(screen.getByRole("button", { name: "stub-close-export" }));
+    expect(screen.queryByRole("dialog", { name: "export" })).toBeNull();
   });
 });
