@@ -15,6 +15,7 @@ import { createHealthRoutes } from "../api/routes/health.routes.js";
 import { createDeviceRoutes } from "../api/routes/device.routes.js";
 import { createStateRoutes } from "../api/routes/state.routes.js";
 import { createAutomationRoutes } from "../api/routes/automation.routes.js";
+import { createAutomationPackageRoutes, createProjectPackageRoutes } from "../api/routes/project-package.routes.js";
 import { createDataStoreRoutes } from "../api/routes/data-store.routes.js";
 import { createLayoutRoutes } from "../api/routes/layout.routes.js";
 import { createSystemRoutes } from "../api/routes/system.routes.js";
@@ -182,6 +183,8 @@ export function createTestApp(
   app.use("/api/devices", createDeviceRoutes(registry, commandService, () => [], requireDevice, permissionResolver));
   app.use("/api/state", createStateRoutes(registry, permissionResolver));
   app.use("/api/health", createHealthRoutes(stubMqttService as never, registry, engine, startTime));
+  app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, publicDemo: options?.publicDemo }));
+  app.use("/api/project-packages", createProjectPackageRoutes({ db, devices: () => registry.getAll(), connectorKnown: (type) => type === "aeolus-remote", publicDemo: options?.publicDemo }));
   app.use("/api/automations", createAutomationRoutes(
     engine,
     db,
@@ -204,6 +207,10 @@ export function createTestApp(
   // ─── Error Handler (must be last) ───────────────────────────────────────
 
   app.use(errorHandler);
+
+  // For tests that must show something did not reach the engine or the registry.
+  app.locals.engine = engine;
+  app.locals.registry = registry;
 
   return app;
 }

@@ -185,6 +185,9 @@ const byPath = (a: { path: string }, b: { path: string }) => (a.path < b.path ? 
 function projectProblems(files: AutomationProjectFile[], logicEntry: string, uiEntry: string | null): PackageProblem[] {
   const problems: PackageProblem[] = [];
   const seen = new Set<string>();
+  // Paths that differ only by letter case are distinct here but collide when a package
+  // is unpacked on a case-insensitive filesystem (Windows, macOS), so they are refused.
+  const folded = new Map<string, string>();
   let total = 0;
   if (files.length === 0) problems.push({ at: "project.files", message: "A package must contain at least one source file" });
   if (files.length > MAX_PROJECT_FILES) problems.push({ at: "project.files", message: `A package may contain at most ${MAX_PROJECT_FILES} files` });
@@ -199,7 +202,9 @@ function projectProblems(files: AutomationProjectFile[], logicEntry: string, uiE
     }
     if (canonical !== file.path) problems.push({ at: file.path, message: `Path is not in canonical form (expected ${canonical})` });
     if (seen.has(canonical)) problems.push({ at: file.path, message: "Duplicate file path" });
+    else if (folded.has(canonical.toLowerCase())) problems.push({ at: file.path, message: `Differs from ${folded.get(canonical.toLowerCase())} only by letter case` });
     seen.add(canonical);
+    folded.set(canonical.toLowerCase(), canonical);
     const bytes = Buffer.byteLength(file.content, "utf8");
     if (bytes > MAX_PROJECT_FILE_BYTES) problems.push({ at: file.path, message: `File exceeds ${MAX_PROJECT_FILE_BYTES} bytes` });
     total += bytes;
@@ -290,6 +295,23 @@ function summarise(document: PackageDocument, apiRoutes: string[]): PackageSumma
 
 const zodProblems = (error: z.ZodError): PackageProblem[] =>
   error.issues.slice(0, 20).map((issue) => ({ at: issue.path.length ? issue.path.join(".") : undefined, message: issue.message }));
+
+const declarationsSchema = z.object({ package: metadataSchema, requirements: requirementsSchema }).strict();
+export interface PackageDeclarations { package: PackageMetadata; requirements: PackageRequirements }
+
+/**
+ * Validate an author's package metadata and requirements on their own, as stored per
+ * automation before export: the same rules the decoder applies to those sections.
+ */
+export function parseDeclarations(value: unknown): { ok: true; value: PackageDeclarations } | { ok: false; problems: PackageProblem[] } {
+  const parsed = declarationsSchema.safeParse(value);
+  if (!parsed.success) return { ok: false, problems: zodProblems(parsed.error) };
+  const problems = [
+    ...requirementProblems(parsed.data.requirements),
+    ...credentialProblems({ ...parsed.data, project: { logicEntry: DEFAULT_LOGIC_ENTRY, uiEntry: null, files: [] } }),
+  ];
+  return problems.length ? { ok: false, problems } : { ok: true, value: parsed.data };
+}
 
 /**
  * Build a package document from a project and its declarations. Deterministic: the

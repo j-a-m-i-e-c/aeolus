@@ -70,6 +70,7 @@ import { createApiAccessStore } from "./project-api/access-store.js";
 import { automationStateReader, createDisabledExposedApiRouter, createExposedApiRouter } from "./project-api/exposed-router.js";
 import { createRequestLimiter } from "./project-api/request-limits.js";
 import { resolveTryTarget } from "./project-api/try-request.js";
+import { createAutomationPackageRoutes, createProjectPackageRoutes } from "./api/routes/project-package.routes.js";
 import { createLayoutRoutes } from "./api/routes/layout.routes.js";
 import { createDataStoreRoutes } from "./api/routes/data-store.routes.js";
 import { createSharedStateRoutes } from "./api/routes/shared-state.routes.js";
@@ -610,6 +611,15 @@ async function main(): Promise<void> {
     tryTarget: projectApiTryTarget,
     publicDemo: config.publicDemo.enabled,
     machineAccess: machineAccessService,
+  }));
+  // Portable Automation Projects (F1): package metadata and export beside the automation
+  // routes; inspect and the inert Library, admin only. None of it registers or runs anything.
+  app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, publicDemo: config.publicDemo.enabled }));
+  app.use("/api/project-packages", createProjectPackageRoutes({
+    db,
+    devices: () => registry.getAll(),
+    connectorKnown: (connectorType) => connectorRegistry.getModule(connectorType) !== undefined,
+    publicDemo: config.publicDemo.enabled,
   }));
   app.use("/api/automations", createAutomationRoutes(engine, db, registry, commandService, executionLog, sandboxTypesPath, requireAutomation, permissionResolver, connectorRegistry, stateStore, conditionRegistry, commandHistoryStore, projectApis));
   app.use("/api/connectors", createConnectorRoutes(connectorManager, connectorRegistry));

@@ -8,6 +8,7 @@ import {
   encodeProjectPackage,
   MAX_PACKAGE_BYTES,
   PACKAGE_FORMAT,
+  parseDeclarations,
   ProjectPackageError,
   type PackageDocument,
   type PackageInput,
@@ -168,6 +169,12 @@ describe("decoding untrusted text", () => {
     expect(messages(resealed((d) => { (d.project as Record<string, unknown>).files = []; }))).toMatch(/project\.files/);
   });
 
+  it("refuses paths that differ only by letter case", () => {
+    const value = input();
+    value.project.files.push({ path: "lib/Units.ts", content: "export const X = 1;\n" });
+    expect(() => encodeProjectPackage(value)).toThrow(/only by letter case/);
+  });
+
   it("enforces the project size limits", () => {
     const big = "x".repeat(MAX_PROJECT_FILE_BYTES + 1);
     expect(messages(resealed((d) => { (d.project as { files: Array<{ content: string }> }).files[0]!.content = big; }))).toMatch(/File exceeds/);
@@ -291,5 +298,22 @@ describe("canonical JSON", () => {
     expect(canonicalJson({ b: 1, a: { d: [3, { y: 1, x: 2 }], c: undefined } })).toBe('{"a":{"d":[3,{"x":2,"y":1}]},"b":1}');
     expect(canonicalJson("s")).toBe('"s"');
     expect(canonicalJson(null)).toBe("null");
+  });
+});
+
+describe("declarations on their own", () => {
+  const valid = { package: { id: "com.example.tank", name: "Tank", version: "1.0.0" }, requirements: { roles: [{ name: "pump", capabilities: ["on/off"] }], connectors: [] } };
+
+  it("accepts valid metadata and requirements", () => {
+    expect(parseDeclarations(valid)).toEqual({ ok: true, value: valid });
+  });
+
+  it("applies the decoder's rules: strict keys, patterns, duplicates and credential shapes", () => {
+    const problems = (value: unknown) => { const r = parseDeclarations(value); return r.ok ? [] : r.problems.map((p) => p.message).join("\n"); };
+    expect(problems({ ...valid, enabled: true })).toMatch(/Unrecognized/i);
+    expect(problems({ ...valid, package: { ...valid.package, version: "1" } })).toMatch(/MAJOR/);
+    expect(problems({ ...valid, requirements: { roles: [{ name: "pump", capabilities: [] }, { name: "pump", capabilities: [] }], connectors: [] } })).toMatch(/Duplicate role/);
+    expect(problems({ ...valid, package: { ...valid.package, description: `aeo_0123456789abcdef_${"Q".repeat(43)}` } })).toMatch(/must not carry credentials/);
+    expect(problems(null)).not.toBe("");
   });
 });

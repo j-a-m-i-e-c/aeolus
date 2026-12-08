@@ -61,6 +61,7 @@ import { mutationRevisions } from "./020-mutation-revisions.js";
 import { projectApiPublications } from "./021-project-api-publications.js";
 import { projectApiAccess } from "./022-project-api-access.js";
 import { machineAccessState } from "./023-machine-access-state.js";
+import { projectPackages } from "./024-project-packages.js";
 
 export const migrations: Migration[] = [
   baseline,                      // id 1
@@ -86,4 +87,5 @@ export const migrations: Migration[] = [
   projectApiPublications,           // id 21
   projectApiAccess,                 // id 22
   machineAccessState,               // id 23
+  projectPackages,                  // id 24
 ];
