@@ -88,6 +88,7 @@ describe("role bindings", () => {
     db.prepare("UPDATE automation_package_metadata SET installed_from_digest = ? WHERE automation_id = 'a1'").run("a".repeat(64));
     expect(bindings.isInstalledPackage("a1")).toBe(true);
     expect(bindings.isInstalledPackage("a2")).toBe(false);
+    expect([...bindings.packageKinds()].sort()).toEqual([["a1", { installed: true }], ["a2", { installed: false }]]);
   });
 
   it("clears a binding with null", () => {

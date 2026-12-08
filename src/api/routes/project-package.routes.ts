@@ -25,7 +25,7 @@ import { AUTOMATION_TRIGGER_TYPES, type Device } from "../../core/types.js";
 import { AutomationProjectCompileError, compileAutomationProject, type AutomationProject, type CompiledAutomationProject } from "../../automations/automation-project.js";
 import type { AuthorizationScope } from "../../automations/automation-scope-resolver.js";
 import { insertScriptAutomation, resolveTriggerConfig } from "./automation.routes.js";
-import type { RoleBindings } from "../../project-package/role-bindings.js";
+import { deviceProblem, type RoleBindings } from "../../project-package/role-bindings.js";
 import {
   decodeProjectPackage,
   MAX_PACKAGE_BYTES,
@@ -174,6 +174,8 @@ export interface AutomationPackageRouteOptions {
   roleBindings: RoleBindings;
   /** The automation's authorization scope: a scoped automation may bind only devices its tab exposes. */
   scopeOf?: (automationId: string) => AuthorizationScope;
+  /** Local devices, for the binding candidates the activation review offers. Read only. */
+  devices?: () => Device[];
   publicDemo?: boolean;
 }
 
@@ -244,6 +246,49 @@ export function createAutomationPackageRoutes(options: AutomationPackageRouteOpt
     if (!bindings) throw new NotFoundError("This automation has no package metadata, so it declares no roles");
     const problems = options.roleBindings.activationProblems(automationId);
     res.json({ automationId, bindings, activation: { ready: problems.length === 0, problems } });
+  });
+
+  /**
+   * GET /api/automations/:id/activation — everything enabling this automation decides on,
+   * read together: its current revision (send it as If-Match to enable), its package and
+   * the digest it was installed from, each role's binding, readiness and candidate
+   * devices, and for an installed package the exact trust notice. Writes nothing.
+   * Candidates come from the same rule the guard applies. A scoped automation is offered
+   * only devices its tab exposes, and only an admin is offered devices for an
+   * unrestricted one, since only an admin can bind them.
+   */
+  router.get("/:id/activation", guard, noStore, options.requireAutomation("read"), (req, res) => {
+    const automationId = String(req.params.id);
+    const rule = options.db.prepare("SELECT name, enabled, revision FROM automation_rules WHERE id = ?").get(automationId) as { name: string; enabled: number; revision: number } | undefined;
+    if (!rule) throw new NotFoundError("Automation not found");
+    const metadata = store.getMetadata(automationId);
+    const views = options.roleBindings.list(automationId);
+    if (!metadata || !views) throw new NotFoundError("This automation has no package metadata, so there is no package to activate");
+    const scope = options.scopeOf?.(automationId);
+    const all = options.devices?.() ?? [];
+    const offered = scope?.kind === "scoped" ? all.filter((device) => scope.deviceIds.has(device.id)) : req.user?.role === "admin" ? all : [];
+    const problems = options.roleBindings.activationProblems(automationId);
+    const installed = metadata.installedFromDigest !== null;
+    res.setHeader("ETag", `"${rule.revision}"`);
+    res.json({
+      automationId,
+      name: rule.name,
+      enabled: rule.enabled === 1,
+      revision: rule.revision,
+      package: metadata.package,
+      installedFrom: installed ? { digest: metadata.installedFromDigest } : null,
+      bindings: views.map((view) => {
+        const role = metadata.requirements.roles.find((candidate) => candidate.name === view.role)!;
+        const candidates = offered.filter((device) => deviceProblem(role, device) === null);
+        return {
+          ...view,
+          candidateCount: candidates.length,
+          candidates: candidates.slice(0, MAX_CANDIDATES_PER_ROLE).map((device) => ({ id: device.id, name: device.name, type: device.type })),
+        };
+      }),
+      activation: { ready: problems.length === 0, problems },
+      trustNotice: installed ? TRUST_NOTICE : null,
+    });
   });
 
   /**
@@ -381,7 +426,7 @@ export function createProjectPackageRoutes(options: ProjectPackageRouteOptions):
     res.json(store.listLibrary());
   });
 
-  /** GET /api/project-packages/library/:libraryId — one entry, verified again, with its source to read. */
+  /** GET /api/project-packages/library/:libraryId — one entry, verified again, with its source to read and candidates for each role. */
   router.get("/library/:libraryId", (req, res) => {
     let found: ReturnType<typeof store.getLibraryEntry>;
     try {
@@ -401,6 +446,8 @@ export function createProjectPackageRoutes(options: ProjectPackageRouteOptions):
       },
       trigger: document.trigger,
       requirements: document.requirements,
+      // What this installation has for each requirement now, for the install form's picker.
+      ...dependencies(document),
       notices: notices(document),
     });
   });

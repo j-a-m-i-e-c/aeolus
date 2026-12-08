@@ -85,7 +85,7 @@ export function createAutomationRoutes(
   commandHistoryStore?: Pick<CommandHistoryStore, "listForRule">,
   projectApis?: Pick<ProjectApiStore, "deleteWithAutomation" | "disableAutomation">,
   /** Package role bindings (F1): enabling an automation needs every required role usable. */
-  roleBindings?: Pick<RoleBindings, "activationProblems" | "isInstalledPackage">,
+  roleBindings?: Pick<RoleBindings, "activationProblems" | "isInstalledPackage" | "packageKinds">,
 ): Router {
   const router = Router();
 
@@ -340,6 +340,9 @@ export function createAutomationRoutes(
   router.get("/", (req, res) => {
     // UI-created rules from DB
     const rows = db.prepare("SELECT * FROM automation_rules ORDER BY created_at DESC").all() as StoredRule[];
+    // With package support wired: which automations carry package metadata, and whether
+    // they were installed from the Library, so the dashboard sends those to activation review.
+    const packages = roleBindings?.packageKinds();
     const dbRules: Record<string, unknown>[] = [];
     for (const row of rows) {
       const ruleType = row.rule_type || "form";
@@ -363,6 +366,7 @@ export function createAutomationRoutes(
         // it and those requests present "undefined" and are refused.
         revision: row.revision,
       };
+      if (packages) entry.package = packages.get(row.id) ?? null;
       if (ruleType === "form") {
         entry.actionType = row.action_type;
         entry.actionTarget = row.action_target;

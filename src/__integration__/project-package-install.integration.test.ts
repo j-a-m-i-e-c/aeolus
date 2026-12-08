@@ -267,6 +267,34 @@ describe("Installing a Library package as a disabled automation", () => {
       expect((await request(app).patch(`/api/automations/${id}/toggle`).set("Authorization", admin()).set("If-Match", "\"99\"").send({ enabled: false })).status).toBe(200);
       expect(rule(id).enabled).toBe(0);
     });
+
+    it("offers an activation review: revision, provenance, readiness, candidates and the exact trust notice", async () => {
+      const id = (await install({ trigger: CRON })).body.automationId as string;
+      const review = await request(app).get(`/api/automations/${id}/activation`).set("Authorization", admin());
+      expect(review.status).toBe(200);
+      expect(review.headers.etag).toBe('"1"');
+      const digest = (db.prepare("SELECT digest FROM library_projects WHERE id = ?").get(libraryId) as { digest: string }).digest;
+      expect(review.body).toMatchObject({
+        automationId: id, name: "Water management", enabled: false, revision: 1,
+        package: { id: "com.example.water", version: "1.0.0" }, installedFrom: { digest },
+        activation: { ready: false, problems: [{ role: "pump" }] }, trustNotice: TRUST_NOTICE,
+      });
+      const [pump, level] = review.body.bindings as Array<{ role: string; status: string; candidates: Array<{ id: string }>; candidateCount: number }>;
+      expect(pump).toMatchObject({ role: "pump", status: "unbound", candidateCount: 2 });
+      expect(pump!.candidates.map((c) => c.id).sort()).toEqual(["pump-a", "pump-b"]);
+      // A role with no type or capabilities can be filled by any present device.
+      expect(level).toMatchObject({ role: "level-sensor", candidateCount: 4 });
+      // Reading it writes nothing and offers nothing to someone who cannot bind.
+      expect(revisionOf(id)).toBe(1);
+      expect((await request(app).get(`/api/automations/${id}/activation`).set("Authorization", operator())).status).not.toBe(200);
+      expect((await toggle(id, true, admin(), review.body.revision)).body.details.reason).toBe("bindings-incomplete");
+      // The list marks it as an installed package, so the dashboard routes enabling to review.
+      const listed = (await request(app).get("/api/automations").set("Authorization", admin())).body as Array<{ id: string; package: unknown }>;
+      expect(listed.find((entry) => entry.id === id)!.package).toEqual({ installed: true });
+      // The Library entry offers the same candidates for installing again.
+      const entry = await request(app).get(`/api/project-packages/library/${libraryId}`).set("Authorization", admin());
+      expect((entry.body.roles as Array<{ name: string; candidateCount: number }>).map((r) => [r.name, r.candidateCount])).toEqual([["pump", 2], ["level-sensor", 4]]);
+    });
   });
 
   it("gives two installations of one package their own ids and bindings", async () => {
@@ -346,6 +374,7 @@ describe("Installing a Library package as a disabled automation", () => {
       expect(engine.getRule(id)).toBeDefined();
       expect(rule(id).revision).toBe(revision);
       expect((await request(app).get(`/api/automations/${id}/role-bindings`).set("Authorization", admin())).status).toBe(404);
+      expect((await request(app).get(`/api/automations/${id}/activation`).set("Authorization", admin())).status).toBe(404);
       const bind = await request(app).put(`/api/automations/${id}/role-bindings`).set("Authorization", admin()).set("If-Match", `"${revision}"`).send({ bindings: { pump: "pump-a" } });
       expect(bind.status).toBe(409);
       expect(bind.body.details.reason).toBe("no-package-metadata");
@@ -357,6 +386,11 @@ describe("Installing a Library package as a disabled automation", () => {
         .send({ package: { id: "com.example.plain", name: "Plain", version: "1.0.0" }, requirements: { roles: [], connectors: [] } });
       expect((await toggle(id, false)).status).toBe(200);
       expect((await toggle(id, true)).status).toBe(200);
+      // Authored here, so there is no provenance and no imported-code notice.
+      const review = await request(app).get(`/api/automations/${id}/activation`).set("Authorization", admin());
+      expect(review.body).toMatchObject({ installedFrom: null, trustNotice: null, bindings: [], activation: { ready: true } });
+      const listed = (await request(app).get("/api/automations").set("Authorization", admin())).body as Array<{ id: string; package: unknown }>;
+      expect(listed.find((entry) => entry.id === id)!.package).toEqual({ installed: false });
     });
   });
 });

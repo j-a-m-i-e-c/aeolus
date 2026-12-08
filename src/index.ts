@@ -617,7 +617,7 @@ async function main(): Promise<void> {
   }));
   // Portable Automation Projects (F1): package metadata and export beside the automation
   // routes; inspect and the inert Library, admin only. None of it registers or runs anything.
-  app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), publicDemo: config.publicDemo.enabled }));
+  app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), devices: () => registry.getAll(), publicDemo: config.publicDemo.enabled }));
   app.use("/api/project-packages", createProjectPackageRoutes({
     db,
     devices: () => registry.getAll(),
