@@ -28,6 +28,10 @@ describe("automation sandbox authoring types", () => {
     expect(source).toContain("interface BulkActionResult");
   });
 
+  it("exposes package roles as a read-only lookup that may be undefined, not as a permission", () => {
+    expect(source).toMatch(/declare const roles: \{\s*device\(name: string\): string \| undefined;\s*\};/);
+    expect(source).toContain("it is not a permission");
+  });
   it("exposes continueOnFailure when the runtime supports it", () => {
     expect(source).toContain("continueOnFailure?: boolean;");
   });

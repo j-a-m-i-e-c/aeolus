@@ -377,6 +377,13 @@ export interface SandboxDeps {
    * absent, neither accessor is exposed rather than silently returning nothing.
    */
   commandHistoryStore?: Pick<CommandHistoryStore, "getForRule" | "listForExecution">;
+  /**
+   * Package device-role bindings (F1), backing `roles.device(name)`. Resolves only for the
+   * executing rule, and only while the bound device can still fill the role. A binding is
+   * configuration, not authority: devices.* and the CommandService decide what may be
+   * commanded. When absent, `roles` is not exposed.
+   */
+  roleBindings?: { resolve(ruleId: string, role: string): string | undefined };
 }
 
 /** Context describing the event that triggered the automation. */
@@ -513,6 +520,7 @@ const BOOTSTRAP_SCRIPT = `
   var eventsEmitRef = typeof __eventsEmitRef !== "undefined" ? __eventsEmitRef : undefined;
   var commandEvidenceRef = typeof __commandEvidenceRef !== "undefined" ? __commandEvidenceRef : undefined;
   var executionEvidenceRef = typeof __executionEvidenceRef !== "undefined" ? __executionEvidenceRef : undefined;
+  var rolesDeviceRef = typeof __rolesDeviceRef !== "undefined" ? __rolesDeviceRef : undefined;
   // Closure-local logical command failure state. User-authored code must not be
   // able to clear it between actions and bypass the automation fail-fast rule.
   var commandFailed = false;
@@ -606,6 +614,17 @@ const BOOTSTRAP_SCRIPT = `
         { result: { copy: true } });
     }
   };
+
+  // Package device roles (F1): the local device id bound to a declared role, or
+  // undefined. Read-only; resolved on the host for this rule on every call.
+  if (rolesDeviceRef) {
+    globalThis.roles = Object.freeze({
+      device: function(name) {
+        if (typeof name !== "string") return undefined;
+        return rolesDeviceRef.applySync(undefined, [name]);
+      }
+    });
+  }
 
   globalThis.mqtt = {
     publish: function(topic, payload) {
@@ -788,6 +807,7 @@ const BOOTSTRAP_SCRIPT = `
   delete globalThis.__eventsEmitRef;
   delete globalThis.__commandEvidenceRef;
   delete globalThis.__executionEvidenceRef;
+  delete globalThis.__rolesDeviceRef;
 })();
 `;
 
@@ -811,8 +831,10 @@ export class Sandbox {
   private scopeResolver?: AutomationScopeResolver;
   private automationEventService?: AutomationEventService;
   private commandHistoryStore?: Pick<CommandHistoryStore, "getForRule" | "listForExecution">;
+  private roleBindings?: SandboxDeps["roleBindings"];
 
   constructor(deps: SandboxDeps) {
+    this.roleBindings = deps.roleBindings;
     this.commandService = deps.commandService;
     this.deviceRegistry = deps.deviceRegistry;
     this.stateStore = deps.stateStore;
@@ -910,6 +932,7 @@ export class Sandbox {
       await this.setEventsRefs(jail, executionContext);
       await this.setLogRefs(jail, ruleId);
       await this.setContextData(jail, context);
+      await this.setRolesRefs(jail, ruleId, scope);
       await this.setHttpRefs(jail, ruleId);
       await this.setStateRefs(jail, ruleId, executionContext);
       await this.setSharedStateRefs(jail, ruleId, scope, executionContext);
@@ -1313,6 +1336,27 @@ export class Sandbox {
   /**
    * Set the frozen context object data on the jail for the bootstrap script.
    */
+  /**
+   * Set the `roles.device()` reference (F1). The rule id is the executing one, never a
+   * script argument. A scoped automation gets undefined for a device its tab does not
+   * expose, as `devices.get()` does.
+   */
+  private async setRolesRefs(jail: IvmGlobal, ruleId: string, scope: AuthorizationScope): Promise<void> {
+    if (!ivm) return;
+    const bindings = this.roleBindings;
+    if (!bindings) return;
+    await jail.set(
+      "__rolesDeviceRef",
+      new ivm.Reference(function (name: unknown): string | undefined {
+        if (typeof name !== "string" || name.length > 32) return undefined;
+        const deviceId = bindings.resolve(ruleId, name);
+        if (deviceId === undefined) return undefined;
+        if (scope.kind === "scoped" && !scope.deviceIds.has(deviceId)) return undefined;
+        return deviceId;
+      }),
+    );
+  }
+
   private async setContextData(jail: IvmGlobal, context: SandboxContext): Promise<void> {
     if (!ivm) return;
     await jail.set("__contextData", new ivm.ExternalCopy(context).copyInto());

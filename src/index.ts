@@ -71,6 +71,7 @@ import { automationStateReader, createDisabledExposedApiRouter, createExposedApi
 import { createRequestLimiter } from "./project-api/request-limits.js";
 import { resolveTryTarget } from "./project-api/try-request.js";
 import { createAutomationPackageRoutes, createProjectPackageRoutes } from "./api/routes/project-package.routes.js";
+import { createRoleBindings } from "./project-package/role-bindings.js";
 import { createLayoutRoutes } from "./api/routes/layout.routes.js";
 import { createDataStoreRoutes } from "./api/routes/data-store.routes.js";
 import { createSharedStateRoutes } from "./api/routes/shared-state.routes.js";
@@ -418,7 +419,9 @@ async function main(): Promise<void> {
   // Verified Command.
   const automationEventService = new AutomationEventService({ mqttService, logger });
 
-  const sandbox = new Sandbox({ commandService, deviceRegistry: registry, stateStore, dataStore, sharedStateStore, collector, scopeResolver: automationScopeResolver, automationEventService, commandHistoryStore, onStateChange: (ruleId, key, value) => {
+  // Package device-role bindings (F1): read by roles.device() and the enable guard.
+  const roleBindings = createRoleBindings(db, (id) => registry.getById(id));
+  const sandbox = new Sandbox({ commandService, deviceRegistry: registry, stateStore, dataStore, sharedStateStore, collector, scopeResolver: automationScopeResolver, automationEventService, commandHistoryStore, roleBindings, onStateChange: (ruleId, key, value) => {
     eventBus.emit(AUTOMATION_STATE_CHANGE, { ruleId, key, value });
   } });
 
@@ -614,14 +617,15 @@ async function main(): Promise<void> {
   }));
   // Portable Automation Projects (F1): package metadata and export beside the automation
   // routes; inspect and the inert Library, admin only. None of it registers or runs anything.
-  app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, publicDemo: config.publicDemo.enabled }));
+  app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), publicDemo: config.publicDemo.enabled }));
   app.use("/api/project-packages", createProjectPackageRoutes({
     db,
     devices: () => registry.getAll(),
     connectorKnown: (connectorType) => connectorRegistry.getModule(connectorType) !== undefined,
+    roleBindings,
     publicDemo: config.publicDemo.enabled,
   }));
-  app.use("/api/automations", createAutomationRoutes(engine, db, registry, commandService, executionLog, sandboxTypesPath, requireAutomation, permissionResolver, connectorRegistry, stateStore, conditionRegistry, commandHistoryStore, projectApis));
+  app.use("/api/automations", createAutomationRoutes(engine, db, registry, commandService, executionLog, sandboxTypesPath, requireAutomation, permissionResolver, connectorRegistry, stateStore, conditionRegistry, commandHistoryStore, projectApis, roleBindings));
   app.use("/api/connectors", createConnectorRoutes(connectorManager, connectorRegistry));
   app.use("/api/metrics", createMetricsSummaryRoute(metricsService));
   app.use("/api/commands", createCommandRoutes(commandHistoryStore));

@@ -62,6 +62,7 @@ import { projectApiPublications } from "./021-project-api-publications.js";
 import { projectApiAccess } from "./022-project-api-access.js";
 import { machineAccessState } from "./023-machine-access-state.js";
 import { projectPackages } from "./024-project-packages.js";
+import { automationRoleBindings } from "./025-automation-role-bindings.js";
 
 export const migrations: Migration[] = [
   baseline,                      // id 1
@@ -88,4 +89,5 @@ export const migrations: Migration[] = [
   projectApiAccess,                 // id 22
   machineAccessState,               // id 23
   projectPackages,                  // id 24
+  automationRoleBindings,           // id 25
 ];

@@ -16,6 +16,7 @@ import { createDeviceRoutes } from "../api/routes/device.routes.js";
 import { createStateRoutes } from "../api/routes/state.routes.js";
 import { createAutomationRoutes } from "../api/routes/automation.routes.js";
 import { createAutomationPackageRoutes, createProjectPackageRoutes } from "../api/routes/project-package.routes.js";
+import { createRoleBindings } from "../project-package/role-bindings.js";
 import { createDataStoreRoutes } from "../api/routes/data-store.routes.js";
 import { createLayoutRoutes } from "../api/routes/layout.routes.js";
 import { createSystemRoutes } from "../api/routes/system.routes.js";
@@ -183,8 +184,9 @@ export function createTestApp(
   app.use("/api/devices", createDeviceRoutes(registry, commandService, () => [], requireDevice, permissionResolver));
   app.use("/api/state", createStateRoutes(registry, permissionResolver));
   app.use("/api/health", createHealthRoutes(stubMqttService as never, registry, engine, startTime));
-  app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, publicDemo: options?.publicDemo }));
-  app.use("/api/project-packages", createProjectPackageRoutes({ db, devices: () => registry.getAll(), connectorKnown: (type) => type === "aeolus-remote", publicDemo: options?.publicDemo }));
+  const roleBindings = createRoleBindings(db, (id) => registry.getById(id));
+  app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), publicDemo: options?.publicDemo }));
+  app.use("/api/project-packages", createProjectPackageRoutes({ db, devices: () => registry.getAll(), connectorKnown: (type) => type === "aeolus-remote", roleBindings, publicDemo: options?.publicDemo }));
   app.use("/api/automations", createAutomationRoutes(
     engine,
     db,
@@ -198,6 +200,9 @@ export function createTestApp(
     stateStore,
     conditionRegistry,
     commandHistoryStore,
+    undefined, // projectApis
+    // Databases from the legacy initSchema() have no package tables; production always migrates.
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'automation_role_bindings'").get() ? roleBindings : undefined,
   ));
   app.use("/api/commands", createCommandRoutes(commandHistoryStore));
   app.use("/api/system", createSystemRoutes());
@@ -211,6 +216,9 @@ export function createTestApp(
   // For tests that must show something did not reach the engine or the registry.
   app.locals.engine = engine;
   app.locals.registry = registry;
+  app.locals.commandService = commandService;
+  app.locals.conditionRegistry = conditionRegistry;
+  app.locals.roleBindings = roleBindings;
 
   return app;
 }

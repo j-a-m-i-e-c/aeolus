@@ -24,6 +24,8 @@ export interface PackageMetadataRecord extends PackageDeclarations {
   automationId: string;
   updatedBy: string;
   updatedAt: number;
+  /** The Library package this automation was installed from, or null when authored here. */
+  installedFromDigest: string | null;
 }
 
 export interface LibraryEntry {
@@ -57,7 +59,7 @@ export class PackageStoreError extends Error {
 
 interface MetadataRow {
   automation_id: string; package_id: string; name: string; version: string; description: string | null;
-  license: string | null; requirements: string; updated_by: string; updated_at: number;
+  license: string | null; requirements: string; updated_by: string; updated_at: number; installed_from_digest: string | null;
 }
 interface LibraryRow {
   id: string; package_id: string; version: string; name: string; digest: string; document: string;
@@ -80,6 +82,7 @@ const toMetadata = (row: MetadataRow): PackageMetadataRecord => {
     requirements,
     updatedBy: row.updated_by,
     updatedAt: row.updated_at,
+    installedFromDigest: row.installed_from_digest ?? null,
   };
 };
 
@@ -140,6 +143,19 @@ export function createPackageStore(db: DatabaseType, options: { now?: () => numb
           });
         return expectedRevision + 1;
       })();
+    },
+
+    /**
+     * Record the package an automation was just installed from: its metadata and the
+     * document digest. Call inside the install transaction, on a new automation.
+     */
+    insertInstalledMetadata(automationId: string, document: PackageDocument, actor: Actor): void {
+      const { package: meta, requirements } = document;
+      db.prepare(`INSERT INTO automation_package_metadata
+          (automation_id, package_id, name, version, description, license, requirements, updated_by, updated_at, installed_from_digest)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(automationId, meta.id, meta.name, meta.version, meta.description ?? null, meta.license ?? null,
+          JSON.stringify(requirements), actor.userId, now(), document.integrity.document);
     },
 
     /**

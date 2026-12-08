@@ -373,6 +373,27 @@ declare const devices: {
 };
 
 /**
+ * Device roles declared by this project's package (`requirements.roles`), bound to local
+ * devices by an admin when the project is installed or configured.
+ *
+ * `roles.device(name)` returns the local device id bound to the role, or `undefined` when
+ * the role is not declared, not bound, or its device no longer exists or no longer reports
+ * the role's type and capabilities. It never substitutes another device. Check the result
+ * before using it:
+ *
+ * ```ts
+ * const pump = roles.device("pump");
+ * if (pump) await devices.action(pump, "on");
+ * else log.warn("pump is not bound");
+ * ```
+ *
+ * A binding chooses hardware; it is not a permission. What this automation may command is
+ * still decided by its own authority, and `devices.*` can address other devices.
+ */
+declare const roles: {
+  device(name: string): string | undefined;
+};
+/**
  * Publish messages to the Aeolus MQTT broker.
  */
 declare const mqtt: {

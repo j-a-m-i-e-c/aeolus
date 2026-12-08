@@ -1,22 +1,31 @@
-// src/api/routes/project-package.routes.ts — Portable Automation Projects (F1, checkpoint 2).
+// src/api/routes/project-package.routes.ts — Portable Automation Projects (F1, checkpoints 2 and 3).
 //
 // Two routers:
-//   - on /api/automations: an automation's package metadata, and its export;
-//   - on /api/project-packages: inspecting a package and the inert Library, admin only.
+//   - on /api/automations: an automation's package metadata, its export, and its device
+//     role bindings;
+//   - on /api/project-packages: inspecting a package, the inert Library, and installing a
+//     Library entry as a new, disabled automation. Admin only.
 //
-// Nothing here creates, enables, registers, compiles into, publishes or runs anything.
-// Inspect writes nothing. Importing stores the verified document in library_projects and
-// nothing else; no other route reads that table. Package bodies use their own media type
-// and a 2 MiB text parser, so the general 1 MiB JSON limit is unchanged.
+// Nothing here enables, registers, publishes or runs anything. Inspect writes nothing.
+// Importing stores the verified document in library_projects and nothing else. Installing
+// creates a disabled automation with its metadata and bindings, registers no rule, and
+// creates no Project API record, client, key or grant; enabling is the existing toggle,
+// which refuses while a required role is not usable. Package bodies use their own media
+// type and a 2 MiB text parser, so the general 1 MiB JSON limit is unchanged.
+import { randomUUID } from "node:crypto";
 import express, { Router, type NextFunction, type Request, type RequestHandler, type Response } from "express";
+import { z } from "zod";
 import type { Database as DatabaseType } from "better-sqlite3";
 import { asyncHandler } from "../middleware/async-handler.js";
-import { AppError, ForbiddenError, NotFoundError } from "../middleware/error-handler.js";
+import { AppError, ConflictError, ForbiddenError, NotFoundError } from "../middleware/error-handler.js";
 import { mutationIdFromRequest, requireIfMatchRevision } from "../middleware/revision-precondition.js";
 import { eventBus, CONFIGURATION_INVALIDATED } from "../../core/event-bus.js";
 import type { PermissionLevel } from "../../auth/permission-service.js";
-import type { Device } from "../../core/types.js";
-import { AutomationProjectCompileError, compileAutomationProject } from "../../automations/automation-project.js";
+import { AUTOMATION_TRIGGER_TYPES, type Device } from "../../core/types.js";
+import { AutomationProjectCompileError, compileAutomationProject, type AutomationProject, type CompiledAutomationProject } from "../../automations/automation-project.js";
+import type { AuthorizationScope } from "../../automations/automation-scope-resolver.js";
+import { insertScriptAutomation, resolveTriggerConfig } from "./automation.routes.js";
+import type { RoleBindings } from "../../project-package/role-bindings.js";
 import {
   decodeProjectPackage,
   MAX_PACKAGE_BYTES,
@@ -41,6 +50,8 @@ const NOTICES = [
   "The credential check finds known key shapes only. It cannot prove the source holds no secrets; read it before you install it.",
   "Installed code runs with the authority of the automation it becomes, and can command any device that automation can reach.",
 ];
+/** The trust decision enabling an installed automation is. Returned with every install. */
+export const TRUST_NOTICE = "Imported projects contain executable automation code. Enabling this project allows it to run using your installation's automation permissions, including controlling physical devices and accessing permitted network and event capabilities. Device bindings configure which hardware the project expects; they do not restrict all other capabilities. Review the source and enable only projects you trust.";
 const API_NOTICE = "The package declares a Project API. It stays unpublished here until an admin publishes it from Endpoints with a local slug, and no client, key or grant comes with it.";
 
 const STATUS: Record<PackageStoreReason, number> = {
@@ -88,12 +99,19 @@ const packageBody: RequestHandler[] = [
   express.text({ type: PACKAGE_MEDIA_TYPE, limit: MAX_PACKAGE_BYTES }),
 ];
 
-/** Decode, then compile-check without running anything. Throws a 422 with the problems. */
-function createPackageChecker() {
+const projectOf = (document: PackageDocument): AutomationProject => ({
+  files: document.project.files.map(({ path, content }) => ({ path, content })),
+  logicEntry: document.project.logicEntry,
+  uiEntry: document.project.uiEntry,
+});
+
+/**
+ * Compiling packages, at most two at a time across inspect, import and install. Bundling
+ * resolves and transforms source; it never evaluates it. Throws a 422 with the problems.
+ */
+function createPackageCompiler() {
   let running = 0;
-  return async function checkPackage(text: unknown): Promise<{ document: PackageDocument; summary: PackageSummary }> {
-    const decoded = decodeProjectPackage(text);
-    if (!decoded.ok) throw refused("validation", decoded.problems);
+  async function compile(project: AutomationProject): Promise<CompiledAutomationProject> {
     if (running >= MAX_CONCURRENT_COMPILE_CHECKS) {
       const busy = new AppError(503, "Too many packages are being checked; try again shortly");
       busy.details = { reason: "busy" };
@@ -101,9 +119,7 @@ function createPackageChecker() {
     }
     running += 1;
     try {
-      const { files, logicEntry, uiEntry } = decoded.document.project;
-      // Bundling resolves and transforms source; it never evaluates it.
-      await compileAutomationProject({ files: files.map(({ path, content }) => ({ path, content })), logicEntry, uiEntry });
+      return await compileAutomationProject(project);
     } catch (error) {
       if (error instanceof AutomationProjectCompileError) {
         throw refused("compile", error.details.slice(0, 20).map((detail) => ({
@@ -115,9 +131,36 @@ function createPackageChecker() {
     } finally {
       running -= 1;
     }
+  }
+  /** Decode, then compile-check. */
+  async function check(text: unknown): Promise<{ document: PackageDocument; summary: PackageSummary }> {
+    const decoded = decodeProjectPackage(text);
+    if (!decoded.ok) throw refused("validation", decoded.problems);
+    await compile(projectOf(decoded.document));
     return { document: decoded.document, summary: decoded.summary };
-  };
+  }
+  return { compile, check };
 }
+
+function bindingsRefused(problems: Array<{ role: string; message: string }>): AppError {
+  const error = new AppError(422, "The device bindings were refused");
+  error.details = { reason: "invalid-bindings", problems };
+  return error;
+}
+
+const ROLE_KEY = z.string().min(1).max(32);
+const DEVICE_ID = z.string().min(1).max(255);
+const installBodySchema = z.object({
+  name: z.string().trim().min(1).max(200).optional(),
+  /** The trigger, reviewed for this site. Required: a package's topic is only a suggestion. */
+  trigger: z.object({
+    type: z.enum(AUTOMATION_TRIGGER_TYPES),
+    topic: z.string().max(500).optional(),
+    cronExpression: z.string().max(200).optional(),
+  }).strict(),
+  bindings: z.record(ROLE_KEY, DEVICE_ID).optional(),
+}).strict();
+const bindingsBodySchema = z.object({ bindings: z.record(ROLE_KEY, DEVICE_ID.nullable()) }).strict();
 
 function notices(document: PackageDocument): string[] {
   return document.project.files.some((file) => file.path === "api/routes.json") ? [...NOTICES, API_NOTICE] : NOTICES;
@@ -128,6 +171,9 @@ function notices(document: PackageDocument): string[] {
 export interface AutomationPackageRouteOptions {
   db: DatabaseType;
   requireAutomation: (level: PermissionLevel) => RequestHandler;
+  roleBindings: RoleBindings;
+  /** The automation's authorization scope: a scoped automation may bind only devices its tab exposes. */
+  scopeOf?: (automationId: string) => AuthorizationScope;
   publicDemo?: boolean;
 }
 
@@ -191,6 +237,61 @@ export function createAutomationPackageRoutes(options: AutomationPackageRouteOpt
     res.send(exported.text);
   });
 
+  /** GET /api/automations/:id/role-bindings — each declared role, its device, and whether it is usable now. */
+  router.get("/:id/role-bindings", guard, noStore, options.requireAutomation("read"), (req, res) => {
+    const automationId = String(req.params.id);
+    const bindings = options.roleBindings.list(automationId);
+    if (!bindings) throw new NotFoundError("This automation has no package metadata, so it declares no roles");
+    const problems = options.roleBindings.activationProblems(automationId);
+    res.json({ automationId, bindings, activation: { ready: problems.length === 0, problems } });
+  });
+
+  /**
+   * PUT /api/automations/:id/role-bindings — bind roles to local devices, or clear them
+   * with null. Write on the automation (never interact); a non-admin cannot change an
+   * admin-authored automation. If-Match is the project revision, which this advances.
+   * Every binding is checked against the registry now; a scoped automation may bind only
+   * devices its tab exposes. A required role cannot be cleared while the automation is
+   * enabled.
+   */
+  router.put("/:id/role-bindings", guard, noStore, options.requireAutomation("write"), (req, res) => {
+    const automationId = String(req.params.id);
+    const rule = options.db.prepare("SELECT authored_unrestricted, enabled FROM automation_rules WHERE id = ?").get(automationId) as { authored_unrestricted: number; enabled: number } | undefined;
+    if (rule?.authored_unrestricted === 1 && req.user?.role !== "admin") throw new ForbiddenError();
+    const expectedRevision = requireIfMatchRevision(req);
+    const { bindings } = bindingsBodySchema.parse(req.body);
+    const scope = options.scopeOf?.(automationId);
+    const allowed = scope?.kind === "scoped" ? (deviceId: string) => scope.deviceIds.has(deviceId) : undefined;
+    const revision = options.db.transaction(() => {
+      const roles = options.roleBindings.declaredRoles(automationId);
+      if (!roles) {
+        const error = new ConflictError("Set the package metadata, which declares the roles, before binding devices");
+        error.details = { reason: "no-package-metadata" };
+        throw error;
+      }
+      const problems = options.roleBindings.proposalProblems(roles, bindings, allowed);
+      if (rule?.enabled === 1) {
+        for (const [role, deviceId] of Object.entries(bindings)) {
+          if (deviceId === null && roles.some((r) => r.name === role && r.optional !== true)) problems.push({ role, message: "A required role cannot be cleared while the automation is enabled; disable it first" });
+        }
+      }
+      if (problems.length) throw bindingsRefused(problems);
+      const bumped = options.db.prepare("UPDATE automation_rules SET revision = revision + 1 WHERE id = ? AND revision = ?").run(automationId, expectedRevision);
+      if (bumped.changes !== 1) {
+        const error = new ConflictError("This automation changed on the server while you were editing it");
+        error.details = { reason: "revision-changed" };
+        throw error;
+      }
+      options.roleBindings.write(automationId, bindings, req.user?.userId ?? "unknown", Date.now());
+      return expectedRevision + 1;
+    })();
+    logger.info({ automationId, roles: Object.keys(bindings), actor: req.user?.userId }, "Device role bindings changed");
+    eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "automation", id: automationId, revision, mutationId: mutationIdFromRequest(req) });
+    res.setHeader("ETag", `"${revision}"`);
+    const problems = options.roleBindings.activationProblems(automationId);
+    res.json({ automationId, revision, bindings: options.roleBindings.list(automationId), activation: { ready: problems.length === 0, problems } });
+  });
+
   return router;
 }
 
@@ -202,13 +303,15 @@ export interface ProjectPackageRouteOptions {
   devices: () => Device[];
   /** Whether a connector type is built in here. */
   connectorKnown: (connectorType: string) => boolean;
+  roleBindings: RoleBindings;
   publicDemo?: boolean;
 }
 
 export function createProjectPackageRoutes(options: ProjectPackageRouteOptions): Router {
   const router = Router();
   const store = createPackageStore(options.db);
-  const checkPackage = createPackageChecker();
+  const compiler = createPackageCompiler();
+  const checkPackage = compiler.check;
 
   router.use(noStore);
   if (options.publicDemo) {
@@ -301,6 +404,61 @@ export function createProjectPackageRoutes(options: ProjectPackageRouteOptions):
       notices: notices(document),
     });
   });
+
+  /**
+   * POST /api/project-packages/library/:libraryId/install — create a new, DISABLED
+   * automation from a Library entry: a new local id, the package source, a reviewed
+   * trigger, the package metadata and the supplied device bindings, committed together.
+   * No rule is registered, so no trigger, timer, command or MQTT publication can follow.
+   * No Project API record, client, key or grant is created, even when the package declares
+   * an API. Required roles may be left unbound: the automation then cannot be enabled
+   * until they are bound. The new automation is admin-authored, as any automation an admin
+   * creates.
+   */
+  router.post("/library/:libraryId/install", asyncHandler(async (req, res) => {
+    const body = installBodySchema.parse(req.body);
+    let found: ReturnType<typeof store.getLibraryEntry>;
+    try {
+      found = store.getLibraryEntry(String(req.params.libraryId));
+    } catch (error) {
+      storeError(error);
+    }
+    if (!found) throw new NotFoundError("Library entry not found");
+    const { entry, document } = found;
+    const trigger = resolveTriggerConfig({ rawTriggerType: body.trigger.type, triggerTopic: body.trigger.topic, cronExpression: body.trigger.cronExpression });
+    const bindings = body.bindings ?? {};
+    const roles = document.requirements.roles;
+    const early = options.roleBindings.proposalProblems(roles, bindings);
+    if (early.length) throw bindingsRefused(early);
+    const compiled = await compiler.compile(projectOf(document));
+    const id = randomUUID();
+    const actor = actorOf(req);
+    const now = Date.now();
+    options.db.transaction(() => {
+      // Again after the compile, which yielded: a device removed meanwhile is caught here.
+      const problems = options.roleBindings.proposalProblems(roles, bindings);
+      if (problems.length) throw bindingsRefused(problems);
+      insertScriptAutomation(options.db, {
+        id, name: body.name ?? document.package.name,
+        triggerTopic: trigger.effectiveTriggerTopic, triggerType: trigger.triggerType, cronExpression: trigger.effectiveCronExpression,
+        conditionType: null, conditionValue: null, compiled, authoredUnrestricted: 1, ownerTabId: null, enabled: false, now,
+      });
+      store.insertInstalledMetadata(id, document, actor);
+      options.roleBindings.write(id, bindings, actor.userId, now);
+    })();
+    logger.info({ automationId: id, libraryId: entry.id, packageId: entry.packageId, version: entry.version, digest: entry.digest, actor: actor.userId }, "Library package installed as a disabled automation");
+    eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "automation", id, revision: 1, mutationId: mutationIdFromRequest(req) });
+    const problems = options.roleBindings.activationProblems(id);
+    res.status(201).json({
+      automationId: id,
+      revision: 1,
+      enabled: false,
+      installedFrom: { libraryId: entry.id, packageId: entry.packageId, version: entry.version, digest: entry.digest },
+      bindings: options.roleBindings.list(id),
+      activation: { ready: problems.length === 0, problems },
+      notices: [TRUST_NOTICE, ...notices(document).filter((notice) => notice === API_NOTICE)],
+    });
+  }));
 
   /** DELETE /api/project-packages/library/:libraryId — remove the stored document only. */
   router.delete("/library/:libraryId", (req, res) => {

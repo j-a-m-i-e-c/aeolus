@@ -23,16 +23,14 @@ const insertLibrary = (db: DatabaseType, row: Record<string, unknown>) =>
     VALUES (@id, @package_id, @version, @name, @digest, @document, @document_bytes, @imported_by, @imported_by_username, @imported_at)`).run(row);
 
 describe("migration 024 (project packages)", () => {
-  it("is registered once, as the latest migration", () => {
+  it("is registered once", () => {
     expect(migrations.filter((m) => m.id === 24).map((m) => m.name)).toEqual(["project-packages"]);
-    expect(Math.max(...migrations.map((m) => m.id))).toBe(24);
   });
 
   it("creates both tables on a fresh database, with their constraints", () => {
     const db = fresh();
     runMigrations(db, migrations);
     expect(tables(db)).toEqual(expect.arrayContaining(["automation_package_metadata", "library_projects"]));
-    expect(tables(db)).not.toContain("automation_role_bindings");
     insertLibrary(db, { id: "l1", ...LIBRARY_ROW });
     expect(() => insertLibrary(db, { id: "l2", ...LIBRARY_ROW })).toThrow(/UNIQUE/);
     expect(() => insertLibrary(db, { id: "l3", ...LIBRARY_ROW, version: "1.0.1", digest: "short" })).toThrow(/CHECK/);
@@ -72,13 +70,13 @@ describe("migration 024 (project packages)", () => {
     `);
     const before = tables(db);
     const content = snapshot(db, before.filter((name) => name !== "schema_migrations"));
-    runMigrations(db, migrations);
+    runMigrations(db, migrations.filter((m) => m.id <= 24));
     expect(snapshot(db, before.filter((name) => name !== "schema_migrations"))).toEqual(content);
     expect(tables(db).filter((name) => !before.includes(name)).sort()).toEqual(["automation_package_metadata", "library_projects"]);
     expect(db.prepare("SELECT COUNT(*) AS n FROM automation_package_metadata").get()).toEqual({ n: 0 });
     expect((db.prepare("SELECT MAX(id) AS v FROM schema_migrations").get() as { v: number }).v).toBe(24);
     // Running again is a no-op.
-    runMigrations(db, migrations);
+    runMigrations(db, migrations.filter((m) => m.id <= 24));
     expect((db.prepare("SELECT COUNT(*) AS n FROM schema_migrations WHERE id = 24").get() as { n: number }).n).toBe(1);
     db.close();
   });

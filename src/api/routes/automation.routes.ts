@@ -15,7 +15,8 @@ import { AUTOMATION_TRIGGER_TYPES } from "../../core/types.js";
 import { validateSharedStatePattern } from "../../shared-state/shared-state-limits.js";
 import type { ConditionRegistry } from "../../automations/condition-registry.js";
 import { transpileUi } from "../../automations/transpiler.js";
-import { compileAutomationProject, readAutomationProject, saveAutomationProject, AutomationProjectCompileError, type AutomationProject } from "../../automations/automation-project.js";
+import { compileAutomationProject, readAutomationProject, saveAutomationProject, AutomationProjectCompileError, type AutomationProject, type CompiledAutomationProject } from "../../automations/automation-project.js";
+import type { RoleBindings } from "../../project-package/role-bindings.js";
 import { buildSnippetCatalog } from "../../automations/snippet-catalog.js";
 import { isValidCron } from "../../automations/cron-utils.js";
 import type { ConnectorRegistry } from "../../connectors/connector-registry.js";
@@ -83,6 +84,8 @@ export function createAutomationRoutes(
   conditionRegistry?: ConditionRegistry,
   commandHistoryStore?: Pick<CommandHistoryStore, "listForRule">,
   projectApis?: Pick<ProjectApiStore, "deleteWithAutomation" | "disableAutomation">,
+  /** Package role bindings (F1): enabling an automation needs every required role usable. */
+  roleBindings?: Pick<RoleBindings, "activationProblems">,
 ): Router {
   const router = Router();
 
@@ -437,30 +440,13 @@ export function createAutomationRoutes(
         }
         throw error;
       }
-      const effectiveScriptSource = compiledProject.logicSource;
-      const effectiveUiSource = compiledProject.uiSource;
-      const compiledJs = compiledProject.compiledJs;
-      const compiledUi = compiledProject.compiledUi;
-      const structuredJson: string | null = null;
+      const stored = db.transaction(() => insertScriptAutomation(db, {
+        id, name, triggerTopic: effectiveTriggerTopic, triggerType, cronExpression: effectiveCronExpression,
+        conditionType: conditionType || null, conditionValue: conditionValue || null,
+        compiled: compiledProject, authoredUnrestricted, ownerTabId, enabled: true, now,
+      }))();
 
-      db.transaction(() => {
-        db.prepare(
-          `INSERT INTO automation_rules (id, name, trigger_topic, condition_type, condition_value, action_type, action_target, action_params, rule_type, script_source, compiled_js, structured_metadata, ui_source, compiled_ui, trigger_type, cron_expression, authored_unrestricted, owner_tab_id, enabled, created_at)
-           VALUES (?, ?, ?, ?, ?, 'script', '', '{}', 'script', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
-        ).run(id, name, effectiveTriggerTopic, conditionType || null, conditionValue || null, effectiveScriptSource, compiledJs, structuredJson, effectiveUiSource, compiledUi, triggerType, effectiveCronExpression, authoredUnrestricted, ownerTabId, now);
-        saveAutomationProject(db, id, compiledProject);
-      })();
-
-      registerUiRule(engine, registry, commandService, {
-        id, name, trigger_topic: effectiveTriggerTopic,
-        condition_type: conditionType || null, condition_value: conditionValue || null,
-        action_type: "script", action_target: "", action_params: "{}",
-        rule_type: "script", script_source: effectiveScriptSource ?? null, compiled_js: compiledJs,
-        structured_metadata: structuredJson, ui_source: effectiveUiSource, compiled_ui: compiledUi,
-        trigger_type: triggerType, cron_expression: effectiveCronExpression,
-        authored_unrestricted: authoredUnrestricted, owner_tab_id: ownerTabId,
-        enabled: 1, created_at: now, revision: 1,
-      }, conditionRegistry);
+      registerUiRule(engine, registry, commandService, stored, conditionRegistry);
 
       eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "automation", id, revision: 1, mutationId: mutationIdFromRequest(req) });
       logger.info({ ruleId: id, name, triggerTopic: effectiveTriggerTopic, ruleType: "script", ownerTabId }, "Script automation rule created");
@@ -689,8 +675,22 @@ export function createAutomationRoutes(
         actor: { userId: req.user?.userId ?? "unknown", username: req.user?.username ?? "unknown" },
         requestId: mutationIdFromRequest(req) ?? randomUUID(),
       });
+    } else if (enabled) {
+      // The guard and the update run in one synchronous step: the bindings and package
+      // requirements are re-read from the database inside the transaction, and the
+      // registry, which is in memory, cannot change between the check and the update.
+      db.transaction(() => {
+        const problems = roleBindings?.activationProblems(id) ?? [];
+        if (problems.length) {
+          const refused = new ConflictError("This automation cannot be enabled until every required device role is bound to a device that can fill it");
+          refused.details = { reason: "bindings-incomplete", problems };
+          throw refused;
+        }
+        db.prepare("UPDATE automation_rules SET enabled = 1 WHERE id = ?").run(id);
+      })();
+      logger.info({ ruleId: id, actor: req.user?.userId }, "Automation enabled");
     } else {
-      db.prepare("UPDATE automation_rules SET enabled = ? WHERE id = ?").run(enabled ? 1 : 0, id);
+      db.prepare("UPDATE automation_rules SET enabled = 0 WHERE id = ?").run(id);
     }
 
     if (enabled) {
@@ -888,7 +888,7 @@ function compilationError(message: string, details: unknown): BadRequestError {
   return err;
 }
 
-interface ResolvedTrigger {
+export interface ResolvedTrigger {
   triggerType: string;
   effectiveTriggerTopic: string;
   effectiveCronExpression: string | null;
@@ -900,7 +900,7 @@ interface ResolvedTrigger {
  * stored rule's values. Throws BadRequestError on an invalid trigger type or
  * cron expression.
  */
-function resolveTriggerConfig(
+export function resolveTriggerConfig(
   input: { rawTriggerType?: unknown; triggerTopic?: unknown; cronExpression?: unknown },
   existing?: StoredRule,
 ): ResolvedTrigger {
@@ -989,6 +989,49 @@ function resolveUiSource(uiSource: unknown, existing?: StoredRule): ResolvedUi {
   return {
     uiSourceValue: existing?.ui_source ?? null,
     compiledUiValue: existing?.compiled_ui ?? null,
+  };
+}
+
+export interface NewScriptAutomation {
+  id: string;
+  name: string;
+  triggerTopic: string;
+  triggerType: string;
+  cronExpression: string | null;
+  conditionType: string | null;
+  conditionValue: string | null;
+  compiled: CompiledAutomationProject;
+  authoredUnrestricted: 0 | 1;
+  ownerTabId: string | null;
+  /** False inserts the automation disabled: nothing registers it until it is enabled. */
+  enabled: boolean;
+  now: number;
+}
+
+/**
+ * Insert a script automation and its project, as `POST /api/automations` does. Registers
+ * nothing: the caller decides whether to register it, and only an enabled one may be.
+ * Run it inside the caller's transaction when other rows must commit with it. Returns the
+ * stored row (revision 1).
+ */
+export function insertScriptAutomation(db: DatabaseType, input: NewScriptAutomation): StoredRule {
+  const { compiled } = input;
+  const enabled = input.enabled ? 1 : 0;
+  db.prepare(
+    `INSERT INTO automation_rules (id, name, trigger_topic, condition_type, condition_value, action_type, action_target, action_params, rule_type, script_source, compiled_js, structured_metadata, ui_source, compiled_ui, trigger_type, cron_expression, authored_unrestricted, owner_tab_id, enabled, created_at)
+     VALUES (?, ?, ?, ?, ?, 'script', '', '{}', 'script', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(input.id, input.name, input.triggerTopic, input.conditionType, input.conditionValue, compiled.logicSource, compiled.compiledJs,
+    compiled.uiSource, compiled.compiledUi, input.triggerType, input.cronExpression, input.authoredUnrestricted, input.ownerTabId, enabled, input.now);
+  saveAutomationProject(db, input.id, compiled);
+  return {
+    id: input.id, name: input.name, trigger_topic: input.triggerTopic,
+    condition_type: input.conditionType, condition_value: input.conditionValue,
+    action_type: "script", action_target: "", action_params: "{}",
+    rule_type: "script", script_source: compiled.logicSource ?? null, compiled_js: compiled.compiledJs,
+    structured_metadata: null, ui_source: compiled.uiSource, compiled_ui: compiled.compiledUi,
+    trigger_type: input.triggerType, cron_expression: input.cronExpression,
+    authored_unrestricted: input.authoredUnrestricted, owner_tab_id: input.ownerTabId,
+    enabled, created_at: input.now, revision: 1,
   };
 }
 

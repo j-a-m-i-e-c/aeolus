@@ -47,7 +47,7 @@ describe("package store", () => {
     await automation("a1", { type: "none" });
     const store = createPackageStore(db, { now: () => 42 });
     store.setMetadata("a1", DECLARATIONS, 1, ACTOR);
-    expect(store.getMetadata("a1")).toEqual({ automationId: "a1", ...DECLARATIONS, updatedBy: "u1", updatedAt: 42 });
+    expect(store.getMetadata("a1")).toEqual({ automationId: "a1", ...DECLARATIONS, updatedBy: "u1", updatedAt: 42, installedFromDigest: null });
     store.setMetadata("a1", { ...DECLARATIONS, package: { ...DECLARATIONS.package, version: "0.2.0", license: "MIT" } }, 2, ACTOR);
     expect(store.getMetadata("a1")?.package).toEqual({ ...DECLARATIONS.package, version: "0.2.0", license: "MIT" });
     expect(store.getMetadata("other")).toBeNull();
