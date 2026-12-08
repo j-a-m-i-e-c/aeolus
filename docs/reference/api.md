@@ -77,7 +77,7 @@ or `TIMED_OUT` (504).
 | `POST` | `/api/automations` | Create a rule; new script rules require an Automation Project |
 | `PUT` | `/api/automations/:id` | Update rule metadata/trigger; script source updates use Project data |
 | `DELETE` | `/api/automations/:id` | Delete a rule |
-| `PATCH` | `/api/automations/:id/toggle` | Enable or disable a rule. Enabling is refused with `409` (`details.reason: "bindings-incomplete"`, `problems`) while a required role its package declares is unbound or its device cannot fill it; disabling is never refused for this reason |
+| `PATCH` | `/api/automations/:id/toggle` | Enable or disable a rule. Enabling is refused with `409` (`details.reason: "bindings-incomplete"`, `problems`) while a required role its package declares is unbound or its device cannot fill it. Enabling an automation installed from a package needs the reviewed revision as `If-Match` (`428` without it); a stale revision is `409` (`details.reason: "revision-changed"`, `revision`). For other automations `If-Match` is optional and checked when sent. Disabling takes no revision and is never refused for these reasons |
 | `POST` | `/api/automations/:id/fire` | Fire a rule manually |
 | `POST` | `/api/automations/trigger/:name` | Fire a named API trigger |
 | `GET` | `/api/automations/history` | Recent execution history |

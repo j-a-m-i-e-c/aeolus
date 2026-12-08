@@ -253,7 +253,7 @@ The response carries the trust notice, which checkpoint 4 shows before the opera
 
 - **Create** (`POST /api/automations`, which always enables) is unchanged for ordinary automations. Install does not use it.
 - **`PUT /:id` and `PUT /:id/project`** re-register only an already-enabled automation. A test shows a disabled installation stays unregistered after both.
-- **Toggle** is the only path that sets `enabled = 1`. The guard runs before the update in one synchronous transaction: the bindings and requirements are read inside it, and the in-memory registry cannot change between the check and the update. That is atomic within the process, not a transaction over the registry.
+- **Toggle** is the only path that sets `enabled = 1`. Enabling an installed package needs the reviewed revision as `If-Match` (`428` without it, `409 revision-changed` if the source, metadata or bindings changed since review); ordinary automations may send it and the dashboard list toggle sends none. Enabling does not advance the revision, and disabling takes none. The revision check and then the guard run before the update in one synchronous transaction: the revision, bindings and requirements are read inside it, and the in-memory registry cannot change between the check and the update. That is atomic within the process, not a transaction over the registry.
 - **Startup** (`loadUiRules`) loads `enabled = 1` rows only, so a disabled installation is not loaded. A restart test shows this.
 
 Other paths, each tested or checked in code:
@@ -276,10 +276,11 @@ Startup does not disable automations whose required device is missing, because c
 
 **Tests:**
 
-- `src/__integration__/project-package-install.integration.test.ts` (12 tests), through the real stack on a migrated database. It covers:
+- `src/__integration__/project-package-install.integration.test.ts` (17 tests), through the real stack on a migrated database. It covers:
   - **Installing:** no registration, no cron timer, no command, nothing on either event bus but `configuration:invalidated`, and no API rows.
   - **Refusals:** a missing trigger, an `enabled` or authority field, invalid bindings, non-admins; and nothing committed on refusal.
   - **The enable guard:** an unbound role, changed capabilities, and a device removed between inspection and enabling.
+  - **Enabling against the reviewed revision:** `428` without `If-Match`, `409 revision-changed` after a source or binding change, the revision checked before the bindings, and disabling with any or no revision.
   - **Optional roles** left unbound.
   - **Two installations** with independent bindings.
   - **Bindings out of reach** of state, interact and metadata.
@@ -288,7 +289,7 @@ Startup does not disable automations whose required device is missing, because c
   - **The API stays unpublished.**
   - **Ordinary automations:** create, toggle and metadata without roles behave as before.
 - `src/__integration__/project-package-roles.integration.test.ts` (5 tests) runs `roles.device()` in a real isolated-vm isolate, covering per-automation resolution, an unbound optional role, undeclared roles and bad arguments. It also covers a device removed or retyped after enabling, where unchecked Logic issues no command to the other pump; a scoped automation; and Logic trying to replace `roles.device`.
-- **Unit and migration tests:** `role-bindings.test.ts` (7), `025-automation-role-bindings.test.ts` (3, fresh database and upgrade from 024), and a type-contract assertion for `roles`.
+- **Unit and migration tests:** `role-bindings.test.ts` (8), `025-automation-role-bindings.test.ts` (3, fresh database and upgrade from 024), and a type-contract assertion for `roles`.
 
 **Limits:**
 

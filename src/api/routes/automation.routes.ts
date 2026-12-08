@@ -23,7 +23,7 @@ import type { ConnectorRegistry } from "../../connectors/connector-registry.js";
 import { BadRequestError, NotFoundError, ForbiddenError, ConflictError } from "../middleware/error-handler.js";
 import { validate } from "../middleware/validate.js";
 import { asyncHandler } from "../middleware/async-handler.js";
-import { mutationIdFromRequest, requireIfMatchRevision } from "../middleware/revision-precondition.js";
+import { mutationIdFromRequest, PreconditionRequiredError, requireIfMatchRevision } from "../middleware/revision-precondition.js";
 import { createAutomationBodySchema, updateAutomationBodySchema, automationProjectSchema, automationIdParamsSchema, toggleAutomationBodySchema, automationStateBodySchema, demoAccessBodySchema, AUTOMATION_STATE_KEY_MAX_LENGTH } from "../schemas/automation.schemas.js";
 import { requireTabPermission, requireAdmin } from "../../auth/auth-middleware.js";
 import type { RequestHandler } from "express";
@@ -85,7 +85,7 @@ export function createAutomationRoutes(
   commandHistoryStore?: Pick<CommandHistoryStore, "listForRule">,
   projectApis?: Pick<ProjectApiStore, "deleteWithAutomation" | "disableAutomation">,
   /** Package role bindings (F1): enabling an automation needs every required role usable. */
-  roleBindings?: Pick<RoleBindings, "activationProblems">,
+  roleBindings?: Pick<RoleBindings, "activationProblems" | "isInstalledPackage">,
 ): Router {
   const router = Router();
 
@@ -676,10 +676,26 @@ export function createAutomationRoutes(
         requestId: mutationIdFromRequest(req) ?? randomUUID(),
       });
     } else if (enabled) {
-      // The guard and the update run in one synchronous step: the bindings and package
-      // requirements are re-read from the database inside the transaction, and the
-      // registry, which is in memory, cannot change between the check and the update.
+      // Enabling is a decision about one reviewed revision. If-Match is required to enable
+      // an automation installed from a package, optional for every other automation (the
+      // dashboard's list toggle sends none), and checked whenever it is sent. Disabling
+      // never takes it.
+      const expectedRevision = req.header("if-match") !== undefined ? requireIfMatchRevision(req) : undefined;
+      if (expectedRevision === undefined && roleBindings?.isInstalledPackage(id)) {
+        throw new PreconditionRequiredError("Enabling an installed package needs the reviewed revision as If-Match");
+      }
+      // The guard and the update run in one synchronous step: the revision, bindings and
+      // package requirements are re-read from the database inside the transaction, and
+      // the registry, which is in memory, cannot change between the check and the update.
       db.transaction(() => {
+        if (expectedRevision !== undefined) {
+          const current = (db.prepare("SELECT revision FROM automation_rules WHERE id = ?").get(id) as { revision: number }).revision;
+          if (current !== expectedRevision) {
+            const stale = new ConflictError("This automation changed after it was reviewed; review it again before enabling it");
+            stale.details = { reason: "revision-changed", revision: current };
+            throw stale;
+          }
+        }
         const problems = roleBindings?.activationProblems(id) ?? [];
         if (problems.length) {
           const refused = new ConflictError("This automation cannot be enabled until every required device role is bound to a device that can fill it");

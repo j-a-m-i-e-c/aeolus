@@ -82,6 +82,14 @@ describe("role bindings", () => {
     expect(bindings.proposalProblems(ROLES, { pump: "pump-a" }, (id) => id !== "pump-a")).toEqual([{ role: "pump", message: "This automation cannot reach that device" }]);
   });
 
+  it("knows an installed package by its recorded provenance digest", () => {
+    expect(bindings.isInstalledPackage("a1")).toBe(false);
+    expect(bindings.isInstalledPackage("plain")).toBe(false);
+    db.prepare("UPDATE automation_package_metadata SET installed_from_digest = ? WHERE automation_id = 'a1'").run("a".repeat(64));
+    expect(bindings.isInstalledPackage("a1")).toBe(true);
+    expect(bindings.isInstalledPackage("a2")).toBe(false);
+  });
+
   it("clears a binding with null", () => {
     bindings.write("a1", { pump: "pump-a", level: null }, "u1", 1);
     bindings.write("a1", { pump: null }, "u1", 2);

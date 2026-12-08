@@ -101,7 +101,13 @@ describe("Installing a Library package as a disabled automation", () => {
 
   const install = (body: Record<string, unknown> = { trigger: CRON, bindings: { pump: "pump-a" } }, auth = admin()) =>
     request(app).post(`/api/project-packages/library/${libraryId}/install`).set("Authorization", auth).send(body);
-  const toggle = (id: string, enabled: boolean, auth = admin()) => request(app).patch(`/api/automations/${id}/toggle`).set("Authorization", auth).send({ enabled });
+  const revisionOf = (id: string) => (db.prepare("SELECT revision FROM automation_rules WHERE id = ?").get(id) as { revision: number }).revision;
+  /** Enable with the current revision, as the activation screen does; disable without one. */
+  const toggle = (id: string, enabled: boolean, auth = admin(), revision?: number) => {
+    const req = request(app).patch(`/api/automations/${id}/toggle`).set("Authorization", auth);
+    const rev = revision ?? (enabled && revisionOf(id) ? revisionOf(id) : undefined);
+    return (rev !== undefined ? req.set("If-Match", `"${rev}"`) : req).send({ enabled });
+  };
   const rule = (id: string) => db.prepare("SELECT enabled, authored_unrestricted, owner_tab_id, revision, trigger_type, cron_expression FROM automation_rules WHERE id = ?").get(id) as Record<string, unknown>;
   const bindingsOf = (id: string) => db.prepare("SELECT role, device_id FROM automation_role_bindings WHERE automation_id = ? ORDER BY role").all(id);
 
@@ -214,6 +220,55 @@ describe("Installing a Library package as a disabled automation", () => {
     expect(engine.getRule(id)).toBeUndefined();
   });
 
+  describe("enabling against the reviewed revision", () => {
+    it("needs If-Match for an installed package, and refuses a stale one with revision-changed", async () => {
+      const id = (await install()).body.automationId as string;
+      const missing = await request(app).patch(`/api/automations/${id}/toggle`).set("Authorization", admin()).send({ enabled: true });
+      expect(missing.status).toBe(428);
+      expect((await toggle(id, true, admin(), 7)).body.details).toEqual({ reason: "revision-changed", revision: 1 });
+      expect(rule(id).enabled).toBe(0);
+      expect((await toggle(id, true, admin(), 1)).status).toBe(200);
+      expect(engine.getRule(id)).toBeDefined();
+    });
+
+    it("refuses activation after the source changed between review and enabling", async () => {
+      const id = (await install()).body.automationId as string;
+      const reviewed = revisionOf(id);
+      const project = (await request(app).get(`/api/automations/${id}/project`).set("Authorization", admin())).body;
+      const edited = project.files.map((f: { path: string; content: string }) => f.path === "logic/index.ts" ? { ...f, content: `${f.content}// edited after review\n` } : f);
+      expect((await request(app).put(`/api/automations/${id}/project`).set("Authorization", admin()).set("If-Match", `"${reviewed}"`).send({ files: edited, logicEntry: project.logicEntry, uiEntry: project.uiEntry })).status).toBe(200);
+      const stale = await toggle(id, true, admin(), reviewed);
+      expect(stale.status).toBe(409);
+      expect(stale.body.details).toEqual({ reason: "revision-changed", revision: reviewed + 1 });
+      expect(rule(id).enabled).toBe(0);
+      expect(engine.getRule(id)).toBeUndefined();
+    });
+
+    it("refuses activation after the bindings changed between review and enabling", async () => {
+      const id = (await install()).body.automationId as string;
+      const reviewed = revisionOf(id);
+      expect((await request(app).put(`/api/automations/${id}/role-bindings`).set("Authorization", admin()).set("If-Match", `"${reviewed}"`).send({ bindings: { pump: "pump-b" } })).status).toBe(200);
+      expect((await toggle(id, true, admin(), reviewed)).body.details.reason).toBe("revision-changed");
+      expect(rule(id).enabled).toBe(0);
+      // Reviewing again and enabling the current revision works.
+      expect((await toggle(id, true, admin(), reviewed + 1)).status).toBe(200);
+    });
+
+    it("checks the revision before the bindings, so a stale review never learns readiness", async () => {
+      const id = (await install({ trigger: CRON })).body.automationId as string;
+      expect((await toggle(id, true, admin(), 5)).body.details.reason).toBe("revision-changed");
+      expect((await toggle(id, true, admin(), 1)).body.details.reason).toBe("bindings-incomplete");
+    });
+
+    it("never needs or checks a revision to disable, and enabling does not advance it", async () => {
+      const id = (await install()).body.automationId as string;
+      expect((await toggle(id, true, admin(), 1)).status).toBe(200);
+      expect(revisionOf(id)).toBe(1);
+      expect((await request(app).patch(`/api/automations/${id}/toggle`).set("Authorization", admin()).set("If-Match", "\"99\"").send({ enabled: false })).status).toBe(200);
+      expect(rule(id).enabled).toBe(0);
+    });
+  });
+
   it("gives two installations of one package their own ids and bindings", async () => {
     const first = (await install()).body.automationId as string;
     const second = (await install({ trigger: CRON, name: "Water management (shed)", bindings: { pump: "pump-b", "level-sensor": "tank" } })).body.automationId as string;
@@ -280,12 +335,14 @@ describe("Installing a Library package as a disabled automation", () => {
     const createPlain = async () => (await request(app).post("/api/automations").set("Authorization", admin())
       .send({ name: "Plain", ruleType: "script", triggerType: "none", project: { files: [{ path: "logic/index.ts", content: "export default function run() {}" }] } })).body as { id: string; revision: number };
 
-    it("are still created enabled and registered, and toggle as before", async () => {
+    it("are still created enabled and registered, and toggle as before, with or without If-Match", async () => {
       const { id, revision } = await createPlain();
       expect(rule(id).enabled).toBe(1);
       expect(engine.getRule(id)).toBeDefined();
-      expect((await toggle(id, false)).status).toBe(200);
-      expect((await toggle(id, true)).status).toBe(200);
+      const plainToggle = (enabled: boolean) => request(app).patch(`/api/automations/${id}/toggle`).set("Authorization", admin()).send({ enabled });
+      expect((await plainToggle(false)).status).toBe(200);
+      expect((await plainToggle(true)).status).toBe(200);
+      expect((await toggle(id, true, admin(), revision + 3)).body.details.reason).toBe("revision-changed");
       expect(engine.getRule(id)).toBeDefined();
       expect(rule(id).revision).toBe(revision);
       expect((await request(app).get(`/api/automations/${id}/role-bindings`).set("Authorization", admin())).status).toBe(404);

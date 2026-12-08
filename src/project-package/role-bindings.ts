@@ -48,6 +48,7 @@ export function createRoleBindings(db: DatabaseType, getDevice: (id: string) => 
   const rolesStatement = lazy("SELECT requirements FROM automation_package_metadata WHERE automation_id = ?");
   const bindingsStatement = lazy("SELECT role, device_id FROM automation_role_bindings WHERE automation_id = ?");
   const bindingStatement = lazy("SELECT device_id FROM automation_role_bindings WHERE automation_id = ? AND role = ?");
+  const installedStatement = lazy("SELECT installed_from_digest FROM automation_package_metadata WHERE automation_id = ?");
 
   /** The roles the automation's package metadata declares, or null without metadata. */
   function declaredRoles(automationId: string): PackageRole[] | null {
@@ -67,6 +68,12 @@ export function createRoleBindings(db: DatabaseType, getDevice: (id: string) => 
 
   return {
     declaredRoles,
+
+    /** Whether the automation was installed from a Library package (its provenance digest is recorded). */
+    isInstalledPackage(automationId: string): boolean {
+      const row = installedStatement().get(automationId) as { installed_from_digest: string | null } | undefined;
+      return Boolean(row?.installed_from_digest);
+    },
 
     /** Every declared role with its binding and whether it is usable now. Null without metadata. */
     list(automationId: string): RoleBindingView[] | null {
