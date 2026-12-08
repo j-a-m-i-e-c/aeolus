@@ -1,6 +1,6 @@
 # Portable Automation Projects (F1)
 
-Status: **checkpoint 2: export, package metadata, inspect and the inert Library are implemented.** Checkpoint 1 delivered the codec (`src/project-package/package-codec.ts`). Checkpoint 2 added migration 024, `src/project-package/package-store.ts` and `src/api/routes/project-package.routes.ts`: see "Checkpoint 2 as built". Nothing creates or enables an automation from a package yet; checkpoint 3 needs approval first. The v3 programme (`AEOLUS_FIVE_PLATFORM_FEATURES_V3`, 7 December 2026) is the planning reference.
+Status: **checkpoint 3: installing as a disabled automation, device role bindings and the enable guard are implemented.** Checkpoints 1 and 2 delivered the codec, export, metadata, inspect and the inert Library. Checkpoint 3 added migration 025, `src/project-package/role-bindings.ts`, the install and bindings routes, the `roles` sandbox global and the guard on enabling: see "Checkpoint 3 as built". Frontend work (checkpoint 4) needs approval first. The v3 programme (`AEOLUS_FIVE_PLATFORM_FEATURES_V3`, 7 December 2026) is the planning reference.
 
 Roadmap: "Reusable Aeolus applications" ([ROADMAP](../ROADMAP.md)), issue #141, and the backlog item "Export and import individual automations".
 
@@ -119,28 +119,29 @@ Project sources are text and at most 512 KiB, so JSON is enough.
 
 Compiling remains a server-side step after decoding. Import compiles with esbuild to report errors, but stores no bundle and runs nothing. Activation compiles again on the destination.
 
-## Binding model (proposed)
+## Binding model (implemented in checkpoint 3)
 
 - **Roles:** a package declares named roles, each with required capabilities, an optional `deviceType` and `optional`.
-- **Binding:** at creation an admin binds each role to a local device. Every required role must be bound.
+- **Binding:** at installation, or later through the bindings route, each role is bound to a local device. Every required role must be bound before the automation can be enabled; an installation may leave one unbound and stays disabled.
   - A bound device must exist and report every required capability, and match `deviceType` when one is declared.
   - Optional roles may stay unbound.
   - Candidate devices are offered by those rules; the operator chooses.
-- **Storage:** bindings are stored per automation (a checkpoint 3 migration), never in automation state. State is writable by the automation and, through `fire` with `stateSet`, by `interact` users, who could otherwise redirect a role to another device.
-- **Runtime:** Logic reads bindings through a new read-only sandbox global, `roles.device(name): string | undefined` (with `roles.list()`), then uses the existing `devices.*` calls.
+- **Storage:** bindings are stored per automation (`automation_role_bindings`, migration 025), never in automation state. State is writable by the automation and, through `fire` with `stateSet`, by `interact` users, who could otherwise redirect a role to another device.
+- **Runtime:** Logic reads bindings through a read-only sandbox global, `roles.device(name): string | undefined`, then uses the existing `devices.*` calls. No other accessor was added.
   - A binding grants nothing. Device access is still decided by the automation's authority: unrestricted for admin-authored automations, the tab's exposed devices for scoped ones.
   - Binding a scoped automation to a device outside its tab is refused, so that it does not fail later.
-- **Enabling:** an automation with a required role whose device has since been removed cannot be enabled until it is rebound. This is the one guard the existing toggle route needs.
+- **Enabling:** an automation with a required role that is unbound, or whose device has since been removed or no longer reports the role's type and capabilities, cannot be enabled until it is rebound. The toggle route is the only path that sets `enabled = 1`, so it is where the guard is.
 - **Triggers** stay as they are: a reviewed topic, pattern or schedule. A role-based device trigger ("when the level sensor changes") is a possible later addition, not part of F1.
 
-## Authority model (proposed)
+## Authority model
 
 The host and the operator decide authority; package metadata never does.
-- **First slice:** admins only, and an activated automation is admin-authored (unrestricted), exactly as when an admin creates one today.
+- **First slice (implemented):** admins only, and an installed automation is admin-authored (unrestricted), exactly as when an admin creates one today.
+- **Declared requirements are configuration, not confinement.** The decision at checkpoint 3 was to defer, not reject, ADR-0012's proposal that declarations narrow an automation's authority by intersection (§5a) and its egress and event declarations (§9). An admin-authored automation still reaches MQTT, HTTP, events and every device through `devices.*`, so restricting one device path would not be least privilege. Before Aeolus installs untrusted third-party applications, host-enforced capability restrictions across every execution path must be designed separately. Installed projects are not described as confined by their declared requirements.
 - **Scoped activation:** creating from the library into a tab the user may write would follow the existing `requireTabPermission("write")` rule. It is a later step, because today an admin cannot create a scoped automation and that is a permission-model decision.
 - **Project APIs** stay unpublished. The Endpoints view shows the imported API as `no-api`; publishing is the normal admin flow (slug, review, publish), and grants and keys are issued locally.
 
-## Import and export API (checkpoint 2 implemented; the create route is checkpoint 3)
+## Import, export and install API (implemented)
 
 | Method | Path | Auth | Does |
 |---|---|---|---|
@@ -150,7 +151,8 @@ The host and the operator decide authority; package metadata never does.
 | `POST` | `/api/project-packages/library` | admin | Decode and compile-check, then store an inert library entry: the document, digest, package id and version, importer and time |
 | `GET` | `/api/project-packages/library`, `…/:id` | admin | List, and show one entry's summary and read-only source |
 | `DELETE` | `/api/project-packages/library/:id` | admin | Remove a library entry. Automations created from it are unaffected |
-| `POST` | `/api/project-packages/library/:id/create` (checkpoint 3) | admin | Create a **disabled** automation from the entry with reviewed name, trigger and bindings; store its package metadata and bindings. Enabling is the existing toggle |
+| `POST` | `/api/project-packages/library/:id/install` | admin | Create a **disabled** automation from the entry with a reviewed trigger, optional name and bindings; store its package metadata, provenance and bindings. Enabling is the existing toggle, guarded |
+| `GET`, `PUT` | `/api/automations/:id/role-bindings` | read / write on the automation | Show each role's binding and whether it is usable; set or clear bindings against the project revision |
 
 Library entries live in their own table, `library_projects`, not in `automation_rules`. Nothing in the engine, the automation list, the toggle route, Project APIs or the dashboard can reach a library entry, so it is inert by construction rather than by a flag every path must respect.
 
@@ -212,6 +214,87 @@ On upgrade it adds those two tables and leaves every existing row unchanged; the
 - The compile check is CPU work on the Pi. It is bounded by the project limits and two concurrent checks, but it runs within the request. Measure it on the Pi at checkpoint 4.
 - Library entries are not limited in number. They are admin-only and at most 2 MiB each; a count or size quota can follow if needed.
 - Package ids are not reserved. Anyone can export a package with any id, and `package.id` is a label, not an identity proof.
+## Checkpoint 3 as built
+
+**Migration 025** (`src/db/migrations/025-automation-role-bindings.ts`):
+
+- `automation_role_bindings`: `(automation_id, role)` primary key, so one device per role; FK to `automation_rules` with `ON DELETE CASCADE`; device id, who bound it and when. Indexed by device.
+- `automation_package_metadata.installed_from_digest`: the Library document digest an automation was installed from, `NULL` for automations authored here. Nullable, checked to be 64 characters when set.
+- **Upgrade:** adds a table and a nullable column; every existing row is unchanged (tested from 024 with metadata and Library rows). The column is added only if absent, so a repeated run is harmless. An older binary refuses the newer schema, as for every migration.
+
+**One rule for a usable binding** (`src/project-package/role-bindings.ts`). A role is usable when it is bound, its device is in the registry, and that device matches the role's `deviceType` and reports every declared capability. The same function decides:
+
+- whether a proposed binding is accepted;
+- whether an automation can be enabled;
+- what `roles.device()` returns on each call.
+
+Nothing ever substitutes another device. Capabilities are free-form strings that connectors report, so a match is configuration evidence, not proof that a command will succeed; Command Evidence remains the record of what happened.
+
+**Installing** (`POST /api/project-packages/library/:libraryId/install`, admin):
+
+1. The Library entry is read and verified again, and the trigger, which the request must supply, is validated with the same rules as `POST /api/automations`.
+2. The supplied bindings are checked, then the project is compiled with the shared two-at-a-time limit. Compiling bundles without evaluating.
+3. In one transaction, the bindings are checked again (a device removed during the compile is caught), and then the automation, its project, its metadata with provenance and its bindings are inserted. The insert is `insertScriptAutomation`, the same function `POST /api/automations` now uses, called with `enabled: false`.
+4. Nothing registers the rule. No Project API record, client, key or grant is created. Only `configuration:invalidated` is emitted, so dashboards refresh their automation lists.
+
+The response carries the trust notice, which checkpoint 4 shows before the operator enables the automation:
+
+> Imported projects contain executable automation code. Enabling this project allows it to run using your installation's automation permissions, including controlling physical devices and accessing permitted network and event capabilities. Device bindings configure which hardware the project expects; they do not restrict all other capabilities. Review the source and enable only projects you trust.
+
+**Bindings route** (`PUT /api/automations/:id/role-bindings`):
+
+- **Permission:** write on the automation; `interact` is not enough, and a non-admin can never change an admin-authored automation.
+- **Revision:** takes the project revision as `If-Match` and advances it.
+- **Scope:** a scoped automation may bind only devices its tab exposes.
+- **While enabled,** a required role cannot be cleared. Rebinding to another usable device is allowed.
+- **Not writable from anywhere else:** automation state, `fire` with `stateSet`, package metadata (strict schema, no bindings field) and source. A test shows each of these leaves the binding unchanged.
+
+**Every activation path.** Only five places register a rule with the engine:
+
+- **Create** (`POST /api/automations`, which always enables) is unchanged for ordinary automations. Install does not use it.
+- **`PUT /:id` and `PUT /:id/project`** re-register only an already-enabled automation. A test shows a disabled installation stays unregistered after both.
+- **Toggle** is the only path that sets `enabled = 1`. The guard runs before the update in one synchronous transaction: the bindings and requirements are read inside it, and the in-memory registry cannot change between the check and the update. That is atomic within the process, not a transaction over the registry.
+- **Startup** (`loadUiRules`) loads `enabled = 1` rows only, so a disabled installation is not loaded. A restart test shows this.
+
+Other paths, each tested or checked in code:
+
+- `fire` needs a registered rule, so it is `404` while the automation is disabled.
+- Named triggers dispatch only to registered rules.
+- The Project API serving path requires an enabled, admin-authored automation and an explicitly published snapshot; installing and enabling create neither.
+
+**After enabling,** a device may disappear or change. The automation stays enabled and `roles.device()` returns `undefined` from then on: there is no fallback, no rebinding and no replay. Logic is expected to act only on a defined result, and the authoring types say so. Disabling is never blocked.
+
+Startup does not disable automations whose required device is missing, because connector devices can appear after startup; the runtime lookup fails closed instead.
+
+**`roles.device(name)` in the sandbox:**
+
+- **Resolution:** done on the host for the executing rule id. The script cannot name another automation.
+- **Scoped automations** get `undefined` for a device their tab does not expose.
+- **Read-only:** the object is frozen.
+- **When absent:** it is exposed only when bindings are wired, as in production.
+- **Not a permission.** A binding does not change what an automation may command: `devices.action` still goes through the CommandService and the automation's scope, unchanged.
+
+**Tests:**
+
+- `src/__integration__/project-package-install.integration.test.ts` (12 tests), through the real stack on a migrated database. It covers:
+  - **Installing:** no registration, no cron timer, no command, nothing on either event bus but `configuration:invalidated`, and no API rows.
+  - **Refusals:** a missing trigger, an `enabled` or authority field, invalid bindings, non-admins; and nothing committed on refusal.
+  - **The enable guard:** an unbound role, changed capabilities, and a device removed between inspection and enabling.
+  - **Optional roles** left unbound.
+  - **Two installations** with independent bindings.
+  - **Bindings out of reach** of state, interact and metadata.
+  - **No other activation path:** fire, `PUT /:id/project` and `PUT /:id` while disabled.
+  - **A restart** with a fresh engine.
+  - **The API stays unpublished.**
+  - **Ordinary automations:** create, toggle and metadata without roles behave as before.
+- `src/__integration__/project-package-roles.integration.test.ts` (5 tests) runs `roles.device()` in a real isolated-vm isolate, covering per-automation resolution, an unbound optional role, undeclared roles and bad arguments. It also covers a device removed or retyped after enabling, where unchecked Logic issues no command to the other pump; a scoped automation; and Logic trying to replace `roles.device`.
+- **Unit and migration tests:** `role-bindings.test.ts` (7), `025-automation-role-bindings.test.ts` (3, fresh database and upgrade from 024), and a type-contract assertion for `roles`.
+
+**Limits:**
+
+- Requirements and bindings do not confine an installed automation (above).
+- The trust notice is returned by the API; showing it and requiring confirmation is checkpoint 4.
+- Enabling is logged at info, as other configuration changes are, with no separate audit table.
 ## Out of scope for F1
 
 - A marketplace, registry, cloud catalogue, signing, dynamic npm loading or a new service.
@@ -224,10 +307,5 @@ On upgrade it adds those two tables and leaves every existing row unchanged; the
 
 1. **Done.** This reconciliation; `src/project-package/package-codec.ts` (format, identity fields, validation and checksums) with `package-codec.test.ts` (43 tests). `normalizeProjectPath` is exported, with no behaviour change.
 2. **Done.** Export, package metadata, inspect and the inert Library: see "Checkpoint 2 as built".
-3. **Next, for approval.** Creating a disabled automation from a library entry, with migration 025 for `automation_role_bindings`:
-   - an internal create function shared with `POST /api/automations` that inserts `enabled = 0` and does not register;
-   - binding validation against the registry;
-   - the `roles` sandbox global and its types;
-   - the enable guard for missing bindings;
-   - audit.
-4. **Then.** Editor and dashboard: Export from the project menu, a Library page with an inspect view, bindings and the trust notice, and Playwright coverage of export, import, binding and enable between the two E2E installations.
+3. **Done.** Installing as a disabled automation, device role bindings and the enable guard: see "Checkpoint 3 as built".
+4. **Next, for approval.** Editor and dashboard: Export from the project menu, a Library page with an inspect view, bindings and the trust notice, and Playwright coverage of export, import, binding and enable between the two E2E installations.

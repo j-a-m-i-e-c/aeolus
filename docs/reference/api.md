@@ -77,7 +77,7 @@ or `TIMED_OUT` (504).
 | `POST` | `/api/automations` | Create a rule; new script rules require an Automation Project |
 | `PUT` | `/api/automations/:id` | Update rule metadata/trigger; script source updates use Project data |
 | `DELETE` | `/api/automations/:id` | Delete a rule |
-| `PATCH` | `/api/automations/:id/toggle` | Enable or disable a rule |
+| `PATCH` | `/api/automations/:id/toggle` | Enable or disable a rule. Enabling is refused with `409` (`details.reason: "bindings-incomplete"`, `problems`) while a required role its package declares is unbound or its device cannot fill it; disabling is never refused for this reason |
 | `POST` | `/api/automations/:id/fire` | Fire a rule manually |
 | `POST` | `/api/automations/trigger/:name` | Fire a named API trigger |
 | `GET` | `/api/automations/history` | Recent execution history |
@@ -92,6 +92,8 @@ or `TIMED_OUT` (504).
 | `DELETE` | `/api/automations/:id/state/:key` | Delete a state value |
 | `GET` | `/api/automations/:id/package-metadata` | The package identity and requirements set on a script automation (read on the automation). `404` when none is set |
 | `PUT` | `/api/automations/:id/package-metadata` | Set them: `{ package: { id, name, version, description?, license? }, requirements: { roles, connectors } }`. Write on the automation; `If-Match` is the project revision, which this advances like a source save (`428` without it, `409` when stale). `422` with `problems` for invalid declarations, any unknown field or a key shape |
+| `GET` | `/api/automations/:id/role-bindings` | Each declared role with its device and `status` (`bound`, `unbound`, `missing-device`, `incompatible`), and `activation: { ready, problems }`. Read on the automation; `404` without package metadata |
+| `PUT` | `/api/automations/:id/role-bindings` | `{ bindings: { role: deviceId \| null } }`. Write on the automation (never `interact`); a non-admin cannot change an admin-authored automation; `If-Match` is the project revision, which this advances. Each device must exist and report the role's type and capabilities, and a scoped automation may bind only devices its tab exposes (`422` `invalid-bindings`). A required role cannot be cleared while the automation is enabled. `409` `no-package-metadata` when no roles are declared |
 | `GET` | `/api/automations/:id/package` | Export as a [portable package](../architecture/portable-automation-projects.md), `application/vnd.aeolus.project-package+json`, with the project revision as `ETag`. An `If-Match` the project has moved on from is `409`. `409` with `details.reason` `no-package-metadata`, `not-a-project` or `has-condition`; `422` when the source holds a key shape |
 
 Package routes are refused in the public demo.
@@ -106,7 +108,8 @@ Inspecting or importing a package never creates, enables or runs an automation, 
 | `POST` | `/api/project-packages/library` | Verify and store in the inert Library: `201` when new, `200` with the existing entry for the same id, version and content, `409` (`version-conflict`) for the same id and version with different content |
 | `GET` | `/api/project-packages/library` | Entries without their documents |
 | `GET` | `/api/project-packages/library/:libraryId` | One entry, verified again, with its read-only source, trigger and requirements. `409` (`stored-package-invalid`) when the stored document no longer verifies |
-| `DELETE` | `/api/project-packages/library/:libraryId` | Remove the stored document (`204`) |
+| `POST` | `/api/project-packages/library/:libraryId/install` | `{ trigger: { type, topic?, cronExpression? }, name?, bindings?: { role: deviceId } }`. Create a new, **disabled**, admin-authored automation from the entry, with its metadata, provenance and bindings committed together (`201`). The trigger is required: the package's is only a suggestion. Registers no rule and creates no Project API record, client, key or grant. Required roles may be left unbound; `activation` then lists what stops enabling. The response carries the trust notice to show before enabling |
+| `DELETE` | `/api/project-packages/library/:libraryId` | Remove the stored document (`204`). Automations installed from it are unaffected |
 
 `POST /api/automations/:id/fire` exposes bounded interaction forms to ordinary `interact` users: `{ "eventName": "...", ...payload }` for a named UI event, or `{ "stateSet": { "key": "...", "value": ... } }` for an atomic persist-and-fire operation. `stateSet` applies the same key bound as `PUT /api/automations/:id/state`. Supplying an arbitrary `{ "context": { "topic": "...", "state": ... } }` envelope, or firing with no named UI event, is an admin-only authoring/debug capability.
 

@@ -111,12 +111,14 @@ The exposed API includes:
 - `shared` — durable current values shared between automations
 - `db` for historical Collections, when the Data Store is enabled
 - `events` when the automation-event service is available
+- `roles` — `roles.device(name)`, the local device bound to a role the automation's [package](../architecture/portable-automation-projects.md) declares
 - `http`
 - `log`
 - `context`
 
 Optional capabilities are omitted when their backing service is unavailable; their absence does not prevent otherwise-valid Logic from starting.
 
+`roles.device(name)` returns the device id an admin bound to that role, or `undefined` when the role is not declared, not bound (an optional role may stay unbound), or its device has been removed or no longer reports the role's declared type and capabilities. It is checked on every call and never substitutes another device, so Logic should act only on a defined result. For a scoped automation it is also `undefined` for a device the owning tab does not expose. A binding chooses hardware; it is not a permission: commands still go through the automation's own authority, and an admin-authored automation can still address any device through `devices.*`, MQTT, HTTP and events.
 The sandbox returns an explicit result for success, runtime failure, timeout, memory failure or runtime unavailability.
 
 Authored `http.get/post` uses the same outbound policy as runtime webhook actions: only public HTTP(S) destinations are allowed; localhost, LAN/private, link-local and reserved addresses are rejected, with every DNS answer checked at the moment the connection is made (so a rebinding answer cannot reach them); redirects are disabled and a 3xx is returned to the author; TLS certificates are verified; and request/response bodies are bounded (256 KiB / 1 MiB). Requests time out after 10 seconds by default. Authored code can pass `timeoutMs` for a slow public service; it is clamped to 1–25 seconds so one request still finishes inside the run's 30-second completion budget, and several slow requests should run together (`Promise.all`) rather than in sequence. Webhook actions always use the default. Neither method rejects: a refused, failed or timed-out request resolves with `status: 0` and the reason in `body`, for example `Outbound request timed out after 25000 ms`. Requests are sent with `Accept-Encoding: identity`; a server that compresses anyway is decoded within the 1 MiB limit. Transport headers (`Host`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Accept-Encoding`, `Proxy-*` and similar) are set by Aeolus and an author's values for them are ignored. Scoped (non-admin) automations may use `http.*` under the same public-only policy; the generic `webhook` action is still refused for scoped automations.

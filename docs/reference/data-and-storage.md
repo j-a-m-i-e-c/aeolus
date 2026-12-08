@@ -23,7 +23,7 @@ Core tables cover:
 - durable command history (`command_records` and `command_transitions`);
 - users, groups and refresh tokens;
 - MQTT credentials and system settings;
-- portable package metadata per automation (`automation_package_metadata`) and the inert Library of imported packages (`library_projects`, migration 024). No runtime path reads the Library;
+- portable package metadata per automation (`automation_package_metadata`) and the inert Library of imported packages (`library_projects`, migration 024). No runtime path reads the Library. Device role bindings per automation (`automation_role_bindings`) and the digest of the package an automation was installed from (`automation_package_metadata.installed_from_digest`), migration 025;
 - schema migration history.
 
 Generic MQTT devices may carry an optional `mqtt_command_profile` (a validated

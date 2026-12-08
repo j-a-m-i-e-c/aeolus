@@ -8,13 +8,12 @@
 > - **Superseded: the package format (§1, §2).** There is one wire format, `<id>-<version>.aeolus-project.json` with `format: "aeolus.project-package"` and `formatVersion: 1`. It has `package`, `project`, `trigger`, `requirements` and `integrity` sections, decoded strictly by `src/project-package/package-codec.ts`. The `*.aeolus` envelope with a `manifest` and `aeolus.project.json` is not implemented and will not be.
 > - **Superseded: replacing a version in the library (§6).** The same id and version with different content is refused as a conflict. The SHA-256 document digest this ADR asked for is stored on every library entry.
 > - **Implemented as proposed:** a JSON document rather than an archive (§1); library entries in their own table with no rule row, inert by construction (§4); import that validates, compile-checks and stores without running anything (§5).
-> - **Still open, for review at checkpoint 3:**
->   - declared permissions narrowing scope by intersection (§5a);
->   - egress and event declarations (§9);
->   - checking reads against observed telemetry (§3);
->   - `devices.role()` versus `roles.device()`.
+> - **Decided at checkpoint 3 (2026-12-08):**
+>   - **The role accessor is `roles.device(name)`**, not `devices.role()`. It returns the bound device id or `undefined`, and never another device.
+>   - **Deferred, not rejected:** declared permissions narrowing scope by intersection (§5a), and egress and event declarations (§9). An admin-authored automation still reaches MQTT, HTTP, events and every device through `devices.*`, so narrowing one path would not be least privilege. Host-enforced capability restrictions across every execution path must be designed separately before untrusted third-party applications are supported.
+>   - **Not implemented:** checking `reads` against observed telemetry (§3). Bindings are checked against the device type and reported capabilities.
 >
->   Until they are decided and enforced, installed packages have their automation's normal authority, and are described as trusted, self-authored code.
+>   Installed packages have their automation's normal authority, and are described as trusted, self-authored code, not as confined by their declared requirements.
 > Amended 2026-09-07, before acceptance, on two points that review found under-specified.
 >
 > 1. **Declared permissions describe less than imported code can do.** §2 justified
