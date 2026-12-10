@@ -34,29 +34,52 @@ type Outcome = { tone: "warn" | "error" | "ok"; message: string; problems?: Bind
 const bindingValues = (review: ActivationReview) =>
   Object.fromEntries(review.bindings.map((binding) => [binding.role, binding.deviceId ?? ""]));
 
-function SourceReview({ automationId }: { automationId: string }) {
-  const [files, setFiles] = useState<Array<{ path: string; content: string }> | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [selected, setSelected] = useState(0);
+type SourceState =
+  | { kind: "loading" }
+  | { kind: "failed" }
+  /** The server holds a different revision than the one under review. */
+  | { kind: "mismatch"; revision: number | null }
+  | { kind: "loaded"; revision: number; files: Array<{ path: string; content: string }> };
+
+/**
+ * The source of exactly the revision under review. It is fetched again whenever that
+ * revision changes, and shown only when the server's revision matches it: source from
+ * any other revision is never presented as what is being reviewed.
+ */
+function SourceReview({ automationId, revision, onReload }: { automationId: string; revision: number; onReload: () => void }) {
+  const [source, setSource] = useState<SourceState>({ kind: "loading" });
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
+    setSource({ kind: "loading" });
     authFetch(`${API_URL}/api/automations/${encodeURIComponent(automationId)}/project`, { cache: "no-store" })
       .then(async (res) => {
         if (!res.ok) throw new Error(String(res.status));
-        const project = await res.json() as { files: Array<{ path: string; content: string }> };
-        if (live) setFiles(project.files);
+        const project = await res.json() as { revision?: unknown; files: Array<{ path: string; content: string }> };
+        if (!live) return;
+        const loaded = typeof project.revision === "number" ? project.revision : null;
+        setSource(loaded === revision ? { kind: "loaded", revision, files: project.files } : { kind: "mismatch", revision: loaded });
       })
-      .catch(() => { if (live) setFailed(true); });
+      .catch(() => { if (live) setSource({ kind: "failed" }); });
     return () => { live = false; };
-  }, [automationId]);
-  if (failed) return <Notice tone="error">The source could not be loaded. Open the automation in the editor to read it before enabling.</Notice>;
-  if (!files) return <p className="text-[11px] text-[#6B7785]">Loading source…</p>;
-  const file = files[selected];
+  }, [automationId, revision]);
+  if (source.kind === "failed") return <Notice tone="error">The source could not be loaded. Open the automation in the editor to read it before enabling.</Notice>;
+  if (source.kind === "loading" || (source.kind === "loaded" && source.revision !== revision)) return <p className="text-[11px] text-[#6B7785]">Loading source…</p>;
+  if (source.kind === "mismatch") {
+    return (
+      <Notice tone="warn">
+        <p>The project changed again{source.revision !== null ? ` (it is now revision ${source.revision})` : ""}, so this is not the source of revision {revision} and is not shown. Reload the review to read and confirm the current version.</p>
+        <div className="mt-2"><Button onClick={onReload}>Reload the review</Button></div>
+      </Notice>
+    );
+  }
+  const file = source.files.find((candidate) => candidate.path === selectedPath) ?? source.files[0];
   return (
     <div className="space-y-2">
+      <p className="text-[10px] text-[#6B7785]">Source of revision {source.revision}.</p>
       <div className="flex flex-wrap gap-1" role="group" aria-label="Source files">
-        {files.map((candidate, index) => (
-          <Button key={candidate.path} aria-pressed={index === selected} tone={index === selected ? "primary" : "quiet"} onClick={() => setSelected(index)}>
+        {source.files.map((candidate) => (
+          <Button key={candidate.path} aria-pressed={candidate === file} tone={candidate === file ? "primary" : "quiet"} onClick={() => setSelectedPath(candidate.path)}>
             <span className="font-mono">{candidate.path}</span>
           </Button>
         ))}
@@ -65,7 +88,6 @@ function SourceReview({ automationId }: { automationId: string }) {
     </div>
   );
 }
-
 export function ActivationDialog({ automationId, onClose, onEnabled }: {
   automationId: string;
   onClose: () => void;
@@ -227,7 +249,7 @@ export function ActivationDialog({ automationId, onClose, onEnabled }: {
 
             <section aria-label="Source" className="space-y-2">
               <Button onClick={() => setShowSource((shown) => !shown)} aria-expanded={showSource}>{showSource ? "Hide source" : "Review source"}</Button>
-              {showSource && <SourceReview automationId={automationId} />}
+              {showSource && <SourceReview automationId={automationId} revision={review.revision} onReload={() => { setOutcome(null); void reload(); }} />}
             </section>
 
             {outcome && (

@@ -44,7 +44,10 @@ function open(props: Partial<Parameters<typeof ActivationDialog>[0]> = {}) {
   render(<ActivationDialog automationId="a1" onClose={onClose} onEnabled={onEnabled} {...props} />);
   return { onClose, onEnabled };
 }
-const enableButton = () => screen.getByRole("button", { name: "Enable project" });
+/** The project endpoint's answer for one revision. */
+const project = (revision: number | undefined, files: Array<{ path: string; content: string }>) =>
+  new Response(JSON.stringify({ revision, files, logicEntry: "logic/index.ts", uiEntry: null }), { status: 200 });
+const enableButton = () =>  screen.getByRole("button", { name: "Enable project" });
 const confirmBox = () => screen.getByRole("checkbox", { name: CONFIRMATION_LABEL });
 
 beforeEach(() => {
@@ -219,7 +222,7 @@ describe("ActivationDialog", () => {
 
   it("shows the current source to review, file by file", async () => {
     api.fetchActivation.mockResolvedValue(READY());
-    mockAuthFetch.mockResolvedValue(new Response(JSON.stringify({ files: [{ path: "logic/index.ts", content: "export default 1;" }, { path: "lib/x.ts", content: "export const x = 2;" }] }), { status: 200 }));
+    mockAuthFetch.mockResolvedValue(project(3, [{ path: "logic/index.ts", content: "export default 1;" }, { path: "lib/x.ts", content: "export const x = 2;" }]));
     open();
     await screen.findByText(/Every required role is bound/);
     fireEvent.click(screen.getByRole("button", { name: "Review source" }));
@@ -230,6 +233,57 @@ describe("ActivationDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Hide source" }));
     expect(screen.queryByText("export const x = 2;")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  });
+
+  it("refreshes an open source view to the new revision after revision-changed, never showing the old source as current", async () => {
+    api.fetchActivation.mockResolvedValueOnce(READY()).mockResolvedValueOnce({ ...READY(), revision: 4 });
+    api.enableReviewed.mockRejectedValue(new PackageRequestError(409, "changed", "revision-changed", [], 4));
+    mockAuthFetch
+      .mockResolvedValueOnce(project(3, [{ path: "logic/index.ts", content: "const reviewed = 3;" }]))
+      .mockResolvedValueOnce(project(4, [{ path: "logic/index.ts", content: "const edited = 4;" }]));
+    open();
+    await screen.findByText(/Every required role is bound/);
+    fireEvent.click(screen.getByRole("button", { name: "Review source" }));
+    expect(await screen.findByText("const reviewed = 3;")).toBeInTheDocument();
+    expect(screen.getByText("Source of revision 3.")).toBeInTheDocument();
+    // The project changes behind the dialog; enabling the reviewed revision is refused.
+    fireEvent.click(confirmBox());
+    fireEvent.click(enableButton());
+    expect(await screen.findByText(/changed after you reviewed it \(it is now revision 4\)/)).toBeInTheDocument();
+    expect(await screen.findByText("const edited = 4;")).toBeInTheDocument();
+    expect(screen.queryByText("const reviewed = 3;")).toBeNull();
+    expect(screen.getByText("Source of revision 4.")).toBeInTheDocument();
+    expect(mockAuthFetch).toHaveBeenCalledTimes(2);
+    // The existing guard and confirmation reset still apply to the new revision.
+    expect(confirmBox()).not.toBeChecked();
+    expect(screen.getByText(/Enables revision 4/)).toBeInTheDocument();
+  });
+
+  it("withholds source from a revision other than the one under review, and reloads on request", async () => {
+    api.fetchActivation.mockResolvedValueOnce(READY()).mockResolvedValueOnce({ ...READY(), revision: 5 });
+    mockAuthFetch
+      .mockResolvedValueOnce(project(5, [{ path: "logic/index.ts", content: "const newer = 5;" }]))
+      .mockResolvedValueOnce(project(5, [{ path: "logic/index.ts", content: "const newer = 5;" }]));
+    open();
+    await screen.findByText(/Every required role is bound/);
+    fireEvent.click(confirmBox());
+    fireEvent.click(screen.getByRole("button", { name: "Review source" }));
+    expect(await screen.findByText(/it is now revision 5\), so this is not the source of revision 3/)).toBeInTheDocument();
+    expect(screen.queryByText("const newer = 5;")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Reload the review" }));
+    expect(await screen.findByText("const newer = 5;")).toBeInTheDocument();
+    expect(screen.getByText(/Enables revision 5/)).toBeInTheDocument();
+    expect(confirmBox()).not.toBeChecked();
+  });
+
+  it("withholds source the server sends without a revision", async () => {
+    api.fetchActivation.mockResolvedValue(READY());
+    mockAuthFetch.mockResolvedValue(project(undefined, [{ path: "logic/index.ts", content: "const unknown = 0;" }]));
+    open();
+    await screen.findByText(/Every required role is bound/);
+    fireEvent.click(screen.getByRole("button", { name: "Review source" }));
+    expect(await screen.findByText(/The project changed again, so this is not the source of revision 3/)).toBeInTheDocument();
+    expect(screen.queryByText("const unknown = 0;")).toBeNull();
   });
 
   it("says when the source cannot be loaded", async () => {

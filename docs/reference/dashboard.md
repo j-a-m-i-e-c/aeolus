@@ -64,7 +64,7 @@ Enabling an installed project is a separate screen. It shows:
 - the server's trust notice, verbatim;
 - the package and the digest of the document it was installed from, worded as original provenance: later edits are not checked against it;
 - each role's binding and readiness, with a picker to bind or rebind (saving advances the revision), and the note that a binding selects hardware but does not limit what an admin-authored project can do;
-- the current source, on request.
+- on request, the source of exactly the revision under review. It is fetched again when that revision changes, and withheld, with a prompt to reload the review, if the server already holds a different revision.
 
 **Enable project** stays disabled until every required role is usable, the bindings are saved, and the confirmation checkbox is ticked. It sends the reviewed revision as `If-Match`. If the project changed after review, or a role stopped being usable, nothing is enabled: the screen reloads the review, shows why, and asks for confirmation again.
 ### Users and MQTT security
