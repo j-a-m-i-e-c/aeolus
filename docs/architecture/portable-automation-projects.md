@@ -1,6 +1,6 @@
 # Portable Automation Projects (F1)
 
-Status: **checkpoint 4: the dashboard flow is implemented, awaiting review.** Checkpoints 1 and 2 delivered the codec, export, metadata, inspect and the inert Library. Checkpoint 3 added migration 025, `src/project-package/role-bindings.ts`, the install and bindings routes, the `roles` sandbox global and the guard on enabling. Checkpoint 4 added the reviewed revision on enable, the activation review route, the dashboard (Export, the Library, the install form and the activation screen), the two-installation Playwright walkthrough and a package compile measurement: see "Checkpoint 4 as built". F2 has not started. The v3 programme (`AEOLUS_FIVE_PLATFORM_FEATURES_V3`, 7 December 2026) is the planning reference.
+Status: **accepted at `458406e` (10 December 2026).** Checkpoints 1 and 2 delivered the codec, export, metadata, inspect and the inert Library. Checkpoint 3 added migration 025, `src/project-package/role-bindings.ts`, the install and bindings routes, the `roles` sandbox global and the guard on enabling. Checkpoint 4 added the reviewed revision on enable, the activation review route, the dashboard (Export, the Library, the install form and the activation screen), the two-installation Playwright walkthrough and a package compile measurement: see "Checkpoint 4 as built". One item is deferred: measuring package compilation on Raspberry Pi hardware (see "Deferred performance validation"); it does not block F2. F2 is designed in [Project deployment history](project-deployments.md).
 
 Roadmap: "Reusable Aeolus applications" ([ROADMAP](../ROADMAP.md)), issue #141, and the backlog item "Export and import individual automations".
 
@@ -343,6 +343,10 @@ Decoding and verifying took at most 4 ms natively and 32 ms emulated (warm media
 - The activation screen offers at most 50 candidates per role, and says how many more exist.
 - A device that returns after the screen reported it missing shows only after the screen is opened again.
 
+## Deferred performance validation
+
+The package compile benchmark has run only natively on x64 and under ARM64 emulation (above). Measuring it on Raspberry Pi hardware is deferred performance validation, accepted as not blocking F2. Run it with `node scripts/h6/pi-validation.mjs`, which includes the step, or on its own as in [Validate Aeolus on a Raspberry Pi](../how-to/validate-on-raspberry-pi.md), and record the figures here. The F2 crash-point tests on ARM64 are a natural point to do it.
+
 ## Out of scope for F1
 
 - A marketplace, registry, cloud catalogue, signing, dynamic npm loading or a new service.
@@ -356,4 +360,4 @@ Decoding and verifying took at most 4 ms natively and 32 ms emulated (warm media
 1. **Done.** This reconciliation; `src/project-package/package-codec.ts` (format, identity fields, validation and checksums) with `package-codec.test.ts` (43 tests). `normalizeProjectPath` is exported, with no behaviour change.
 2. **Done.** Export, package metadata, inspect and the inert Library: see "Checkpoint 2 as built".
 3. **Done.** Installing as a disabled automation, device role bindings and the enable guard: see "Checkpoint 3 as built".
-4. **Done, for review.** Enabling against the reviewed revision, the activation review route, Export, the Library, the install form and the activation screen, the two-installation Playwright walkthrough and the package compile measurement: see "Checkpoint 4 as built".
+4. **Done, accepted.** Enabling against the reviewed revision, the activation review route, Export, the Library, the install form and the activation screen, the two-installation Playwright walkthrough and the package compile measurement: see "Checkpoint 4 as built".
