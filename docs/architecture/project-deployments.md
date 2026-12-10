@@ -1,6 +1,6 @@
 # Project deployment history and safe rollback (F2)
 
-Status: **D0 design proof, for review.** Nothing in this document is implemented. D0 adds no migration, route or product code: only this design, [ADR-0028](../adr/0028-project-deployment-history.md) (Proposed) and characterization tests in `src/__integration__/f2-d0-baseline.integration.test.ts`. D1–D3 need approval first.
+Status: **D0 approved on 10 December 2026, with the decisions recorded below. D1 is approved and in progress.** D0 delivered this design, [ADR-0028](../adr/0028-project-deployment-history.md) and the characterization tests in `src/__integration__/f2-d0-baseline.integration.test.ts`. D1 is immutable history, the baseline migration, capture, bounded retention, reading history and pure preview; Save behaves as before. D2 (the active pointer and activation service) and D3 (restore) need separate approval.
 
 Baseline: `main` at `458406e` (F1 accepted). Latest migration: 025. Planning reference: the v3 programme, F2 (`docs/temp/AEOLUS_FIVE_PLATFORM_FEATURES_V3_COMBINED_2026-12-07.md`). Where that document's pseudocode differs from the code, the code and this document are authoritative.
 
@@ -87,19 +87,28 @@ The only `await` is the compile, between reading the row and the transaction; th
 
 ## Proposed design
 
-The decision is recorded in [ADR-0028](../adr/0028-project-deployment-history.md). The parts marked **(decision n)** depend on the [decisions below](#decisions-needing-approval).
+The decision is recorded in [ADR-0028](../adr/0028-project-deployment-history.md). The parts marked **(decision n)** follow the [approved decisions](#decisions-approved-10-december-2026).
 
 ### What a deployment contains
 
 A deployment is an immutable row, created in the same transaction that changes the running source. It holds:
 
 - **Source:** the file tree, `logicEntry` and `uiEntry`, exactly as saved. Compiled bundles are not stored: a restore compiles again with the current compiler, and preview shows the result.
-- **Deployable configuration:** trigger type, topic and cron expression; trigger condition; package declarations (identity, roles and connectors), when the automation has them.
+- **Deployable configuration:** trigger type, topic and cron expression; trigger condition; package declarations (identity, roles and connectors), when the automation has them. The trigger and condition are one pair.
 - **Identity and lineage:** a per-automation `generation` (1, 2, 3 …, unique per automation), the authoring revision it produced, `origin` (`baseline`, `saved`, `installed`, `restored`) and, for a restore, the generation it was copied from. For an installed package it also holds the provenance digest.
 - **Who and when:** actor, time and an optional note.
 - **Fingerprint:** SHA-256 of the canonical JSON (the codec's `canonicalJson`) of the source and the deployable configuration. It is used to detect identical content and to check, at startup, that the running source matches the active deployment.
 
-It never holds bindings, state, secrets, API slugs, snapshots, clients, keys, grants or any journal data. Bindings at the time of a deployment may be recorded as read-only evidence (decision 2), and are never restored from it.
+It never holds bindings (not even as evidence), state, API slugs, snapshots, clients, keys, grants or journal data, and nothing copies a managed secret, keyring or credential table into it. The source itself is treated as sensitive: authored files can contain credential literals, so history is readable only by those who can read the automation's current source, and is never logged.
+
+**When a deployment is captured.** Every save that changes deployable content creates one, in the same transaction as the save:
+
+- creating a script automation (`created`), installing from the Library (`installed`, with the provenance digest);
+- `PUT /:id/project` and `PUT /:id` (`source`);
+- `PUT /:id/package-metadata` (`metadata`): package declarations are deployable, and change the fingerprint even when no compiled code changes;
+- the migration baseline (`baseline`) and, in D3, restores (`restored`).
+
+Binding changes, enable, disable, renaming and automation state never create one. A save whose content is identical to the newest deployment (for example a rename, or saving unchanged source) creates none: the history records content changes, and an identical entry would only use quota. Form rules have no history.
 
 ### One active source
 
@@ -118,20 +127,17 @@ Save, restore, install, enable and startup all go through one service:
    - move the pointer;
    - advance the revision.
 3. **Reconcile after commit, synchronously and idempotently:** unregister, register from the active deployment, emit the invalidation. Registering twice is harmless: the registry replaces the entry and cron stops the old timer.
-4. **If registration fails after commit**, the pointer stays at the new deployment, nothing is registered, and the automation reports "active source not running" with the error (decision 3). The previous source is never run silently in its place.
+4. **If registration fails after commit**, the pointer stays at the new deployment, nothing is registered, and the automation reports "active source not running" with the error (decision 3). The failure is a runtime status kept apart from the deployment row, which never changes; there is no automatic rollback and no retry loop. The previous source is never run silently in its place.
 
 A failed compile or a stale revision leaves the active deployment, the projection and the runtime untouched. The [D0 tests](#d0-proof) show the current save path already behaves that way.
 
-### Executions during an activation (decision 6)
+### Executions during an activation (decision 6, approved)
 
-The proposed contract:
-
-- **Running executions finish on the source they started with**, within the existing 5 s and 30 s bounds. Their commands are allowed. Refusing a later command in a sequence could leave equipment half-way (a valve opened and never closed), which is worse than letting a bounded execution finish.
-- **Queued requests do not survive an activation, a disable or a delete.** At dequeue the engine checks that the request's `Rule` is still the registered one. If it is not, the request is dropped and logged as superseded. This closes the seam the D0 test pins: today a request queued before a swap runs the old source.
+- **Running executions finish on the source they started with**, within the existing 5 s and 30 s bounds, and keep their original deployment identity in evidence even if they finish after the next activation. Their commands are allowed. Aeolus does not claim that a command already dispatched can be cancelled or reversed.
+- **Superseded queued requests are dropped** on activation, disable and delete. At dequeue the engine checks that the request's `Rule` is still the registered one; if not, the request is dropped and logged as superseded. This closes the seam the D0 test pins.
 - **The next trigger after commit runs the new source.** Nothing runs to catch up for triggers that arrived during the swap.
-- **Evidence (D2, optional):** the execution context carries the deployment generation, so execution history and command evidence can say which source issued a command.
-- **For equipment that must not overlap two versions**, restore offers "disable first". It disables, waits until the rule has no running executions (the engine reports a per-rule active count), then activates disabled or re-enables.
-
+- **Restoring an enabled automation drains first by default.** The automation stops taking new work, the restore waits until it has no running executions, then the restored source starts. Two versions never overlap in this mode. If draining does not finish within a stated timeout, or fails, the restore is refused with that reason and the automation is left in a state the response names; it is never silently overlapped.
+- **Evidence (D2):** execution history and command records gain a nullable deployment generation. Existing records keep `NULL`. The generation comes from the `Rule` the execution started with, so an old in-flight execution keeps its own.
 ### Restart recovery (D2)
 
 - A crash leaves either the old state (revision, projection and pointer) or the new one, because they commit together.
@@ -152,8 +158,9 @@ Restore is a new deployment with `origin: "restored"`, built from an old deploym
 
    It returns the revision it was based on.
 2. **Restore** requires that revision as `If-Match`. If anything changed since the preview, it gets `409` and nothing is restored.
-3. **Triggers and bindings** (decision 2):
-   - the operator chooses between the restored trigger and the current one, and the preview shows both;
+3. **Triggers and bindings** (decision 2, approved):
+   - source and package declarations come from the old deployment;
+   - by default the current trigger and condition are kept, as a pair; the operator can choose the historical pair instead, and the preview shows both;
    - bindings are never taken from history;
    - a role the restored version no longer declares has its binding removed;
    - a role it adds starts unbound;
@@ -161,7 +168,7 @@ Restore is a new deployment with `origin: "restored"`, built from an old deploym
 4. **Project API:** nothing changes. Callers keep getting the published snapshot, subject to its live checks. A restore never publishes, even when the restored API matches an earlier snapshot, and never revives a grant, key, client or slug.
 5. **Installed packages:** provenance is unchanged, and a restore needs the same authority as an edit.
 
-### Permissions (decision 4)
+### Permissions (decision 4, approved)
 
 | Action | Who |
 |---|---|
@@ -170,10 +177,21 @@ Restore is a new deployment with `origin: "restored"`, built from an old deploym
 | Preview, restore, pin, note | Write on the automation, with the existing rule that a non-admin cannot change an admin-authored automation |
 | Public demo | Refused, as for packages |
 
-### Retention (decision 5)
+### Retention (decision 5, approved)
 
-Each automation keeps its active deployment, any pinned deployments, and the most recent ones up to a count and a byte cap. The oldest unpinned deployments go first. Pruning runs inside the deployment transaction, so there is no background job. The active deployment is never pruned. Deleting an automation deletes its history (decision 7).
+Limits: **25 deployments and 8 MiB per automation, 128 MiB across the installation.** Bytes are the stored content size. Every deployment counts, including protected ones.
 
+**Protected deployments** are never pruned: each automation's active deployment (in D1, its newest) and every pinned deployment.
+
+**Capture** inserts the new deployment and then, in the same transaction:
+
+1. while the automation is over its count or byte limit, deletes its oldest unprotected deployment (lowest generation);
+2. while the installation is over its byte limit, deletes the oldest unprotected deployment of any automation (ordered by creation time, then automation id, then generation);
+3. if a limit is still exceeded because only protected deployments remain, refuses with `409` (`details.reason: "history-full"`, the limit, and what is protected). The transaction rolls back: the save does not happen, and nothing is pruned.
+
+A save can therefore be refused over quota. Aeolus does not promise that saves always succeed when protected history fills the space.
+
+**Pinning** keeps room for the next save. A pin is refused (`409`, `details.reason: "pin-limit"`) if, with it, an automation would have more than 24 pinned deployments, its pinned bytes would leave less than 1 MiB under its byte limit, or the installation's protected bytes would leave less than 1 MiB under the installation limit. Unpinning always works. Pinning does not advance the authoring revision.
 ### Audit
 
 The deployment rows are the record: actor, time, origin, lineage, note and outcome. They are also logged at info. There is no new audit system, and Project API audit is not used for source events.
@@ -216,7 +234,7 @@ Each row maps the programme's acceptance table to the stage that proves it.
 | History is captured without changing behaviour | Every save, install and create writes exactly one deployment in the same transaction. A refused save (stale revision, compile error, invalid API) writes none and leaves the runtime untouched. | D1 |
 | Upgrade of a real database | A copy of a representative database with script, form and legacy rules, and published APIs with grants: after migration each script automation has one `baseline` deployment, form rules have none, every API serves as before, no rule is registered differently, and no execution or command happens. A repeated run changes nothing. | D1 |
 | Retention | At the count and byte limits the oldest unpinned deployments go. Active and pinned ones stay. The total stays within the cap after many saves. | D1 |
-| Preview is pure | Preview writes no row, advances no revision, registers nothing and emits nothing. It reports compile errors, the diff, trigger, role and API impact, and running executions. | D1 |
+| Preview is pure | Preview writes no row, advances no revision, registers nothing and emits nothing. It reports compile errors, the diff, trigger, role and API impact. Running executions are added with the drain in D2. | D1 |
 | Concurrent restores and edits | Two restores from the same preview: one commits, the other gets `409`, and exactly one new generation exists. A restore against an editor's save: one wins and no work is lost silently. | D2/D3 |
 | Broken candidate | A compile error, invalid API import graph or failed binding guard leaves the active deployment, projection, registration and timer exactly as they were. | D2 |
 | Crash points (child process, `SIGKILL`) | A kill after compile, after commit, and between commit and registration. Each restart gives one deterministic active generation, one rule, at most one timer, a projection matching its fingerprint, no execution on startup and no command record. | D2 |
@@ -231,47 +249,41 @@ Each row maps the programme's acceptance table to the stage that proves it.
 | End to end | Playwright: edit, break, see the failure, open history, preview, restore with a note, see the restored source running, and confirm the published API is unchanged. | D3 |
 | Raspberry Pi | The crash-point and activation tests on ARM64, with the deferred F1 compile benchmark in the same run. | D2/D3 |
 
-## Decisions needing approval
+## Decisions (approved 10 December 2026)
 
-1. **Does Save stay immediately active?** *Recommended: yes.* Every successful save is a deployment and runs at once, as today. "Staging" means the pure preview before a restore, not a draft that is saved but not running. The alternative is a saved-but-inactive draft with a separate Deploy action. That gives a cleaner history, but changes both editors, local drafts, F1 activation and the Endpoints view, and two sources (draft and active) must be shown everywhere. If you prefer it, it should land in D2 together with the activation service, not half in D1.
-2. **What does a restore carry?** *Recommended:*
-   - source and package declarations come from the old deployment;
-   - the trigger is the operator's choice, shown against the current one, defaulting to the current trigger;
-   - bindings never come from history; roles the restored version drops lose their binding, and roles it adds start unbound;
-   - bindings at deployment time are kept only as read-only evidence.
+1. **Save stays immediately active.** Every source or configuration save that changes deployable content is a deployment. F2 v1 has no separate draft and deploy workflow.
+2. **Restore** brings back source and package declarations. It keeps the current trigger and condition as a pair by default, with an explicit option to restore the historical pair. Historical bindings are never restored, and deployments do not store binding values.
+3. **Registration failure fails closed.** The automation shows "active source not running", with no automatic rollback and no retry loop. The failure status is kept apart from the immutable deployment content.
+4. **History follows source-read permission.** Historic source is treated as potentially sensitive.
+5. **Retention:** 25 deployments and 8 MiB per automation, 128 MiB per installation. Active and pinned deployments count and cannot be pruned. Pruning is deterministic, and saves are refused explicitly when protected history leaves no room.
+6. **Executions:** running ones finish on their original source; superseded queued requests are dropped on activation, disable and delete. Restoring an enabled automation drains current executions first by default, with no overlap; a timeout or failure is explicit.
+7. **Deleting an automation deletes its history.**
+8. **Deployment identity in evidence:** nullable generation fields on execution history and command records (D2). An old in-flight execution keeps its original identity.
+9. **Creation, F1 installation and the migration baseline are deployments.**
 
-   Also choose whether the trigger condition follows the source or the trigger.
-3. **What happens when registration fails after commit?** *Recommended:* the pointer stays at the new deployment, nothing runs, and the automation is visibly "active source not running", in the list, the pane and `/api/health`. There is no automatic fallback to the previous source and no retry loop; a restart, an enable or a restore retries. The alternatives are disabling it through the journaled reduction, or a compensating transaction back to N. Both run, or stop, something the operator did not choose.
-4. **Who can read history?** *Recommended:* the same as reading source today, read on the automation. Today anyone with read access to a tab that exposes an automation can read its full source. F2 does not narrow that. A separate "source" permission would be its own change.
-5. **What are the retention limits?** *Recommended:* per automation, the active deployment, pinned ones, and the 25 most recent, within 8 MiB (oldest unpinned pruned first). Installation-wide, 128 MiB, beyond which saving still works but the oldest unpinned deployments across all automations are pruned and a warning is logged. A typical 40 KiB project keeps 25 versions in about 1 MiB; a project at the 512 KiB limit keeps about 16.
-6. **What happens to executions during an activation?** *Recommended:*
-   - running executions finish on their source and their commands are allowed;
-   - queued requests are dropped at dequeue;
-   - the next trigger runs the new source;
-   - there is no fencing of later commands from a superseded execution;
-   - "disable first" is offered for equipment that must not overlap two versions.
+Corrections approved for D1:
 
-   The alternative is to refuse commands from superseded executions after commit. It stops a defective N sooner, but can leave equipment mid-sequence.
-7. **Does deleting an automation delete its history?** *Recommended: yes, with the automation.* Source may contain literals the operator meant to delete. The alternative is to keep history after delete for undelete, which F2 does not otherwise need.
-8. **Is the deployment generation recorded in execution history and command evidence?** *Recommended: yes, in D2*, as nullable columns, so evidence says which source issued a command. That is a schema change to two existing tables.
-9. **Should installs, creates and the baseline count as deployments?** *Recommended: yes*, with `origin` `installed`, `saved` or `baseline`, so every automation's history starts at a known point. The baseline invents no package id, version or earlier ancestry.
+- Package metadata changes are captured as deployments. Binding-only and enable or disable changes are not. Revisions, generations and the active projection stay coherent: after every capture, the newest deployment's fingerprint equals the fingerprint of what is stored.
+- Pinning and retention are consistent, including quota exhaustion and atomic failure (see "Retention").
 
-## Stage boundaries (not started)
+## Tracked issues outside F2
 
-- **D1:** migration 026 (deployments, no pointer yet), capture on every save, install and create, baseline backfill, list, read and pure preview, retention. Save semantics are unchanged, and nothing is called staged deployment or rollback.
+Found during D0. They are present behaviour, not caused by F2, and each is tracked on its own.
+
+| Id | Issue | Gate |
+|---|---|---|
+| F2-T1 | After an automation is deleted, `EMPTY_SCOPED` refuses device, publish and webhook actions, but `CommandService.checkScope` lets other action types through. | Must be fixed before D2 lifecycle safety is accepted |
+| F2-T2 | `stateStore.deleteAll` runs outside the delete transaction and `automation_state` has no foreign key, so an in-flight `state.set` can recreate state for a deleted automation. | Must be fixed before D2 lifecycle safety is accepted |
+| F2-T3 | A Project API grant's route fingerprint covers method, path, handler name and response schema, not handler code, so republishing changed handler code keeps existing grants (ADR-0027 behaviour). | Separate security review. F2 never republishes. |
+## Stage boundaries
+
+- **D1 (approved):** migration 026 (deployments, no pointer yet), capture on every deployable save (create, install, source, trigger and package metadata), baseline backfill, list, read, pin and pure preview, bounded retention. Save semantics are unchanged, and nothing is called staged deployment or rollback.
 - **D2:**
   - the active pointer and the activation service used by every path;
   - queued-request dropping;
   - the startup fingerprint check and the failure state;
-  - the generation in evidence (if decision 8 is approved);
+  - the generation in execution history and command records;
+  - fixes for F2-T1 and F2-T2, before D2 lifecycle safety is accepted;
   - UI coherence;
   - crash-point tests and an ARM64 run.
 - **D3:** restore with preview and note, the Deployment History UI with diff and warnings, integration, Playwright and simulated-actuator tests.
-
-## Seen during D0, outside F2
-
-These are present behaviour, not caused by F2. They are recorded for a separate decision rather than fixed here.
-
-- After an automation is deleted, `EMPTY_SCOPED` refuses device, publish and webhook actions but not every action type (`CommandService.checkScope`).
-- `stateStore.deleteAll` runs outside the delete transaction, and `automation_state` has no foreign key, so a `state.set` in flight can recreate rows for a deleted automation.
-- A Project API grant's route fingerprint covers method, path, handler name and response schema, not handler code. Republishing changed handler code keeps existing grants (ADR-0027 behaviour). F2 does not republish, so it does not make this worse.

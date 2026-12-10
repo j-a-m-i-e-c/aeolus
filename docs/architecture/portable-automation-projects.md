@@ -1,6 +1,6 @@
 # Portable Automation Projects (F1)
 
-Status: **accepted at `458406e` (10 December 2026).** Checkpoints 1 and 2 delivered the codec, export, metadata, inspect and the inert Library. Checkpoint 3 added migration 025, `src/project-package/role-bindings.ts`, the install and bindings routes, the `roles` sandbox global and the guard on enabling. Checkpoint 4 added the reviewed revision on enable, the activation review route, the dashboard (Export, the Library, the install form and the activation screen), the two-installation Playwright walkthrough and a package compile measurement: see "Checkpoint 4 as built". One item is deferred: measuring package compilation on Raspberry Pi hardware (see "Deferred performance validation"); it does not block F2. F2 is designed in [Project deployment history](project-deployments.md).
+Status: **accepted at `458406e` (10 December 2026).** Checkpoints 1 and 2 delivered the codec, export, metadata, inspect and the inert Library. Checkpoint 3 added migration 025, `src/project-package/role-bindings.ts`, the install and bindings routes, the `roles` sandbox global and the guard on enabling. Checkpoint 4 added the reviewed revision on enable, the activation review route, the dashboard (Export, the Library, the install form and the activation screen), the two-installation Playwright walkthrough and a package compile measurement: see "Checkpoint 4 as built". Package compilation has since been measured natively on a Raspberry Pi 5 at `458406e` (see "Raspberry Pi validation"). F2 is designed in [Project deployment history](project-deployments.md).
 
 Roadmap: "Reusable Aeolus applications" ([ROADMAP](../ROADMAP.md)), issue #141, and the backlog item "Export and import individual automations".
 
@@ -338,15 +338,22 @@ Decoding and verifying took at most 4 ms natively and 32 ms emulated (warm media
 
 **Limits:**
 
-- The measurements above are not from Raspberry Pi hardware. On the Pi, run the command in [Validate Aeolus on a Raspberry Pi](../how-to/validate-on-raspberry-pi.md) or the full validation, which records them.
+- The measurements above are not from Raspberry Pi hardware; the Pi 5 results are in "Raspberry Pi validation" below. To repeat them, run the command in [Validate Aeolus on a Raspberry Pi](../how-to/validate-on-raspberry-pi.md) or the full validation.
 - Memory is sampled every 10 ms. A peak shorter than that can be missed; the esbuild service keeps most of its heap between builds, so its figure is close.
 - The activation screen offers at most 50 candidates per role, and says how many more exist.
 - A device that returns after the screen reported it missing shows only after the screen is opened again.
 
-## Deferred performance validation
+## Raspberry Pi validation
 
-The package compile benchmark has run only natively on x64 and under ARM64 emulation (above). Measuring it on Raspberry Pi hardware is deferred performance validation, accepted as not blocking F2. Run it with `node scripts/h6/pi-validation.mjs`, which includes the step, or on its own as in [Validate Aeolus on a Raspberry Pi](../how-to/validate-on-raspberry-pi.md), and record the figures here. The F2 crash-point tests on ARM64 are a natural point to do it.
+The package compile benchmark passed natively on a Raspberry Pi 5 (ARM64) at `458406e`, reported by the maintainer on 10 December 2026:
 
+| Scenario | Warm compile |
+|---|---|
+| Typical, 16 files with a UI | 19.7 ms |
+| Near the size limits, 64 files | 63.2 ms |
+| Two near-limit compiles at once | 106.2 ms |
+
+Peak resident memory of the concurrent run's process group was about 248 MiB, and `vcgencmd get_throttled` reported `throttled=0x0`. The emulated figures above overstated both time and memory, as expected.
 ## Out of scope for F1
 
 - A marketplace, registry, cloud catalogue, signing, dynamic npm loading or a new service.
