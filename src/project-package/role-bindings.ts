@@ -82,6 +82,15 @@ export function createRoleBindings(db: DatabaseType, getDevice: (id: string) => 
       return new Map(rows.map((row) => [row.automation_id, { installed: row.installed_from_digest !== null }]));
     },
 
+    /**
+     * How the automation's current bindings would fill `roles` (for example a historical
+     * version's roles), by the same rule as `list`. Reads only; never picks a device.
+     */
+    evaluate(automationId: string, roles: PackageRole[]): RoleBindingView[] {
+      const bound = new Map((bindingsStatement().all(automationId) as BindingRow[]).map((row) => [row.role, row.device_id]));
+      return roles.map((role) => view(role, bound.get(role.name) ?? null));
+    },
+
     /** Every declared role with its binding and whether it is usable now. Null without metadata. */
     list(automationId: string): RoleBindingView[] | null {
       const roles = declaredRoles(automationId);

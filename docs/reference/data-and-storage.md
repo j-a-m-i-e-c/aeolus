@@ -24,6 +24,7 @@ Core tables cover:
 - users, groups and refresh tokens;
 - MQTT credentials and system settings;
 - portable package metadata per automation (`automation_package_metadata`) and the inert Library of imported packages (`library_projects`, migration 024). No runtime path reads the Library. Device role bindings per automation (`automation_role_bindings`) and the digest of the package an automation was installed from (`automation_package_metadata.installed_from_digest`), migration 025;
+- deployment history per script automation (`project_deployments`, migration 026): immutable copies of each version's source, trigger and condition, and package declarations, kept within the limits below. Bindings, state and credentials are never copied into it. See [Project deployment history](../architecture/project-deployments.md).
 - schema migration history.
 
 Generic MQTT devices may carry an optional `mqtt_command_profile` (a validated
@@ -97,6 +98,7 @@ indefinitely:
 | Device state history | `STATE_HISTORY_MAX` entries per device | environment |
 | Data Store Collections | per-collection retention, plus the record and size limits set when the store is enabled | Data Store settings |
 | Automation State, Shared State | one value per key, overwritten in place | — |
+| Deployment history | 25 versions and 8 MiB per automation, 128 MiB in total; the current and pinned versions are never pruned, and a save is refused (`409 history-full`) if only they remain | fixed limits; pinning per version |
 | Container logs | 10 MB × 5 files per service (Compose `json-file`) | `docker-compose.yml` |
 
 ### History retention

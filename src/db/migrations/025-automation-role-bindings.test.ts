@@ -17,9 +17,9 @@ const bind = (db: DatabaseType, automationId: string, role: string, deviceId = "
   db.prepare("INSERT INTO automation_role_bindings (automation_id, role, device_id, bound_by, bound_at) VALUES (?, ?, ?, 'u1', 1)").run(automationId, role, deviceId);
 
 describe("migration 025 (automation role bindings)", () => {
-  it("is registered once, as the latest migration", () => {
+  it("is registered once", () => {
     expect(migrations.filter((m) => m.id === 25).map((m) => m.name)).toEqual(["automation-role-bindings"]);
-    expect(Math.max(...migrations.map((m) => m.id))).toBe(25);
+    expect(Math.max(...migrations.map((m) => m.id))).toBeGreaterThanOrEqual(25);
   });
 
   it("creates the bindings table and the provenance column on a fresh database", () => {
@@ -56,7 +56,7 @@ describe("migration 025 (automation role bindings)", () => {
     expect(rows(db, "library_projects")).toEqual(before.library);
     expect(rows(db, "automation_package_metadata")).toEqual(before.metadata.map((row) => ({ ...row, installed_from_digest: null })));
     expect(rows(db, "automation_role_bindings")).toEqual([]);
-    expect((db.prepare("SELECT MAX(id) AS v FROM schema_migrations").get() as { v: number }).v).toBe(25);
+    expect((db.prepare("SELECT MAX(id) AS v FROM schema_migrations").get() as { v: number }).v).toBe(Math.max(...migrations.map((m) => m.id)));
     // A second run changes nothing and does not try to add the column again.
     runMigrations(db, migrations, { skipCheckpoint: true });
     migrations.find((m) => m.id === 25)!.up(db);

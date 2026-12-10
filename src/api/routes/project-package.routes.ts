@@ -26,6 +26,7 @@ import { AutomationProjectCompileError, compileAutomationProject, type Automatio
 import type { AuthorizationScope } from "../../automations/automation-scope-resolver.js";
 import { insertScriptAutomation, resolveTriggerConfig } from "./automation.routes.js";
 import { deviceProblem, type RoleBindings } from "../../project-package/role-bindings.js";
+import type { DeploymentStore } from "../../project-deployments/deployment-store.js";
 import {
   decodeProjectPackage,
   MAX_PACKAGE_BYTES,
@@ -176,6 +177,8 @@ export interface AutomationPackageRouteOptions {
   scopeOf?: (automationId: string) => AuthorizationScope;
   /** Local devices, for the binding candidates the activation review offers. Read only. */
   devices?: () => Device[];
+  /** Deployment history (F2-D1): package declarations are deployable, so a metadata change is recorded. */
+  deployments?: Pick<DeploymentStore, "capture">;
   publicDemo?: boolean;
 }
 
@@ -209,7 +212,12 @@ export function createAutomationPackageRoutes(options: AutomationPackageRouteOpt
     }
     let revision: number;
     try {
-      revision = store.setMetadata(automationId, parsed.value, expectedRevision, actorOf(req));
+      // One transaction: the metadata, the revision it advances, and the deployment it makes.
+      revision = options.db.transaction(() => {
+        const advanced = store.setMetadata(automationId, parsed.value, expectedRevision, actorOf(req));
+        options.deployments?.capture(automationId, { origin: "metadata", actor: actorOf(req).userId });
+        return advanced;
+      })();
     } catch (error) {
       storeError(error);
     }
@@ -349,6 +357,8 @@ export interface ProjectPackageRouteOptions {
   /** Whether a connector type is built in here. */
   connectorKnown: (connectorType: string) => boolean;
   roleBindings: RoleBindings;
+  /** Deployment history (F2-D1): an installation is the automation's first deployment. */
+  deployments?: Pick<DeploymentStore, "capture">;
   publicDemo?: boolean;
 }
 
@@ -492,6 +502,7 @@ export function createProjectPackageRoutes(options: ProjectPackageRouteOptions):
       });
       store.insertInstalledMetadata(id, document, actor);
       options.roleBindings.write(id, bindings, actor.userId, now);
+      options.deployments?.capture(id, { origin: "installed", actor: actor.userId, provenanceDigest: document.integrity.document });
     })();
     logger.info({ automationId: id, libraryId: entry.id, packageId: entry.packageId, version: entry.version, digest: entry.digest, actor: actor.userId }, "Library package installed as a disabled automation");
     eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "automation", id, revision: 1, mutationId: mutationIdFromRequest(req) });

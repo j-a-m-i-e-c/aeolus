@@ -1,6 +1,6 @@
 # Project deployment history and safe rollback (F2)
 
-Status: **D0 approved on 10 December 2026, with the decisions recorded below. D1 is approved and in progress.** D0 delivered this design, [ADR-0028](../adr/0028-project-deployment-history.md) and the characterization tests in `src/__integration__/f2-d0-baseline.integration.test.ts`. D1 is immutable history, the baseline migration, capture, bounded retention, reading history and pure preview; Save behaves as before. D2 (the active pointer and activation service) and D3 (restore) need separate approval.
+Status: **D0 approved on 10 December 2026, with the decisions recorded below. D1 is implemented, for review: see "D1 as built".** D0 delivered this design, [ADR-0028](../adr/0028-project-deployment-history.md) and the characterization tests in `src/__integration__/f2-d0-baseline.integration.test.ts`. D1 is immutable history, the baseline migration, capture, bounded retention, reading history and pure preview; Save behaves as before. D2 (the active pointer and activation service) and D3 (restore) need separate approval.
 
 Baseline: `main` at `458406e` (F1 accepted). Latest migration: 025. Planning reference: the v3 programme, F2 (`docs/temp/AEOLUS_FIVE_PLATFORM_FEATURES_V3_COMBINED_2026-12-07.md`). Where that document's pseudocode differs from the code, the code and this document are authoritative.
 
@@ -225,6 +225,42 @@ Earlier proofs this design relies on:
 - revocations survive a crash and a restore (`access-journal-crash.integration.test.ts`, `access/service.test.ts`);
 - interrupted commands are closed, never replayed (`command-history-store` tests).
 
+## D1 as built
+
+**Migration 026** (`src/db/migrations/026-project-deployments.ts`) adds `project_deployments`:
+
+- one row per deployment: `generation` (unique per automation), `origin`, the `authoring_revision` its save produced, `fingerprint`, the canonical `content` and its byte size, `pinned`, `restored_from_generation` (for D3), `provenance_digest` (installed packages), who and when;
+- removed with the automation (`ON DELETE CASCADE`);
+- immutable by trigger: only `pinned` may change;
+- **baseline:** every script automation gets generation 1, `origin: "baseline"`, from what it stores now, with its current revision and, for an F1 installation, its provenance digest. Nothing else is invented. Form rules get none. The baseline is written whatever the limits; they apply from the next save. Running it again adds nothing. If any baseline cannot be read, the whole migration rolls back and the database stays at 025.
+
+**Content** (`src/project-deployments/deployment-content.ts`) is format 1: the file tree sorted by path, the entries, the trigger columns and condition as stored, and the package declarations, encoded as canonical JSON. The fingerprint is its SHA-256. Automations without a stored project are read as the editor projects them. A test pins one format-1 fingerprint, so the encoding cannot drift.
+
+**Capture** (`src/project-deployments/deployment-store.ts`) runs inside the save's own transaction, after the save has written, and reads back what is stored. It is wired into create, install, `PUT /:id/project`, `PUT /:id` and `PUT /:id/package-metadata`. It creates a deployment only when the fingerprint differs from the newest one. So after every capture the newest deployment matches what is stored, and each deployment's `authoring_revision` is the revision its save produced. Binding, enable, disable and rename saves advance the revision as before but add no deployment. Save behaviour is otherwise unchanged: what is saved runs, as before.
+
+**Retention and pinning** are as specified in "Retention". A quota refusal is a `409 history-full` thrown inside the save's transaction, so the save's writes and any pruning roll back together, and the engine, the compiled source and every event are untouched.
+
+**Routes** (`src/api/routes/deployment.routes.ts`): list, read, pin and preview, as in the [API reference](../reference/api.md#deployment-history). Preview compiles the historical source with today's compiler (at most two at a time) and writes nothing. Its bindings view uses `RoleBindings.evaluate`, which applies the F1 rule to the current bindings against the historical roles.
+
+**Tests:**
+
+- `deployment-content.test.ts` (5): canonical encoding, the pinned fingerprint, projection of legacy automations, declarations and conditions, and refusal of another format.
+- `deployment-store.test.ts` (12): transaction-only capture, deduplication, count, byte and installation pruning in their deterministic orders, quota refusal rolling back the save and its pruning, pin limits that always leave room, immutability and cascade.
+- `026-project-deployments.test.ts` (5): a fresh database; an upgrade from 025 with a project, a legacy automation with a condition, an F1 installation with a binding, a form rule, automation state and a published API with a grant, leaving every other row byte-for-byte unchanged and the API serving; repeat runs; the first save after upgrade; and an atomic failure.
+- `project-deployments.integration.test.ts` (10), through the real routes:
+  - every capture path, and none for renames, bindings, enablement or refused saves;
+  - coherence after each step;
+  - installation provenance, form rules and delete;
+  - quota refusal changing nothing (rows, files, compiled source, registration, events) and then succeeding after an unpin;
+  - pin limits;
+  - read permission and no caching;
+  - pure preview, including the historical trigger pair reproducing a generation exactly;
+  - a version that no longer compiles;
+  - roles and bindings, and the API against the published snapshot, which nothing moves;
+  - the public demo.
+
+**Not in D1:** the active pointer, the activation service, dropping superseded queued requests, the drain, deployment identity in evidence, running executions in preview, and restore. Those are D2 and D3.
+
 ## Integration test proposal
 
 Each row maps the programme's acceptance table to the stage that proves it.
@@ -277,7 +313,7 @@ Found during D0. They are present behaviour, not caused by F2, and each is track
 | F2-T3 | A Project API grant's route fingerprint covers method, path, handler name and response schema, not handler code, so republishing changed handler code keeps existing grants (ADR-0027 behaviour). | Separate security review. F2 never republishes. |
 ## Stage boundaries
 
-- **D1 (approved):** migration 026 (deployments, no pointer yet), capture on every deployable save (create, install, source, trigger and package metadata), baseline backfill, list, read, pin and pure preview, bounded retention. Save semantics are unchanged, and nothing is called staged deployment or rollback.
+- **D1 (implemented, for review):** migration 026 (deployments, no pointer yet), capture on every deployable save (create, install, source, trigger and package metadata), baseline backfill, list, read, pin and pure preview, bounded retention. Save semantics are unchanged, and nothing is called staged deployment or rollback.
 - **D2:**
   - the active pointer and the activation service used by every path;
   - queued-request dropping;

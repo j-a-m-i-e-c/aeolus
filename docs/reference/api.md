@@ -99,6 +99,17 @@ or `TIMED_OUT` (504).
 
 Package routes are refused in the public demo.
 
+### Deployment history
+
+Every save of a script automation that changes its deployable content (source, trigger and condition, or package declarations) records an immutable deployment in the same transaction: creating, installing, `PUT /:id/project`, `PUT /:id` and `PUT /:id/package-metadata`. Renames, bindings and enable or disable do not, nor does a save whose content equals the newest deployment. If retention cannot make room because only the current and pinned versions remain, the save is refused with `409` (`details.reason: "history-full"`, `limit`) and nothing changes. History is source and is never cached; reading it needs the same permission as reading the automation's source. Refused in the public demo.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/automations/:id/deployments` | Newest first (`limit` up to 100, default 50; `before` a generation), with `revision`, `supported` (false for form rules) and retention `usage`. Read on the automation |
+| `GET` | `/api/automations/:id/deployments/:generation` | One deployment with its `content`: files, entries, `trigger`, `condition` and `declarations`. Read on the automation |
+| `POST` | `/api/automations/:id/deployments/:generation/pin` | `{ pinned }`. A pinned version is never pruned. A pin that would leave no room for the next save is `409` (`pin-limit`). Write on the automation, and a non-admin cannot change an admin-authored one. Does not advance the revision |
+| `POST` | `/api/automations/:id/deployments/preview` | `{ fromGeneration, trigger?: "current" \| "historical" }`. What restoring that version would change: the file diff, the current and historical trigger and condition pair (`current` is kept by default), whether it compiles today, roles added and removed and how current bindings fill them, and its Project API against the published snapshot (`matchesPublished`, `republishRequired`). Returns `basedOnRevision` and `candidateFingerprint`. Writes, registers, publishes and emits nothing. At most two at once (`503 busy`). Write on the automation |
+
 ### Portable packages (admin only)
 
 Inspecting or importing a package never creates, enables or runs an automation, and never publishes an API, sends a command, publishes MQTT or grants access. Uploads are the package document itself as `application/vnd.aeolus.project-package+json`, at most 2 MiB (`415` for another type, `413` when larger). A package that fails validation or the compile check is `422` with `details: { reason: "package-refused", stage: "validation" | "compile", problems }`; compiling bundles the source and never evaluates it. At most two compile checks run at once; more get `503` (`details.reason: "busy"`).

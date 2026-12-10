@@ -17,6 +17,8 @@ import { createStateRoutes } from "../api/routes/state.routes.js";
 import { createAutomationRoutes } from "../api/routes/automation.routes.js";
 import { createAutomationPackageRoutes, createProjectPackageRoutes } from "../api/routes/project-package.routes.js";
 import { createRoleBindings } from "../project-package/role-bindings.js";
+import { createDeploymentStore, type DeploymentLimits } from "../project-deployments/deployment-store.js";
+import { createDeploymentRoutes } from "../api/routes/deployment.routes.js";
 import { createDataStoreRoutes } from "../api/routes/data-store.routes.js";
 import { createLayoutRoutes } from "../api/routes/layout.routes.js";
 import { createSystemRoutes } from "../api/routes/system.routes.js";
@@ -64,7 +66,7 @@ export const TEST_JWT_SECRET = "aeolus-test-secret-do-not-use-in-production";
 export function createTestApp(
   db: DatabaseType,
   eventBus: EventEmitter,
-  options?: { publicDemo?: boolean },
+  options?: { publicDemo?: boolean; deploymentLimits?: Partial<DeploymentLimits> },
 ): Express {
   // Set the JWT secret so the token service uses our known test secret
   process.env.JWT_SECRET = TEST_JWT_SECRET;
@@ -185,8 +187,12 @@ export function createTestApp(
   app.use("/api/state", createStateRoutes(registry, permissionResolver));
   app.use("/api/health", createHealthRoutes(stubMqttService as never, registry, engine, startTime));
   const roleBindings = createRoleBindings(db, (id) => registry.getById(id));
-  app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), devices: () => registry.getAll(), publicDemo: options?.publicDemo }));
-  app.use("/api/project-packages", createProjectPackageRoutes({ db, devices: () => registry.getAll(), connectorKnown: (type) => type === "aeolus-remote", roleBindings, publicDemo: options?.publicDemo }));
+  // Deployment history only on a schema that has it (migration 026), as role bindings.
+  const hasDeployments = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_deployments'").get() !== undefined;
+  const deployments = hasDeployments ? createDeploymentStore(db, { limits: options?.deploymentLimits }) : undefined;
+  app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), devices: () => registry.getAll(), deployments, publicDemo: options?.publicDemo }));
+  if (deployments) app.use("/api/automations", createDeploymentRoutes({ db, deployments, requireAutomation, roleBindings, publicDemo: options?.publicDemo }));
+  app.use("/api/project-packages", createProjectPackageRoutes({ db, devices: () => registry.getAll(), connectorKnown: (type) => type === "aeolus-remote", roleBindings, deployments, publicDemo: options?.publicDemo }));
   app.use("/api/automations", createAutomationRoutes(
     engine,
     db,
@@ -203,6 +209,7 @@ export function createTestApp(
     undefined, // projectApis
     // Databases from the legacy initSchema() have no package tables; production always migrates.
     db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'automation_role_bindings'").get() ? roleBindings : undefined,
+    deployments,
   ));
   app.use("/api/commands", createCommandRoutes(commandHistoryStore));
   app.use("/api/system", createSystemRoutes());
@@ -219,6 +226,7 @@ export function createTestApp(
   app.locals.commandService = commandService;
   app.locals.conditionRegistry = conditionRegistry;
   app.locals.roleBindings = roleBindings;
+  app.locals.deployments = deployments;
 
   return app;
 }

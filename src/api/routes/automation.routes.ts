@@ -16,6 +16,7 @@ import { validateSharedStatePattern } from "../../shared-state/shared-state-limi
 import type { ConditionRegistry } from "../../automations/condition-registry.js";
 import { transpileUi } from "../../automations/transpiler.js";
 import { compileAutomationProject, readAutomationProject, saveAutomationProject, AutomationProjectCompileError, type AutomationProject, type CompiledAutomationProject } from "../../automations/automation-project.js";
+import type { DeploymentStore } from "../../project-deployments/deployment-store.js";
 import type { RoleBindings } from "../../project-package/role-bindings.js";
 import { buildSnippetCatalog } from "../../automations/snippet-catalog.js";
 import { isValidCron } from "../../automations/cron-utils.js";
@@ -86,6 +87,11 @@ export function createAutomationRoutes(
   projectApis?: Pick<ProjectApiStore, "deleteWithAutomation" | "disableAutomation">,
   /** Package role bindings (F1): enabling an automation needs every required role usable. */
   roleBindings?: Pick<RoleBindings, "activationProblems" | "isInstalledPackage" | "packageKinds">,
+  /**
+   * Deployment history (F2-D1): each save that changes deployable content records it in
+   * the save's own transaction. A full history refuses the save (409 history-full).
+   */
+  deployments?: Pick<DeploymentStore, "capture">,
 ): Router {
   const router = Router();
 
@@ -194,6 +200,7 @@ export function createAutomationRoutes(
         throw new ConflictError("This automation changed on the server while you were editing it");
       }
       saveAutomationProject(db, id, compiled);
+      deployments?.capture(id, { origin: "source", actor: req.user?.userId ?? "unknown" });
     })();
 
     engine.unregister(id);
@@ -444,11 +451,15 @@ export function createAutomationRoutes(
         }
         throw error;
       }
-      const stored = db.transaction(() => insertScriptAutomation(db, {
-        id, name, triggerTopic: effectiveTriggerTopic, triggerType, cronExpression: effectiveCronExpression,
-        conditionType: conditionType || null, conditionValue: conditionValue || null,
-        compiled: compiledProject, authoredUnrestricted, ownerTabId, enabled: true, now,
-      }))();
+      const stored = db.transaction(() => {
+        const inserted = insertScriptAutomation(db, {
+          id, name, triggerTopic: effectiveTriggerTopic, triggerType, cronExpression: effectiveCronExpression,
+          conditionType: conditionType || null, conditionValue: conditionValue || null,
+          compiled: compiledProject, authoredUnrestricted, ownerTabId, enabled: true, now,
+        });
+        deployments?.capture(id, { origin: "created", actor: req.user?.userId ?? "unknown" });
+        return inserted;
+      })();
 
       registerUiRule(engine, registry, commandService, stored, conditionRegistry);
 
@@ -560,6 +571,8 @@ export function createAutomationRoutes(
           throw new ConflictError("This automation changed on the server while you were editing it");
         }
         if (compiledProject) saveAutomationProject(db, id, compiledProject);
+        // A trigger or condition change is deployable too; a rename alone records nothing.
+        deployments?.capture(id, { origin: "source", actor: req.user?.userId ?? "unknown" });
       })();
 
       // Re-register in engine
