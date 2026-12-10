@@ -44,6 +44,7 @@ This is especially useful for decisions that are easy to misunderstand from code
 | [0025](0025-resilient-sessions-and-local-automation-drafts.md) | Resilient sessions, local drafts and admin session policies | Accepted |
 | [0026](0026-multi-user-mutation-consistency.md) | Multi-user mutation consistency with optimistic concurrency | Accepted |
 | [0027](0027-project-apis.md) | Project APIs: published, read-only HTTP endpoints | Accepted |
+| [0028](0028-project-deployment-history.md) | Project deployment history and rollback as a new deployment | Proposed |
 
 ## Writing a new ADR
 

@@ -76,7 +76,9 @@ Package a Logic/UI pair, metadata, required capabilities and setup information a
 
 This should make it possible to move an application between installations without turning the project into a marketplace before the trust and permission model is ready.
 
-In progress as Portable Automation Projects (F1): design, package format and checkpoints in [portable-automation-projects.md](architecture/portable-automation-projects.md).
+Delivered as Portable Automation Projects (F1): export, an inert Library, installing as a disabled automation, device role bindings and a reviewed activation, in [portable-automation-projects.md](architecture/portable-automation-projects.md). Measuring package compilation on Raspberry Pi hardware is deferred.
+
+Next, deployment history and rollback as a new deployment (F2), in design: [project-deployments.md](architecture/project-deployments.md).
 
 ### Published APIs
 
