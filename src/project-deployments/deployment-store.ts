@@ -54,7 +54,7 @@ export interface DeploymentSummary {
   /** The newest deployment: what the automation is running now (until D2's pointer). */
   current: boolean;
   restoredFromGeneration: number | null;
-  /** For an installed package: the Library document digest it came from (original provenance). */
+  /** For an installed package, on every deployment: the Library document digest it was installed from. Original provenance only, not a check of this deployment's source. */
   provenanceDigest: string | null;
   createdBy: string;
   createdAt: number;
@@ -129,6 +129,14 @@ export function createDeploymentStore(db: DatabaseType, options: { limits?: Part
 
   const newest = (automationId: string) =>
     db.prepare(`SELECT ${SUMMARY_COLUMNS} FROM project_deployments WHERE automation_id = ? ORDER BY generation DESC LIMIT 1`).get(automationId) as Row | undefined;
+
+  /** The Library digest an F1-installed automation came from, or null. */
+  function installedFromDigest(automationId: string): string | null {
+    const hasColumn = (db.prepare("PRAGMA table_info(automation_package_metadata)").all() as Array<{ name: string }>).some((c) => c.name === "installed_from_digest");
+    if (!hasColumn) return null;
+    const row = db.prepare("SELECT installed_from_digest FROM automation_package_metadata WHERE automation_id = ?").get(automationId) as { installed_from_digest: string | null } | undefined;
+    return row?.installed_from_digest ?? null;
+  }
 
   function toSummary(row: Row, newestGeneration: number | undefined): DeploymentSummary {
     return {
@@ -219,12 +227,15 @@ export function createDeploymentStore(db: DatabaseType, options: { limits?: Part
       }
       const generation = (latest?.generation ?? 0) + 1;
       const revision = (db.prepare("SELECT revision FROM automation_rules WHERE id = ?").get(automationId) as { revision: number }).revision;
+      // An F1 installation keeps its original provenance on every later deployment. It
+      // records where the automation came from, not that later source matches it.
+      const provenanceDigest = capture.provenanceDigest !== undefined ? capture.provenanceDigest : installedFromDigest(automationId);
       db.prepare(`INSERT INTO project_deployments
           (id, automation_id, generation, origin, authoring_revision, fingerprint, content, content_bytes, pinned,
            restored_from_generation, provenance_digest, created_by, created_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`)
         .run(randomUUID(), automationId, generation, capture.origin, revision, encoded.fingerprint, encoded.json, encoded.bytes,
-          capture.restoredFromGeneration ?? null, capture.provenanceDigest ?? null, capture.actor, now());
+          capture.restoredFromGeneration ?? null, provenanceDigest, capture.actor, now());
       enforceRetention(automationId);
       return { generation, created: true, fingerprint: encoded.fingerprint };
     },
@@ -266,10 +277,14 @@ export function createDeploymentStore(db: DatabaseType, options: { limits?: Part
           if (u.pinnedCount + 1 > limits.perAutomationCount - 1) {
             throw new DeploymentPinError(`At most ${limits.perAutomationCount - 1} versions of one automation can be pinned, so the next save has room. Unpin another first.`);
           }
-          if (u.pinnedBytes + row.content_bytes > limits.perAutomationBytes - limits.pinReserveBytes) {
+          // Protected bytes are the pinned deployments plus the newest one, which is
+          // protected whether pinned or not. Pinning the newest adds nothing.
+          const latest = newest(automationId)!;
+          const isNewest = row.generation === latest.generation;
+          const protectedBytes = u.pinnedBytes + (latest.pinned === 1 ? 0 : latest.content_bytes);
+          if (protectedBytes + (isNewest ? 0 : row.content_bytes) > limits.perAutomationBytes - limits.pinReserveBytes) {
             throw new DeploymentPinError("Pinning this version would leave too little room in this automation's history for the next save. Unpin another first.");
           }
-          const isNewest = row.generation === newest(automationId)?.generation;
           if (!isNewest && protectedInstallationBytes() + row.content_bytes > limits.installationBytes - limits.pinReserveBytes) {
             throw new DeploymentPinError("Pinning this version would leave too little room in this installation's deployment history. Unpin versions elsewhere first.");
           }

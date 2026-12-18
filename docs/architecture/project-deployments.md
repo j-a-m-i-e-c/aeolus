@@ -245,12 +245,12 @@ Earlier proofs this design relies on:
 **Tests:**
 
 - `deployment-content.test.ts` (5): canonical encoding, the pinned fingerprint, projection of legacy automations, declarations and conditions, and refusal of another format.
-- `deployment-store.test.ts` (12): transaction-only capture, deduplication, count, byte and installation pruning in their deterministic orders, quota refusal rolling back the save and its pruning, pin limits that always leave room, immutability and cascade.
+- `deployment-store.test.ts` (14): transaction-only capture, deduplication, count, byte and installation pruning in their deterministic orders, quota refusal rolling back the save and its pruning, pin limits that always leave room (counting the unpinned newest deployment as protected), original provenance kept on later deployments, immutability and cascade.
 - `026-project-deployments.test.ts` (5): a fresh database; an upgrade from 025 with a project, a legacy automation with a condition, an F1 installation with a binding, a form rule, automation state and a published API with a grant, leaving every other row byte-for-byte unchanged and the API serving; repeat runs; the first save after upgrade; and an atomic failure.
 - `project-deployments.integration.test.ts` (10), through the real routes:
   - every capture path, and none for renames, bindings, enablement or refused saves;
   - coherence after each step;
-  - installation provenance, form rules and delete;
+  - installation provenance, kept through later source and metadata edits; form rules and delete;
   - quota refusal changing nothing (rows, files, compiled source, registration, events) and then succeeding after an unpin;
   - pin limits;
   - read permission and no caching;

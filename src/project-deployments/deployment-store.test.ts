@@ -172,18 +172,61 @@ describe("deployment store", () => {
     addAutomation("a");
     save(s, "a", sized(1000, "a1"), "created");
     save(s, "a", sized(100, "a2"));
-    expect(() => s.setPinned("a", 1, true)).not.toThrow();
-    expect(() => s.setPinned("a", 2, true)).toThrow(/too little room in this automation's history/);
+    // The newest (a2, small) is protected already, so pinning it fits; pinning a1 as well
+    // would put protected bytes (a1 + a2) over the 1500 the reserve allows.
+    expect(s.setPinned("a", 2, true)!.pinned).toBe(true);
+    expect(() => s.setPinned("a", 1, true)).toThrow(/too little room in this automation's history/);
 
-    // Protected now: the newest (b2, small). Pinning b1 would leave less than one b1 of room.
+    // Installation-wide, with b alone: protected is the newest (b2, small), and pinning b1
+    // would leave less than one b1 of room.
+    db.prepare("DELETE FROM automation_rules WHERE id = 'a'").run();
     const unit = unitBytes(1000);
-    const wide = store({ installationBytes: s.usage("a").installationBytes + Math.floor(unit * 2.2), pinReserveBytes: unit });
+    const wide = store({ installationBytes: Math.floor(unit * 2.2), pinReserveBytes: unit });
     addAutomation("b");
     save(wide, "b", sized(1000, "b1"), "created");
     save(wide, "b", sized(100, "b2"));
     expect(() => wide.setPinned("b", 1, true)).toThrow(/too little room in this installation/);
     // The newest is already protected, so pinning it takes no installation room.
     expect(wide.setPinned("b", 2, true)!.pinned).toBe(true);
+  });
+
+  it("counts an unpinned newest deployment as protected when checking a pin against the automation reserve", () => {
+    const unit = unitBytes(1000);
+    // Room for three deployments; with the reserve, protected bytes may reach 2.5 of them.
+    const reserve = 1000;
+    const s = store({ perAutomationBytes: Math.floor(unit * 2.5) + reserve, pinReserveBytes: reserve });
+    addAutomation("a");
+    for (const n of [1, 2, 3]) save(s, "a", sized(1000, `g${n}`), n === 1 ? "created" : "source");
+    expect(generations("a")).toEqual([1, 2, 3]);
+    // Pinned g1 plus the unpinned newest g3 already take two units.
+    expect(s.setPinned("a", 1, true)!.pinned).toBe(true);
+    // Pinned bytes alone (g1 + g2) would fit; with the newest counted, the reserve would be broken.
+    expect(() => s.setPinned("a", 2, true)).toThrow(/too little room in this automation's history/);
+    expect(s.get("a", 2)!.pinned).toBe(false);
+    // Pinning the newest adds nothing: it is already protected.
+    expect(s.setPinned("a", 3, true)!.pinned).toBe(true);
+    expect(() => s.setPinned("a", 2, true)).toThrow(/too little room in this automation's history/);
+  });
+
+  it("keeps an installed automation's original provenance on later deployments, unless the caller states it", () => {
+    const s = store();
+    addAutomation("w");
+    const digest = "c".repeat(64);
+    db.prepare(`INSERT INTO automation_package_metadata (automation_id, package_id, name, version, requirements, updated_by, updated_at, installed_from_digest)
+      VALUES ('w', 'com.example.water', 'Water', '1.0.0', '{"roles":[],"connectors":[]}', 'u1', 1, ?)`).run(digest);
+    db.transaction(() => s.capture("w", { origin: "installed", actor: "u1", provenanceDigest: digest }))();
+    save(s, "w", "edited");
+    db.transaction(() => {
+      db.prepare("UPDATE automation_package_metadata SET version = '1.1.0' WHERE automation_id = 'w'").run();
+      return s.capture("w", { origin: "metadata", actor: "u1" });
+    })();
+    expect(s.list("w").map((d) => [d.origin, d.provenanceDigest])).toEqual([["metadata", digest], ["source", digest], ["installed", digest]]);
+    // Provenance is where it came from, not a fingerprint of the later source.
+    expect(s.list("w").every((d) => d.fingerprint !== digest)).toBe(true);
+    // An automation authored here has none.
+    addAutomation("local");
+    save(s, "local", "mine", "created");
+    expect(s.newest("local")!.provenanceDigest).toBeNull();
   });
 
   it("keeps content immutable: only pinned may change, and history goes with the automation", () => {

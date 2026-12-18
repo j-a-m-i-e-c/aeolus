@@ -162,6 +162,17 @@ describe("F2-D1 deployment history", () => {
       expect(deployments.get(id, 1)!.content.declarations).toEqual(METADATA);
       expect(JSON.stringify(deployments.get(id, 1)!.content)).not.toContain("pump-a");
       expectCoherent(id);
+
+      // Later source and metadata edits keep the original provenance.
+      expect((await putProject(id, [logic("edited after install")])).status).toBe(200);
+      const bumped = { ...METADATA, package: { ...METADATA.package, version: "1.1.0" } };
+      expect((await request(app).put(`/api/automations/${id}/package-metadata`).set("Authorization", admin()).set("If-Match", `"${revisionOf(id)}"`).send(bumped)).status).toBe(200);
+      const digest = imported.body.entry.digest as string;
+      expect(history(id).map((d) => [d.generation, d.origin, d.provenanceDigest])).toEqual([[3, "metadata", digest], [2, "source", digest], [1, "installed", digest]]);
+      // It records where the automation came from, not that the edited source matches it.
+      expect(history(id).map((d) => d.fingerprint)).not.toContain(digest);
+      expect(new Set(history(id).map((d) => d.fingerprint)).size).toBe(3);
+      expectCoherent(id);
     });
 
     it("keeps no history for form rules", async () => {
