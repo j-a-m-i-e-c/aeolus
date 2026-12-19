@@ -595,6 +595,7 @@ export class AutomationEngine {
         ...(context.topic ? { triggerTopic: context.topic } : {}),
         ...(rule.deploymentGeneration !== undefined ? { deploymentGeneration: rule.deploymentGeneration } : {}),
         ...(rule.eventContracts ? { eventContracts: rule.eventContracts } : {}),
+        ...(rule.activationId !== undefined ? { activationId: rule.activationId } : {}),
       },
       () =>
         this.collector.context.run(executionId, () =>

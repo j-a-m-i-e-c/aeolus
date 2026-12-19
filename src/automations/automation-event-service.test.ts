@@ -105,11 +105,12 @@ describe("AutomationEventService.emit", () => {
 describe("AutomationEventService.emit with contracts/events.json (F3-E1)", () => {
   const LEVEL = { name: "tank.low", version: 3, schema: { type: "object", required: ["levelPercent"], additionalProperties: false, properties: { levelPercent: { type: "number", minimum: 0, maximum: 100 }, note: { type: "string" } } } };
   const contracts = (body: Record<string, unknown> = {}) => parseEventContracts(JSON.stringify({ formatVersion: 1, publishes: [LEVEL], ...body }));
-  function emitAs(service: AutomationEventService, name: string, payload: unknown, options: { contracts?: EventContracts; generation?: number; triggerMeta?: EventMetadata } = {}) {
+  function emitAs(service: AutomationEventService, name: string, payload: unknown, options: { contracts?: EventContracts; generation?: number; activationId?: number; triggerMeta?: EventMetadata } = {}) {
     return runInExecutionContext({
       executionId: "X", automationId: "rule-A",
       ...(options.contracts ? { eventContracts: options.contracts } : {}),
       ...(options.generation !== undefined ? { deploymentGeneration: options.generation } : {}),
+      ...(options.activationId !== undefined ? { activationId: options.activationId } : {}),
       ...(options.triggerMeta ? { triggerMeta: options.triggerMeta } : {}),
     }, () => service.emit(name, payload));
   }
@@ -167,24 +168,26 @@ describe("AutomationEventService.emit with contracts/events.json (F3-E1)", () =>
     expect(emitAs(service, "tank.empty", { x: 1 })).toEqual({ published: true, eventId: expect.any(String), topic: "aeolus/events/rule-A/tank.empty" });
   });
 
-  it("lets only the active, running generation emit a declared event, and leaves legacy events alone", () => {
-    const checks: Array<[string, number | undefined]> = [];
+  it("lets only the active, running generation and activation emit a declared event, and leaves legacy events alone", () => {
+    const checks: Array<[string, Parameters<EmissionEligibilityCheck>[1]]> = [];
     let verdict: ReturnType<EmissionEligibilityCheck> = { ok: true };
     const publish = vi.fn();
     const service = new AutomationEventService({
       mqttService: { isConnected: () => true, publish } as unknown as MqttService, logger: silentLogger(),
-      emissionEligibility: (id, generation) => { checks.push([id, generation]); return verdict; },
+      emissionEligibility: (id, run) => { checks.push([id, run]); return verdict; },
     });
     const c = contracts({ strict: false });
-    expect(emitAs(service, "tank.low", { levelPercent: 1 }, { contracts: c, generation: 4 })).toMatchObject({ published: true });
-    expect(checks).toEqual([["rule-A", 4]]);
+    // The check receives what the execution context captured at its start.
+    expect(emitAs(service, "tank.low", { levelPercent: 1 }, { contracts: c, generation: 4, activationId: 9 })).toMatchObject({ published: true });
+    expect(emitAs(service, "tank.low", { levelPercent: 1 }, { contracts: c })).toMatchObject({ published: true });
+    expect(checks).toEqual([["rule-A", { generation: 4, activationId: 9 }], ["rule-A", {}]]);
     for (const reason of ["superseded", "disabled", "paused", "not-running"] as const) {
       verdict = { ok: false, reason };
       expect(emitAs(service, "tank.low", { levelPercent: 1 }, { contracts: c, generation: 3 }), reason).toMatchObject({ published: false, reason, declared: true });
     }
     // Eligibility is for declared events; an undeclared name in a lenient project is legacy.
     expect(emitAs(service, "other.event", {}, { contracts: c, generation: 3 })).toMatchObject({ published: true });
-    expect(publish).toHaveBeenCalledTimes(2);
+    expect(publish).toHaveBeenCalledTimes(3);
   });
 
   it("measures the envelope in UTF-8 bytes for legacy events too", () => {

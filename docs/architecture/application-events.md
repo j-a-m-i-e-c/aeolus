@@ -216,16 +216,20 @@ In E1 the result already has `reason` (a stable refusal code), `declared` and `c
 
 ### 4a. Who may emit a declared event
 
-Amendment A. A declared emit is allowed only from an execution of the automation's **active, running generation**. The activation service answers this at emit time (`eventEmissionEligibility`), from the generation recorded in the execution context when the execution started:
+Amendment A. A declared emit is allowed only from an execution of the automation's **current activation**: its active, running generation, registered by the same activation instance the execution started under. The activation service answers this at emit time (`eventEmissionEligibility`), from the generation and activation instance recorded in the execution context when the execution started.
+
+The **activation instance** is an ephemeral number the activation service gives every registration, including each registration of the same generation: a save, a re-enable, a resume after a drain, the end of a restore (completed or refused) and startup. It is stamped on the rule object, and the engine copies it into each execution's context. It lives in memory only and is never written to execution or command evidence, which keep recording the generation alone.
 
 | Situation of the automation | Result |
 |---|---|
-| Running, and the execution's generation is the active one | allowed |
+| Running, and the execution's generation and activation instance are the current ones | allowed |
 | Running a newer generation (a save or restore activated one while this execution was running) | `superseded` |
+| Running the same generation under a later activation (disabled and enabled again, drained and resumed, or a restore that timed out or was refused, while this execution was running) | `superseded` |
 | Disabled | `disabled` |
 | Draining, drained, or held by a restore lease | `paused` |
 | Deleted, not yet reconciled, or not running for any other reason (registration failure, projection mismatch, missing deployment, schedule not started) | `not-running` |
 
+- **Nothing is cancelled.** A superseded, disabled or paused execution runs to the end, its commands are sent and recorded, and its execution history keeps its generation, as in F2. Only its declared emits are refused, including any after the automation is running again.
 - **No mixing of generations.** Each execution uses the contracts of the deployment it started on, carried in its execution context. An older execution is refused rather than allowed to emit under either its own contract or the newer one, so subscribers never see two digests of one event interleaved.
 - **Contracts come from the verified deployment.** At registration the activation service reads them from exactly the deployment content it has just verified against the fingerprint, so a rule and its contracts always belong to one generation. Contracts that fail to parse at registration (possible only for content that reached storage without a save, since saves validate them) leave the automation `not-running` with `registration-failed`.
 - **Legacy events are not affected.** An undeclared name in a non-strict project, or any name in a project without contracts, keeps the D0 behaviour; F2-T1 still refuses every emit after a delete.
@@ -385,11 +389,11 @@ Tests:
 - `event-contracts.test.ts` (9): the format, strict default, names, versions, aliases, duplicates and caps, the schema subset and its limits, that no declaration can name a producer, and the digest ignoring documentation and key order.
 - `automation-event-service.test.ts` (9 in the F3-E1 block): validation after the JSON round trip, sending exactly the validated value, the 16 KiB byte limit with multibyte payloads, strict and non-strict projects, projects without contracts, every eligibility refusal, and the byte-accurate legacy envelope.
 - `automation-event-ingest.test.ts` (4 added): an oversized event is dropped without its `Buffer` being decoded and is counted, warnings are rate-limited, an envelope of exactly 64 KiB of multibyte UTF-8 is accepted, and device topics are not bounded.
-- `activation-service.test.ts` (9 added): each generation registered with exactly its own contracts, a contract-only change as a new generation, invalid contracts failing closed, and eligibility after a save, a disable, a drain, a restore lease, a delete, a failed verification, and for a form rule.
-- `f3-e1-contracts.integration.test.ts` (9, real routes and isolate): 400 for invalid contracts with nothing changed; contracts in the fingerprint; host validation of multibyte payloads; strict, non-strict and legacy projects; an in-flight execution of generation 1 refused as `superseded` after generation 2 is saved, then generation 2 emitting under its own contract; refusals after a disable, during a restore drain and after a delete; and a restore bringing back the earlier contract.
+- `activation-service.test.ts` (11 added): each generation registered with exactly its own contracts, a contract-only change as a new generation, invalid contracts failing closed, a new activation instance for every registration of the same generation, both generation and instance required, and eligibility after a save, a disable and re-enable, a drain and resume, a restore lease, a restore whose drain timed out, a delete, a failed verification and a failed registration.
+- `f3-e1-contracts.integration.test.ts` (13, real routes and isolate): 400 for invalid contracts with nothing changed; contracts in the fingerprint; host validation of multibyte payloads; strict, non-strict and legacy projects; an in-flight execution of generation 1 refused as `superseded` after generation 2 is saved, then generation 2 emitting under its own contract; refusals after a disable, during a restore drain and after a delete; and a restore bringing back the earlier contract; an execution held across a disable and re-enable, or across a restore whose drain timed out, refused as `superseded` though the same generation runs again, with its command still sent and its execution recorded; and a fresh execution after each of those allowed to emit.
 - `f3-d0-baseline.integration.test.ts`: the size test now proves the closed F3-T6 and F3-T7. The spoofing tests are unchanged and still pass, because E1 does not change the legacy path.
 
-Each guard was checked by removing it and seeing at least one test fail: strict mode, eligibility, the superseded check, the restore-lease check, the declared byte limit, schema validation, sending the validated value, the envelope byte limit, contracts failing closed at registration, and the ingest bound.
+Each guard was checked by removing it and seeing at least one test fail: strict mode, eligibility, the superseded check, the restore-lease check, the declared byte limit, schema validation, sending the validated value, the envelope byte limit, contracts failing closed at registration, and the ingest bound, and, for the activation instance, the instance check, a new instance per registration, recording the current instance, the engine copying it into the context, the route stamping it on the rule, and the event service passing it on.
 
 ## Invariants
 

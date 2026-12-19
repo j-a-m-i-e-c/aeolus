@@ -534,7 +534,8 @@ published:
 - only an execution of the automation's **active, running deployment
   generation** may emit it. An execution still running after a newer version was
   saved or restored, or after the automation was disabled, drained or deleted,
-  is refused.
+  is refused, and stays refused if the automation is enabled or resumed again
+  before it finishes. The execution itself carries on; only the emit is refused.
 
 **Strict mode.** A project that declares any published event may emit only
 declared names. Set `"strict": false` to let undeclared names through with the
@@ -551,7 +552,7 @@ set for a declared event. `reason` says why nothing was published:
 | `undeclared` | Strict mode, and the name is not declared |
 | `invalid-payload` | The payload does not match the declared schema |
 | `payload-too-large` | The declared payload is over 16 KiB of UTF-8 |
-| `superseded` | This execution started on an older deployment generation |
+| `superseded` | This execution started on an older deployment generation, or before the automation was registered again (re-enabled, resumed after a drain, or a restore that did not complete) |
 | `disabled`, `paused`, `not-running` | The automation is disabled; draining, drained or being restored; or deleted or not running |
 | `not-serializable`, `too-large` | The payload is not JSON, or the envelope is over 64 KiB of UTF-8 |
 | `invalid-name`, `depth`, `no-context`, `broker` | As for any event: a bad name, the causal depth limit (16), no execution context, or a broker failure |

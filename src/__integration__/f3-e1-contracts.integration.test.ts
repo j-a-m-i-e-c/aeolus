@@ -9,7 +9,9 @@
 //                 project and a project without contracts keep the legacy behaviour.
 //   eligibility   an execution of an older generation, or one still running after a
 //                 disable, a restore drain or a delete, cannot emit a declared event
-//                 (amendment A).
+//                 (amendment A). It stays refused when the same generation is registered
+//                 again (a re-enable, or a restore whose drain timed out), while a fresh
+//                 execution of that activation may emit.
 //   restore       restoring an earlier deployment restores its contracts.
 import { describe, it, expect, afterEach, vi } from "vitest";
 import Database from "better-sqlite3";
@@ -157,8 +159,8 @@ describe("F3-E1 declared event contracts, behind the real routes", () => {
   const toggle = (id: string, enabled: boolean) =>
     request(app).patch(`/api/automations/${id}/toggle`).set("Authorization", admin()).set("If-Match", `"${revisionOf(id)}"`).send({ enabled });
   const remove = (id: string) => request(app).delete(`/api/automations/${id}`).set("Authorization", admin()).set("If-Match", `"${revisionOf(id)}"`);
-  const restore = (id: string, generation: number) =>
-    request(app).post(`/api/automations/${id}/deployments/${generation}/restore`).set("Authorization", admin()).set("If-Match", `"${revisionOf(id)}"`).send({});
+  const restore = (id: string, generation: number, body: Record<string, unknown> = {}) =>
+    request(app).post(`/api/automations/${id}/deployments/${generation}/restore`).set("Authorization", admin()).set("If-Match", `"${revisionOf(id)}"`).send(body);
   const executions = (id: string) => db.prepare("SELECT COUNT(*) FROM execution_history WHERE rule_id = ?").pluck().get(id) as number;
   const generations = (id: string) => db.prepare("SELECT generation FROM project_deployments WHERE automation_id = ? ORDER BY generation").pluck().all(id);
   const fire = (level: number) => bus.emit(DEVICE_STATE_CHANGE, event(level));
@@ -251,6 +253,9 @@ describe("F3-E1 declared event contracts, behind the real routes", () => {
     // Without contracts, the payload is not checked against anything.
     expect(envelopes().filter((_, i) => publishes[i].topic.startsWith(`aeolus/events/${legacy}/`)).map((e) => e.payload))
       .toEqual([{ level: 1 }, { any: "shape" }, "text"]);
+    // All three share the trigger topic, so each later fire ran the earlier ones again:
+    // let those finish before the database closes.
+    await until(() => executions(strict) === 3 && executions(lax) === 2, "the earlier automations' later runs");
   });
 
   realIt("refuses a declared emit from an execution that started on an older generation (amendment A)", async () => {
@@ -314,6 +319,68 @@ describe("F3-E1 declared event contracts, behind the real routes", () => {
     await settle();
     expect(publishes).toEqual([]);
     expect(engine.getRule(id)).toBeUndefined();
+  });
+
+  /** Disable and enable again while the held execution runs: the same generation, a new activation. */
+  async function heldAcrossReenable(): Promise<string> {
+    const id = await heldExecution();
+    expect((await toggle(id, false)).body.runtime).toMatchObject({ state: "stopped" });
+    expect((await toggle(id, true)).body.runtime).toMatchObject({ state: "running", generation: 2 });
+    return id;
+  }
+
+  /** A restore whose drain times out while the held execution runs: the same generation is registered again. */
+  async function heldAcrossFailedRestore(): Promise<string> {
+    const id = await heldExecution();
+    const refused = await restore(id, 1, { drainTimeoutMs: 50 });
+    expect(refused.status).toBe(409);
+    expect(refused.body.details).toMatchObject({ reason: "drain-timeout", runtime: { state: "running", generation: 2 } });
+    expect(activation.restoring(id)).toBe(false);
+    return id;
+  }
+
+  /** Release the held execution and return what its declared emit reported. */
+  async function releaseHeld(id: string): Promise<unknown> {
+    actuator.release();
+    await until(() => executions(id) === 1, "the held execution to finish");
+    return stateStore.get(id, "late");
+  }
+
+  realIt("refuses a declared emit from an execution held across a disable and re-enable of the same generation", async () => {
+    boot();
+    const id = await heldAcrossReenable();
+    expect(await releaseHeld(id)).toMatchObject({ published: false, reason: "superseded", declared: true, contract: { version: 2 } });
+    expect(publishes).toEqual([]);
+    // Nothing was cancelled: the execution finished, and its command was sent and recorded.
+    expect(actuator.received).toEqual(["pump-a:on:v2"]);
+    expect(db.prepare("SELECT deployment_generation FROM execution_history WHERE rule_id = ?").pluck().all(id)).toEqual([2]);
+  });
+
+  realIt("refuses a declared emit from an execution held across a timed-out restore drain and re-registration", async () => {
+    boot();
+    const id = await heldAcrossFailedRestore();
+    expect(await releaseHeld(id)).toMatchObject({ published: false, reason: "superseded", declared: true, contract: { version: 2 } });
+    expect(publishes).toEqual([]);
+    expect(actuator.received).toEqual(["pump-a:on:v2"]);
+    expect(db.prepare("SELECT deployment_generation FROM execution_history WHERE rule_id = ?").pluck().all(id)).toEqual([2]);
+  });
+
+  realIt("lets a fresh execution after a re-enable emit", async () => {
+    boot();
+    const id = await heldAcrossReenable();
+    await releaseHeld(id);
+    await run(id);
+    expect(stateStore.get(id, "late")).toMatchObject({ published: true, declared: true, contract: { version: 2 } });
+    expect(publishes.map((p) => p.topic)).toEqual([`aeolus/events/${id}/tank.low`]);
+  });
+
+  realIt("lets a fresh execution after a failed restore emit", async () => {
+    boot();
+    const id = await heldAcrossFailedRestore();
+    await releaseHeld(id);
+    await run(id);
+    expect(stateStore.get(id, "late")).toMatchObject({ published: true, declared: true, contract: { version: 2 } });
+    expect(publishes.map((p) => p.topic)).toEqual([`aeolus/events/${id}/tank.low`]);
   });
 
   realIt("restoring an earlier deployment restores its contracts", async () => {

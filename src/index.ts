@@ -41,7 +41,7 @@ import { startSecrets } from "./secrets/startup.js";
 import { installMachineAccess, startMachineAccess } from "./access/service.js";
 import { createMqttRoutes } from "./api/routes/mqtt.routes.js";
 import { createAutomationRoutes, loadUiRules, automationExists, registerUiRule } from "./api/routes/automation.routes.js";
-import { createActivationService, type EmissionEligibility } from "./project-deployments/activation-service.js";
+import { createActivationService, type EmissionEligibility, type EmittingRun } from "./project-deployments/activation-service.js";
 import { createConnectorRoutes } from "./api/routes/connector.routes.js";
 import { createResourceOwnershipStore } from "./auth/resource-ownership-store.js";
 import { createCollectionOwnershipStore } from "./auth/collection-ownership-store.js";
@@ -424,8 +424,8 @@ async function main(): Promise<void> {
   // while Logic runs, after `activation` is initialised.
   const automationEventService = new AutomationEventService({
     mqttService, logger,
-    emissionEligibility: (automationId: string, generation: number | undefined): EmissionEligibility =>
-      activation.eventEmissionEligibility(automationId, generation),
+    emissionEligibility: (automationId: string, run: EmittingRun): EmissionEligibility =>
+        activation.eventEmissionEligibility(automationId, run),
   });
 
   // Package device-role bindings (F1): read by roles.device() and the enable guard.
@@ -449,7 +449,7 @@ async function main(): Promise<void> {
   // active deployment; it fires nothing and replays nothing.
   const activation = createActivationService({
     db, engine, deployments,
-    register: (row, generation, extras) => registerUiRule(engine, registry, commandService, row as Parameters<typeof registerUiRule>[3], conditionRegistry, generation, extras.eventContracts),
+    register: (row, generation, extras) => registerUiRule(engine, registry, commandService, row as Parameters<typeof registerUiRule>[3], conditionRegistry, generation, extras),
   });
   loadUiRules(engine, db, registry, commandService, conditionRegistry, deployments, activation);
 

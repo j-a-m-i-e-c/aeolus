@@ -46,6 +46,11 @@ export interface ActiveExecutionContext {
    * against these, never against a newer generation activated meanwhile.
    */
   eventContracts?: EventContracts;
+  /**
+   * The activation instance that registered this execution's rule (F3-E1). Fixed when
+   * the execution starts. Ephemeral and in memory only: never part of evidence.
+   */
+  activationId?: number;
 }
 
 const store = new AsyncLocalStorage<ActiveExecutionContext>();

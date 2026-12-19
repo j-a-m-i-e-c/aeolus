@@ -103,7 +103,7 @@ export function createAutomationRoutes(
   const router = Router();
   const activation: ActivationService = activationService ?? createActivationService({
     db, engine, deployments,
-    register: (row, generation, extras) => registerUiRule(engine, registry, commandService, row as StoredRule, conditionRegistry, generation, extras.eventContracts),
+    register: (row, generation, extras) => registerUiRule(engine, registry, commandService, row as StoredRule, conditionRegistry, generation, extras),
   });
 
   /** True when the requesting user may read the automation without a resource check. */
@@ -1091,8 +1091,10 @@ export function registerUiRule(
   stored: StoredRule,
   conditionRegistry?: ConditionRegistry,
   deploymentGeneration?: number,
-  eventContracts?: EventContracts | null,
+  extras?: { eventContracts?: EventContracts | null; activationId?: number },
 ): void {
+  const eventContracts = extras?.eventContracts;
+  const activation = extras?.activationId !== undefined ? { activationId: extras.activationId } : {};
   // If trigger_topic is empty, the rule is manual-only — still register it
   // so it's accessible via getRule() for the /fire endpoint, but it will
   // never match any incoming event topic (empty string won't match).
@@ -1127,6 +1129,7 @@ export function registerUiRule(
       cronExpression,
       ...(deploymentGeneration !== undefined ? { deploymentGeneration } : {}),
       ...(eventContracts ? { eventContracts } : {}),
+      ...activation,
     };
     engine.register(rule);
   } else {
@@ -1170,7 +1173,7 @@ export function loadUiRules(
 ): void {
   const service = activation ?? createActivationService({
     db, engine, deployments,
-    register: (row, generation, extras) => registerUiRule(engine, registry, commandService, row as StoredRule, conditionRegistry, generation, extras.eventContracts),
+    register: (row, generation, extras) => registerUiRule(engine, registry, commandService, row as StoredRule, conditionRegistry, generation, extras),
   });
   service.startup();
 }

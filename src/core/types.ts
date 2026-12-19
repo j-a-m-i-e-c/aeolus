@@ -169,6 +169,12 @@ export interface Rule {
    * An execution of this rule emits under these and no other generation's.
    */
   eventContracts?: EventContracts;
+  /**
+   * The activation instance that registered this rule object (F3-E1). Every registration
+   * by the activation service gets a new one, even of the same generation, so an
+   * execution that outlived its activation can be told apart from a fresh one.
+   */
+  activationId?: number;
   /** Compiled JavaScript for script rules; when present the engine dispatches through the sandbox. */
   compiled_js?: string;
 }

@@ -54,12 +54,12 @@ export interface AutomationEventEmitResult {
  * declared event now. Supplied by the activation service (F2-D2), which knows the active
  * generation and the runtime state.
  */
-export type EmissionEligibilityCheck = (automationId: string, generation: number | undefined) =>
+export type EmissionEligibilityCheck = (automationId: string, run: { generation?: number; activationId?: number }) =>
   | { ok: true }
   | { ok: false; reason: "superseded" | "disabled" | "paused" | "not-running" };
 
 const INELIGIBLE: Record<"superseded" | "disabled" | "paused" | "not-running", string> = {
-  superseded: "A newer version of this automation is active, so this run may not emit its declared events",
+  superseded: "This run started before the automation's current activation (a newer version, or the same version registered again), so it may not emit declared events",
   disabled: "This automation is disabled, so it may not emit declared events",
   paused: "This automation is paused for a restore or drain, so it may not emit declared events",
   "not-running": "This automation's active version is not running, so it may not emit declared events",
@@ -162,9 +162,13 @@ export class AutomationEventService {
 
     if (declaredEvent) {
       // Only the active, running generation may emit under its contracts (ADR-0029).
-      const eligible = this.emissionEligibility?.(ruleId, ctx.deploymentGeneration) ?? { ok: true as const };
+      const run = {
+        ...(ctx.deploymentGeneration !== undefined ? { generation: ctx.deploymentGeneration } : {}),
+        ...(ctx.activationId !== undefined ? { activationId: ctx.activationId } : {}),
+      };
+      const eligible = this.emissionEligibility?.(ruleId, run) ?? { ok: true as const };
       if (!eligible.ok) {
-        this.logger.warn({ ruleId, name: eventName, generation: ctx.deploymentGeneration, reason: eligible.reason }, "events.emit refused: this run may not emit declared events");
+        this.logger.warn({ ruleId, name: eventName, generation: ctx.deploymentGeneration, activationId: ctx.activationId, reason: eligible.reason }, "events.emit refused: this run may not emit declared events");
         return { published: false, reason: eligible.reason, error: INELIGIBLE[eligible.reason], ...declared };
       }
       // The payload is checked as consumers receive it: after its JSON round trip.

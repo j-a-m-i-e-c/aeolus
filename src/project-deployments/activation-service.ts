@@ -91,6 +91,23 @@ export type EmissionEligibility =
   | { ok: true }
   | { ok: false; reason: "superseded" | "disabled" | "paused" | "not-running" };
 
+/** What a registration carries besides the row and its generation (F3-E1). */
+export interface RegistrationExtras {
+  /** The event contracts of exactly the content that was verified. */
+  eventContracts: EventContracts | null;
+  /**
+   * A new identity for this registration, different from every earlier one even of the
+   * same generation. Stamped on the rule, so each execution carries the one it started under.
+   */
+  activationId: number;
+}
+
+/** The run asking to emit: what its execution context captured when it started. */
+export interface EmittingRun {
+  generation?: number;
+  activationId?: number;
+}
+
 export type DrainResult =
   | { ok: true; running: 0 }
   | { ok: false; reason: "not-found"; running: 0 }
@@ -115,7 +132,7 @@ export interface ActivationServiceDeps<Row extends ActivationRow> {
    * Build and register the engine rule for a stored row and its active generation, with
    * the event contracts of exactly the content that was verified (F3-E1).
    */
-  register: (row: Row, generation: number | undefined, extras: { eventContracts: EventContracts | null }) => void;
+  register: (row: Row, generation: number | undefined, extras: RegistrationExtras) => void;
   now?: () => number;
 }
 
@@ -133,6 +150,16 @@ export function createActivationService<Row extends ActivationRow>(deps: Activat
   const statuses = new Map<string, RuntimeStatus>();
   /** Automations held by a restore (F2-D3), each by its one lease. In memory: a restart releases them. */
   const restores = new Map<string, RestoreLease>();
+  /**
+   * The activation instance of each automation's latest successful registration (F3-E1).
+   * In memory and ephemeral: it identifies one registration, so an execution that outlived
+   * it (across a disable and enable, a drain and resume, or a failed restore) cannot pass
+   * as current. It is consulted only while the status is `running`, and that status is set
+   * only together with a new instance, so an entry left from before a stop or pause is
+   * never used.
+   */
+  const instances = new Map<string, number>();
+  let lastActivationId = 0;
 
   let pointer: boolean | undefined;
   const hasPointer = () => (pointer ??= (db.prepare("PRAGMA table_info(automation_rules)").all() as Array<{ name: string }>).some((c) => c.name === "active_deployment_id"));
@@ -189,6 +216,7 @@ export function createActivationService<Row extends ActivationRow>(deps: Activat
     if (!row) {
       engine.unregister(id);
       statuses.delete(id);
+      instances.delete(id);
       return null;
     }
     // A restore holds it: nothing registers until the restore ends and reconciles itself.
@@ -210,8 +238,9 @@ export function createActivationService<Row extends ActivationRow>(deps: Activat
     // belong to one generation. Unreadable contracts fail closed, like any registration.
     const contracts = contractsOf(content);
     if (!contracts.ok) return fail(id, "registration-failed", generation ?? null, contracts.detail);
+    const activationId = ++lastActivationId;
     try {
-      deps.register(row, generation, { eventContracts: contracts.contracts });
+      deps.register(row, generation, { eventContracts: contracts.contracts, activationId });
     } catch (error) {
       return fail(id, "registration-failed", generation ?? null, error instanceof Error ? error.message : String(error));
     }
@@ -220,6 +249,7 @@ export function createActivationService<Row extends ActivationRow>(deps: Activat
     if (rule.triggerType === "cron" && rule.cronExpression && !engine.hasCronTimer(id)) {
       return fail(id, "cron-not-started", generation ?? null);
     }
+    instances.set(id, activationId);
     return set(id, { state: "running", generation: generation ?? null, since: now() });
   }
 
@@ -363,19 +393,24 @@ export function createActivationService<Row extends ActivationRow>(deps: Activat
     },
 
     /**
-     * Whether an execution of `id` that started on `generation` may emit a declared event
-     * now (F3-E1). Only an execution of the generation that is active and running may:
-     * one still finishing after a newer generation was activated, or after the automation
-     * was disabled, drained, held by a restore, deleted or left not running, may not.
+     * Whether an execution of `id` may emit a declared event now (F3-E1). Only an execution
+     * started under the activation that is running now may: same generation and same
+     * activation instance. One still finishing after a newer generation was activated, or
+     * after the automation was disabled, drained, held by a restore, deleted or left not
+     * running, may not, and stays refused after the same generation is registered again.
+     * Nothing is cancelled: the execution runs on, and only its declared emits are refused.
      */
-    eventEmissionEligibility(id: string, generation: number | undefined): EmissionEligibility {
+    eventEmissionEligibility(id: string, run: EmittingRun): EmissionEligibility {
       if (restores.has(id)) return { ok: false, reason: "paused" };
       const status = statuses.get(id);
       if (!status || !rowOf(id)) return { ok: false, reason: "not-running" };
       if (status.state === "stopped") return { ok: false, reason: "disabled" };
       if (status.state === "paused") return { ok: false, reason: "paused" };
       if (status.state === "not-running") return { ok: false, reason: "not-running" };
-      if ((status.generation ?? undefined) !== generation) return { ok: false, reason: "superseded" };
+      if ((status.generation ?? undefined) !== run.generation) return { ok: false, reason: "superseded" };
+      // A later registration of the same generation supersedes this run too.
+      const current = instances.get(id);
+      if (current === undefined || current !== run.activationId) return { ok: false, reason: "superseded" };
       return { ok: true };
     },
 

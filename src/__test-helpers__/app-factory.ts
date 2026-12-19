@@ -15,7 +15,7 @@ import { createHealthRoutes } from "../api/routes/health.routes.js";
 import { createDeviceRoutes } from "../api/routes/device.routes.js";
 import { createStateRoutes } from "../api/routes/state.routes.js";
 import { createAutomationRoutes, registerUiRule } from "../api/routes/automation.routes.js";
-import { createActivationService, type EmissionEligibility } from "../project-deployments/activation-service.js";
+import { createActivationService, type EmissionEligibility, type EmittingRun } from "../project-deployments/activation-service.js";
 import { AutomationEventService } from "../automations/automation-event-service.js";
 import { createAutomationPackageRoutes, createProjectPackageRoutes } from "../api/routes/project-package.routes.js";
 import { createRoleBindings } from "../project-package/role-bindings.js";
@@ -166,8 +166,8 @@ export function createTestApp(
     ? new AutomationEventService({
       mqttService: { publish: (topic: string, payload: string) => { eventPublishes.push({ topic, payload }); } } as never,
       logger: createSilentLogger() as never,
-      emissionEligibility: (automationId: string, generation: number | undefined): EmissionEligibility =>
-        activation.eventEmissionEligibility(automationId, generation),
+      emissionEligibility: (automationId: string, run: EmittingRun): EmissionEligibility =>
+        activation.eventEmissionEligibility(automationId, run),
     })
     : undefined;
   const sandbox = options?.runLogic
@@ -224,7 +224,7 @@ export function createTestApp(
   // The one activation authority (F2-D2), shared by every route, as in src/index.ts.
   const activation = createActivationService({
     db, engine, deployments,
-    register: (row, generation, extras) => registerUiRule(engine, registry, commandService, row as Parameters<typeof registerUiRule>[3], conditionRegistry, generation, extras.eventContracts),
+    register: (row, generation, extras) => registerUiRule(engine, registry, commandService, row as Parameters<typeof registerUiRule>[3], conditionRegistry, generation, extras),
   });
   app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), devices: () => registry.getAll(), activation, publicDemo: options?.publicDemo }));
   if (deployments) app.use("/api/automations", createDeploymentRoutes({ db, deployments, requireAutomation, roleBindings, activation, publicDemo: options?.publicDemo }));
