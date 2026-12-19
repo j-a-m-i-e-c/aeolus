@@ -6,7 +6,7 @@ import { parseTopic } from "./topic-parser.js";
 import { DEVICE_STATE_CHANGE, MQTT_RAW_MESSAGE, MQTT_CONNECTION_STATE, MQTT_MESSAGE_PROCESSED, MQTT_MESSAGE_PUBLISHED, AUTOMATION_EVENT } from "../core/event-bus.js";
 import type { NormalizedEvent } from "../core/types.js";
 import { newEventMetadata } from "../core/event-metadata.js";
-import { parseAutomationEventEnvelope } from "../automations/automation-event-service.js";
+import { MAX_ENVELOPE_BYTES, parseAutomationEventEnvelope } from "../automations/automation-event-service.js";
 import type { AckMessage } from "../automations/pending-command-tracker.js";
 import type { DeviceRegistry } from "../core/device-registry.js";
 import logger from "../logger.js";
@@ -112,6 +112,14 @@ export class MqttService {
   private credentials: { username?: string; password?: string } | null = null;
   private ackRouter?: AckRouter;
   private deviceRegistry?: DeviceRegistry;
+  /** Oversized messages dropped on the Automation Event namespace (F3-T7). */
+  private oversizeEventsDropped = 0;
+  private lastOversizeWarning = 0;
+
+  /** How many oversized Automation Event messages have been dropped before parsing. */
+  get droppedOversizeEvents(): number {
+    return this.oversizeEventsDropped;
+  }
 
   /**
    * Inject or replace the sink for correlated command replies / observation
@@ -300,6 +308,19 @@ export class MqttService {
 
   private handleMessage(topic: string, payload: Buffer, packet?: IPublishPacket): void {
     const start = Date.now();
+    // F3-T7: an Automation Event is at most MAX_ENVELOPE_BYTES. Anything larger on the
+    // reserved namespace is dropped before the Buffer is decoded or parsed, so a broker
+    // client cannot make the backend parse an arbitrarily large message.
+    if (payload.length > MAX_ENVELOPE_BYTES && this.isAutomationEventTopic(topic)) {
+      this.oversizeEventsDropped += 1;
+      const now = Date.now();
+      if (now - this.lastOversizeWarning >= 60_000) {
+        this.lastOversizeWarning = now;
+        logger.warn({ topic, bytes: payload.length, limit: MAX_ENVELOPE_BYTES, droppedSoFar: this.oversizeEventsDropped }, "Oversized automation event dropped before parsing");
+      }
+      this.eventBus.emit(MQTT_MESSAGE_PROCESSED, { topic, durationMs: Date.now() - start });
+      return;
+    }
     const raw = payload.toString();
 
     // Emit raw message for MQTT inspector

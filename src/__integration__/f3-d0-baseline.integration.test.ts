@@ -11,14 +11,14 @@
 //      a real one to the consumer. Its claimed source reaches durable command evidence,
 //      the topic's producer segment is not checked against it, and a forged depth resets
 //      the causal-depth guard.
-//   4. The 64 KiB envelope limit counts UTF-16 code units, so a non-ASCII payload goes out
-//      at up to three times that in UTF-8 bytes; the ingest side parses any size.
+//   4. D0 found the 64 KiB envelope limit counting UTF-16 code units, and ingest parsing
+//      any size. F3-E1 closed both; the test now pins the byte-accurate limits.
 //   5. Who can put a message on aeolus/events/ today: an admin through the REST publish
 //      API (retained, too), an unrestricted automation through mqtt.publish, and any
 //      broker client in every security mode, since none writes an ACL.
 //
-// F3 must keep (1) and the legacy behaviour of (2), must not rely on anything (3) and
-// (5) show to be forgeable, and must measure bytes where (4) measures code units.
+// F3 must keep (1) and the legacy behaviour of (2), and must not rely on anything (3) and
+// (5) show to be forgeable.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
@@ -218,27 +218,26 @@ describe("F3-D0 baseline: Automation Events today", () => {
     expect(reemissions()[3]).toBe(1);
   });
 
-  it("the 64 KiB envelope limit counts UTF-16 code units, not UTF-8 bytes, and ingest has no size bound", () => {
+  it("closed in F3-E1: the 64 KiB envelope limit counts UTF-8 bytes, and ingest is bounded before parsing", () => {
     const sent: string[] = [];
     const service = new AutomationEventService({ mqttService: { publish: (_t: string, p: string) => sent.push(p) } as never, logger: silent as never });
     const emit = (payload: unknown) => runInExecutionContext({ executionId: "x", automationId: "producer-a" }, () => service.emit("tank.low", payload));
 
-    // ASCII over the limit is refused.
+    // ASCII over the limit is refused, as before.
     expect(emit({ note: "a".repeat(70_000) })).toMatchObject({ published: false, error: "Automation event too large" });
-    // Three-byte characters under the code-unit limit go out at nearly three times 64 KiB.
-    const result = emit({ note: "€".repeat(60_000) });
-    expect(result.published).toBe(true);
-    const bytes = Buffer.byteLength(sent.at(-1)!, "utf8");
-    expect(sent.at(-1)!.length).toBeLessThanOrEqual(64 * 1024);
-    expect(bytes).toBeGreaterThan(3 * 60_000);
+    // D0 found three-byte characters under the code-unit limit going out at nearly three
+    // times 64 KiB. The limit now counts bytes, so they are refused too.
+    expect(emit({ note: "€".repeat(60_000) })).toMatchObject({ published: false, reason: "too-large" });
+    expect(sent).toEqual([]);
 
-    // The ingest side parses whatever arrives: no size check before JSON.parse.
+    // D0 found the ingest side parsing whatever arrived. It now drops a message over the
+    // limit before decoding the Buffer.
     const large = JSON.stringify({ schema: AUTOMATION_EVENT_SCHEMA, name: "tank.low", payload: { note: "x".repeat(512 * 1024) }, meta: newEventMetadata({ kind: "automation", id: "producer-a" }) });
     const seen: unknown[] = [];
     bus.on("automation:event", (event: unknown) => seen.push(event));
     deliver("aeolus/events/producer-a/tank.low", large);
-    expect(Buffer.byteLength(large, "utf8")).toBeGreaterThan(512 * 1024);
-    expect(seen).toHaveLength(1);
+    expect(seen).toHaveLength(0);
+    expect(ingest.droppedOversizeEvents).toBe(1);
   });
 
   it("who can publish into aeolus/events/ today", async () => {

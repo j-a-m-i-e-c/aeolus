@@ -42,7 +42,7 @@ Options:
    - sign-in, dashboard and automation;
    - Project API load, timeouts and sandbox cleanup;
    - Aeolus Remote;
-   - the security and deployment suites, with "MQTT broker authentication, revocation and reload ran against a real broker". `suites.json` must list the F2-D2 and F2-D3 files (`activation-service`, `027-active-deployments`, `028-deployment-notes`, `f2-d2-activation`, `f2-d2-activation-crash`, `f2-d2-runtime`, `sandbox-deleted-automation`, `f2-d3-restore`, `f2-d3-restore-runtime`) with none skipped. The crash-point suite starts child processes, so its timings are worth noting on an SD card;
+   - the security and deployment suites, with "MQTT broker authentication, revocation and reload ran against a real broker". `suites.json` must list the F2-D2 and F2-D3 files (`activation-service`, `027-active-deployments`, `028-deployment-notes`, `f2-d2-activation`, `f2-d2-activation-crash`, `f2-d2-runtime`, `sandbox-deleted-automation`, `f2-d3-restore`, `f2-d3-restore-runtime`) and the F3-E1 files (`event-contracts`, `automation-event-service`, `automation-event-ingest`, `f3-d0-baseline`, `f3-e1-contracts`) with none skipped. The crash-point suite starts child processes, so its timings are worth noting on an SD card;
    - offline checks;
    - credential safety;
    - the H5 drill (`85/85`).

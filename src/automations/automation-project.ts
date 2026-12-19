@@ -5,6 +5,7 @@ import type { Database as DatabaseType } from "better-sqlite3";
 import { build, type Loader, type Message, type Plugin } from "esbuild";
 import { AutomationProjectCompileError, type ProjectCompileError } from "./project-compile-error.js";
 import { compileProjectApi, type CompiledProjectApi } from "../project-api/api-compiler.js";
+import { eventContractsFromFiles, type EventContracts } from "./event-contracts.js";
 
 export const DEFAULT_LOGIC_ENTRY = "logic/index.ts";
 export const DEFAULT_UI_ENTRY = "ui/index.tsx";
@@ -60,6 +61,8 @@ export interface CompiledAutomationProject {
   uiEntry: string | null;
   /** The project's API, when it declares `api/routes.json`. Never served directly. */
   api: CompiledProjectApi | null;
+  /** The project's event contracts, when it has `contracts/events.json` (F3). */
+  events: EventContracts | null;
 }
 
 /** A project file path in canonical form, or AutomationProjectCompileError. Also used to validate imported packages. */
@@ -224,10 +227,14 @@ export async function compileAutomationProject(project: AutomationProject): Prom
   // Compiling it changes nothing that is served: only an admin publishing a snapshot
   // does that (ADR-0027).
   const api = await compileProjectApi(normalized.files);
+  // Event contracts (F3, ADR-0029) are validated on every save too. They take effect
+  // only when a deployment holding them is active.
+  const events = eventContractsFromFiles(normalized.files);
   return {
     compiledJs,
     compiledUi,
     api,
+    events,
     logicSource: normalized.map.get(normalized.logicEntry)!,
     uiSource: normalized.uiEntry ? normalized.map.get(normalized.uiEntry)! : null,
     files: normalized.files,

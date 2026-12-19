@@ -1,15 +1,13 @@
 # Declared application events (F3)
 
-**Status:** D0 design and code-path inventory, for architecture review. Nothing here is implemented. Baseline `03762cb`; the latest migration is 028. The decision record is [ADR-0029](../adr/0029-declared-application-events.md) (Proposed).
+**Status:** design approved for staged implementation; **E1 is implemented** ([E1 as built](#e1-as-built)). E2 and E3 need separate approval. The D0 inventory was taken at `03762cb`, when the latest migration was 028; E1 adds no migration. The decision record is [ADR-0029](../adr/0029-declared-application-events.md).
 
-The nine decisions below were provisionally approved on 19 December 2026. This revision adds what the review asked to be explicit before implementation is authorised:
+Decisions 1 to 9 were provisionally approved on 19 December 2026. The E1 review approved decisions 10 to 12, approved decision 13 provisionally, and added two amendments:
 
-- host-generated provenance, and how evidence tells it apart from legacy MQTT metadata ([§2](#2-trusted-provenance));
-- that no restore or contract change revives an approval ([§6](#6-subscriptions));
-- that approvals stay local to the installation ([§10](#10-compatibility));
-- the separation of the trusted and legacy paths ([§1](#1-the-trusted-path-host-dispatch-broker-copy-unchanged));
-- exact rate, overload and cycle bounds ([§9](#9-limits-and-overload));
-- the envelope byte limit (F3-T6).
+- **A:** an execution of an older generation must not emit a declared event under a newer contract, and eligibility after a disable, drain, delete or registration failure is defined ([§4a](#4a-who-may-emit-a-declared-event));
+- **B:** the contract digest covers only the security-relevant name, version and schema ([§3](#3-declarations-contractseventsjson)).
+
+> **F3-T1 is not closed by this design.** No broker security mode writes an ACL, so in Shared Password and Per-Device modes any authenticated client can publish on `aeolus/acks/#`, the command acknowledgement namespace. The trusted event path does not use the broker, so it is safe without ACLs, but the acknowledgement risk remains. It is tracked as a separate security issue ([Tracked issues](#tracked-issues-outside-f3)).
 
 ## The promise
 
@@ -17,7 +15,9 @@ Automation Project A declares that it publishes `tank.low` with a bounded payloa
 
 Events are occurrences, not current truth. "Latest tank level" stays in Shared State, collections in the Data Store, internal memory in automation state, and physical outcomes in Command Evidence. Delivery is local and best effort: no durable queue, no replay, no exactly-once and no global ordering.
 
-## How it works today (code-path inventory)
+## How it worked at D0 (code-path inventory)
+
+This is the behaviour before F3. E1 changed the size bounds noted below and added declared events ([E1 as built](#e1-as-built)); the rest still holds.
 
 ### Emission
 
@@ -25,7 +25,7 @@ Events are occurrences, not current truth. "Latest tank level" stays in Shared S
 - **Producer identity is host-derived.** `emit` reads `automationId` from the in-process execution context (`currentExecutionContext()`), never from the caller. The topic is `aeolus/events/<automationId>/<name>`, and `meta.source` is `{ kind: "automation", id: <automationId> }`. Logic cannot choose either.
 - **Name rules** (`isValidEventName`): 1 to 128 characters, segments separated by `/`, each segment `[A-Za-z0-9_.-]+`. `.` and `..` segments, empty segments and wildcards are refused.
 - **Envelope** `aeolus.automation-event.v1`: `{ schema, name, payload, meta }`. `meta` comes from `newEventMetadata` (`src/core/event-metadata.ts`): `eventId`, `timestamp`, `source`, `ruleId`, `executionId`, `causationId` (the triggering event's id), `traceId` and `depth`.
-- **Bounds:** the serialised envelope is limited to `MAX_ENVELOPE_BYTES` (64 KiB), but the check compares `serialized.length`, which counts UTF-16 code units, not bytes. A payload of three-byte characters goes out at nearly three times the limit in UTF-8 (F3-T6). Causal depth is the trigger's `depth + 1` and is refused above 16. A payload that cannot be serialised is refused.
+- **Bounds:** the serialised envelope is limited to `MAX_ENVELOPE_BYTES` (64 KiB), but the check compares `serialized.length`, which counts UTF-16 code units, not bytes. A payload of three-byte characters goes out at nearly three times the limit in UTF-8 (F3-T6, closed in E1). Causal depth is the trigger's `depth + 1` and is refused above 16. A payload that cannot be serialised is refused.
 - **Transport:** `MqttService.publish`, QoS 0, not retained, with a 30 s message expiry.
 - **Result:** `{ published, eventId?, topic?, error? }`. `published: true` means only that the local MQTT client accepted the publish. With the broker down, `publish` throws and `emit` returns `published: false`.
 - **Other refusals:** outside an execution context; after the automation was deleted (F2-T1's per-call check in the sandbox).
@@ -34,7 +34,7 @@ Events are occurrences, not current truth. "Latest tank level" stays in Shared S
 ### Ingest and delivery
 
 - **The only delivery path is the broker round trip.** The backend subscribes to `aeolus/events/#` (`automationEventTopicFilter`, `src/index.ts`). `MqttService.handleMessage` routes that namespace to `handleAutomationEvent`, which calls `parseAutomationEventEnvelope` and emits `AUTOMATION_EVENT` on the internal bus. It never creates device state or Device Registry entries.
-- **No size bound on ingest.** `handleMessage` turns any payload into a string and `JSON.parse`s it. Only the broker's own packet limit applies, and the configuration Aeolus writes sets none (F3-T7).
+- **No size bound on ingest.** `handleMessage` turns any payload into a string and `JSON.parse`s it. Only the broker's own packet limit applies, and the configuration Aeolus writes sets none (F3-T7, closed in E1 for the backend; the broker limit remains with F3-T1).
 - **`parseAutomationEventEnvelope` checks shape only:**
   - the schema tag;
   - a valid name;
@@ -85,7 +85,7 @@ So in every mode some principal other than the producer can write a valid-lookin
 1. **Emission is host-attributed.** The producer's event goes to `aeolus/events/producer-a/tank.low` with `meta.source.id` `producer-a`. Logic's attempt to emit `../consumer-b/tank.low` is refused, and a `sourceRuleId` claim in the payload stays plain data.
 2. **Delivery goes only through the broker.** The emitted event reaches no other automation until the broker's copy is handed back to Aeolus' ingest. With the broker down, nothing is published and nothing is delivered locally.
 3. **Proof of spoof.** An envelope built by any broker client, claiming `producer-a`, triggers the consumer exactly as the real event does: the same context and the same durable command-evidence trigger fields. An envelope whose claimed source contradicts the topic's producer segment is accepted as is. A forged `depth: 0` resets the causal-depth guard for the consumer's own events.
-4. **Sizes.** ASCII over 64 KiB is refused, but 60,000 three-byte characters pass the code-unit check and go out as more than 180,000 bytes. A 512 KiB envelope arriving from the broker is parsed and delivered.
+4. **Sizes.** ASCII over 64 KiB is refused, but 60,000 three-byte characters pass the code-unit check and go out as more than 180,000 bytes. A 512 KiB envelope arriving from the broker is parsed and delivered. (Since E1 this test proves the opposite: both are refused or dropped.)
 5. **Who can publish.** The REST policy lets an admin publish, and retain, on `aeolus/events/` but not `aeolus/acks/`. An unrestricted automation's `mqtt.publish` reaches the namespace; a scoped one is refused. Neither broker configuration (open, or authenticated for Shared Password and Per-Device) contains an ACL.
 
 Existing tests the design relies on:
@@ -108,7 +108,7 @@ Existing tests the design relies on:
 | Limits | Depth 16 (forgeable), envelope 64 KiB in code units, gate queue 3, nothing on ingest | Host-tracked depth, per-producer and installation rate limits, bounded fan-out and dispatch, byte-accurate size limits, a counter for every refusal and drop |
 | Truthful results | `published` | `published` unchanged, plus local dispatch results, which hold even while the broker is down |
 
-## Proposed design (for review)
+## Design
 
 ### 1. The trusted path: host dispatch, broker copy unchanged
 
@@ -143,10 +143,18 @@ The host generates provenance for every trusted delivery from the producer's own
   A legacy broker event's `meta.depth` is never used for the trusted chain, so a forged depth cannot reset it. A cycle that passes through the legacy path does start a new trusted chain at that hop. The per-producer rate limit is what bounds such a cycle (§9).
 - **Delivered as** `context.event` (§7), and as the consumer execution's trigger metadata, flagged trusted.
 
+**Immediate provenance and upstream causes (decision 10).** The host can attest only what it saw:
+
+- **Verified, immediate:** producer automation X, on deployment generation G, emitted event E under contract digest D, at host time T. This holds whatever caused X to run.
+- **Upstream cause, verified only if host-attested:** why X ran. A cron tick, a Shared State change, a UI fire, REST, or a trusted delivery is host-attested. A device state message or a legacy broker event is an MQTT claim, and stays unverified however many trusted hops follow it.
+
+So the trusted event carries `cause: { provenance: "host" | "mqtt", kind, id }` for the producer's own trigger. An event emitted because of an MQTT message is a trusted event with an unverified cause, and the UI, evidence and reference say both things. Nothing describes the chain as trusted end to end unless every hop was host-attested. A trusted event also never copies identifiers from an MQTT cause into its verified fields.
+
 **Command evidence** distinguishes the two. Migration 029 adds nullable columns to `command_records`:
 
 - `trigger_provenance`: `host` when the host itself attests the trigger (a trusted event, cron, Shared State, a UI fire, REST), `mqtt` when the trigger was an MQTT message (device state or a legacy automation event), and `NULL` for records made before the migration;
-- `trigger_deployment_generation`: the producer's generation, for a trusted event.
+- `trigger_deployment_generation`: the producer's generation, for a trusted event;
+- for a trusted event, the provenance of the producer's own cause (`host` or `mqtt`), so evidence can show "verified producer, unverified upstream cause".
 
 For `mqtt` provenance, `trigger_kind` and `trigger_id` keep recording what the message claimed. The evidence UI and the API reference label them "claimed by an MQTT message, not verified". The reference must never describe broker metadata as authenticated. A verified trigger shows the attested producer and generation. This also resolves F3-T4 for evidence; the legacy causal-depth reset stays as tracked.
 
@@ -187,7 +195,8 @@ An optional, strict JSON file in the project source tree. It is parsed as data, 
   - the file is checked on every save, as `api/routes.json` is, and errors appear in the editor;
   - a payload is checked on the host for every emit;
   - a payload that fails validation is refused with no broker copy, no dispatch and a `published: false` result naming the contract.
-- **The contract digest** is the SHA-256 of one canonical `publishes` entry. It changes only when that entry changes.
+- **The contract digest (amendment B)** is the SHA-256 of the canonical JSON of `{ name, version, schema }` for one published event. Canonical means object keys sorted and every `description` removed, at any depth of the schema (`withoutDocumentation`). The entry's own `description` is not part of it either. Rewording documentation or reordering keys therefore keeps the digest, and an approval stays valid. Any change to the name, the version or what the schema accepts changes it. The file itself is still deployable content, so a description change is a new deployment (F2) with the same digest.
+- **One version per name.** `events.emit(name, …)` names no version, so a file declares each name once.
 
 ### 4. Emission, results and sizes
 
@@ -201,7 +210,26 @@ An optional, strict JSON file in the project source tree. It is parsed as data, 
 
 `dispatched` counts subscriptions scheduled for delivery, not processed. While the broker is down, a declared event still dispatches locally (`published: false, dispatched: n`). This is a new, separately named outcome, not a change to `published`.
 
-**Sizes are measured in UTF-8 bytes** (F3-T6). For declared events, the canonical payload is at most 16 KiB and the envelope at most 64 KiB, both measured with `Buffer.byteLength(…, "utf8")`. The legacy check should measure bytes too. That fix is in E1, but it can refuse a non-ASCII legacy event that is accepted today, so it needs its own note in the changelog. The ingest side gets a byte bound before `JSON.parse` in the same stage (F3-T7).
+In E1 the result already has `reason` (a stable refusal code), `declared` and `contract`; `dispatched` and `dropped` arrive with dispatch in E2.
+
+**Sizes are measured in UTF-8 bytes** (decision 12, F3-T6). For declared events, the payload's JSON is at most 16 KiB and the envelope at most 64 KiB, both measured with `Buffer.byteLength(…, "utf8")`. The legacy envelope check also counts bytes from E1. That refuses a non-ASCII legacy event between 64 KiB in bytes and 64 Ki code units, which was accepted before, so the changelog says so. On ingest, a message on the event namespace larger than 64 KiB is dropped before the incoming `Buffer` is decoded or parsed, counted, and logged at most once a minute (F3-T7).
+
+### 4a. Who may emit a declared event
+
+Amendment A. A declared emit is allowed only from an execution of the automation's **active, running generation**. The activation service answers this at emit time (`eventEmissionEligibility`), from the generation recorded in the execution context when the execution started:
+
+| Situation of the automation | Result |
+|---|---|
+| Running, and the execution's generation is the active one | allowed |
+| Running a newer generation (a save or restore activated one while this execution was running) | `superseded` |
+| Disabled | `disabled` |
+| Draining, drained, or held by a restore lease | `paused` |
+| Deleted, not yet reconciled, or not running for any other reason (registration failure, projection mismatch, missing deployment, schedule not started) | `not-running` |
+
+- **No mixing of generations.** Each execution uses the contracts of the deployment it started on, carried in its execution context. An older execution is refused rather than allowed to emit under either its own contract or the newer one, so subscribers never see two digests of one event interleaved.
+- **Contracts come from the verified deployment.** At registration the activation service reads them from exactly the deployment content it has just verified against the fingerprint, so a rule and its contracts always belong to one generation. Contracts that fail to parse at registration (possible only for content that reached storage without a save, since saves validate them) leave the automation `not-running` with `registration-failed`.
+- **Legacy events are not affected.** An undeclared name in a non-strict project, or any name in a project without contracts, keeps the D0 behaviour; F2-T1 still refuses every emit after a delete.
+- **Order of checks:** context, legacy name rules, strict mode, depth, eligibility, then the payload (JSON round trip, the 16 KiB byte limit, the schema), then the envelope limit and the broker. What is sent is the validated value from the round trip, not the original object.
 
 ### 5. Producer identity
 
@@ -242,7 +270,16 @@ The rules that matter for restore and contract changes:
 - **An old digest becoming active again does not revive anything.** Suppose a subscription was approved for digest D1, went `stale` when the producer moved to D2, and the producer is then restored to D1. The subscription stays `stale` until an admin approves it again. The same holds for `withdrawn` and `unavailable`, and on the consumer side when a consumer is restored to a version that declares a withdrawn alias again.
 - **Approval binds the current digest.** Approving a stale subscription approves whatever digest is active then, never the one it had before.
 - **Re-evaluated by the activation service** whenever either side activates a deployment, including restore, and at startup. While an approval stays valid it continues across restarts and across a restore to the same digest. Nothing that happened while it was not `approved` is delivered afterwards.
-- **A database restore** brings back the subscription rows of the backup's time, as it does for other installation configuration. Event approvals have no revocation journal like the API keys in H3a. Whether withdrawals must survive a database restore is open for review (decision 11).
+**Withdrawals survive a database rollback (decision 11).** A database restore brings back the subscription rows of the backup's time. It must not bring back an approval an admin withdrew after the backup. This is designed around the existing H3a access journal (`AEOLUS_SECRETS_DIR/access-journal/`, [hardening design](project-apis-security-hardening.md#h3-design-revision-2-crash-consistent-revocation-journal)), not a new mechanism. It is built in E2; E1 implements none of it.
+
+- **What is journaled:** every admin action that reduces event authority: withdrawing an approval, rebinding an alias away from a producer, and deleting a subscription. Automatic reductions (`stale`, `unavailable`) are not, because they are recomputed from the active deployments at startup and can only narrow.
+- **Protocol:** the H3a rule unchanged. A MAC-protected intent record goes to the journal before the database change commits, then a commit record. If the intent cannot be made durable, the withdrawal is refused **and trusted event delivery is suspended** until the journal is writable, so a withdrawal never silently fails to stick.
+- **Additions are not journaled.** An approval or a binding only adds authority; a rollback that loses it removes authority, and replay never re-adds anything.
+- **Startup:** the existing epoch comparison runs before any trusted dispatch. Replaying journaled withdrawals onto an older database re-applies them, so the database never grants more than the live system last did. A journal that is missing, unreadable, older than the database or fails its MAC suspends trusted event delivery (fail closed), alongside machine access. Legacy events are unaffected.
+- **Recovery** is the existing journaled `access-recovery`, extended to withdraw every event approval before lifting the suspension.
+- **The decisions table is not the authority.** `project_event_subscription_decisions` in SQLite is the audit view. It is restored with the database and cannot by itself prove that a withdrawal happened.
+
+The same limits as H3a apply: a rollback of the whole machine, or of the database and secrets volume together, cannot be detected on the host.
 
 **Who approves:** admins only in v1, whatever the tabs of the two automations. An approval is a cross-automation data flow that no existing tab permission models.
 
@@ -282,9 +319,11 @@ The goal is that no emitter, cycle or burst can exhaust a Pi, and that every ref
 | Bucket | Key | Capacity | Refill |
 |---|---|---|---|
 | Producer event | `(producerAutomationId, eventName)` | 40 | 20 per second |
-| Installation | all declared emits | 400 | 200 per second |
+| Installation | all declared emits | 400 | 200 per second (provisional, decision 13) |
 
 - **Accounting.** Each declared `emit` that passes the name and contract checks takes one token from both buckets, before the broker copy and before dispatch. It is taken once, however many subscribers there are.
+- **Atomic.** The two tokens are taken together or not at all: both buckets are refilled and checked, then both are decremented only if both have a token. A refusal by the installation bucket does not use the producer's token, and the reverse. Node runs this synchronously, so no other emit can interleave.
+- **Provisional installation limit.** 200 per second, burst 400, is confirmed or changed by a bounded-dispatch load test on a Raspberry Pi 5 in E2: sustained emits at the limit with 32 subscribers each, measuring event-loop delay, gate queue drops and memory.
 - **Not counted:** refusals before that point (an undeclared name in strict mode, an invalid payload, a size or depth refusal). They have their own counters.
 - **An empty bucket refuses the emit:** `published: false, dispatched: 0, error: "rate-limited"`, with no broker copy and no dispatch. The producer sees it; nothing is queued for later.
 - **Legacy events** (undeclared names with `"strict": false`, or projects without contracts) keep today's behaviour. They have no bucket in v1, and a legacy rate limit would be a compatibility decision.
@@ -326,6 +365,32 @@ The goal is that no emitter, cycle or burst can exhaust a Pi, and that every ref
 - **Project APIs:** unchanged. GET handlers still cannot emit, and an API grant does not grant an event subscription.
 - **F5:** out of scope. Cross-site events would build on these declarations later, through their own protocol.
 
+## E1 as built
+
+E1 implements declarations, host validation, eligibility, byte limits and bounded ingest. It adds no migration, table, approval, dispatch, subscription binding or `events` trigger, and a declared event still reaches other automations only as the broker copy, with unverified metadata.
+
+| Part | Where |
+|---|---|
+| Shared schema subset, moved from the Project API manifest; both features import it | `src/automations/json-schema-subset.ts` |
+| `contracts/events.json` parser, limits and contract digest | `src/automations/event-contracts.ts` |
+| Save-time validation: an invalid file is a compile error on `contracts/events.json` (400), and nothing is saved | `compileAutomationProject` in `src/automations/automation-project.ts` |
+| Contracts read from the verified active deployment at registration, carried by the rule into each execution context | `src/project-deployments/activation-service.ts`, `src/automations/automation-engine.ts`, `src/automations/execution-context.ts` |
+| Eligibility (§4a) | `eventEmissionEligibility` in the activation service, wired in `src/index.ts` |
+| Strict mode, payload validation, byte limits and refusal reasons at emit | `src/automations/automation-event-service.ts` |
+| Ingest bound before decoding, with `droppedOversizeEvents` | `MqttService.handleMessage` in `src/mqtt/mqtt-service.ts` |
+| Editor types for the extended `events.emit` result | `src/automations/sandbox-types.d.ts` |
+
+Tests:
+
+- `event-contracts.test.ts` (9): the format, strict default, names, versions, aliases, duplicates and caps, the schema subset and its limits, that no declaration can name a producer, and the digest ignoring documentation and key order.
+- `automation-event-service.test.ts` (9 in the F3-E1 block): validation after the JSON round trip, sending exactly the validated value, the 16 KiB byte limit with multibyte payloads, strict and non-strict projects, projects without contracts, every eligibility refusal, and the byte-accurate legacy envelope.
+- `automation-event-ingest.test.ts` (4 added): an oversized event is dropped without its `Buffer` being decoded and is counted, warnings are rate-limited, an envelope of exactly 64 KiB of multibyte UTF-8 is accepted, and device topics are not bounded.
+- `activation-service.test.ts` (9 added): each generation registered with exactly its own contracts, a contract-only change as a new generation, invalid contracts failing closed, and eligibility after a save, a disable, a drain, a restore lease, a delete, a failed verification, and for a form rule.
+- `f3-e1-contracts.integration.test.ts` (9, real routes and isolate): 400 for invalid contracts with nothing changed; contracts in the fingerprint; host validation of multibyte payloads; strict, non-strict and legacy projects; an in-flight execution of generation 1 refused as `superseded` after generation 2 is saved, then generation 2 emitting under its own contract; refusals after a disable, during a restore drain and after a delete; and a restore bringing back the earlier contract.
+- `f3-d0-baseline.integration.test.ts`: the size test now proves the closed F3-T6 and F3-T7. The spoofing tests are unchanged and still pass, because E1 does not change the legacy path.
+
+Each guard was checked by removing it and seeing at least one test fail: strict mode, eligibility, the superseded check, the restore-lease check, the declared byte limit, schema validation, sending the validated value, the envelope byte limit, contracts failing closed at registration, and the ingest bound.
+
 ## Invariants
 
 1. A declared subscription receives only events dispatched by the host from the producer's own execution. Nothing received from the broker reaches it, and no `events` rule runs from the legacy path.
@@ -352,12 +417,17 @@ Provisionally approved on 19 December 2026:
 8. **Limits:** fan-out 32, 20 events per second (burst 40) per producer event, and the existing depth, gate and envelope bounds (§9).
 9. **Tracked issues** F3-T1 to T7 stay tracked separately; the trusted path does not depend on them.
 
-Added by this revision, for review:
+Approved with E1:
 
-10. **Evidence provenance:** `trigger_provenance` and `trigger_deployment_generation` on `command_records`, with broker-claimed triggers labelled unverified (§2).
-11. **Database restore:** whether event withdrawals need to survive a database restore, as API key revocations do through the H3a journal, or may follow the database like other configuration (§6).
-12. **Byte limits:** a 16 KiB payload and 64 KiB envelope for declared events, in UTF-8 bytes; the legacy check corrected to bytes in E1; an ingest byte bound before parsing (§4).
-13. **Installation bucket:** 200 declared events per second (burst 400) across the installation (§9).
+10. **Evidence provenance:** host or MQTT provenance and the producer's deployment generation in evidence, with immediate verified provenance kept apart from upstream causes that are not verified (§2).
+11. **Database rollback:** event withdrawals and other admin reductions of event authority survive a database rollback through the H3a journal, with fail-closed recovery; the decisions table is not the authority record (§6). Designed now, built in E2.
+12. **Byte limits:** a 16 KiB payload and 64 KiB envelope for declared events, in UTF-8 bytes; the legacy check corrected to bytes with a changelog note; ingest bounded to 64 KiB before the `Buffer` is decoded or parsed (§4). Built in E1.
+13. **Installation bucket (provisional):** 200 declared events per second, burst 400, subject to a bounded-dispatch load test on a Pi; tokens from the producer and installation buckets are taken atomically (§9).
+
+Amendments:
+
+- **A. Eligibility:** only the active, running generation emits declared events; older, disabled, paused, deleted and not-running executions are refused, and generations are never mixed (§4a). Built in E1.
+- **B. Contract digest:** over name, version and schema, without documentation (§3). Built in E1.
 
 ## Tracked issues outside F3
 
@@ -365,19 +435,19 @@ Found during D0. They are present behaviour, not caused by F3, and F3's trusted 
 
 | Id | Issue | Proposed handling |
 |---|---|---|
-| F3-T1 | No broker security mode writes an ACL. In Shared Password and Per-Device modes every authenticated client may publish anywhere, including `aeolus/acks/#`, the acknowledgement control plane the REST policy protects. | Separate broker security review. The ack forgery risk is not about events. |
+| **F3-T1 (open, security)** | No broker security mode writes an ACL. In Shared Password and Per-Device modes every authenticated client may publish anywhere, including `aeolus/acks/#`, the acknowledgement control plane the REST policy protects. A client that learns a pending command's correlation id can publish an acknowledgement for it, which the tracker would record as the device's confirmation or failure. | **Needs its own security review and fix.** The trusted event path is secure without the broker, so F3 does not reduce this risk, and it must not be treated as closed when F3 ships. The broker `message_size_limit` belongs here too. |
 | F3-T2 | Admins may publish, and retain, on `aeolus/events/` through `POST /api/mqtt/publish` and custom UI `publish()`. A retained forged event is redelivered at every backend reconnect. | Add `aeolus/events/` to the reserved prefixes, or at least refuse `retain` there. Small and separable. |
 | F3-T3 | An unrestricted automation's `mqtt.publish` takes any topic, including `aeolus/events/` and `aeolus/acks/`. | Apply the reserved prefixes to `handlePublish` for automation sources. |
 | F3-T4 | A received envelope's claimed `source` is persisted as the consumer's command-evidence trigger, and its `depth` resets the legacy causal guard. | Evidence: labelled unverified by `trigger_provenance` (§2, decision 10). Legacy depth: remains; the trusted chain does not use it. |
 | F3-T5 | Automation events bypass scope admission: a scoped automation in any tab receives every event its topic pattern matches, from any producer. | Declared subscriptions require approval. Changing the legacy path is a compatibility decision. |
-| F3-T6 | The 64 KiB envelope limit compares `serialized.length` (UTF-16 code units), so a non-ASCII envelope can be nearly three times that in UTF-8 bytes. | Measure bytes for declared events from E1, and correct the legacy check in E1 with a changelog note (§4). |
-| F3-T7 | MQTT ingest parses any size of message on `aeolus/events/#`; the broker configuration sets no packet limit. | A byte bound before `JSON.parse` in E1; a broker `message_size_limit` belongs with F3-T1. |
+| F3-T6 (closed in E1) | The 64 KiB envelope limit compared `serialized.length` (UTF-16 code units), so a non-ASCII envelope could be nearly three times that in UTF-8 bytes. | Every envelope is measured in bytes, and a declared payload is limited to 16 KiB; changelog note for the legacy change (§4). |
+| F3-T7 (closed in E1 for the backend) | MQTT ingest parsed any size of message on `aeolus/events/#`; the broker configuration sets no packet limit. | Ingest drops a message over 64 KiB before decoding it, counted. The broker `message_size_limit` stays with F3-T1. |
 
 ## Stage boundaries
 
-- **D0 (this document, for review):** inventory, the baseline proof, the proposed design and ADR-0029. No product change and no migration.
-- **E1 (needs approval):** the declaration parser, the shared schema subset, strict mode, host validation at emit, byte-accurate size limits (F3-T6, F3-T7), with legacy behaviour otherwise unchanged. No subscriptions.
-- **E2 (needs approval):** migration 029 (subscriptions, decisions, evidence provenance), approval and withdrawal, host dispatch, the `events` trigger, trusted provenance, activation-service re-evaluation, limits and metrics. Tested under broker outage, restart, restore and forgery.
+- **D0 (done):** inventory, the baseline proof, the design and ADR-0029. No product change and no migration.
+- **E1 (done):** the declaration parser, the shared schema subset, save-time validation, contracts in the deployment fingerprint, strict mode, host validation at emit, generation eligibility (amendment A), the contract digest (amendment B), byte-accurate size limits and bounded ingest (F3-T6, F3-T7), with legacy behaviour otherwise unchanged. No migration, subscriptions, approvals, dispatch or `events` trigger.
+- **E2 (needs approval):** migration 029 (subscriptions, decisions, evidence provenance), approval and withdrawal, the H3a journal extension for withdrawals (§6), host dispatch, the `events` trigger, trusted provenance, activation-service re-evaluation, atomic rate limits, metrics, and the Pi load test for decision 13. Tested under broker outage, restart, restore, database rollback and forgery.
 - **E3 (needs approval):** the contracts panel, the bindings view, typed completions, package inspection, docs, an E2E test with two applications, and a Pi run with a real broker.
 
 ## Integration test proposal
@@ -388,9 +458,9 @@ Found during D0. They are present behaviour, not caused by F3, and F3's trusted 
 | One declared emit with a declared subscriber and a legacy topic listener | The `events` rule runs exactly once from host dispatch, and ignores the broker copy; the topic rule runs exactly once from the broker copy | E2 |
 | A trusted delivery's consumer issues a command | Evidence records `trigger_provenance: host`, the producer and its generation; a command after a broker event records `mqtt` and is shown as unverified | E2 |
 | A forged envelope with `depth: 0` feeds a legacy consumer that emits a declared event | The trusted chain starts at depth 1 from the host, not from the forged depth | E2 |
-| A strict project emits an undeclared event | Refused; no broker copy, no dispatch | E1 |
-| A payload violates the schema, exceeds the byte limits in multi-byte characters, or is not JSON | Bounded refusal; no broker copy, no subscriber execution | E1 |
-| A large message arrives on `aeolus/events/` | Refused before parsing, counted | E1 |
+| A strict project emits an undeclared event | Refused; no broker copy, no dispatch | E1 (built) |
+| A payload violates the schema, exceeds the byte limits in multi-byte characters, or is not JSON | Bounded refusal; no broker copy, no subscriber execution | E1 (built) |
+| A large message arrives on `aeolus/events/` | Refused before parsing, counted | E1 (built) |
 | Two installations of one package publish the same event | The subscription receives only from the approved installation | E2 |
 | The producer's contract changes, then it is restored to the approved digest | `stale`, then still `stale` after the restore; delivers only after a new approval, which binds the current digest | E2 |
 | An approval is withdrawn, then the producer or consumer is restored or redeployed | Stays `withdrawn`; nothing delivered | E2 |
@@ -400,5 +470,6 @@ Found during D0. They are present behaviour, not caused by F3, and F3's trusted 
 | A consumer's queue is full | `queue-full` drop per subscription, counted; no retry | E2 |
 | A cycle between two declared projects | Stopped by host depth, bounded by the buckets, counted | E2 |
 | The broker is down, or the host is killed with SIGKILL | Local dispatch reported truthfully; nothing replayed after restart; approved subscriptions continue; no paused or pending work resumes | E2 |
-| An API GET handler tries to emit | Still a ReferenceError in the API sandbox | E1 |
+| An execution of an older generation, or one finishing after a disable, drain, restore or delete, emits a declared event | Refused with its reason; nothing published | E1 (built) |
+| An API GET handler tries to emit | Still a ReferenceError in the API sandbox | E1 (existing tests) |
 | Two applications on a Pi with a real broker | The producer emits; the consumer shows the event; disabling, withdrawing or spoofing stops trusted delivery; a restart replays nothing | E3 |

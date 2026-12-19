@@ -502,6 +502,9 @@ function suites() {
     // F2-D3: restore through the routes, its drain against a simulated actuator in a real
     // isolate, and the restore note.
     "db/migrations/028-deployment-notes", "__integration__/f2-d3-restore", "__integration__/f2-d3-restore-runtime",
+    // F3-E1: declared event contracts, host validation with multibyte payloads, generation
+    // eligibility in a real isolate, and the bounded event ingest.
+    "automations/event-contracts", "automations/automation-event", "__integration__/f3-d0-baseline", "__integration__/f3-e1-contracts",
   ];
   let output;
   let status;

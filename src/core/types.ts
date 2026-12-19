@@ -1,6 +1,7 @@
 // src/core/types.ts — Shared TypeScript interfaces for Aeolus
 
 import type { SharedStateSource } from "../shared-state/shared-state-types.js";
+import type { EventContracts } from "../automations/event-contracts.js";
 
 /** Device type — open string, not restricted to a fixed set */
 export type DeviceType = string;
@@ -163,6 +164,11 @@ export interface Rule {
   cronExpression?: string;
   /** The active deployment generation this rule object was built from (F2-D2). Absent for form rules. */
   deploymentGeneration?: number;
+  /**
+   * The event contracts of that same deployment (F3-E1), or absent when it declares none.
+   * An execution of this rule emits under these and no other generation's.
+   */
+  eventContracts?: EventContracts;
   /** Compiled JavaScript for script rules; when present the engine dispatches through the sandbox. */
   compiled_js?: string;
 }

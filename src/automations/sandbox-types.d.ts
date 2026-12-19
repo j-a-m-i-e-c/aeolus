@@ -410,13 +410,27 @@ declare const mqtt: {
  * Emit a constrained automation-to-automation domain event over Aeolus's
  * reserved MQTT event namespace. The source rule id and causal metadata are
  * derived by the host and cannot be spoofed by the script.
+ *
+ * When the project declares the event in `contracts/events.json`, the payload is
+ * checked against its schema on the host first (at most 16 KiB of UTF-8 JSON), and
+ * only the automation's active, running version may emit it. A project that declares
+ * any published event is strict by default: undeclared names are refused.
  */
 declare const events: {
   emit(name: string, payload?: unknown): {
+    /** The local broker client accepted it. Not proof of delivery. */
     published: boolean;
     eventId?: string;
     topic?: string;
     error?: string;
+    /** Why it was not published. */
+    reason?:
+      | "no-context" | "invalid-name" | "depth" | "not-serializable" | "too-large" | "broker"
+      | "undeclared" | "invalid-payload" | "payload-too-large"
+      | "superseded" | "disabled" | "paused" | "not-running";
+    /** The event is declared in contracts/events.json. */
+    declared?: boolean;
+    contract?: { name: string; version: number };
   };
 };
 

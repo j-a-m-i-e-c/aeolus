@@ -7,14 +7,13 @@
 
 import { z } from "zod";
 import { AutomationProjectCompileError, type ProjectCompileError } from "../automations/project-compile-error.js";
+import { declaredSchemaSchema, MAX_SCHEMA_BYTES, MAX_SCHEMA_DEPTH, schemaDepth, schemaValidator, type DeclaredSchema } from "../automations/json-schema-subset.js";
 
 export const API_MANIFEST_PATH = "api/routes.json";
 export const MAX_API_ROUTES = 16;
 export const MAX_PATH_SEGMENTS = 8;
 export const MAX_PARAM_BYTES = 128;
 const MAX_MANIFEST_BYTES = 32 * 1024;
-const MAX_SCHEMA_BYTES = 8 * 1024;
-const MAX_SCHEMA_DEPTH = 8;
 
 const LITERAL_SEGMENT = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const PARAM_SEGMENT = /^:([a-z][a-zA-Z0-9]{0,31})$/;
@@ -25,54 +24,12 @@ const RESERVED_HANDLERS = new Set(["default", "constructor", "prototype", "__pro
 
 // ─── Response schema subset ──────────────────────────────────────────────────
 //
-// A deliberately small JSON Schema subset. Validation runs on the host for every
-// response, so author-supplied keywords that execute author input on the host are
-// excluded: `pattern` (a regular expression is a ReDoS surface), `$ref`/`$defs`
-// (reference resolution), `format`, and composition keywords. The size and depth
-// caps bound validation cost regardless of the shape.
+// The shared, host-safe JSON Schema subset (src/automations/json-schema-subset.ts),
+// which event contracts use too: no `pattern`, `$ref`/`$defs`, `format` or
+// composition keywords, and size and depth caps that bound validation cost.
 
-type JsonType = "object" | "array" | "string" | "number" | "integer" | "boolean" | "null";
-const jsonType = z.enum(["object", "array", "string", "number", "integer", "boolean", "null"]);
-const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
-
-export type ResponseSchema = {
-  type: JsonType | JsonType[];
-  description?: string;
-  properties?: Record<string, ResponseSchema>;
-  required?: string[];
-  additionalProperties?: boolean;
-  items?: ResponseSchema;
-  minItems?: number;
-  maxItems?: number;
-  minLength?: number;
-  maxLength?: number;
-  minimum?: number;
-  maximum?: number;
-  enum?: Array<string | number | boolean | null>;
-};
-
-const responseSchemaSchema: z.ZodType<ResponseSchema> = z.lazy(() =>
-  z.object({
-    type: z.union([jsonType, z.array(jsonType).min(1).max(7)]),
-    description: z.string().max(500).optional(),
-    properties: z.record(z.string().min(1).max(64), responseSchemaSchema).optional(),
-    required: z.array(z.string().min(1).max(64)).max(64).optional(),
-    additionalProperties: z.boolean().optional(),
-    items: responseSchemaSchema.optional(),
-    minItems: z.number().int().nonnegative().optional(),
-    maxItems: z.number().int().nonnegative().optional(),
-    minLength: z.number().int().nonnegative().optional(),
-    maxLength: z.number().int().nonnegative().optional(),
-    minimum: z.number().optional(),
-    maximum: z.number().optional(),
-    enum: z.array(scalar).min(1).max(64).optional(),
-  }).strict(),
-);
-
-function schemaDepth(schema: ResponseSchema): number {
-  const children = [...Object.values(schema.properties ?? {}), ...(schema.items ? [schema.items] : [])];
-  return 1 + Math.max(0, ...children.map(schemaDepth));
-}
+export type ResponseSchema = DeclaredSchema;
+const responseSchemaSchema = declaredSchemaSchema;
 
 // ─── Manifest ────────────────────────────────────────────────────────────────
 
@@ -215,6 +172,5 @@ export function matchApiRoute(routes: CompiledApiRoute[], rawPath: string): Rout
 
 /** A validator for a route's declared success response, built from its schema. */
 export function responseValidator(route: ApiRoute): (body: unknown) => boolean {
-  const schema = z.fromJSONSchema(route.response as Parameters<typeof z.fromJSONSchema>[0]);
-  return (body) => schema.safeParse(body).success;
+  return schemaValidator(route.response);
 }

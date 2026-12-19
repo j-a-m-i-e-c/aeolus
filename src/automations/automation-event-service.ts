@@ -10,6 +10,7 @@ import type { MqttService } from "../mqtt/mqtt-service.js";
 import type { EventMetadata } from "../core/types.js";
 import { newEventMetadata } from "../core/event-metadata.js";
 import { currentExecutionContext } from "./execution-context.js";
+import { MAX_DECLARED_PAYLOAD_BYTES } from "./event-contracts.js";
 
 /** Reserved MQTT namespace owned by Aeolus for automation events. */
 export const RESERVED_EVENT_NAMESPACE = "aeolus/events";
@@ -28,13 +29,41 @@ export interface AutomationEventEnvelopeV1 {
   meta: EventMetadata;
 }
 
+/** Why an emit was refused (F3-E1). Absent when it reached the broker. */
+export type EmitRefusal =
+  | "no-context" | "invalid-name" | "depth" | "not-serializable" | "too-large" | "broker"
+  /** Declared events (contracts/events.json) only. */
+  | "undeclared" | "invalid-payload" | "payload-too-large"
+  /** The execution may not emit a declared event now; see EmissionEligibility. */
+  | "superseded" | "disabled" | "paused" | "not-running";
+
 /** Truthful result of an emit attempt — reports local publish acceptance only. */
 export interface AutomationEventEmitResult {
   published: boolean;
   eventId?: string;
   topic?: string;
   error?: string;
+  reason?: EmitRefusal;
+  /** The name is declared in the emitting generation's contracts/events.json. */
+  declared?: boolean;
+  contract?: { name: string; version: number };
 }
+
+/**
+ * Whether an execution of an automation, started on a deployment generation, may emit a
+ * declared event now. Supplied by the activation service (F2-D2), which knows the active
+ * generation and the runtime state.
+ */
+export type EmissionEligibilityCheck = (automationId: string, generation: number | undefined) =>
+  | { ok: true }
+  | { ok: false; reason: "superseded" | "disabled" | "paused" | "not-running" };
+
+const INELIGIBLE: Record<"superseded" | "disabled" | "paused" | "not-running", string> = {
+  superseded: "A newer version of this automation is active, so this run may not emit its declared events",
+  disabled: "This automation is disabled, so it may not emit declared events",
+  paused: "This automation is paused for a restore or drain, so it may not emit declared events",
+  "not-running": "This automation's active version is not running, so it may not emit declared events",
+};
 
 /**
  * Validate a single event name (which may contain a small path). Each segment
@@ -61,6 +90,11 @@ export interface AutomationEventServiceDeps {
   namespace?: string;
   /** Override the maximum causal depth (defaults to {@link MAX_EVENT_DEPTH}). */
   maxDepth?: number;
+  /**
+   * Eligibility for declared events (F3-E1). Absent (a test composition): any execution
+   * of the generation it started on may emit them.
+   */
+  emissionEligibility?: EmissionEligibilityCheck;
 }
 
 /**
@@ -73,12 +107,14 @@ export class AutomationEventService {
   private readonly logger: Logger;
   private readonly namespace: string;
   private readonly maxDepth: number;
+  private readonly emissionEligibility?: EmissionEligibilityCheck;
 
   constructor(deps: AutomationEventServiceDeps) {
     this.mqttService = deps.mqttService;
     this.logger = deps.logger;
     this.namespace = deps.namespace ?? RESERVED_EVENT_NAMESPACE;
     this.maxDepth = deps.maxDepth ?? MAX_EVENT_DEPTH;
+    this.emissionEligibility = deps.emissionEligibility;
   }
 
   /**
@@ -94,12 +130,22 @@ export class AutomationEventService {
     const ruleId = ctx?.automationId;
     if (!ruleId) {
       this.logger.warn("events.emit called outside an automation execution context; refused");
-      return { published: false, error: "No active automation execution context" };
+      return { published: false, reason: "no-context", error: "No active automation execution context" };
     }
 
     if (!isValidEventName(eventName)) {
       this.logger.warn({ ruleId }, "events.emit refused: invalid event name");
-      return { published: false, error: "Invalid event name" };
+      return { published: false, reason: "invalid-name", error: "Invalid event name" };
+    }
+
+    // F3-E1: the contracts of the generation this execution started on, never a newer
+    // one's. A project without contracts/events.json keeps the legacy behaviour.
+    const contracts = ctx.eventContracts;
+    const declaredEvent = contracts?.publishes.get(eventName);
+    const declared = declaredEvent ? { declared: true as const, contract: { name: declaredEvent.name, version: declaredEvent.version } } : {};
+    if (contracts && !declaredEvent && contracts.strict) {
+      this.logger.warn({ ruleId, name: eventName }, "events.emit refused: the event is not declared in contracts/events.json");
+      return { published: false, reason: "undeclared", error: `"${eventName}" is not declared in contracts/events.json` };
     }
 
     // Bounded causal depth (Req 6.15, 6.16). The trigger's depth + 1 is this
@@ -111,7 +157,34 @@ export class AutomationEventService {
         { ruleId, depth, maxDepth: this.maxDepth },
         "events.emit refused: maximum automation-event causal depth reached",
       );
-      return { published: false, error: "Maximum automation-event depth reached" };
+      return { published: false, reason: "depth", error: "Maximum automation-event depth reached", ...declared };
+    }
+
+    if (declaredEvent) {
+      // Only the active, running generation may emit under its contracts (ADR-0029).
+      const eligible = this.emissionEligibility?.(ruleId, ctx.deploymentGeneration) ?? { ok: true as const };
+      if (!eligible.ok) {
+        this.logger.warn({ ruleId, name: eventName, generation: ctx.deploymentGeneration, reason: eligible.reason }, "events.emit refused: this run may not emit declared events");
+        return { published: false, reason: eligible.reason, error: INELIGIBLE[eligible.reason], ...declared };
+      }
+      // The payload is checked as consumers receive it: after its JSON round trip.
+      let json: string;
+      try {
+        json = JSON.stringify(payload ?? null);
+      } catch {
+        return { published: false, reason: "not-serializable", error: "Payload is not JSON-serializable", ...declared };
+      }
+      const bytes = Buffer.byteLength(json, "utf8");
+      if (bytes > MAX_DECLARED_PAYLOAD_BYTES) {
+        this.logger.warn({ ruleId, name: eventName, bytes }, "events.emit refused: declared payload too large");
+        return { published: false, reason: "payload-too-large", error: `The payload is ${bytes} bytes; a declared event allows ${MAX_DECLARED_PAYLOAD_BYTES}`, ...declared };
+      }
+      const value = JSON.parse(json) as unknown;
+      if (!declaredEvent.validate(value)) {
+        this.logger.warn({ ruleId, name: eventName, version: declaredEvent.version }, "events.emit refused: payload does not match the declared schema");
+        return { published: false, reason: "invalid-payload", error: `The payload does not match ${declaredEvent.name} version ${declaredEvent.version} in contracts/events.json`, ...declared };
+      }
+      payload = value;
     }
 
     const meta = newEventMetadata(
@@ -137,11 +210,14 @@ export class AutomationEventService {
       serialized = JSON.stringify(envelope);
     } catch {
       this.logger.warn({ ruleId }, "events.emit refused: payload is not JSON-serializable");
-      return { published: false, error: "Payload is not JSON-serializable" };
+      return { published: false, reason: "not-serializable", error: "Payload is not JSON-serializable", ...declared };
     }
-    if (serialized.length > MAX_ENVELOPE_BYTES) {
-      this.logger.warn({ ruleId, bytes: serialized.length }, "events.emit refused: envelope too large");
-      return { published: false, error: "Automation event too large" };
+    // UTF-8 bytes, as the broker carries them (F3-T6): string length counts UTF-16 code
+    // units, which let a non-ASCII envelope reach nearly three times the limit.
+    const bytes = Buffer.byteLength(serialized, "utf8");
+    if (bytes > MAX_ENVELOPE_BYTES) {
+      this.logger.warn({ ruleId, bytes }, "events.emit refused: envelope too large");
+      return { published: false, reason: "too-large", error: "Automation event too large", ...declared };
     }
 
     // Aeolus owns the <sourceRuleId> topic segment; the caller supplies only the
@@ -150,13 +226,13 @@ export class AutomationEventService {
 
     try {
       this.mqttService.publish(topic, serialized);
-      return { published: true, eventId: meta.eventId, topic };
+      return { published: true, eventId: meta.eventId, topic, ...declared };
     } catch (err) {
       this.logger.error(
         { ruleId, topic, error: (err as Error).message },
         "events.emit failed to publish to the broker",
       );
-      return { published: false, eventId: meta.eventId, topic, error: (err as Error).message };
+      return { published: false, reason: "broker", eventId: meta.eventId, topic, error: (err as Error).message, ...declared };
     }
   }
 }

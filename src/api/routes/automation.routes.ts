@@ -15,6 +15,7 @@ import { AUTOMATION_TRIGGER_TYPES } from "../../core/types.js";
 import { validateSharedStatePattern } from "../../shared-state/shared-state-limits.js";
 import type { ConditionRegistry } from "../../automations/condition-registry.js";
 import { transpileUi } from "../../automations/transpiler.js";
+import type { EventContracts } from "../../automations/event-contracts.js";
 import { compileAutomationProject, readAutomationProject, saveAutomationProject, AutomationProjectCompileError, type AutomationProject, type CompiledAutomationProject } from "../../automations/automation-project.js";
 import type { DeploymentStore } from "../../project-deployments/deployment-store.js";
 import { createActivationService, RestoreInProgressError, type ActivationService } from "../../project-deployments/activation-service.js";
@@ -102,7 +103,7 @@ export function createAutomationRoutes(
   const router = Router();
   const activation: ActivationService = activationService ?? createActivationService({
     db, engine, deployments,
-    register: (row, generation) => registerUiRule(engine, registry, commandService, row as StoredRule, conditionRegistry, generation),
+    register: (row, generation, extras) => registerUiRule(engine, registry, commandService, row as StoredRule, conditionRegistry, generation, extras.eventContracts),
   });
 
   /** True when the requesting user may read the automation without a resource check. */
@@ -1090,6 +1091,7 @@ export function registerUiRule(
   stored: StoredRule,
   conditionRegistry?: ConditionRegistry,
   deploymentGeneration?: number,
+  eventContracts?: EventContracts | null,
 ): void {
   // If trigger_topic is empty, the rule is manual-only — still register it
   // so it's accessible via getRule() for the /fire endpoint, but it will
@@ -1124,6 +1126,7 @@ export function registerUiRule(
       triggerType,
       cronExpression,
       ...(deploymentGeneration !== undefined ? { deploymentGeneration } : {}),
+      ...(eventContracts ? { eventContracts } : {}),
     };
     engine.register(rule);
   } else {
@@ -1167,7 +1170,7 @@ export function loadUiRules(
 ): void {
   const service = activation ?? createActivationService({
     db, engine, deployments,
-    register: (row, generation) => registerUiRule(engine, registry, commandService, row as StoredRule, conditionRegistry, generation),
+    register: (row, generation, extras) => registerUiRule(engine, registry, commandService, row as StoredRule, conditionRegistry, generation, extras.eventContracts),
   });
   service.startup();
 }

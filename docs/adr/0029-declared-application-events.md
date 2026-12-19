@@ -1,7 +1,7 @@
 # ADR-0029: Declared application events with host-attested delivery
 
-- **Status:** Proposed (F3-D0, for architecture review). The nine design decisions were provisionally approved on 2026-12-19; decisions 10 to 13 of the design were added by that review and are open. Nothing is implemented.
-- **Date:** 2026-12-19
+- **Status:** Accepted for staged implementation. Decisions 1 to 9 were provisionally approved on 2026-12-19. Decisions 10 to 12 and amendments A and B were approved with E1. Decision 13 is approved provisionally, pending bounded-dispatch load testing on a Pi. **E1 is implemented**. E2 and E3 need separate approval.
+- **Date:** 2026-12-19, revised for E1
 
 ## Context
 
@@ -13,39 +13,42 @@ A received envelope's metadata is an unauthenticated JSON claim. Several princip
 - an admin through the REST publish API, retained if they choose;
 - any admin-authored automation through `mqtt.publish`.
 
-The consumer cannot tell a forged event from a real one. The claimed source is persisted in its command evidence, and a forged depth resets the cycle guard. The envelope limit is measured in UTF-16 code units rather than bytes, and ingest parses any size. The F3-D0 baseline test shows each of these. The inventory and the full proposal are in [Declared application events](../architecture/application-events.md).
+The consumer cannot tell a forged event from a real one. The claimed source is persisted in its command evidence, and a forged depth resets the cycle guard. Before E1, the envelope limit was measured in UTF-16 code units rather than bytes, and ingest parsed a message of any size. The F3-D0 baseline test showed each of these. The inventory and the full design are in [Declared application events](../architecture/application-events.md).
 
 F3 asks for declared, schema-checked events, delivered only through approved subscriptions to an exact installed producer, with an identity a forger cannot claim.
 
-## Decision (proposed)
+## Decision
 
 1. **Host-attested dispatch, on a separate path.** For a declared event, `events.emit` validates the payload against the producer's active contract on the host. It then delivers the event in-process to approved subscriptions.
    - Declared subscriptions belong to rules with the new `events` trigger. Those rules never wake on the legacy path, and topic rules never receive a host dispatch.
    - Authorization and dispatch are separate on the two paths. A declared subscriber runs once per dispatch, and nothing received from the broker reaches it.
-2. **Host-generated provenance.** The host generates the producer identity, deployment generation and id, contract digest, event id, causation and depth from the producer's own execution. It never reads them from a payload, topic or envelope.
+2. **Host-generated provenance, with its limit stated.** The host generates the producer identity, deployment generation and id, contract digest, event id, causation and depth from the producer's own execution. It never reads them from a payload, topic or envelope.
+   - What is verified is the **immediate** provenance: this producer, on this generation, emitted this event under this contract. The producer's own trigger, the **upstream cause**, is verified only when it was itself host-attested. When the producer ran because of an MQTT message (device state or a legacy broker event), the event records that cause as `mqtt` and unverified, and nothing presents the whole chain as trusted.
    - The trusted causal chain is tracked apart from legacy metadata, so a forged legacy depth cannot reset it.
-   - Command evidence records whether a trigger was host-attested or claimed by an MQTT message (`trigger_provenance`). Broker-claimed provenance is shown as unverified and never described as authenticated.
+   - Command evidence records whether a trigger was host-attested or claimed by an MQTT message (`trigger_provenance`), and the producer's deployment generation for a trusted event. Broker-claimed provenance is shown as unverified and never described as authenticated.
 3. **The broker copy stays.** Every event is still published to `aeolus/events/...` with its current envelope, for legacy topic triggers, the simulator and external listeners. Legacy metadata remains diagnostic. Nothing is authenticated from MQTT.
 4. **Declarations in source.** An optional, strict `contracts/events.json` declares published events, each with a version and a bounded schema from the subset Project APIs already use, plus subscription aliases.
    - It is data, never executed, and cannot name a producer.
    - It is part of the deployment fingerprint (F2), and travels in packages (F1) with no codec change.
+   - **Contract digest (amendment B):** SHA-256 over the canonical JSON of the event's name, version and schema, with every `description` removed and object keys sorted. Rewording documentation or reordering keys does not change it. Any change to what the schema accepts does.
 5. **Exact, local, non-reviving approvals.** An admin approves one consumer alias to one producer automation, event, version and contract digest.
    - Only that explicit approval enters `approved`, and it binds the digest active at that moment.
    - A deployment, an F2 restore, a contract change, an import or startup can take an approval away (`stale`, `unavailable`). None of them can grant or revive one, even when an old approved digest becomes active again. A withdrawal stays withdrawn until an admin rebinds the alias and approves it.
-   - Every decision is recorded in an append-only table.
+   - **Withdrawals survive a database rollback.** A withdrawal, and any other admin action that reduces event authority, is written to the H3a access journal on the secrets volume before its database change commits. Startup replays it onto an older database, and an untrusted or missing journal suspends trusted event delivery (fail closed), as it suspends machine access today. The decisions table in SQLite is the audit view, never the authority record. This is designed here and built in E2.
    - Approvals and producer choices are local to the installation: packages carry declarations only, and an import creates no subscription.
-6. **Best effort, bounded and truthful.** No durable queue, replay or exactly-once. `published` keeps its meaning, and local dispatch is reported separately, including while the broker is down.
-   - Each declared emit takes one token from a per-producer-event bucket (20 per second, burst 40) and an installation bucket. An empty bucket refuses the emit, with no broker copy and no dispatch.
+6. **Only the active, running generation emits declared events (amendment A).** An execution that started on an older generation, or that is still finishing after its automation was disabled, drained, held by a restore, deleted or left not running, has its declared emits refused (`superseded`, `disabled`, `paused`, `not-running`). Generations and digests are never mixed. Each execution uses the contracts of the deployment it started on, read from that verified deployment at registration. Invalid contracts in an active deployment fail closed as `registration-failed`.
+7. **Best effort, bounded and truthful.** No durable queue, replay or exactly-once. `published` keeps its meaning, and local dispatch is reported separately, including while the broker is down.
+   - Each declared emit takes one token from a per-producer-event bucket (20 per second, burst 40) and one from an installation bucket (200 per second, burst 400, provisional). The two are taken **atomically**: both or neither. An empty bucket refuses the emit, with no broker copy and no dispatch.
    - Fan-out is at most 32 subscriptions. Dispatch is a synchronous enqueue into each subscriber's existing gate queue, at most 3 deep, and an overflow is a counted drop that is never retried.
    - The host-tracked depth limit of 16 and the buckets bound cycles.
-   - Sizes are measured in UTF-8 bytes, and ingest is bounded before parsing.
-7. **No new authority.** An event grants the consumer nothing. Its actions go through its own scope and `CommandService`.
+   - Sizes are UTF-8 bytes: a declared payload is at most 16 KiB and an envelope at most 64 KiB. The legacy check counts bytes too, and ingest drops a larger message on the namespace before decoding or parsing it.
+8. **No new authority.** An event grants the consumer nothing. Its actions go through its own scope and `CommandService`.
 
 ## Alternatives considered
 
 ### Broker ACLs on `aeolus/events/#`
 
-These would bind a broker credential, not an automation. Open mode has no identity, and Shared Password gives every device one identity. Per-Device has no ACLs today; adding them is a broker-wide change for every security mode. Rejected for v1. Broker ACLs remain a separate security topic (F3-T1).
+These would bind a broker credential, not an automation. Open mode has no identity, and Shared Password gives every device one identity. Per-Device has no ACLs today; adding them is a broker-wide change for every security mode. Rejected for v1. Broker ACLs remain a separate security issue (F3-T1), which matters most for the acknowledgement namespace and is not resolved by this design.
 
 ### Verify the envelope's metadata
 
@@ -59,14 +62,23 @@ This is unnecessary if declared subscriptions never read the broker. Mixing the 
 
 This is more flexible, but it breaks the one-trigger model that the engine, the editor, packages and deployment content assume. It can be revisited later.
 
+### Record withdrawals only in a SQLite audit table
+
+Simpler, but a database restore would bring back an approval that an admin had withdrawn. The H3a journal already solves this for machine access, with fail-closed recovery. Rejected.
+
+### Let an old generation finish its emits under its own contract
+
+This was considered for in-flight executions after a new save. It would deliver events under a digest that is no longer active, beside events under the new one. Rejected in favour of refusing them (amendment A).
+
 ## Consequences
 
 ### Positive
 
 - A forged MQTT envelope cannot reach a declared subscriber, whatever the broker configuration.
-- Producer identity, generation and contract are attested, so evidence and diagnostics can name the real producer.
-- Contracts follow F2 deployments, and approvals only ever narrow automatically, so a restore or schema change never widens or revives one.
-- Evidence finally says which trigger provenance was verified.
+- Producer identity, generation and contract are attested, so evidence and diagnostics can name the real producer, and say which upstream causes were not verified.
+- Contracts follow F2 deployments, and approvals only ever narrow automatically, so a restore or schema change never widens or revives one. A database restore does not revive one either.
+- Evidence says which trigger provenance was verified.
+- From E1, a declared payload is checked on the host, sizes are bytes, and ingest is bounded.
 
 ### Negative / accepted trade-offs
 
@@ -74,19 +86,20 @@ This is more flexible, but it breaks the one-trigger model that the engine, the 
 - Approvals are admin-only in v1.
 - One more trigger type for the editor and the package trigger options.
 - A crash loses an event in flight, as today. Rate buckets reset at restart.
-- Correcting the legacy size check to bytes can refuse a non-ASCII legacy event accepted today.
-- Event approvals have no revocation journal. Whether a withdrawal must survive a database restore is open.
+- The byte-accurate legacy check refuses a non-ASCII legacy event between 64 KiB in bytes and 64 Ki code units, which was accepted before E1 (changelog note).
+- An execution still running when its automation is saved, disabled or restored cannot emit declared events; it can still emit legacy ones in a non-strict project.
+- Trusted event delivery shares the H3a journal's failure mode: an untrusted journal suspends it until an admin recovers.
 
 ## Revisit when
 
 - Broker ACLs are introduced (F3-T1), which might make an attested broker path possible.
+- Pi load testing of bounded dispatch confirms or changes the installation bucket (decision 13).
 - Cross-site events are designed (F5).
 - Non-admin approval within one tab is wanted.
 
 ## Implementation anchors
 
-- `src/automations/automation-event-service.ts`, `src/core/event-metadata.ts`, `src/automations/sandbox.ts` (`setEventsRefs`)
-- `src/mqtt/mqtt-service.ts` (`handleAutomationEvent`), `src/automations/automation-engine.ts` (`evaluateAutomationEvent`)
-- `src/project-api/manifest.ts` (schema subset), `src/project-deployments/activation-service.ts`
-- `src/__integration__/f3-d0-baseline.integration.test.ts`
+- E1: `src/automations/event-contracts.ts`, `src/automations/json-schema-subset.ts`, `src/automations/automation-event-service.ts`, `src/project-deployments/activation-service.ts` (`eventEmissionEligibility`), `src/mqtt/mqtt-service.ts` (ingest bound), `src/automations/automation-project.ts` (save-time validation)
+- `src/core/event-metadata.ts`, `src/automations/sandbox.ts` (`setEventsRefs`), `src/automations/automation-engine.ts` (`evaluateAutomationEvent`)
+- `src/__integration__/f3-d0-baseline.integration.test.ts`, `src/__integration__/f3-e1-contracts.integration.test.ts`
 - `docs/architecture/application-events.md`

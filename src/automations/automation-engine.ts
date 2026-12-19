@@ -594,6 +594,7 @@ export class AutomationEngine {
         ...(context.meta ? { triggerMeta: context.meta } : {}),
         ...(context.topic ? { triggerTopic: context.topic } : {}),
         ...(rule.deploymentGeneration !== undefined ? { deploymentGeneration: rule.deploymentGeneration } : {}),
+        ...(rule.eventContracts ? { eventContracts: rule.eventContracts } : {}),
       },
       () =>
         this.collector.context.run(executionId, () =>
@@ -651,6 +652,7 @@ export class AutomationEngine {
           ...(context.meta ? { triggerMeta: context.meta } : {}),
           ...(context.topic ? { triggerTopic: context.topic } : {}),
           ...(rule.deploymentGeneration !== undefined ? { deploymentGeneration: rule.deploymentGeneration } : {}),
+          ...(rule.eventContracts ? { eventContracts: rule.eventContracts } : {}),
         },
         () =>
           this.collector.context.run(

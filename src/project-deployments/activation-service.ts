@@ -30,7 +30,9 @@
 import type { Database as DatabaseType } from "better-sqlite3";
 import type { AutomationEngine } from "../automations/automation-engine.js";
 import { ConflictError } from "../api/middleware/error-handler.js";
-import { encodeDeployment, readDeploymentContent } from "./deployment-content.js";
+import { encodeDeployment, readDeploymentContent, type DeploymentContent } from "./deployment-content.js";
+import { eventContractsFromFiles, type EventContracts } from "../automations/event-contracts.js";
+import { AutomationProjectCompileError } from "../automations/project-compile-error.js";
 import type { CaptureOptions, CaptureResult, DeploymentStore } from "./deployment-store.js";
 import logger from "../logger.js";
 
@@ -84,6 +86,11 @@ export type RuntimeStatus =
   /** Intake stopped by a drain until the next activation, enable, resume or restart. */
   | { state: "paused"; generation: number | null; reason: PauseReason; running: number; since: number };
 
+/** Whether an execution may emit a declared event now (F3-E1), or why not. */
+export type EmissionEligibility =
+  | { ok: true }
+  | { ok: false; reason: "superseded" | "disabled" | "paused" | "not-running" };
+
 export type DrainResult =
   | { ok: true; running: 0 }
   | { ok: false; reason: "not-found"; running: 0 }
@@ -104,8 +111,11 @@ export interface ActivationServiceDeps<Row extends ActivationRow> {
   engine: Pick<AutomationEngine, "unregister" | "getRule" | "hasCronTimer" | "waitForIdle" | "runningCount">;
   /** Absent: no history (a test composition); runs as before D2, without verification. */
   deployments?: Pick<DeploymentStore, "capture">;
-  /** Build and register the engine rule for a stored row and its active generation. */
-  register: (row: Row, generation: number | undefined) => void;
+  /**
+   * Build and register the engine rule for a stored row and its active generation, with
+   * the event contracts of exactly the content that was verified (F3-E1).
+   */
+  register: (row: Row, generation: number | undefined, extras: { eventContracts: EventContracts | null }) => void;
   now?: () => number;
 }
 
@@ -143,7 +153,7 @@ export function createActivationService<Row extends ActivationRow>(deps: Activat
     return set(id, { state: "not-running", generation, reason, message, since: now() });
   }
 
-  type Verified = { ok: true; generation: number } | { ok: false; reason: NotRunningReason; generation: number | null };
+  type Verified = { ok: true; generation: number; content: DeploymentContent } | { ok: false; reason: NotRunningReason; generation: number | null };
 
   /** The stored projection must be exactly the active deployment's content. */
   function verify(row: Row): Verified {
@@ -155,7 +165,18 @@ export function createActivationService<Row extends ActivationRow>(deps: Activat
     if (!content || encodeDeployment(content).fingerprint !== active.fingerprint) {
       return { ok: false, reason: "projection-mismatch", generation: active.generation };
     }
-    return { ok: true, generation: active.generation };
+    return { ok: true, generation: active.generation, content };
+  }
+
+  /** The event contracts of `content`, or the reason they cannot be used. */
+  function contractsOf(content: DeploymentContent | null): { ok: true; contracts: EventContracts | null } | { ok: false; detail: string } {
+    if (!content) return { ok: true, contracts: null };
+    try {
+      return { ok: true, contracts: eventContractsFromFiles(content.project.files) };
+    } catch (error) {
+      const message = error instanceof AutomationProjectCompileError ? error.details.map((d) => `${d.path} ${d.message}`).join("; ") : (error as Error).message;
+      return { ok: false, detail: `Its event contracts are invalid: ${message}` };
+    }
   }
 
   function generationOf(row: Row): number | null {
@@ -176,13 +197,21 @@ export function createActivationService<Row extends ActivationRow>(deps: Activat
     if (row.enabled !== 1) return set(id, { state: "stopped", generation: generationOf(row), since: now() });
 
     let generation: number | undefined;
+    let content: DeploymentContent | null = null;
     if (row.rule_type === "script" && tracking()) {
       const verified = verify(row);
       if (!verified.ok) return fail(id, verified.reason, verified.generation);
       generation = verified.generation;
+      content = verified.content;
+    } else if (row.rule_type === "script") {
+      content = readDeploymentContent(db, id);
     }
+    // Contracts come from the content just verified, so a rule and its contracts always
+    // belong to one generation. Unreadable contracts fail closed, like any registration.
+    const contracts = contractsOf(content);
+    if (!contracts.ok) return fail(id, "registration-failed", generation ?? null, contracts.detail);
     try {
-      deps.register(row, generation);
+      deps.register(row, generation, { eventContracts: contracts.contracts });
     } catch (error) {
       return fail(id, "registration-failed", generation ?? null, error instanceof Error ? error.message : String(error));
     }
@@ -331,6 +360,23 @@ export function createActivationService<Row extends ActivationRow>(deps: Activat
     /** Whether a restore holds the automation now. */
     restoring(id: string): boolean {
       return restores.has(id);
+    },
+
+    /**
+     * Whether an execution of `id` that started on `generation` may emit a declared event
+     * now (F3-E1). Only an execution of the generation that is active and running may:
+     * one still finishing after a newer generation was activated, or after the automation
+     * was disabled, drained, held by a restore, deleted or left not running, may not.
+     */
+    eventEmissionEligibility(id: string, generation: number | undefined): EmissionEligibility {
+      if (restores.has(id)) return { ok: false, reason: "paused" };
+      const status = statuses.get(id);
+      if (!status || !rowOf(id)) return { ok: false, reason: "not-running" };
+      if (status.state === "stopped") return { ok: false, reason: "disabled" };
+      if (status.state === "paused") return { ok: false, reason: "paused" };
+      if (status.state === "not-running") return { ok: false, reason: "not-running" };
+      if ((status.generation ?? undefined) !== generation) return { ok: false, reason: "superseded" };
+      return { ok: true };
     },
 
     /** Executions of the automation running now. */

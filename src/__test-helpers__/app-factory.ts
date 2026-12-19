@@ -15,7 +15,8 @@ import { createHealthRoutes } from "../api/routes/health.routes.js";
 import { createDeviceRoutes } from "../api/routes/device.routes.js";
 import { createStateRoutes } from "../api/routes/state.routes.js";
 import { createAutomationRoutes, registerUiRule } from "../api/routes/automation.routes.js";
-import { createActivationService } from "../project-deployments/activation-service.js";
+import { createActivationService, type EmissionEligibility } from "../project-deployments/activation-service.js";
+import { AutomationEventService } from "../automations/automation-event-service.js";
 import { createAutomationPackageRoutes, createProjectPackageRoutes } from "../api/routes/project-package.routes.js";
 import { createRoleBindings } from "../project-package/role-bindings.js";
 import { createDeploymentStore, type DeploymentLimits } from "../project-deployments/deployment-store.js";
@@ -158,8 +159,19 @@ export function createTestApp(
   // Shared by the sandbox and the engine, so sandbox-issued commands are attributed to
   // their execution, as in src/index.ts.
   const collector = new CommandResultCollector();
+  // With runLogic, events.emit is wired too, as in src/index.ts: what it publishes is
+  // recorded in app.locals.eventPublishes instead of reaching a broker.
+  const eventPublishes: Array<{ topic: string; payload: string }> = [];
+  const automationEventService = options?.runLogic
+    ? new AutomationEventService({
+      mqttService: { publish: (topic: string, payload: string) => { eventPublishes.push({ topic, payload }); } } as never,
+      logger: createSilentLogger() as never,
+      emissionEligibility: (automationId: string, generation: number | undefined): EmissionEligibility =>
+        activation.eventEmissionEligibility(automationId, generation),
+    })
+    : undefined;
   const sandbox = options?.runLogic
-    ? new Sandbox({ commandService, deviceRegistry: registry, stateStore, collector, scopeResolver: automationScopeResolver, commandHistoryStore })
+    ? new Sandbox({ commandService, deviceRegistry: registry, stateStore, collector, scopeResolver: automationScopeResolver, commandHistoryStore, automationEventService })
     : undefined;
   const engine = new AutomationEngine(eventBus, { commandService: commandService, scopeResolver: automationScopeResolver, executionLog, collector, ...(sandbox ? { sandbox } : {}) });
 
@@ -212,7 +224,7 @@ export function createTestApp(
   // The one activation authority (F2-D2), shared by every route, as in src/index.ts.
   const activation = createActivationService({
     db, engine, deployments,
-    register: (row, generation) => registerUiRule(engine, registry, commandService, row as Parameters<typeof registerUiRule>[3], conditionRegistry, generation),
+    register: (row, generation, extras) => registerUiRule(engine, registry, commandService, row as Parameters<typeof registerUiRule>[3], conditionRegistry, generation, extras.eventContracts),
   });
   app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), devices: () => registry.getAll(), activation, publicDemo: options?.publicDemo }));
   if (deployments) app.use("/api/automations", createDeploymentRoutes({ db, deployments, requireAutomation, roleBindings, activation, publicDemo: options?.publicDemo }));
@@ -255,6 +267,7 @@ export function createTestApp(
   app.locals.activation = activation;
   app.locals.stateStore = stateStore;
   app.locals.executionLog = executionLog;
+  app.locals.eventPublishes = eventPublishes;
 
   return app;
 }

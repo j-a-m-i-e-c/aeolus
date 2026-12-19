@@ -554,3 +554,147 @@ function pick(e: AutomationEngine): ActivationServiceDeps<Row>["engine"] {
     runningCount: (id) => e.runningCount(id),
   };
 }
+
+describe("activation service: event contracts and emission eligibility (F3-E1)", () => {
+  const contractsFile = (version: number) =>
+    JSON.stringify({ formatVersion: 1, publishes: [{ name: "tank.low", version, schema: { type: "object" } }] });
+  /** Write contracts/events.json into the projection, as part of a save. */
+  function writeContracts(id: string, content: string): void {
+    db.prepare(`INSERT INTO automation_project_files (automation_id, path, content, created_at, updated_at) VALUES (?, 'contracts/events.json', ?, 1, 1)
+      ON CONFLICT(automation_id, path) DO UPDATE SET content = excluded.content`).run(id, content);
+  }
+  /** Records the contracts each registration received, then registers the row. */
+  function recording() {
+    const received: Array<{ generation: number | undefined; version: number | undefined }> = [];
+    const activation = service({
+      register: (row, generation, extras) => {
+        received.push({ generation, version: extras.eventContracts?.publishes.get("tank.low")?.version });
+        registerRow(row, generation);
+      },
+    });
+    return { activation, received };
+  }
+
+  it("registers each generation with the contracts of exactly that verified deployment", () => {
+    const { activation, received } = recording();
+    db.transaction(() => {
+      insertScript("water", "v1");
+      writeContracts("water", contractsFile(1));
+      activation.commit("water", { origin: "created", actor: "u-admin" });
+    })();
+    activation.reconcile("water");
+    db.transaction(() => {
+      writeContracts("water", contractsFile(2));
+      activation.commit("water", { origin: "source", actor: "u-admin" });
+    })();
+    // A contract-only change is deployable: it is a new generation.
+    expect(activation.reconcile("water")).toMatchObject({ state: "running", generation: 2 });
+    expect(received).toEqual([{ generation: 1, version: 1 }, { generation: 2, version: 2 }]);
+  });
+
+  it("registers a project without contracts with none", () => {
+    const { activation, received } = recording();
+    create(activation, "water", "v1");
+    expect(received).toEqual([{ generation: 1, version: undefined }]);
+  });
+
+  it("fails closed when the active deployment's contracts are invalid, and registers nothing", () => {
+    const { activation, received } = recording();
+    // Saves validate contracts first; this is a deployment that reached storage another way.
+    db.transaction(() => {
+      insertScript("water", "v1");
+      writeContracts("water", "{ not json");
+      activation.commit("water", { origin: "created", actor: "u-admin" });
+    })();
+    const status = activation.reconcile("water");
+    expect(status).toMatchObject({ state: "not-running", reason: "registration-failed", generation: 1 });
+    expect(status && "message" in status ? status.message : "").toContain("Its event contracts are invalid: contracts/events.json is not valid JSON");
+    expect(received).toEqual([]);
+    expect(engine.getRule("water")).toBeUndefined();
+    expect(activation.eventEmissionEligibility("water", 1)).toEqual({ ok: false, reason: "not-running" });
+  });
+
+  it("without deployment history reads the contracts of the stored projection", () => {
+    const received: Array<{ generation: number | undefined; version: number | undefined }> = [];
+    const untracked = service({ deployments: undefined, register: (row, generation, extras) => {
+      received.push({ generation, version: extras.eventContracts?.publishes.get("tank.low")?.version });
+      registerRow(row, generation);
+    } });
+    insertScript("water", "v1");
+    writeContracts("water", contractsFile(3));
+    expect(untracked.reconcile("water")).toMatchObject({ state: "running" });
+    expect(received).toEqual([{ generation: undefined, version: 3 }]);
+    expect(untracked.eventEmissionEligibility("water", undefined)).toEqual({ ok: true });
+  });
+
+  it("allows only an execution of the active, running generation", () => {
+    const activation = service();
+    create(activation, "water", "v1");
+    expect(activation.eventEmissionEligibility("water", 1)).toEqual({ ok: true });
+    save(activation, "water", "v2");
+    expect(activation.eventEmissionEligibility("water", 2)).toEqual({ ok: true });
+    // An execution that started on generation 1 and is still finishing.
+    expect(activation.eventEmissionEligibility("water", 1)).toEqual({ ok: false, reason: "superseded" });
+    expect(activation.eventEmissionEligibility("water", undefined)).toEqual({ ok: false, reason: "superseded" });
+  });
+
+  it("refuses after disable, during and after a drain, and after delete", async () => {
+    const activation = service();
+    create(activation, "water", "v1");
+    bus.emit(DEVICE_STATE_CHANGE, event(1));
+    await tick();
+    const drained = activation.drain("water", 5_000);
+    expect(activation.eventEmissionEligibility("water", 1)).toEqual({ ok: false, reason: "paused" });
+    control.releaseNext();
+    await drained;
+    expect(activation.eventEmissionEligibility("water", 1)).toEqual({ ok: false, reason: "paused" });
+    activation.resume("water");
+    expect(activation.eventEmissionEligibility("water", 1)).toEqual({ ok: true });
+
+    db.prepare("UPDATE automation_rules SET enabled = 0 WHERE id = 'water'").run();
+    activation.reconcile("water");
+    expect(activation.eventEmissionEligibility("water", 1)).toEqual({ ok: false, reason: "disabled" });
+
+    db.prepare("UPDATE automation_rules SET enabled = 1 WHERE id = 'water'").run();
+    activation.reconcile("water");
+    expect(activation.eventEmissionEligibility("water", 1)).toEqual({ ok: true });
+    db.prepare("DELETE FROM automation_rules WHERE id = 'water'").run();
+    // Deleted but not reconciled yet: the row is gone, so it may not emit.
+    expect(activation.eventEmissionEligibility("water", 1)).toEqual({ ok: false, reason: "not-running" });
+    activation.reconcile("water");
+    expect(activation.eventEmissionEligibility("water", 1)).toEqual({ ok: false, reason: "not-running" });
+    expect(activation.eventEmissionEligibility("never-existed", undefined)).toEqual({ ok: false, reason: "not-running" });
+  });
+
+  it("refuses while a restore lease holds the automation, and allows the restored generation after", async () => {
+    const activation = service();
+    create(activation, "water", "v1");
+    save(activation, "water", "v2");
+    const lease = activation.beginRestore("water");
+    expect(activation.eventEmissionEligibility("water", 2)).toEqual({ ok: false, reason: "paused" });
+    await lease.drain();
+    db.transaction(() => {
+      writeSource("water", "v1-restored");
+      lease.commit({ origin: "restored", actor: "u-admin", restoredFromGeneration: 1 });
+    })();
+    expect(activation.eventEmissionEligibility("water", 2)).toEqual({ ok: false, reason: "paused" });
+    lease.end();
+    expect(activation.eventEmissionEligibility("water", 3)).toEqual({ ok: true });
+    expect(activation.eventEmissionEligibility("water", 2)).toEqual({ ok: false, reason: "superseded" });
+  });
+
+  it("refuses an automation left not running by a failed verification", () => {
+    const activation = service();
+    create(activation, "water", "v1");
+    writeSource("water", "tampered");
+    activation.reconcile("water");
+    expect(activation.eventEmissionEligibility("water", 1)).toEqual({ ok: false, reason: "not-running" });
+  });
+
+  it("allows a form rule, which has no generation", () => {
+    const activation = service();
+    db.prepare("INSERT INTO automation_rules (id, name, trigger_topic, rule_type, enabled, created_at) VALUES ('lamp', 'lamp', 't', 'form', 1, 1)").run();
+    activation.reconcile("lamp");
+    expect(activation.eventEmissionEligibility("lamp", undefined)).toEqual({ ok: true });
+  });
+});

@@ -7,10 +7,11 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { MqttService } from "../mqtt/mqtt-service.js";
 import { AutomationEngine } from "./automation-engine.js";
-import { AUTOMATION_EVENT, DEVICE_STATE_CHANGE, MQTT_RAW_MESSAGE } from "../core/event-bus.js";
-import { AUTOMATION_EVENT_SCHEMA, type AutomationEventEnvelopeV1 } from "./automation-event-service.js";
+import { AUTOMATION_EVENT, DEVICE_STATE_CHANGE, MQTT_MESSAGE_PROCESSED, MQTT_RAW_MESSAGE } from "../core/event-bus.js";
+import { AUTOMATION_EVENT_SCHEMA, MAX_ENVELOPE_BYTES, type AutomationEventEnvelopeV1 } from "./automation-event-service.js";
 import { newEventMetadata } from "../core/event-metadata.js";
 import type { Rule, EventContext } from "../core/types.js";
+import logger from "../logger.js";
 
 vi.mock("../logger.js", () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -71,6 +72,86 @@ describe("MQTT ingestion of the reserved automation-event namespace (Req 6.7, 6.
     expect(onAutomationEvent).not.toHaveBeenCalled();
     expect(onDeviceState).not.toHaveBeenCalled();
     expect(deviceRegistry.resolveMqttDeviceId).not.toHaveBeenCalled();
+  });
+});
+
+describe("MQTT ingest of the event namespace is bounded before decoding (F3-E1, F3-T7)", () => {
+  let eventBus: EventEmitter;
+  let svc: MqttService;
+  const handle = (topic: string, payload: Buffer) =>
+    (svc as unknown as { handleMessage: (t: string, p: Buffer) => void }).handleMessage(topic, payload);
+  /** A Buffer that fails the test if anything decodes it. */
+  const undecodable = (bytes: number): Buffer => {
+    const buffer = Buffer.alloc(bytes, 0x61);
+    buffer.toString = () => { throw new Error("decoded an oversized event"); };
+    return buffer;
+  };
+  /** A valid envelope of exactly `bytes` UTF-8 bytes, padded with a multibyte payload. */
+  const envelopeOfBytes = (bytes: number): Buffer => {
+    const base = Buffer.byteLength(JSON.stringify(envelope("tank.low", { pad: "" })));
+    const remaining = bytes - base;
+    const pad = "é".repeat(Math.floor(remaining / 2)) + "a".repeat(remaining % 2);
+    const buffer = Buffer.from(JSON.stringify(envelope("tank.low", { pad })));
+    expect(buffer.length).toBe(bytes);
+    return buffer;
+  };
+
+  beforeEach(() => {
+    eventBus = new EventEmitter();
+    svc = new MqttService(
+      { brokerUrl: "mqtt://localhost:1883", topics: [], automationEventTopicFilter: "aeolus/events/#" },
+      eventBus,
+      { deviceRegistry: { getById: vi.fn(), resolveMqttDeviceId: vi.fn() } as never },
+    );
+  });
+
+  it("drops a message over 64 KiB on the event namespace without decoding it, and counts it", () => {
+    const onAutomationEvent = vi.fn();
+    const onRaw = vi.fn();
+    const onProcessed = vi.fn();
+    eventBus.on(AUTOMATION_EVENT, onAutomationEvent);
+    eventBus.on(MQTT_RAW_MESSAGE, onRaw);
+    eventBus.on(MQTT_MESSAGE_PROCESSED, onProcessed);
+    expect(() => handle("aeolus/events/rule-A/tank.low", undecodable(MAX_ENVELOPE_BYTES + 1))).not.toThrow();
+    expect(() => handle("aeolus/events/rule-A/tank.low", undecodable(1024 * 1024))).not.toThrow();
+    expect(svc.droppedOversizeEvents).toBe(2);
+    expect(onAutomationEvent).not.toHaveBeenCalled();
+    expect(onRaw).not.toHaveBeenCalled();
+    expect(onProcessed).toHaveBeenCalledTimes(2);
+  });
+
+  it("warns at most once a minute however many are dropped", () => {
+    vi.mocked(logger.warn).mockClear();
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      for (let i = 0; i < 5; i++) handle("aeolus/events/rule-A/x", undecodable(MAX_ENVELOPE_BYTES + 1));
+      expect(vi.mocked(logger.warn)).toHaveBeenCalledTimes(1);
+      now.mockReturnValue(1_000_000 + 60_000);
+      handle("aeolus/events/rule-A/x", undecodable(MAX_ENVELOPE_BYTES + 1));
+      expect(vi.mocked(logger.warn)).toHaveBeenCalledTimes(2);
+      expect(svc.droppedOversizeEvents).toBe(6);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("accepts an envelope of exactly 64 KiB, counted in UTF-8 bytes", () => {
+    const onAutomationEvent = vi.fn();
+    eventBus.on(AUTOMATION_EVENT, onAutomationEvent);
+    handle("aeolus/events/rule-A/tank.low", envelopeOfBytes(MAX_ENVELOPE_BYTES));
+    expect(onAutomationEvent).toHaveBeenCalledTimes(1);
+    handle("aeolus/events/rule-A/tank.low", envelopeOfBytes(MAX_ENVELOPE_BYTES + 1));
+    expect(onAutomationEvent).toHaveBeenCalledTimes(1);
+    expect(svc.droppedOversizeEvents).toBe(1);
+  });
+
+  it("does not apply the bound to device topics", () => {
+    const onDeviceState = vi.fn();
+    eventBus.on(DEVICE_STATE_CHANGE, onDeviceState);
+    const large = Buffer.from(JSON.stringify({ value: "x".repeat(MAX_ENVELOPE_BYTES + 10) }));
+    handle("sensor/tank", large);
+    expect(onDeviceState).toHaveBeenCalledTimes(1);
+    expect(svc.droppedOversizeEvents).toBe(0);
   });
 });
 

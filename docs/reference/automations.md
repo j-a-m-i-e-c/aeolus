@@ -478,12 +478,96 @@ entries. A bounded causal depth stops an `A → B → A` cycle from publishing
 forever.
 
 Provenance metadata (`context.meta`: `eventId`, `causationId`, `traceId`,
-`source`, …) is diagnostic only. Because any broker client could forge an
-envelope, Aeolus never treats provenance as an authorization credential — a
-receiving automation's own authorization scope still governs every command it
-attempts.
+`source`, …) is **not verified**. Any broker client can publish an envelope on
+`aeolus/events/` that claims any producer, and it triggers a topic rule exactly
+as a real event does. Command evidence records the claimed source as received.
+Aeolus never treats this metadata as an authorization credential: a receiving
+automation's own authorization scope still governs every command it attempts.
 
-Source: `src/automations/automation-event-service.ts`.
+### Declared events (`contracts/events.json`)
+
+A project can declare the events it publishes in an optional
+`contracts/events.json`. The file is data, never executed:
+
+```json
+{
+  "formatVersion": 1,
+  "publishes": [
+    {
+      "name": "tank.low",
+      "version": 1,
+      "description": "Header tank crossed the low threshold",
+      "schema": {
+        "type": "object",
+        "required": ["levelPercent"],
+        "additionalProperties": false,
+        "properties": { "levelPercent": { "type": "number", "minimum": 0, "maximum": 100 } }
+      }
+    }
+  ],
+  "subscribes": [{ "alias": "sourceTank", "event": "tank.low", "version": 1 }]
+}
+```
+
+- **Names** are lowercase dot-separated segments (`[a-z][a-z0-9-]*`), at most 8
+  segments and 64 characters, with no `/`. Each name is declared once, with an
+  integer version from 1.
+- **Schemas** use the same subset as Project API response schemas: `type`,
+  `properties`, `required`, `additionalProperties`, `items`, item and length
+  bounds, `minimum`, `maximum`, `enum` and `description`. No `pattern`, `$ref`,
+  `format` or composition keywords; at most 8 KiB and depth 8 per schema.
+- **File limits:** 32 KiB, at most 32 published events and 32 subscription
+  aliases. Unknown keys are refused, so a declaration cannot name a producer
+  automation, package or device.
+- **Saving** checks the file. Errors are reported on `contracts/events.json`
+  and nothing is saved. The file is deployed content: changing it creates a new
+  deployment generation, and restoring a generation restores its contracts.
+- **Subscriptions** are declarations only for now. Binding an alias to a
+  producer, approval and delivery are not implemented yet; consumers still use
+  topic triggers.
+
+When Logic emits a declared name, the host checks it before anything is
+published:
+
+- the payload's JSON is at most **16 KiB in UTF-8 bytes** and matches the
+  schema; what is published is that JSON, so `undefined` fields are dropped;
+- only an execution of the automation's **active, running deployment
+  generation** may emit it. An execution still running after a newer version was
+  saved or restored, or after the automation was disabled, drained or deleted,
+  is refused.
+
+**Strict mode.** A project that declares any published event may emit only
+declared names. Set `"strict": false` to let undeclared names through with the
+legacy behaviour, unvalidated. A project without `contracts/events.json` behaves
+exactly as before.
+
+`events.emit()` returns `{ published, eventId?, topic?, error?, reason?,
+declared?, contract? }`. `published: true` means only that the local broker
+client accepted the message. `declared` and `contract: { name, version }` are
+set for a declared event. `reason` says why nothing was published:
+
+| `reason` | Meaning |
+|---|---|
+| `undeclared` | Strict mode, and the name is not declared |
+| `invalid-payload` | The payload does not match the declared schema |
+| `payload-too-large` | The declared payload is over 16 KiB of UTF-8 |
+| `superseded` | This execution started on an older deployment generation |
+| `disabled`, `paused`, `not-running` | The automation is disabled; draining, drained or being restored; or deleted or not running |
+| `not-serializable`, `too-large` | The payload is not JSON, or the envelope is over 64 KiB of UTF-8 |
+| `invalid-name`, `depth`, `no-context`, `broker` | As for any event: a bad name, the causal depth limit (16), no execution context, or a broker failure |
+
+Declared events are delivered the same way as any other event: through the
+broker, to topic triggers, with unverified metadata. Declaring an event checks
+what its producer sends. It does not stop a broker client forging one.
+
+**Sizes.** Every envelope is limited to 64 KiB measured in UTF-8 bytes. The
+backend drops a larger message on `aeolus/events/` before decoding it, counts
+it, and logs a warning at most once a minute.
+
+Design and status: [Declared application events](../architecture/application-events.md)
+and [ADR-0029](../adr/0029-declared-application-events.md).
+
+Source: `src/automations/automation-event-service.ts`, `src/automations/event-contracts.ts`.
 
 ## Execution history
 

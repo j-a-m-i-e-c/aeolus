@@ -10,6 +10,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { EventMetadata } from "../core/types.js";
+import type { EventContracts } from "./event-contracts.js";
 
 /** The active automation execution context, when a command runs inside one. */
 export interface ActiveExecutionContext {
@@ -40,6 +41,11 @@ export interface ActiveExecutionContext {
    * its own in evidence.
    */
   deploymentGeneration?: number;
+  /**
+   * The event contracts of that same generation (F3-E1). A declared event is validated
+   * against these, never against a newer generation activated meanwhile.
+   */
+  eventContracts?: EventContracts;
 }
 
 const store = new AsyncLocalStorage<ActiveExecutionContext>();
