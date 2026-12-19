@@ -1,6 +1,6 @@
 # ADR-0029: Declared application events with host-attested delivery
 
-- **Status:** Accepted for staged implementation. Decisions 1 to 9 were provisionally approved on 2026-12-19. Decisions 10 to 12 and amendments A and B were approved with E1. Decision 13 is approved provisionally, pending bounded-dispatch load testing on a Pi. **E1 is implemented**. E2 and E3 need separate approval.
+- **Status:** Accepted for staged implementation. Decisions 1 to 9 were provisionally approved on 2026-12-19. Decisions 10 to 12 and amendments A and B were approved with E1. Decision 13 is approved provisionally, pending bounded-dispatch load testing on a Pi. **E1 is implemented and accepted** at `62596f9`. **The detailed E2 design is proposed for architecture review** (decision 9 below; [design §6 to §9](../architecture/application-events.md#6-subscriptions-and-approvals-e2-design-for-review)); no E2 code exists. E3 needs separate approval.
 - **Date:** 2026-12-19, revised for E1
 
 ## Context
@@ -34,7 +34,8 @@ F3 asks for declared, schema-checked events, delivered only through approved sub
 5. **Exact, local, non-reviving approvals.** An admin approves one consumer alias to one producer automation, event, version and contract digest.
    - Only that explicit approval enters `approved`, and it binds the digest active at that moment.
    - A deployment, an F2 restore, a contract change, an import or startup can take an approval away (`stale`, `unavailable`). None of them can grant or revive one, even when an old approved digest becomes active again. A withdrawal stays withdrawn until an admin rebinds the alias and approves it.
-   - **Withdrawals survive a database rollback.** A withdrawal, and any other admin action that reduces event authority, is written to the H3a access journal on the secrets volume before its database change commits. Startup replays it onto an older database, and an untrusted or missing journal suspends trusted event delivery (fail closed), as it suspends machine access today. The decisions table in SQLite is the audit view, never the authority record. This is designed here and built in E2.
+   - **Reductions survive a database rollback.** Every transition out of `approved` is written to the H3a access journal on the secrets volume before its database change commits, and replayed onto an older database: an admin's withdrawal or rebind, and the automatic `stale` and `unavailable` reductions that saves, restores, deletes and startup make (proposed refinement E2-2). Replay is keyed by approval id, so it is exact and never re-adds anything. The decisions table in SQLite is the audit view, never the authority record.
+   - **Fail closed with machine access.** Trusted delivery runs only while machine access is not suspended: any suspension (a detected restore, an untrusted, missing or unwritable journal, a lost keyring) suspends it, approvals are refused meanwhile, and `access-recovery` withdraws every event approval before lifting the suspension (proposed, E2-1 and E2-4). A reduction the journal cannot record is still applied, since delivery is already suspended (proposed, E2-3).
    - Approvals and producer choices are local to the installation: packages carry declarations only, and an import creates no subscription.
 6. **Only the current activation emits declared events (amendment A).** An execution that started on an older generation, or that is still finishing after its automation was disabled, drained, held by a restore, deleted or left not running, has its declared emits refused (`superseded`, `disabled`, `paused`, `not-running`). Eligibility is also keyed by an ephemeral activation instance that changes at every registration, so such an execution stays refused (`superseded`) after the same generation is registered again by a re-enable, a resume or a refused restore. Nothing is cancelled, and execution and command evidence are unchanged. Generations and digests are never mixed. Each execution uses the contracts of the deployment it started on, read from that verified deployment at registration. Invalid contracts in an active deployment fail closed as `registration-failed`.
 7. **Best effort, bounded and truthful.** No durable queue, replay or exactly-once. `published` keeps its meaning, and local dispatch is reported separately, including while the broker is down.
@@ -43,6 +44,14 @@ F3 asks for declared, schema-checked events, delivered only through approved sub
    - The host-tracked depth limit of 16 and the buckets bound cycles.
    - Sizes are UTF-8 bytes: a declared payload is at most 16 KiB and an envelope at most 64 KiB. The legacy check counts bytes too, and ingest drops a larger message on the namespace before decoding or parsing it.
 8. **No new authority.** An event grants the consumer nothing. Its actions go through its own scope and `CommandService`.
+9. **E2 design (proposed for review).** The [design document](../architecture/application-events.md) specifies, for review before any E2 code:
+   - migration 029: `project_event_subscriptions`, the append-only `project_event_subscription_decisions`, and four provenance columns on `command_records`, with their constraints, triggers and indexes (§6.1);
+   - the state machine, re-evaluation in every save path, restore, delete and at startup, and the admin approval API (§6.2 to §6.4);
+   - the journal operation `event.subscriptions.reduce`, its replay, the extended recovery, the startup order and the crash matrix (§6a);
+   - the `events` trigger, `context.event`, the provenance of every trigger path, and evidence (§7);
+   - the dispatcher, reachable only from `events.emit`, with consumer admission at dispatch and again at dequeue (§8);
+   - atomic buckets, bounded fan-out, cycle bounds, metrics and the Pi load test for decision 13 (§9);
+   - the test plan, the checkpoints E2-C1 to E2-C4 with their acceptance gates, and twelve open decisions (E2-1 to E2-12).
 
 ## Alternatives considered
 
@@ -88,7 +97,8 @@ This was considered for in-flight executions after a new save. It would deliver 
 - A crash loses an event in flight, as today. Rate buckets reset at restart.
 - The byte-accurate legacy check refuses a non-ASCII legacy event between 64 KiB in bytes and 64 Ki code units, which was accepted before E1 (changelog note).
 - An execution still running when its automation is saved, disabled or restored cannot emit declared events; it can still emit legacy ones in a non-strict project.
-- Trusted event delivery shares the H3a journal's failure mode: an untrusted journal suspends it until an admin recovers.
+- Trusted event delivery shares the H3a journal's failure mode: any machine-access suspension stops it, and recovery withdraws every event approval, so each must be approved again.
+- A crash after a reduction's journal intent but before its transaction applies the reduction at the next start, even though the save that caused it rolled back. This errs toward less authority, as H3a does.
 
 ## Revisit when
 
@@ -102,4 +112,5 @@ This was considered for in-flight executions after a new save. It would deliver 
 - E1: `src/automations/event-contracts.ts`, `src/automations/json-schema-subset.ts`, `src/automations/automation-event-service.ts`, `src/project-deployments/activation-service.ts` (`eventEmissionEligibility`), `src/mqtt/mqtt-service.ts` (ingest bound), `src/automations/automation-project.ts` (save-time validation)
 - `src/core/event-metadata.ts`, `src/automations/sandbox.ts` (`setEventsRefs`), `src/automations/automation-engine.ts` (`evaluateAutomationEvent`)
 - `src/__integration__/f3-d0-baseline.integration.test.ts`, `src/__integration__/f3-e1-contracts.integration.test.ts`
+- E2 (planned): `src/access/journal.ts`, `src/access/reductions.ts`, `src/access/service.ts` (the journal and recovery), `src/automations/execution-gate.ts`, `src/db/migrations/` (029)
 - `docs/architecture/application-events.md`
