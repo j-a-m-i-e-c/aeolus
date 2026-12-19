@@ -279,7 +279,7 @@ Migration 029 adds two tables and four evidence columns. It changes no existing 
 | `ended_approval_id` | For a reduction: the approval it ended |
 | `reason` | The `status_reason` it set |
 | `actor` | The admin's user id, or `system:activation`, `system:startup`, `system:access-journal` |
-| `journal_seq` | The journal intent that recorded a reduction; `NULL` for additions and for a reduction made while the journal was unavailable (§6a) |
+| `journal_seq` | The journal intent that recorded a reduction. Always set for a reduction, since none commits without a durable intent (§6a); `NULL` only for additions |
 | `at` | Host time |
 
 - No foreign keys: a decision outlives its subscription and both automations.
@@ -379,7 +379,15 @@ Decision 11 asked that withdrawals and other reductions of event authority survi
 
 **Live path.** Each reduction runs `MachineAccessService.reduce(plan, apply)`: intent and fsync, then one SQLite transaction (the save or the admin change, the reductions, `epoch = seq`), then commit mark. This is H3a's protocol unchanged, with its mutex, its refusal inside an open transaction, and its fault points (`after-intent`, `in-transaction`, `after-db-commit`, `after-mark`).
 
-**When the journal cannot record a reduction** (open decision E2-3). Machine access is then already suspended, so trusted event delivery is suspended too (below), and recovery will withdraw every approval. A reduction is therefore applied unjournaled, with a warning and a decision row with `journal_seq = NULL`, as H3b does for logouts (`withAuthorityReduction`). A save is never refused because an event reduction could not be journaled, and an admin's withdrawal takes effect at once. This replaces the E1 draft's "the withdrawal is refused".
+**When the journal cannot record a reduction** (decision E2-3, revised). The H3a write-ahead rule holds without exception: **no reduction of event authority commits unless its intent is durable first.**
+
+- If the intent cannot be written and fsynced, `reduce()` refuses: the whole transaction that needed it is refused and nothing changes. That covers a save, restore or delete that would end an approval, and an admin's withdrawal or rebind. The route answers `503`, with a message naming the journal, as disabling an automation that serves a published Project API does today.
+- The same failure suspends machine access (`journal-unwritable`), and with it trusted delivery, so the approval that could not be ended delivers nothing while it stays in the database.
+- A transaction that ends no approval is not affected: a save that changes no approved contract, a binding, a non-approved transition.
+- While machine access is suspended for any reason other than `restore-detected`, the journal is not writable (`MachineAccessService.writable`), so every reduction is refused the same way. The `withAuthorityReduction` fallback that H3b uses for logouts is **not** used for events.
+- **Why this is required.** At restart, H3a clears a `journal-unwritable` suspension by itself once the journal is writable again, with no recovery step. A reduction committed without a journal record would then exist only in the database, and restoring an older copy would bring the approval back with nothing to replay. Refusing keeps the invariant: every ended approval has a durable record.
+- **After the journal is writable and the backend restarts**, delivery resumes under exactly the approvals the database holds, which are the ones nothing ended. A refused withdrawal has to be made again. A refused save has to be saved again; the dispatcher's digest check (§8) means a producer can never deliver under a contract other than the approved one meanwhile.
+- **Startup re-evaluation** (§6.3) with an unusable journal applies nothing: delivery is suspended anyway, and the next start with a writable journal re-evaluates and journals. The dispatcher's digest backstop schedules nothing while suspended.
 
 **Trusted delivery follows the machine-access state** (open decision E2-1). One authority state, one journal, one recovery:
 
@@ -387,11 +395,11 @@ Decision 11 asked that withdrawals and other reductions of event authority survi
 |---|---|---|---|
 | Normal | Runs | Allowed | Journaled |
 | Suspended, `restore-detected` (the journal is trusted; the database was older and the journal's reductions were replayed) | **Suspended** until recovery | Refused | Journaled |
-| Suspended for any other reason: `journal-missing`, `journal-untrusted`, `journal-replaced`, `journal-older`, `journal-mismatch`, `journal-unwritable`, `initialisation-required`, `recovery-in-progress`, `keyring-recovered` | **Suspended** until recovery | Refused | Applied unjournaled |
+| Suspended for any other reason: `journal-missing`, `journal-untrusted`, `journal-replaced`, `journal-older`, `journal-mismatch`, `journal-unwritable`, `initialisation-required`, `recovery-in-progress`, `keyring-recovered` | **Suspended**: until recovery, or for `journal-unwritable` until a restart finds the journal writable | Refused | **Refused**, with the transaction that needed them |
 | After recovery | Runs | Allowed: every earlier approval was withdrawn, so each must be approved again | Journaled |
 
 - A suspended dispatch delivers nothing and counts each refusal as `suspended`. Legacy events and the broker copy are unaffected.
-- Clearing the suspension never restores an approval; recovery withdraws them all first.
+- Clearing a suspension never restores an approval that was ended: recovery withdraws them all first, and the automatic clearing of `journal-unwritable` only resumes approvals that nothing ended, because no reduction could commit while it lasted.
 - Dispatch reads the service's cached `suspended()` flag, which the service updates as soon as it fails while running.
 
 **Startup order** (in `src/index.ts`):
@@ -608,7 +616,12 @@ Every test below is written with the checkpoint that builds its code (next secti
 - a copy taken with no later reduction → normal start, the approval stands (it was live);
 - a crash at each fault point (`after-intent`, `in-transaction`, `after-db-commit`, `after-mark`) for a withdrawal and for a save with a reduction, matching the §6a matrix, including the save rolled back but its reduction applied;
 - a crash during replay and during startup re-evaluation;
-- journal faults (missing, untrusted, replaced, older, unwritable) → delivery suspended, approvals refused, withdrawals applied unjournaled with `journal_seq = NULL`;
+- journal faults (missing, untrusted, replaced, older, unwritable) → delivery suspended, approvals refused, and every reduction refused with its transaction;
+- **journal write failure during a producer contract change** (an injected failure of the intent append): the save is refused with `503`, the projection, deployment pointer and generation are unchanged, the approval is still `approved` in the database, no decision row is written, machine access is `journal-unwritable`, and a declared emit dispatches nothing (`suspended`);
+- **journal write failure during a withdrawal**: refused with `503`, the row is still `approved` with the same `approval_id`, no decision row, delivery suspended;
+- **restart after the journal is writable again**: the suspension clears as H3a does; the approval is still `approved`, nothing was reduced, and delivery resumes under it; repeating the withdrawal or the save now journals and commits it;
+- **restoring an older database after that failure**: with a copy taken before the failure, the restart is normal or a detected restore exactly as the journal says, and every approval ended by a journaled reduction before the failure is ended again by replay; no approval is in force that the live system had ended;
+- **recovery, in both modes**: after `access-recovery` (journaled, and with `--discard-untrusted-journal`), every approval is `withdrawn`; restoring a database copy from before the recovery and restarting replays the recovery (or its genesis), so no withdrawn or revoked approval reappears; delivery resumes only after a new approval;
 - an H2 key rotation between two event reductions, then a rollback: replay verifies across segments; `prune` keeps both keys;
 - keyring recovery → `keyring-recovered`, delivery suspended until `access-recovery`;
 - `access.recovery` replayed onto an older database withdraws its approvals;
@@ -651,7 +664,7 @@ Each checkpoint is committed and pushed after all gates pass (lint, type-check, 
 |---|---|---|
 | **E2-C0** (this revision) | The design, ADR-0029, no product code | Architecture review of this document and the open decisions |
 | **E2-C1** Storage and journal | Migration 029; the subscription and decision stores; `event.subscriptions.reduce`, its `checkTargets` and replay; `api.delete` with `events`; `access.recovery` and `liveMachineAuthority` extended | Migration tests; replay idempotence (property test); every startup-table row and crash point with event reductions; key rotation; recovery withdrawing approvals. No route, trigger or dispatch exists yet |
-| **E2-C2** Approvals and re-evaluation | The approval API; `planEventReductions` in every save path, restore and delete; startup re-evaluation; the suspension rules for approvals and reductions | Every state-machine transition through the routes; F2 save, restore and delete cases; both rollback scenarios end to end; package export and import with no rows. Still no dispatch |
+| **E2-C2** Approvals and re-evaluation | The approval API; `planEventReductions` in every save path, restore and delete; startup re-evaluation; the suspension rules for approvals and reductions | Every state-machine transition through the routes; F2 save, restore and delete cases; both rollback scenarios end to end; the five journal-failure and recovery tests (§6a, revised E2-3); package export and import with no rows. Still no dispatch |
 | **E2-C3** Trigger, dispatch and evidence | The `events` trigger (backend and minimal frontend); execution context; the dispatcher and admission; evidence columns written; atomic buckets; trusted depth; metrics | Every dispatch, forged-input, broker, admission, concurrency and limit test above; exactly-once counts per path; every E1 and D0 test still passes (the D0 forged-depth test uses legacy events, which keep the legacy check) |
 | **E2-C4** Pi validation | The Pi load test, the E2 files in the H6 suite list, the reference and changelog | The Pi run passes the §9 load criteria (or decision 13 is revised), and every E2 suite passes on ARM64 with none skipped |
 
@@ -661,11 +674,11 @@ E3 (the contracts panel, the bindings view, typed completions, package inspectio
 
 ## Open decisions for the E2 review
 
-Each has a recommendation. None is built until the review settles it.
+Preliminary review: E2-1, E2-2, E2-4 to E2-10 and E2-12 approved; E2-11 provisional pending the Pi load test; E2-3 revised below. Nothing is built until the design receives final approval.
 
 1. **E2-1. Trusted delivery follows the machine-access suspension.** One state, one journal, one recovery, which also withdraws every event approval. *Recommended.* The alternative, a separate event-authority flag, would need its own startup decision and recovery for the same journal.
 2. **E2-2. Automatic reductions are journaled**, not only admin withdrawals. Without it, restoring a database copy taken before a producer's contract change revives the approval. *Recommended.*
-3. **E2-3. A reduction the journal cannot record is applied unjournaled**, with a warning and `journal_seq = NULL`, and saves are never refused for it. Delivery is already suspended in that state and recovery withdraws everything. This replaces the E1 draft's "the withdrawal is refused". *Recommended.*
+3. **E2-3 (revised after the preliminary review). A reduction whose journal intent cannot be made durable is refused, with the transaction that needed it,** and trusted delivery is suspended (§6a). The first draft applied it unjournaled; that was wrong, because H3a clears a `journal-unwritable` suspension at restart without recovery, after which an older database copy would bring the approval back. The cost is that, while the journal is unavailable, a save, restore or delete that would end an approval, and a withdrawal, are refused.
 4. **E2-4. Approvals are refused while machine access is suspended.** *Recommended:* an approval could not deliver, and recovery would withdraw it.
 5. **E2-5. No self-subscription** in v1 (schema check). *Recommended;* it can be allowed later, since depth and buckets already bound it.
 6. **E2-6. Approvals made by an admin who is later demoted or deleted stay in force**, as installation configuration, unlike Project API publications, which are withdrawn with their publisher. *Recommended,* because an approval is not a credential the admin holds. The alternative adds the approvals to `user.demote` and `user.delete` targets, as their Project API approvals are.
@@ -715,7 +728,7 @@ Amendments:
 - **A. Eligibility:** only the active, running generation emits declared events; older, disabled, paused, deleted and not-running executions are refused, and generations are never mixed (§4a). Built in E1, keyed by activation instance at `62596f9`.
 - **B. Contract digest:** over name, version and schema, without documentation (§3). Built in E1.
 
-Proposed with the E2 design, for review: the twelve [open decisions](#open-decisions-for-the-e2-review) E2-1 to E2-12.
+E2 design: the preliminary review approved E2-1, E2-2, E2-4 to E2-10 and E2-12; E2-11 is provisional pending the Pi load test; E2-3 was revised to refuse a reduction whose journal intent cannot be made durable, for final review ([open decisions](#open-decisions-for-the-e2-review)).
 
 ## Tracked issues outside F3
 
