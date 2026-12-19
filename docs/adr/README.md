@@ -45,6 +45,7 @@ This is especially useful for decisions that are easy to misunderstand from code
 | [0026](0026-multi-user-mutation-consistency.md) | Multi-user mutation consistency with optimistic concurrency | Accepted |
 | [0027](0027-project-apis.md) | Project APIs: published, read-only HTTP endpoints | Accepted |
 | [0028](0028-project-deployment-history.md) | Project deployment history and rollback as a new deployment | Accepted |
+| [0029](0029-declared-application-events.md) | Declared application events with host-attested delivery | Proposed |
 
 ## Writing a new ADR
 

@@ -78,7 +78,9 @@ This should make it possible to move an application between installations withou
 
 Delivered as Portable Automation Projects (F1): export, an inert Library, installing as a disabled automation, device role bindings and a reviewed activation, in [portable-automation-projects.md](architecture/portable-automation-projects.md). Package compilation was measured on a Raspberry Pi 5.
 
-Next, deployment history and rollback as a new deployment (F2): design accepted, history (D1) in progress, in [project-deployments.md](architecture/project-deployments.md).
+Delivered as deployment history and rollback as a new deployment (F2): immutable history, one active deployment that fails closed, and restore with preview, diff and drain, validated on a Raspberry Pi 5, in [project-deployments.md](architecture/project-deployments.md).
+
+Next, declared application events (F3): design and code-path inventory (D0) for review, in [application-events.md](architecture/application-events.md).
 
 ### Published APIs
 
