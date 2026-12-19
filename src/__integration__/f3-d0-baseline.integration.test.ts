@@ -207,11 +207,13 @@ describe("F3-D0 baseline: Automation Events today", () => {
     expect(actions[2]).toMatchObject({ claimedSource: "an-automation-that-does-not-exist", topic: "aeolus/events/producer-a/tank.low" });
 
     // A forged depth resets the causal-depth guard: the consumer's own event takes depth + 1 from it.
-    published.length = 0;
+    const reemissions = () => published.filter((p) => p.topic.endsWith("/pump.started")).map((p) => (JSON.parse(p.payload) as AutomationEventEnvelopeV1).meta.depth);
+    // Each of the three runs so far re-emitted once, at the depth it was given + 1.
+    await until(() => reemissions().length === 3, "the three runs' re-emissions");
+    expect(reemissions()).toEqual([2, 2, 2]);
     deliver("aeolus/events/producer-a/tank.low", forged("producer-a", 0));
-    await until(() => published.some((p) => p.topic.endsWith("/pump.started")), "the consumer's re-emission");
-    const reemitted = JSON.parse(published.find((p) => p.topic.endsWith("/pump.started"))!.payload) as AutomationEventEnvelopeV1;
-    expect(reemitted.meta.depth).toBe(1);
+    await until(() => reemissions().length === 4, "the re-emission after a forged depth of 0");
+    expect(reemissions()[3]).toBe(1);
   });
 
   it("who can publish into aeolus/events/ today", async () => {
