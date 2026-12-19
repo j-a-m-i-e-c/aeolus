@@ -86,6 +86,11 @@ describe("DeploymentHistoryDialog", () => {
     const { onRestored } = open();
     const section = await review(1);
     expect(await within(section).findByText(RESTORE_KEEPS)).toBeInTheDocument();
+    // Bindings: kept for still-declared roles, removed for dropped ones, never reassigned.
+    expect(RESTORE_KEEPS).toContain("Device bindings are kept for every role this version still declares");
+    expect(RESTORE_KEEPS).toContain("bindings for roles it no longer declares are removed");
+    expect(RESTORE_KEEPS).toContain("no device is assigned automatically");
+    expect(RESTORE_KEEPS).not.toMatch(/device bindings, and the published API and its access stay exactly as they are/);
     expect(within(section).getByText(/1 execution is running/)).toBeInTheDocument();
     expect(within(section).getByText(/Callers keep getting the published API snapshot/)).toBeInTheDocument();
     expect(within(section).getByText("Keep the current trigger: MQTT sensor/now")).toBeInTheDocument();

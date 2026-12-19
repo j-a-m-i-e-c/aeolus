@@ -34,7 +34,7 @@ export const MAX_NOTE_LENGTH = 500;
 
 /** What a restore keeps, said before every restore. */
 export const RESTORE_KEEPS =
-  "Restoring makes a new version from this one. Readings, automation state, execution and command history, device bindings, and the published API and its access stay exactly as they are. Commands already sent are not undone, and nothing is re-sent.";
+  "Restoring makes a new version from this one. Readings, automation state, execution and command history, and the published API and its access stay exactly as they are. Device bindings are kept for every role this version still declares; bindings for roles it no longer declares are removed, and no device is assigned automatically. Commands already sent are not undone, and nothing is re-sent.";
 
 const when = (at: number) => new Date(at).toLocaleString();
 
