@@ -11,12 +11,14 @@
 //      a real one to the consumer. Its claimed source reaches durable command evidence,
 //      the topic's producer segment is not checked against it, and a forged depth resets
 //      the causal-depth guard.
-//   4. Who can put a message on aeolus/events/ today: an admin through the REST publish
+//   4. The 64 KiB envelope limit counts UTF-16 code units, so a non-ASCII payload goes out
+//      at up to three times that in UTF-8 bytes; the ingest side parses any size.
+//   5. Who can put a message on aeolus/events/ today: an admin through the REST publish
 //      API (retained, too), an unrestricted automation through mqtt.publish, and any
 //      broker client in every security mode, since none writes an ACL.
 //
-// F3 must keep (1) and the legacy behaviour of (2), and must not rely on anything (3)
-// and (4) show to be forgeable.
+// F3 must keep (1) and the legacy behaviour of (2), must not rely on anything (3) and
+// (5) show to be forgeable, and must measure bytes where (4) measures code units.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
@@ -30,7 +32,7 @@ import { AutomationEngine } from "../automations/automation-engine.js";
 import { AutomationEventService, AUTOMATION_EVENT_SCHEMA, type AutomationEventEnvelopeV1 } from "../automations/automation-event-service.js";
 import { CommandService, type CommandServiceDeps } from "../automations/command-service.js";
 import { CommandHistoryStore } from "../automations/command-history-store.js";
-import { currentExecutionContext } from "../automations/execution-context.js";
+import { currentExecutionContext, runInExecutionContext } from "../automations/execution-context.js";
 import type { AuthorizationScope } from "../automations/automation-scope-resolver.js";
 import { MqttService } from "../mqtt/mqtt-service.js";
 import { evaluatePublish } from "../mqtt/publish-policy.js";
@@ -214,6 +216,29 @@ describe("F3-D0 baseline: Automation Events today", () => {
     deliver("aeolus/events/producer-a/tank.low", forged("producer-a", 0));
     await until(() => reemissions().length === 4, "the re-emission after a forged depth of 0");
     expect(reemissions()[3]).toBe(1);
+  });
+
+  it("the 64 KiB envelope limit counts UTF-16 code units, not UTF-8 bytes, and ingest has no size bound", () => {
+    const sent: string[] = [];
+    const service = new AutomationEventService({ mqttService: { publish: (_t: string, p: string) => sent.push(p) } as never, logger: silent as never });
+    const emit = (payload: unknown) => runInExecutionContext({ executionId: "x", automationId: "producer-a" }, () => service.emit("tank.low", payload));
+
+    // ASCII over the limit is refused.
+    expect(emit({ note: "a".repeat(70_000) })).toMatchObject({ published: false, error: "Automation event too large" });
+    // Three-byte characters under the code-unit limit go out at nearly three times 64 KiB.
+    const result = emit({ note: "€".repeat(60_000) });
+    expect(result.published).toBe(true);
+    const bytes = Buffer.byteLength(sent.at(-1)!, "utf8");
+    expect(sent.at(-1)!.length).toBeLessThanOrEqual(64 * 1024);
+    expect(bytes).toBeGreaterThan(3 * 60_000);
+
+    // The ingest side parses whatever arrives: no size check before JSON.parse.
+    const large = JSON.stringify({ schema: AUTOMATION_EVENT_SCHEMA, name: "tank.low", payload: { note: "x".repeat(512 * 1024) }, meta: newEventMetadata({ kind: "automation", id: "producer-a" }) });
+    const seen: unknown[] = [];
+    bus.on("automation:event", (event: unknown) => seen.push(event));
+    deliver("aeolus/events/producer-a/tank.low", large);
+    expect(Buffer.byteLength(large, "utf8")).toBeGreaterThan(512 * 1024);
+    expect(seen).toHaveLength(1);
   });
 
   it("who can publish into aeolus/events/ today", async () => {
