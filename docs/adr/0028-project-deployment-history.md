@@ -1,6 +1,6 @@
 # ADR-0028: Project deployment history and rollback as a new deployment
 
-- **Status:** Accepted (design, 2026-12-10). D1 is approved for implementation; D2 and D3 each need approval.
+- **Status:** Accepted (design, 2026-12-10). D1 and D2 are accepted; D2 is validated on a Raspberry Pi 5. D3 (restore) is implemented and awaiting review.
 - **Date:** 2026-12-10
 
 ## Context

@@ -43,6 +43,14 @@ vi.mock("../TriggerSelector", () => ({
   ),
 }));
 
+vi.mock("../deployments/DeploymentHistoryDialog", () => ({
+  DeploymentHistoryDialog: ({ automationId, onClose, onRestored }: { automationId: string; onClose: () => void; onRestored: () => void }) => (
+    <div data-testid="deployment-history" data-automation-id={automationId}>
+      <button onClick={onRestored}>Report restored</button>
+      <button onClick={onClose}>Close history</button>
+    </div>
+  ),
+}));
 const { sandboxMounts } = vi.hoisted(() => ({ sandboxMounts: [] as Array<number | null> }));
 vi.mock("../../sandbox/SandboxHost", async () => {
   const { useEffect } = await import("react");
@@ -315,6 +323,32 @@ describe("AutomationPane — status mode", () => {
     expect(host).toBeInTheDocument();
     expect(host).toHaveAttribute("data-entity-type", "automation");
     expect(host).toHaveAttribute("data-entity-id", "r1");
+  });
+
+  it("opens the deployment history for a script automation, and refetches when it closes (F2-D3)", async () => {
+    routeStatus();
+    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    fireEvent.click(await screen.findByRole("button", { name: "History" }));
+    const dialog = screen.getByTestId("deployment-history");
+    expect(dialog).toHaveAttribute("data-automation-id", "r1");
+    const lists = () => mockAuthFetch.mock.calls.filter(([u]) => String(u).endsWith("/api/automations")).length;
+    // A restore refreshes the pane without blanking it: the open dialog stays mounted with its message.
+    const atRestore = lists();
+    fireEvent.click(screen.getByRole("button", { name: "Report restored" }));
+    await waitFor(() => expect(lists()).toBeGreaterThan(atRestore));
+    expect(screen.getByTestId("deployment-history")).toBe(dialog);
+    const before = lists();
+    fireEvent.click(screen.getByRole("button", { name: "Close history" }));
+    expect(screen.queryByTestId("deployment-history")).toBeNull();
+    await waitFor(() => expect(lists()).toBeGreaterThan(before));
+  });
+
+  it("shows an active source that is not running, with a way to its history (F2-D3)", async () => {
+    routeStatus({ ...RULE, runtime: { state: "not-running", generation: 3, reason: "registration-failed", message: "Active source not running: it could not be registered.", since: 1 } });
+    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Active source not running: it could not be registered.");
+    fireEvent.click(screen.getByRole("button", { name: "Open the deployment history" }));
+    expect(screen.getByTestId("deployment-history")).toBeInTheDocument();
   });
 
   it("mounts SandboxHost with the active generation, and a new one after an activation (F2-D2)", async () => {

@@ -318,9 +318,85 @@ Every path uses it: create, F1 install (recorded, then `stopped` because install
 - `f2-d2-activation-crash.integration.test.ts` (5): a create, a source save and a metadata save, each killed with `SIGKILL` in a child process inside the save's transaction and between commit and reconcile, then a fresh start. Each restart is coherent: the pointer names a deployment equal to what is stored, and startup runs that generation.
 - `useSandboxedComponent.test.tsx` (3) and an `AutomationPane` test: the module request names the generation, a new generation rebuilds the frame, a `409` is reported as a changed UI, and the pane remounts on a new generation.
 
-`scripts/h6/pi-validation.mjs` now runs these suites on the ARM64 image as well (see [Validate Aeolus on a Raspberry Pi](../how-to/validate-on-raspberry-pi.md)). Until a run is recorded, D2 is unverified on Pi hardware.
+`scripts/h6/pi-validation.mjs` now runs these suites on the ARM64 image as well (see [Validate Aeolus on a Raspberry Pi](../how-to/validate-on-raspberry-pi.md)).
+
+**Raspberry Pi validation (passed).** The native H6 run at `520f259` was on a Raspberry Pi 5 (ARM64, 16 GB RAM, Debian Bookworm, Node 24.20.0).
+
+- All 52 checks passed.
+- 85 of 85 security and deployment test files passed, including the D2 activation, crash-point, runtime and deleted-automation suites. One test unrelated to D2, which applies only to Windows development, was skipped.
+- The H5 drill passed 85 of 85.
+- Package compile: 21.1 ms for a typical project (warm), 61.9 ms near the size limits, and 105.5 ms for two near-limit compiles at once.
+- Project API p95 latency was 30 ms, and a fresh start took 1.2 s.
+
+**Accepted** at `520f259`.
 
 **Not in D2:** restore and its preview of running executions, a drain route, the Deployment History UI, and the Playwright and restore-time actuator tests. Those are D3.
+
+## D3 as built
+
+**Restore** is `POST /api/automations/:id/deployments/:generation/restore` (`src/api/routes/deployment.routes.ts`). It takes the previewed revision as `If-Match` and a body of `{ trigger?, note?, disable?, drainTimeoutMs? }`. Its steps are:
+
+1. **Check without holding anything.** The route checks write permission and the edit rule, refuses a non-project automation, and requires `If-Match` (`428` without it, `409 revision-changed` when stale). It refuses a version identical to what runs (`409 already-current`), and an installed package without declarations (`409 declarations-required`).
+2. **Take the restore lease.** From here until the restore ends, every other activation of the automation is refused with `409 restore-in-progress`: a source, trigger or metadata save, an enable or disable, and a second restore. A reconcile from any other path registers nothing while the lease is held.
+3. **Compile and check bindings.** The candidate is compiled with today's compiler (`422 compile-failed`, sharing the preview's concurrency limit). For an automation that will run enabled, current bindings must fill every required role of the restored version (`409 bindings-incomplete`), unless `disable: true` restores it disabled. These refusals happen before the drain, so the runtime is untouched.
+4. **Drain.** An enabled automation stops taking new work, its queued requests are dropped, and the restore waits for running executions: 40 s by default, at most 120 s. Its status meanwhile is `paused` with reason `restoring` and the number still running. A drain that runs out of time is refused with `409 drain-timeout`, giving `running` and `timeoutMs`.
+5. **Commit in one transaction.** The route checks the revision and the bindings again. It then writes:
+   - the projection: compiled columns, files and entries;
+   - the trigger and condition columns: the current pair by default, the historical pair with `trigger: "historical"`;
+   - the package declarations, keeping `installed_from_digest`;
+   - `enabled = 0` with `disable`;
+   - one advance of the revision.
+
+   Bindings of roles the restored version no longer declares are removed. Every other binding is kept as it is, and a role it adds starts unbound. The lease records the deployment with `origin: "restored"`, `restored_from_generation` and the note, and makes it active. The stored content must equal the previewed candidate, or the transaction rolls back.
+6. **Release.** Ending the lease reconciles. If the restore committed, the restored generation registers. After any refusal from the drain onwards, the current generation registers again, so no paused state outlives a restore. Every refusal's `details.runtime` says what is running afterwards. The lease is in memory, so a crash releases it, and startup reconciles the active deployment.
+
+Running executions finish on their own version, and their commands stand. A trigger that arrives during the drain is not run then or later. Two versions never run at once. A restore writes no state, Shared State, Data Store record, execution or command record. It never touches a Project API snapshot, the published pointer, a client, key, grant, machine-access state or the journal. A restored API that differs from the published snapshot only changes what callers get once an admin publishes again.
+
+There is no option to skip the drain. Neither the design nor the approved scope asked for overlap, and leaving it out keeps "two versions never run at once" unconditional.
+
+**Migration 028** (`src/db/migrations/028-deployment-notes.ts`) adds `project_deployments.note`. It holds at most 500 characters and is written once with a restore. The immutability trigger is recreated to cover it, so only `pinned` may change. Existing rows get `NULL`.
+
+**Preview** now also returns `running`, `runtime` and `restoring`, so the operator sees how many executions a restore would wait for.
+
+**The Deployment History UI** (`frontend/src/components/deployments/DeploymentHistoryDialog.tsx`) opens from **History** in a script automation's pane. When the automation's active source is not running, the pane also shows that notice with a link to the history. The dialog shows:
+
+- every version with its origin, lineage, note, author and pin, and which one is active;
+- the runtime and the retention usage;
+- a review of an earlier version: what a restore keeps, compile problems, running executions, the trigger choice (shown when the pairs differ), roles added and removed, binding problems with the option to restore disabled, and the published-API notice;
+- a line diff of each changed file (`frontend/src/lib/line-diff.ts`; above about two million table cells it says the file is too large to compare);
+- a note, and the restore button.
+
+Refusals are shown in plain words with what runs afterwards, and a stale preview is loaded again rather than retried. The activity feed now shows a failed execution's reason even when no action failed.
+
+**Tests:**
+
+- `activation-service.test.ts` (6 more):
+  - the lease drains, commits and registers with nothing overlapping;
+  - it refuses every other activation while held;
+  - a drain timeout, a refusal inside the transaction, and release before draining each leave the current version running;
+  - a disabled automation needs no drain;
+  - an automation deleted while held is forgotten.
+- `028-deployment-notes.test.ts` (3) and `deployment-store.test.ts` (1 more): the note column's bounds, immutability and repeat runs, and the note and lineage in history.
+- `f2-d3-restore.integration.test.ts` (9), through the real routes:
+  - a forward restore with the current trigger pair, then the historical one;
+  - every table a restore may not write stays byte for byte the same: state, Shared State, Data Store, evidence, snapshots, clients, keys, grants and machine access;
+  - `If-Match`, and a stale preview;
+  - each refusal (`already-current`, `compile-failed`, unknown generation, bad bodies, `not-a-project`) and over quota, each leaving the current version running;
+  - bindings kept, undeclared roles removed, an absent pump refused for an enabled restore and allowed disabled, with no other pump chosen;
+  - a published API, its revoked grant and keys unchanged and still serving;
+  - two restores from one preview, and a restore racing a save: exactly one commits;
+  - the edit rule for a non-admin, including read-only refusal and no widened authority;
+  - the public demo.
+- `f2-d3-restore-runtime.integration.test.ts` (2), in a real isolate against a simulated actuator:
+  - a restore during a running two-step sequence waits for the sequence to finish on its own version;
+  - meanwhile a save, a metadata change, a disable, an enable and a second restore are each refused;
+  - a trigger during the drain never runs, and nothing is re-sent or caught up;
+  - a drain timeout is refused with the current version running again.
+- `f2-d2-activation-crash.integration.test.ts` (2 more): a restore killed with `SIGKILL` after its drain, inside its transaction, or after its commit. Each restart is coherent and runs either the current or the restored generation, with nothing left paused.
+- Frontend: `DeploymentHistoryDialog.test.tsx` (5), `line-diff.test.ts` (4, one a property test), and pane and activity feed tests.
+- `e2e/deployment-history.spec.ts` (1, Playwright on the disposable stack): edit the project in the browser and break it, see the failure, open the history, review version 1 and its diff, restore it with a note, see version 3 running, and confirm the published API serves the same snapshot to the same key.
+
+During development each restore guard was disabled in turn: the commit refusal, the toggle refusal, the held reconcile, and the resume after a failed drain. Each made tests fail.
 
 ## Integration test proposal
 
@@ -375,7 +451,7 @@ Found during D0. They are present behaviour, not caused by F2, and each is track
 ## Stage boundaries
 
 - **D1 (accepted):** migration 026 (deployments, no pointer yet), capture on every deployable save (create, install, source, trigger and package metadata), baseline backfill, list, read, pin and pure preview, bounded retention. Save semantics are unchanged, and nothing is called staged deployment or rollback.
-- **D2 (implemented, for review; ARM64 run pending):**
+- **D2 (accepted at `520f259`, validated on a Raspberry Pi 5):**
   - the active pointer and the activation service used by every path;
   - queued-request dropping;
   - the startup fingerprint check and the failure state;
@@ -383,4 +459,4 @@ Found during D0. They are present behaviour, not caused by F2, and each is track
   - fixes for F2-T1 and F2-T2, before D2 lifecycle safety is accepted;
   - UI coherence;
   - crash-point tests and an ARM64 run.
-- **D3:** restore with preview and note, the Deployment History UI with diff and warnings, integration, Playwright and simulated-actuator tests.
+- **D3 (implemented, for review):** restore with preview and note, the Deployment History UI with diff and warnings, integration, Playwright and simulated-actuator tests. See [D3 as built](#d3-as-built).

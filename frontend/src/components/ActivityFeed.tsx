@@ -22,6 +22,9 @@ interface ActivityEntry {
   actions: ActivityAction[];
   duration: number;
   timestamp: number;
+  /** The execution's own outcome: Logic can fail without any action failing. */
+  success?: boolean;
+  failureReason?: string;
 }
 
 interface ActivityFeedProps {
@@ -91,7 +94,7 @@ export function ActivityFeed({ ruleId }: ActivityFeedProps) {
   return (
     <div className="space-y-2">
       {entries.map((entry) => {
-        const allSuccess = entry.actions.every((a) => a.success);
+        const allSuccess = entry.success !== false && entry.actions.every((a) => a.success);
         const time = new Date(entry.timestamp).toLocaleTimeString();
         const date = new Date(entry.timestamp).toLocaleDateString();
 
@@ -114,6 +117,10 @@ export function ActivityFeed({ ruleId }: ActivityFeedProps) {
               <div className="text-[10px] text-[#6B7785]">
                 {date} {time}
               </div>
+
+              {entry.success === false && entry.failureReason && (
+                <div className="mt-1 text-[10px] text-[#EF4444] break-words">{entry.failureReason}</div>
+              )}
 
               {/* Actions */}
               <div className="mt-1 space-y-0.5">

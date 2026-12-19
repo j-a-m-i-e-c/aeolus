@@ -499,6 +499,9 @@ function suites() {
     "project-deployments", "db/migrations/027-active-deployments", "__integration__/project-deployments", "__integration__/f2-d0-baseline",
     "__integration__/f2-d2-activation", "__integration__/f2-d2-activation-crash", "__integration__/f2-d2-runtime",
     "__integration__/sandbox-deleted-automation",
+    // F2-D3: restore through the routes, its drain against a simulated actuator in a real
+    // isolate, and the restore note.
+    "db/migrations/028-deployment-notes", "__integration__/f2-d3-restore", "__integration__/f2-d3-restore-runtime",
   ];
   let output;
   let status;

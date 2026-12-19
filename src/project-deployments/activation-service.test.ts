@@ -24,6 +24,7 @@ import {
   createActivationService,
   DEFAULT_DRAIN_TIMEOUT_MS,
   MAX_DRAIN_TIMEOUT_MS,
+  RestoreInProgressError,
   type ActivationRow,
   type ActivationServiceDeps,
 } from "./activation-service.js";
@@ -404,6 +405,129 @@ describe("activation service: drain", () => {
     await expect(none).resolves.toEqual({ ok: false, reason: "drain-timeout", running: 1, timeoutMs: 0 });
     vi.useRealTimers();
     control.releaseNext();
+  });
+});
+
+describe("activation service: restore lease (F2-D3)", () => {
+  /** A restore as the route makes it: hold, drain, write and commit, release. */
+  async function restore(activation: ReturnType<typeof service>, id: string, marker: string, options: { timeoutMs?: number; failInTransaction?: boolean } = {}) {
+    const lease = activation.beginRestore(id);
+    try {
+      const drained = await lease.drain(options.timeoutMs);
+      if (!drained.idle) return { drained, status: lease.end() };
+      db.transaction(() => {
+        writeSource(id, marker);
+        lease.commit({ origin: "restored", actor: "u-admin", restoredFromGeneration: 1 });
+        if (options.failInTransaction) throw new Error("refused inside the transaction");
+      })();
+      return { drained, status: lease.end() };
+    } catch (error) {
+      return { error, status: lease.end() };
+    }
+  }
+
+  it("drains, commits the restored deployment and registers it, with nothing overlapping", async () => {
+    const activation = service();
+    create(activation, "water", "v1");
+    save(activation, "water", "v2");
+    bus.emit(DEVICE_STATE_CHANGE, event(1));
+    await tick();
+    const restoring = restore(activation, "water", "v1-restored");
+    await tick();
+    expect(activation.restoring("water")).toBe(true);
+    expect(activation.status("water")).toMatchObject({ state: "paused", reason: "restoring", running: 1, generation: 2 });
+    // Intake is stopped: a trigger during the drain is not run, then or later.
+    bus.emit(DEVICE_STATE_CHANGE, event(2));
+    control.releaseNext();
+    const result = await restoring;
+    expect(result.status).toMatchObject({ state: "running", generation: 3 });
+    expect(activation.restoring("water")).toBe(false);
+    expect(control.ran).toEqual(["COMPILED_v2"]);
+    expect(deployments.newest("water")).toMatchObject({ generation: 3, origin: "restored", restoredFromGeneration: 1 });
+    bus.emit(DEVICE_STATE_CHANGE, event(3));
+    await tick();
+    expect(control.ran).toEqual(["COMPILED_v2", "COMPILED_v1-restored"]);
+    control.releaseNext();
+  });
+
+  it("refuses every other activation while it holds the automation, and registers nothing from another reconcile", async () => {
+    const activation = service();
+    create(activation, "water", "v1");
+    save(activation, "water", "v2");
+    const lease = activation.beginRestore("water");
+    await lease.drain();
+    expect(() => activation.beginRestore("water")).toThrow(RestoreInProgressError);
+    expect(() => save(activation, "water", "concurrent")).toThrow(RestoreInProgressError);
+    // The refused save rolled back: the stored source is still generation 2.
+    expect(deployments.currentContent("water")!.fingerprint).toBe(deployments.newest("water")!.fingerprint);
+    expect(deployments.newest("water")!.generation).toBe(2);
+    await expect(activation.drain("water")).rejects.toThrow(RestoreInProgressError);
+    expect(() => activation.resume("water")).toThrow(RestoreInProgressError);
+    // An enable or any other path's reconcile registers nothing while held.
+    expect(activation.reconcile("water")).toMatchObject({ state: "paused", reason: "restoring" });
+    expect(engine.getRule("water")).toBeUndefined();
+    // Other automations are not held.
+    create(activation, "other", "o1");
+    expect(engine.getRule("other")).toBeDefined();
+    expect(lease.end()).toMatchObject({ state: "running", generation: 2 });
+    expect(lease.end()).toMatchObject({ state: "running", generation: 2 });
+    expect(() => save(activation, "water", "after")).not.toThrow();
+  });
+
+  it("after a drain timeout runs the current version again instead of leaving it paused", async () => {
+    const activation = service();
+    create(activation, "water", "v1");
+    save(activation, "water", "v2");
+    bus.emit(DEVICE_STATE_CHANGE, event(1));
+    await tick();
+    const result = await restore(activation, "water", "v1-restored", { timeoutMs: 10 });
+    expect(result.drained).toEqual({ idle: false, running: 1, timeoutMs: 10 });
+    expect(result.status).toMatchObject({ state: "running", generation: 2 });
+    expect(engine.getRule("water")?.deploymentGeneration).toBe(2);
+    expect(deployments.newest("water")!.generation).toBe(2);
+    control.releaseNext();
+  });
+
+  it("after a refusal inside the transaction runs the current version again", async () => {
+    const activation = service();
+    create(activation, "water", "v1");
+    save(activation, "water", "v2");
+    const result = await restore(activation, "water", "v1-restored", { failInTransaction: true });
+    expect(result.error).toBeInstanceOf(Error);
+    expect(result.status).toMatchObject({ state: "running", generation: 2 });
+    expect(deployments.newest("water")!.generation).toBe(2);
+    expect(engine.getRule("water")).toMatchObject({ compiled_js: "COMPILED_v2", deploymentGeneration: 2 });
+  });
+
+  it("leaves the runtime untouched when released before draining, and drains nothing for a disabled automation", async () => {
+    const activation = service();
+    create(activation, "water", "v1");
+    bus.emit(DEVICE_STATE_CHANGE, event(1));
+    await tick();
+    bus.emit(DEVICE_STATE_CHANGE, event(2));
+    // A restore refused before its drain (a compile error, say): queued work survives.
+    activation.beginRestore("water").end();
+    control.releaseNext();
+    await tick();
+    await tick();
+    expect(control.ran).toEqual(["COMPILED_v1", "COMPILED_v1"]);
+    control.releaseNext();
+
+    create(activation, "paused", "p1", { enabled: 0 });
+    const lease = activation.beginRestore("paused");
+    await expect(lease.drain()).resolves.toEqual({ idle: true });
+    expect(lease.end()).toMatchObject({ state: "stopped" });
+  });
+
+  it("forgets an automation deleted while it was held", async () => {
+    const activation = service();
+    create(activation, "water", "v1");
+    const lease = activation.beginRestore("water");
+    await lease.drain();
+    db.prepare("DELETE FROM automation_rules WHERE id = 'water'").run();
+    expect(activation.reconcile("water")).toBeNull();
+    expect(lease.end()).toBeNull();
+    expect(activation.status("water")).toBeNull();
   });
 });
 

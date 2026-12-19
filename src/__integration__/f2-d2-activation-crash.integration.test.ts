@@ -186,6 +186,32 @@ describe("F2-D2 activation across a crash", () => {
     });
   }, TIMEOUT);
 
+  it("a restore killed while it holds the drained automation, or inside its transaction, leaves the current version running at restart", () => {
+    expect(child("save", water).stdout).toContain("completed");
+    for (const point of ["after-drain", "in-transaction"] as const) {
+      killAt("restore", water, point);
+      const observed = restart();
+      expect(observed.counts, point).toEqual({ running: 1, notRunning: 0, stopped: 0 });
+      expect(observed.automations[water], point).toMatchObject({
+        generations: [1, 2], pointer: 2, coherent: true, registered: 2,
+        // Nothing is left paused: the restore's hold does not outlive the process.
+        status: { state: "running", generation: 2 },
+        logic: expect.stringContaining("v2"),
+      });
+    }
+  }, TIMEOUT);
+
+  it("a restore killed after its commit runs the restored version at restart", () => {
+    expect(child("save", water).stdout).toContain("completed");
+    killAt("restore", water, "before-reconcile");
+    const observed = restart();
+    expect(observed.automations[water]).toMatchObject({
+      generations: [1, 2, 3], origins: ["created", "source", "restored"], pointer: 3, coherent: true, registered: 3,
+      status: { state: "running", generation: 3 },
+      logic: expect.stringContaining("v1"),
+    });
+  }, TIMEOUT);
+
   it("a create killed inside its transaction leaves no automation; killed after its commit, it runs at restart", () => {
     killAt("create", "-", "in-transaction");
     const first = restart();

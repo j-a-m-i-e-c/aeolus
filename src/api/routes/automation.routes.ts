@@ -17,7 +17,7 @@ import type { ConditionRegistry } from "../../automations/condition-registry.js"
 import { transpileUi } from "../../automations/transpiler.js";
 import { compileAutomationProject, readAutomationProject, saveAutomationProject, AutomationProjectCompileError, type AutomationProject, type CompiledAutomationProject } from "../../automations/automation-project.js";
 import type { DeploymentStore } from "../../project-deployments/deployment-store.js";
-import { createActivationService, type ActivationService } from "../../project-deployments/activation-service.js";
+import { createActivationService, RestoreInProgressError, type ActivationService } from "../../project-deployments/activation-service.js";
 import type { RoleBindings } from "../../project-package/role-bindings.js";
 import { buildSnippetCatalog } from "../../automations/snippet-catalog.js";
 import { isValidCron } from "../../automations/cron-utils.js";
@@ -701,6 +701,8 @@ export function createAutomationRoutes(
     }
     // A non-admin cannot enable/disable an unrestricted automation (audit Critical 1).
     assertMayMutateAuthority(req, existing);
+    // F2-D3: a restore holds it until it has drained, committed and reconciled.
+    if (activation.restoring(id)) throw new RestoreInProgressError();
 
     if (!enabled && projectApis) {
       // Disabling stops a published API serving: journaled (H3a) when it has one.

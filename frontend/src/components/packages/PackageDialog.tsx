@@ -4,10 +4,12 @@ import { useEffect, useId, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { Overlay } from "../endpoints/ui";
 
-export function PackageDialog({ title, subtitle, busy = false, onClose, children, footer }: {
+export function PackageDialog({ title, subtitle, busy = false, wide = false, onClose, children, footer }: {
   title: string;
   subtitle?: ReactNode;
   busy?: boolean;
+  /** Room for side-by-side review, such as a source diff. */
+  wide?: boolean;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
@@ -21,7 +23,7 @@ export function PackageDialog({ title, subtitle, busy = false, onClose, children
         className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
         onKeyDown={(event) => { if (event.key === "Escape" && !busy) onClose(); }}
       >
-        <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-xl border border-[#2A3441] bg-[#10161F] shadow-xl">
+        <div role="dialog" aria-modal="true" aria-labelledby={titleId} className={`flex max-h-[90vh] w-full ${wide ? "max-w-5xl" : "max-w-2xl"} flex-col rounded-xl border border-[#2A3441] bg-[#10161F] shadow-xl`}>
           <div className="flex items-start gap-3 border-b border-[#202A36] px-5 py-4">
             <div className="min-w-0 flex-1">
               <h2 id={titleId} ref={headingRef} tabIndex={-1} className="text-sm font-semibold text-[#E6EDF3] focus:outline-none">{title}</h2>

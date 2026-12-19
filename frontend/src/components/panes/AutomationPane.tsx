@@ -11,6 +11,7 @@ import {
   AlertTriangle,
   RotateCcw,
   ShieldCheck,
+  History,
 } from "lucide-react";
 import { authFetch } from "../../lib/auth-fetch";
 const AutomationProjectEditor = lazy(() => import("../AutomationProjectEditor").then(m => ({ default: m.AutomationProjectEditor })));
@@ -20,6 +21,8 @@ import { ActivityFeed } from "../ActivityFeed";
 import { AutomationAuthoringFields } from "../AutomationAuthoringFields";
 import { CommandEvidenceInspector } from "../CommandEvidenceInspector";
 import { ActivationDialog } from "../packages/ActivationDialog";
+import { DeploymentHistoryDialog } from "../deployments/DeploymentHistoryDialog";
+import type { RuntimeStatus } from "../../lib/deployment-api";
 import { createDefaultAutomationProject, describeAutomationTrigger, isAutomationTriggerType, triggerCarriesPattern, triggerIsConfigured, type AutomationTriggerType, type TranspileError } from "../automation-authoring";
 import { SandboxHost } from "../../sandbox/SandboxHost";
 import type { PropsPayload } from "../../sandbox/rpc-types";
@@ -58,6 +61,8 @@ interface AutomationRule {
   revision: number;
   /** The active deployment generation (F2-D2); null for form rules and older servers. */
   activeGeneration?: number | null;
+  /** Whether its active source is running (F2-D2); null before the server reconciled it. */
+  runtime?: RuntimeStatus | null;
   /** Present when the automation carries package metadata. */
   package?: { installed: boolean } | null;
   structured?: {
@@ -127,6 +132,7 @@ export function AutomationPane({ config, paneId }: Props) {
   const [executionHistory, setExecutionHistory] = useState<ExecutionEntry[]>([]);
   const [draftSavedAt, setDraftSavedAt] = useState<number | null>(null);
   const [evidenceOpen, setEvidenceOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const serverRevisionAtOpen = useRef<number | null>(null);
   /** The project as loaded, to tell the Endpoints view about unsaved edits. */
   const savedProjectJson = useRef<string | null>(null);
@@ -538,7 +544,9 @@ export function AutomationPane({ config, paneId }: Props) {
 
   // ── Status Mode ──
   if (mode === "status") {
-    if (loading) {
+    // Only the first load blanks the pane. A refresh (an invalidation, a reconnect, a
+    // restore) keeps the loaded view, and any dialog open over it, mounted.
+    if (loading && !rule) {
       return (
         <div className="h-full flex items-center justify-center">
           <Loader2 size={18} className="animate-spin text-[#6B7785]" />
@@ -616,6 +624,15 @@ export function AutomationPane({ config, paneId }: Props) {
                 />
               )}
             </button>
+            {rule.ruleType === "script" && !isPublicVisitor && (
+              <button
+                onClick={() => setHistoryOpen(true)}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg text-[#9AA6B2] hover:text-[#E6EDF3] hover:bg-elevated/50 border border-[#2A3441] transition-colors"
+              >
+                <History size={12} />
+                History
+              </button>
+            )}
             {rule.ruleType === "script" && (
               <button
                 onClick={handleEdit}
@@ -627,6 +644,20 @@ export function AutomationPane({ config, paneId }: Props) {
             )}
           </div>
         </div>
+
+        {rule.runtime?.state === "not-running" && (
+          <div role="alert" className="flex items-start gap-2 rounded-lg border border-[#EF4444]/30 bg-[#EF4444]/10 px-3 py-2">
+            <AlertTriangle size={14} className="mt-0.5 shrink-0 text-[#EF4444]" />
+            <div className="min-w-0 text-xs text-[#FCA5A5]">
+              <p>{rule.runtime.message}</p>
+              {!isPublicVisitor && (
+                <button onClick={() => setHistoryOpen(true)} className="mt-1 text-[11px] font-medium text-[#E6EDF3] underline-offset-2 hover:underline">
+                  Open the deployment history
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Runtime status. Deliberate interactions belong in the project UI, not a generic bypass button. */}
         {rule.triggerType !== "none" && (
@@ -673,6 +704,14 @@ export function AutomationPane({ config, paneId }: Props) {
         ruleName={rule.name}
         onClose={() => setEvidenceOpen(false)}
       />
+      {historyOpen && (
+        <DeploymentHistoryDialog
+          automationId={rule.id}
+          automationName={rule.name}
+          onClose={() => { setHistoryOpen(false); void fetchRule(); }}
+          onRestored={() => { void fetchRule(); }}
+        />
+      )}
       {activating && (
         <ActivationDialog
           automationId={rule.id}

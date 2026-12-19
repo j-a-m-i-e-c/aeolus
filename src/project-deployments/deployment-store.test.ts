@@ -285,6 +285,24 @@ describe("deployment store", () => {
       expect(s.list("a1").map((d) => [d.generation, d.current])).toEqual([[3, false], [1, true]]);
     });
 
+    it("records a restore's note and lineage, and lists them", () => {
+      const s = store();
+      addAutomation("a1");
+      save(s, "a1", "one", "created", true);
+      save(s, "a1", "two", "source", true);
+      const restored = db.transaction(() => {
+        db.prepare("UPDATE automation_project_files SET content = 'one' WHERE automation_id = 'a1'").run();
+        return s.capture("a1", { origin: "restored", actor: "u1", restoredFromGeneration: 1, note: "v2 broke the pump schedule", activate: true });
+      })();
+      expect(restored).toMatchObject({ generation: 3, created: true });
+      expect(s.list("a1").map((d) => [d.generation, d.origin, d.restoredFromGeneration, d.note, d.current])).toEqual([
+        [3, "restored", 1, "v2 broke the pump schedule", true],
+        [2, "source", null, null, false],
+        [1, "created", null, null, false],
+      ]);
+      expect(s.get("a1", 3)!.note).toBe("v2 broke the pump schedule");
+    });
+
     it("skips another automation's active deployment when pruning across the installation", () => {
       const unit = unitBytes(4_000);
       const s = store({ installationBytes: unit * 3 + Math.floor(unit / 2), pinReserveBytes: 0 });

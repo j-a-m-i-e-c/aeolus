@@ -53,9 +53,11 @@ export interface DeploymentSummary {
   fingerprint: string;
   bytes: number;
   pinned: boolean;
-  /** The newest deployment: what the automation is running now (until D2's pointer). */
+  /** The active deployment: what the automation runs now. */
   current: boolean;
   restoredFromGeneration: number | null;
+  /** The operator's reason, recorded with a restore (F2-D3). Null otherwise. */
+  note: string | null;
   /** For an installed package, on every deployment: the Library document digest it was installed from. Original provenance only, not a check of this deployment's source. */
   provenanceDigest: string | null;
   createdBy: string;
@@ -114,6 +116,8 @@ export interface CaptureOptions {
   activate?: boolean;
   provenanceDigest?: string | null;
   restoredFromGeneration?: number | null;
+  /** The operator's reason for a restore, at most 500 characters (migration 028). */
+  note?: string | null;
 }
 
 export interface CaptureResult {
@@ -128,14 +132,17 @@ export interface CaptureResult {
 interface Row {
   id: string; automation_id: string; generation: number; origin: DeploymentOrigin; authoring_revision: number;
   fingerprint: string; content_bytes: number; pinned: number; restored_from_generation: number | null;
-  provenance_digest: string | null; created_by: string; created_at: number; content?: string;
+  provenance_digest: string | null; created_by: string; created_at: number; content?: string; note?: string | null;
 }
 
-const SUMMARY_COLUMNS = "id, automation_id, generation, origin, authoring_revision, fingerprint, content_bytes, pinned, restored_from_generation, provenance_digest, created_by, created_at";
+const BASE_COLUMNS = "id, automation_id, generation, origin, authoring_revision, fingerprint, content_bytes, pinned, restored_from_generation, provenance_digest, created_by, created_at";
 
 export function createDeploymentStore(db: DatabaseType, options: { limits?: Partial<DeploymentLimits>; now?: () => number } = {}) {
   const limits: DeploymentLimits = { ...DEPLOYMENT_LIMITS, ...options.limits };
   const now = options.now ?? Date.now;
+  /** Whether migration 028's note column exists, so the store also works on an older schema. */
+  const hasNote = (db.prepare("PRAGMA table_info(project_deployments)").all() as Array<{ name: string }>).some((c) => c.name === "note");
+  const SUMMARY_COLUMNS = hasNote ? `${BASE_COLUMNS}, note` : BASE_COLUMNS;
 
   const newest = (automationId: string) =>
     db.prepare(`SELECT ${SUMMARY_COLUMNS} FROM project_deployments WHERE automation_id = ? ORDER BY generation DESC LIMIT 1`).get(automationId) as Row | undefined;
@@ -174,6 +181,7 @@ export function createDeploymentStore(db: DatabaseType, options: { limits?: Part
       authoringRevision: row.authoring_revision, fingerprint: row.fingerprint, bytes: row.content_bytes,
       pinned: row.pinned === 1, current: row.generation === newestGeneration,
       restoredFromGeneration: row.restored_from_generation, provenanceDigest: row.provenance_digest,
+      note: row.note ?? null,
       createdBy: row.created_by, createdAt: row.created_at,
     };
   }
@@ -261,12 +269,13 @@ export function createDeploymentStore(db: DatabaseType, options: { limits?: Part
       // records where the automation came from, not that later source matches it.
       const provenanceDigest = capture.provenanceDigest !== undefined ? capture.provenanceDigest : installedFromDigest(automationId);
       const deploymentId = randomUUID();
+      if (capture.note != null && !hasNote) throw new Error("Deployment notes need migration 028");
       db.prepare(`INSERT INTO project_deployments
           (id, automation_id, generation, origin, authoring_revision, fingerprint, content, content_bytes, pinned,
-           restored_from_generation, provenance_digest, created_by, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`)
+           restored_from_generation, provenance_digest, created_by, created_at${hasNote ? ", note" : ""})
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?${hasNote ? ", ?" : ""})`)
         .run(deploymentId, automationId, generation, capture.origin, revision, encoded.fingerprint, encoded.json, encoded.bytes,
-          capture.restoredFromGeneration ?? null, provenanceDigest, capture.actor, now());
+          capture.restoredFromGeneration ?? null, provenanceDigest, capture.actor, now(), ...(hasNote ? [capture.note ?? null] : []));
       if (capture.activate && hasPointer()) db.prepare("UPDATE automation_rules SET active_deployment_id = ? WHERE id = ?").run(deploymentId, automationId);
       enforceRetention(automationId);
       return { deploymentId, generation, created: true, fingerprint: encoded.fingerprint };

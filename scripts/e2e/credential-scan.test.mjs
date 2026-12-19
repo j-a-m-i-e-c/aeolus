@@ -128,7 +128,7 @@ test("every key-handling spec records no trace or video and never types a key wi
   const handling = readdirSync(e2e)
     .filter((name) => name.endsWith(".spec.ts"))
     .filter((name) => /\/keys[`"/]|enterSecret\(/.test(readFileSync(path.join(e2e, name), "utf8")));
-  assert.deepEqual(handling.sort(), ["project-endpoints.spec.ts", "remote-connector.spec.ts"]);
+  assert.deepEqual(handling.sort(), ["deployment-history.spec.ts", "project-endpoints.spec.ts", "remote-connector.spec.ts"]);
   for (const name of handling) {
     const spec = readFileSync(path.join(e2e, name), "utf8");
     assert.match(spec, /^test\.use\(\{ trace: "off", video: "off", screenshot: "off" \}\);$/m, name);

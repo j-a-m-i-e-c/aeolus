@@ -57,4 +57,12 @@ describe("ActivityFeed", () => {
     expect(screen.getByText("light/bedroom")).toBeInTheDocument();
     expect(screen.getByText("(timeout)")).toBeInTheDocument();
   });
+
+  it("shows a failed execution's reason even when no action failed", async () => {
+    mockAuthFetch.mockResolvedValue(jsonResponse([
+      { id: "e2", ruleId: "r1", ruleName: "Water", ruleType: "script", triggerTopic: "t", actions: [], duration: 3, timestamp: Date.now(), success: false, failureReason: "Error: broken on purpose" },
+    ]));
+    render(<ActivityFeed ruleId="r1" />);
+    expect(await screen.findByText("Error: broken on purpose")).toBeInTheDocument();
+  });
 });

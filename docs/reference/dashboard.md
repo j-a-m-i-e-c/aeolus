@@ -142,6 +142,8 @@ frontend/src/sandbox/runtime/
 
 The sandbox pool limits the number of live iframe runtimes to avoid unbounded browser and Raspberry Pi memory use.
 
+**Deployment history.** A script automation's pane has a **History** button. It opens every version of the automation, with its origin, note and pin, and shows which one is active. Reviewing an earlier version shows what restoring it would change and keep: compile problems, running executions, the trigger choice, roles and bindings, the published API, and a line diff of each changed file. From there the operator can restore it with a note. When the active source is not running, the pane says so and links to the history. See [Project deployment history](../architecture/project-deployments.md#d3-as-built).
+
 A mounted UI belongs to one deployment generation, the one its Logic runs. The automation pane loads the module for the `activeGeneration` the automation list reports, and remounts the frame with a fresh error boundary when another generation becomes active. If the generation changes between reading the list and loading the module, the server answers `409` and the pane shows "This automation's UI has changed. Reload to show the current version." until its next refresh.
 
 ## Pane registration

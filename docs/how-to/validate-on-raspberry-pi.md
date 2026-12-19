@@ -1,6 +1,6 @@
 # Validate Aeolus on a Raspberry Pi
 
-Run the H6 validation package on a Raspberry Pi (or another Linux ARM64 host) to check that the security architecture works there: native modules, SQLite durability, project package compilation, the secrets volume and keyring, the access journal, crash and restore handling, MQTT broker authentication, Project API limits and the sandbox, an Aeolus Remote connection, and resource use. The same run covers project deployment activation (F2-D2): its crash points, dropped queued work and deleted-automation refusals.
+Run the H6 validation package on a Raspberry Pi (or another Linux ARM64 host) to check that the security architecture works there: native modules, SQLite durability, project package compilation, the secrets volume and keyring, the access journal, crash and restore handling, MQTT broker authentication, Project API limits and the sandbox, an Aeolus Remote connection, and resource use. The same run covers project deployment activation and restore (F2-D2, F2-D3): crash points, dropped queued work, deleted-automation refusals, and the restore drain.
 
 The package runs only on disposable containers and volumes that it creates for the run (`aeolus-h6-<run id>-*` and `aeolus-h5-<run id>-*`). It never stops, changes or removes an existing Aeolus installation or its data, and it refuses to continue if a resource name it needs already exists.
 
@@ -42,7 +42,7 @@ Options:
    - sign-in, dashboard and automation;
    - Project API load, timeouts and sandbox cleanup;
    - Aeolus Remote;
-   - the security and deployment suites, with "MQTT broker authentication, revocation and reload ran against a real broker". `suites.json` must list the F2-D2 files (`activation-service`, `027-active-deployments`, `f2-d2-activation`, `f2-d2-activation-crash`, `f2-d2-runtime`, `sandbox-deleted-automation`) with none skipped. The crash-point suite starts child processes, so its timings are worth noting on an SD card;
+   - the security and deployment suites, with "MQTT broker authentication, revocation and reload ran against a real broker". `suites.json` must list the F2-D2 and F2-D3 files (`activation-service`, `027-active-deployments`, `028-deployment-notes`, `f2-d2-activation`, `f2-d2-activation-crash`, `f2-d2-runtime`, `sandbox-deleted-automation`, `f2-d3-restore`, `f2-d3-restore-runtime`) with none skipped. The crash-point suite starts child processes, so its timings are worth noting on an SD card;
    - offline checks;
    - credential safety;
    - the H5 drill (`85/85`).

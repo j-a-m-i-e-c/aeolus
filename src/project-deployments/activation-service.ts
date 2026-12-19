@@ -15,13 +15,21 @@
 //                "active source not running" status: no fallback to an older source,
 //                no retry loop. The status is runtime only; deployment rows never change.
 //   startup()    the same for every automation, with no fire and no replay.
-//   drain()      for D3's restore: stop new work, drop queued work, and wait for running
-//                executions to finish, with an explicit timeout result.
+//   drain()      stop new work, drop queued work, and wait for running executions to
+//                finish, with an explicit timeout result.
+//   beginRestore()  F2-D3: hold the automation for one restore. While the lease is held,
+//                every other activation (a save, a metadata change, an enable, a second
+//                restore) is refused with 409 `restore-in-progress`, and a reconcile from
+//                any other path registers nothing. The lease drains, commits the restored
+//                deployment inside the restore's transaction, and on release reconciles:
+//                the restored source if it committed, otherwise the active one again, so
+//                no paused state outlives a failed restore.
 //
 // Running executions are never cancelled: they finish on the source they started with
 // (5 s of CPU, 30 s for async completion) and keep its generation in evidence.
 import type { Database as DatabaseType } from "better-sqlite3";
 import type { AutomationEngine } from "../automations/automation-engine.js";
+import { ConflictError } from "../api/middleware/error-handler.js";
 import { encodeDeployment, readDeploymentContent } from "./deployment-content.js";
 import type { CaptureOptions, CaptureResult, DeploymentStore } from "./deployment-store.js";
 import logger from "../logger.js";
@@ -37,7 +45,36 @@ export type NotRunningReason =
   | "registration-failed"
   | "cron-not-started";
 
-export type PauseReason = "draining" | "drained" | "drain-timeout";
+/** `restoring`: held by a restore (F2-D3), released when the restore ends either way. */
+export type PauseReason = "draining" | "drained" | "drain-timeout" | "restoring";
+
+/** Another activation path met a restore in progress: `409`, `details.reason: "restore-in-progress"`. */
+export class RestoreInProgressError extends ConflictError {
+  readonly reason = "restore-in-progress" as const;
+  constructor() {
+    super("This automation is being restored to an earlier version. Try again when the restore has finished.");
+    this.name = "RestoreInProgressError";
+    this.details = { reason: this.reason };
+  }
+}
+
+/** One restore's hold on an automation (F2-D3). Always `end()` it, in a `finally`. */
+export interface RestoreLease {
+  readonly automationId: string;
+  /**
+   * For an enabled automation: stop intake, drop queued requests and wait for running
+   * executions, up to `timeoutMs` (default 40 s, at most 120 s). A disabled one has
+   * nothing to drain. Intake stays stopped until `end()`.
+   */
+  drain(timeoutMs?: number): Promise<{ idle: true } | { idle: false; running: number; timeoutMs: number }>;
+  /** Inside the restore's transaction, after it wrote the projection: record and activate. */
+  commit(capture: CaptureOptions): CaptureResult | null;
+  /**
+   * Release the automation. When the restore drained it or committed, reconcile: the
+   * restored deployment if it committed, else the active one again. Idempotent.
+   */
+  end(): RuntimeStatus | null;
+}
 
 export type RuntimeStatus =
   | { state: "running"; generation: number | null; since: number }
@@ -84,6 +121,8 @@ export function createActivationService<Row extends ActivationRow>(deps: Activat
   const { db, engine } = deps;
   const now = deps.now ?? Date.now;
   const statuses = new Map<string, RuntimeStatus>();
+  /** Automations held by a restore (F2-D3), each by its one lease. In memory: a restart releases them. */
+  const restores = new Map<string, RestoreLease>();
 
   let pointer: boolean | undefined;
   const hasPointer = () => (pointer ??= (db.prepare("PRAGMA table_info(automation_rules)").all() as Array<{ name: string }>).some((c) => c.name === "active_deployment_id"));
@@ -125,12 +164,15 @@ export function createActivationService<Row extends ActivationRow>(deps: Activat
   }
 
   function reconcile(id: string): RuntimeStatus | null {
-    engine.unregister(id);
     const row = rowOf(id);
     if (!row) {
+      engine.unregister(id);
       statuses.delete(id);
       return null;
     }
+    // A restore holds it: nothing registers until the restore ends and reconciles itself.
+    if (restores.has(id)) return statuses.get(id) ?? null;
+    engine.unregister(id);
     if (row.enabled !== 1) return set(id, { state: "stopped", generation: generationOf(row), since: now() });
 
     let generation: number | undefined;
@@ -177,10 +219,65 @@ export function createActivationService<Row extends ActivationRow>(deps: Activat
     }
   }
 
-  function commit(id: string, capture: CaptureOptions): CaptureResult | null {
+  function commitDeployment(id: string, capture: CaptureOptions): CaptureResult | null {
     if (!deps.deployments) return null;
     // The store moves the pointer before it applies retention, in the same transaction.
     return deps.deployments.capture(id, { ...capture, activate: true });
+  }
+
+  /** Every save path's commit. Thrown inside its transaction, a refusal rolls the save back. */
+  function commit(id: string, capture: CaptureOptions): CaptureResult | null {
+    if (restores.has(id)) throw new RestoreInProgressError();
+    return commitDeployment(id, capture);
+  }
+
+  async function drainFor(id: string, row: Row, timeoutMs: number, reason: "draining" | "restoring"): Promise<{ idle: true } | { idle: false; running: number; timeoutMs: number }> {
+    const limit = Math.min(Math.max(0, Math.floor(timeoutMs)), MAX_DRAIN_TIMEOUT_MS);
+    const generation = generationOf(row);
+    engine.unregister(id);
+    set(id, { state: "paused", generation, reason, running: engine.runningCount(id), since: now() });
+    const idle = await engine.waitForIdle(id, limit);
+    if (idle.idle) {
+      set(id, { state: "paused", generation, reason: reason === "restoring" ? "restoring" : "drained", running: 0, since: now() });
+      return { idle: true };
+    }
+    logger.warn({ automationId: id, running: idle.running, timeoutMs: limit, reason }, "Drain timed out with executions still running");
+    set(id, { state: "paused", generation, reason: reason === "restoring" ? "restoring" : "drain-timeout", running: idle.running, since: now() });
+    return { idle: false, running: idle.running, timeoutMs: limit };
+  }
+
+  function beginRestore(id: string): RestoreLease {
+    if (restores.has(id)) throw new RestoreInProgressError();
+    let drained = false;
+    let committed = false;
+    let ended = false;
+    const lease: RestoreLease = {
+      automationId: id,
+      async drain(timeoutMs = DEFAULT_DRAIN_TIMEOUT_MS) {
+        if (ended) throw new Error("This restore has ended");
+        const row = rowOf(id);
+        if (!row || row.enabled !== 1) return { idle: true };
+        drained = true;
+        return drainFor(id, row, timeoutMs, "restoring");
+      },
+      commit(capture) {
+        if (ended) throw new Error("This restore has ended");
+        const result = commitDeployment(id, capture);
+        committed = true;
+        return result;
+      },
+      end() {
+        if (ended) return statuses.get(id) ?? null;
+        ended = true;
+        restores.delete(id);
+        // `committed` is set inside the transaction; reconcile reads what actually
+        // committed, so a rolled-back restore reconciles the active deployment again.
+        if (drained || committed) return reconcile(id);
+        return statuses.get(id) ?? null;
+      },
+    };
+    restores.set(id, lease);
+    return lease;
   }
 
   return {
@@ -215,25 +312,30 @@ export function createActivationService<Row extends ActivationRow>(deps: Activat
      * activation, enable, {@link resume} or restart). A timeout is reported, not hidden.
      */
     async drain(id: string, timeoutMs = DEFAULT_DRAIN_TIMEOUT_MS): Promise<DrainResult> {
-      const limit = Math.min(Math.max(0, Math.floor(timeoutMs)), MAX_DRAIN_TIMEOUT_MS);
+      if (restores.has(id)) throw new RestoreInProgressError();
       const row = rowOf(id);
       if (!row) return { ok: false, reason: "not-found", running: 0 };
-      const generation = generationOf(row);
-      engine.unregister(id);
-      set(id, { state: "paused", generation, reason: "draining", running: engine.runningCount(id), since: now() });
-      const idle = await engine.waitForIdle(id, limit);
-      if (idle.idle) {
-        set(id, { state: "paused", generation, reason: "drained", running: 0, since: now() });
-        return { ok: true, running: 0 };
-      }
-      logger.warn({ automationId: id, running: idle.running, timeoutMs: limit }, "Drain timed out with executions still running");
-      set(id, { state: "paused", generation, reason: "drain-timeout", running: idle.running, since: now() });
-      return { ok: false, reason: "drain-timeout", running: idle.running, timeoutMs: limit };
+      const result = await drainFor(id, row, timeoutMs, "draining");
+      return result.idle ? { ok: true, running: 0 } : { ok: false, reason: "drain-timeout", running: result.running, timeoutMs: result.timeoutMs };
     },
 
     /** Resume after a drain: reconcile from the active deployment. */
     resume(id: string): RuntimeStatus | null {
+      if (restores.has(id)) throw new RestoreInProgressError();
       return reconcile(id);
+    },
+
+    /** Hold the automation for one restore (F2-D3). Throws RestoreInProgressError if one holds it. */
+    beginRestore,
+
+    /** Whether a restore holds the automation now. */
+    restoring(id: string): boolean {
+      return restores.has(id);
+    },
+
+    /** Executions of the automation running now. */
+    runningCount(id: string): number {
+      return engine.runningCount(id);
     },
 
     status(id: string): RuntimeStatus | null {
