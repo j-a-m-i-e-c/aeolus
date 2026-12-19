@@ -398,6 +398,18 @@ Refusals are shown in plain words with what runs afterwards, and a stale preview
 
 During development each restore guard was disabled in turn: the commit refusal, the toggle refusal, the held reconcile, and the resume after a failed drain. Each made tests fail.
 
+The review asked for one wording correction, made in `03762cb`. The restore notice now says that bindings are kept for roles the restored version still declares, that bindings for roles it no longer declares are removed, and that no device is assigned automatically.
+
+**Raspberry Pi validation (passed).** The native H6 run at `03762cb` (report `test-results/h6/8ec7ae4f/report.md`) was on a Raspberry Pi 5:
+
+- All 52 checks passed.
+- 88 of 88 security and deployment test files passed: 1,466 tests, including the D3 restore, restore-runtime and restore crash-point suites. One test unrelated to D3, which applies only to Windows development, was skipped.
+- The H5 drill passed 85 of 85.
+- `vcgencmd get_throttled` reported `0x0`.
+- The existing Aeolus containers and volumes were left untouched.
+
+**Accepted** at `03762cb`. With D3, F2 is complete.
+
 ## Integration test proposal
 
 Each row maps the programme's acceptance table to the stage that proves it.
@@ -459,4 +471,6 @@ Found during D0. They are present behaviour, not caused by F2, and each is track
   - fixes for F2-T1 and F2-T2, before D2 lifecycle safety is accepted;
   - UI coherence;
   - crash-point tests and an ARM64 run.
-- **D3 (implemented, for review):** restore with preview and note, the Deployment History UI with diff and warnings, integration, Playwright and simulated-actuator tests. See [D3 as built](#d3-as-built).
+- **D3 (accepted at `03762cb`, validated on a Raspberry Pi 5):** restore with preview and note, the Deployment History UI with diff and warnings, integration, Playwright and simulated-actuator tests. See [D3 as built](#d3-as-built).
+
+F2 is accepted and complete.
