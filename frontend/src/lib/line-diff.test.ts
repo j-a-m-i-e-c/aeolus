@@ -1,6 +1,6 @@
 // frontend/src/lib/line-diff.test.ts — the source diff shown before a restore.
 import { describe, it, expect } from "vitest";
-import { fc } from "@fast-check/vitest";
+import * as fc from "fast-check";
 import { diffLines, MAX_DIFF_CELLS, type DiffLine } from "./line-diff";
 
 const render = (lines: DiffLine[]) => lines.map((l) => `${l.kind === "same" ? " " : l.kind === "added" ? "+" : "-"}${l.text}`);
