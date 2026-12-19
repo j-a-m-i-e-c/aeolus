@@ -142,6 +142,8 @@ frontend/src/sandbox/runtime/
 
 The sandbox pool limits the number of live iframe runtimes to avoid unbounded browser and Raspberry Pi memory use.
 
+A mounted UI belongs to one deployment generation, the one its Logic runs. The automation pane loads the module for the `activeGeneration` the automation list reports, and remounts the frame with a fresh error boundary when another generation becomes active. If the generation changes between reading the list and loading the module, the server answers `409` and the pane shows "This automation's UI has changed. Reload to show the current version." until its next refresh.
+
 ## Pane registration
 
 Normal pane types are registered in:

@@ -76,6 +76,13 @@ export function useSandboxedComponent(
   mode: SandboxMode = "untrusted",
   readOnly = false,
   captureMode = false,
+  /**
+   * The deployment generation this frame presents (F2-D2), from the automation list.
+   * Sent as `?generation=`: the server answers 409 once another generation is active,
+   * so a superseded UI is never loaded as the current one. A change rebuilds the frame.
+   * Null or absent for panels and for automations without deployment history.
+   */
+  generation: number | null = null,
 ): UseSandboxedComponentResult {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<SandboxStatus>(hasUiSource ? "loading" : "idle");
@@ -184,15 +191,24 @@ export function useSandboxedComponent(
     const moduleSourceRef = { current: "" };
 
     // Fetch the compiled module (host holds the token; only text crosses into the frame).
+    const presented = entityType === "automation" && generation !== null && Number.isInteger(generation) && generation > 0
+      ? `?generation=${generation}`
+      : "";
     const moduleUrl =
       entityType === "automation"
-        ? `${API_URL}/api/automations/${entityId}/ui-module`
+        ? `${API_URL}/api/automations/${entityId}/ui-module${presented}`
         : `${API_URL}/api/panels/${entityId}/ui-module`;
 
     (async () => {
       try {
         const response = await authFetch(moduleUrl);
         if (cancelled) return;
+        if (response.status === 409 && presented) {
+          // Another generation became active after this pane read the list. The
+          // pane refetches on the activation's invalidation and rebuilds the frame.
+          fail("This automation's UI has changed. Reload to show the current version.");
+          return;
+        }
         if (!response.ok) {
           fail(`Failed to load UI module (${response.status})`);
           return;
@@ -232,8 +248,9 @@ export function useSandboxedComponent(
     // Re-create the frame when the target entity or its UI presence changes, or
     // when the read-only grant flips (e.g. permissions resolve after first
     // render) so the broker grant reflects the correct capability. Live prop
-    // updates flow through sendPropsPatch, not a frame rebuild.
-  }, [entityType, entityId, hasUiSource, readOnly, captureMode]);
+    // updates flow through sendPropsPatch, not a frame rebuild. A new deployment
+    // generation is a new UI, so it rebuilds the frame too (F2-D2).
+  }, [entityType, entityId, hasUiSource, readOnly, captureMode, generation]);
 
   const sendPropsPatch = useCallback((patch: Partial<PropsPayload>) => {
     const frameId = frameIdRef.current;

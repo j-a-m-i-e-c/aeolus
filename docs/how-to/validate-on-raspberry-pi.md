@@ -1,6 +1,6 @@
 # Validate Aeolus on a Raspberry Pi
 
-Run the H6 validation package on a Raspberry Pi (or another Linux ARM64 host) to check that the security architecture works there: native modules, SQLite durability, project package compilation, the secrets volume and keyring, the access journal, crash and restore handling, MQTT broker authentication, Project API limits and the sandbox, an Aeolus Remote connection, and resource use.
+Run the H6 validation package on a Raspberry Pi (or another Linux ARM64 host) to check that the security architecture works there: native modules, SQLite durability, project package compilation, the secrets volume and keyring, the access journal, crash and restore handling, MQTT broker authentication, Project API limits and the sandbox, an Aeolus Remote connection, and resource use. The same run covers project deployment activation (F2-D2): its crash points, dropped queued work and deleted-automation refusals.
 
 The package runs only on disposable containers and volumes that it creates for the run (`aeolus-h6-<run id>-*` and `aeolus-h5-<run id>-*`). It never stops, changes or removes an existing Aeolus installation or its data, and it refuses to continue if a resource name it needs already exists.
 
@@ -42,7 +42,7 @@ Options:
    - sign-in, dashboard and automation;
    - Project API load, timeouts and sandbox cleanup;
    - Aeolus Remote;
-   - the security suites, with "MQTT broker authentication, revocation and reload ran against a real broker";
+   - the security and deployment suites, with "MQTT broker authentication, revocation and reload ran against a real broker". `suites.json` must list the F2-D2 files (`activation-service`, `027-active-deployments`, `f2-d2-activation`, `f2-d2-activation-crash`, `f2-d2-runtime`, `sandbox-deleted-automation`) with none skipped. The crash-point suite starts child processes, so its timings are worth noting on an SD card;
    - offline checks;
    - credential safety;
    - the H5 drill (`85/85`).
@@ -63,7 +63,7 @@ Each run writes `test-results/h6/<run id>/`:
 | `package-compile.json` | Package verify and compile timings and peak memory per scenario |
 | `suites.txt`, `suites.json`, `drill.txt` | Output of the security suites (text, and Vitest's JSON report naming every skipped test) and of the H5 drill |
 
-Before writing the results, the script scans its own logs, responses and CLI output and fails if they contain an API key, password or token. `report.md`, `results.json` and `hardware.json` are safe to share. Attach them when you report the result. The outcome is recorded in [the hardening plan](../architecture/project-apis-security-hardening.md#h6-raspberry-pi-validation).
+Before writing the results, the script scans its own logs, responses and CLI output and fails if they contain an API key, password or token. `report.md`, `results.json` and `hardware.json` are safe to share. Attach them when you report the result. The outcome is recorded in [the hardening plan](../architecture/project-apis-security-hardening.md#h6-raspberry-pi-validation), and for the deployment suites in [D2 as built](../architecture/project-deployments.md#d2-as-built).
 
 To measure only package compilation, on the Pi from the same checkout:
 

@@ -181,7 +181,7 @@ Restore is a new deployment with `origin: "restored"`, built from an old deploym
 
 Limits: **25 deployments and 8 MiB per automation, 128 MiB across the installation.** Bytes are the stored content size. Every deployment counts, including protected ones.
 
-**Protected deployments** are never pruned: each automation's active deployment (in D1, its newest) and every pinned deployment.
+**Protected deployments** are never pruned: each automation's active deployment, its newest deployment (the same one while Save is immediately active), and every pinned deployment.
 
 **Capture** inserts the new deployment and then, in the same transaction:
 
@@ -216,7 +216,7 @@ Every D1–D3 change must keep these, and each has a named test.
 1. **A published API holds through edits.** It serves its snapshot through a handler edit, through removing `api/routes.json`, and through re-saving the original source, which is today's only rollback. A grant revoked along the way stays revoked. The snapshot rows are byte-for-byte unchanged and the pointer does not move. The revision goes 1, 2, 3, 4 even when the content returns to version 1. Republishing creates a new snapshot and still restores no grant.
 2. **Re-saving keeps one rule and one timer.** Re-saving an enabled cron automation three times leaves one registered rule and one timer. A restarted engine registers it once, on the last saved source, with no execution and no command record.
 3. **An execution finishes on its source.** One that started on N finishes on N while the rule is replaced by M, and the next trigger runs M.
-4. **The seam D2 must close.** A request queued before the swap, or before unregistering, still runs N. This test is expected to change in D2.
+4. **The seam D2 closed.** Before D2, a request queued before the swap, or before unregistering, still ran N. D2 rewrote this test to pin the new behaviour: the queued request is dropped, and only the running execution finishes on N.
 
 Earlier proofs this design relies on:
 
@@ -260,6 +260,67 @@ Earlier proofs this design relies on:
   - the public demo.
 
 **Not in D1:** the active pointer, the activation service, dropping superseded queued requests, the drain, deployment identity in evidence, running executions in preview, and restore. Those are D2 and D3.
+
+## D2 as built
+
+**Migration 027** (`src/db/migrations/027-active-deployments.ts`):
+
+- adds `automation_rules.active_deployment_id`, and a nullable `deployment_generation` on `execution_history` and `command_records`;
+- `project_deployments_active_kept` refuses to delete a deployment that is some automation's active one; `automation_rules_clear_active_before_delete` clears the pointer before an automation is deleted, so its history still cascades;
+- points each script automation at its newest deployment, which migration 026 made equal to what it stores. Form rules get none, older evidence stays `NULL`, nothing else changes, and running it again moves no pointer.
+
+**The activation service** (`src/project-deployments/activation-service.ts`) is the one place that decides what runs. `src/index.ts` builds one instance and shares it between startup and every route, so runtime status is one view.
+
+- `commit` runs inside the save's transaction, after the route has written the projection. It records the deployment (the D1 capture, quota and all) and moves the pointer to it before retention runs, so the version it replaces is no longer protected as active. Pointer and projection commit together or not at all. The route keeps its existing checks (permission, revision, compile, bindings) before and inside that transaction.
+- `reconcile` runs after the commit. It unregisters the automation, which also stops its timer and drops its queued requests, and checks the stored projection's fingerprint against the active deployment. It then registers that deployment with its generation and confirms the engine holds the rule and, for cron, a running timer. A failure leaves nothing registered and a `not-running` status with a reason and message (decision 3). No older source runs and nothing retries. The status is in memory, kept apart from the deployment rows, and recomputed at the next reconcile or restart.
+- `startup` reconciles every automation without firing or replaying anything. It adopts a pointer only when that is unambiguous. A script automation with no history at all (an older binary, a direct write) gets a `baseline` deployment of what it stores, created by `startup`. One whose stored source equals its newest deployment points at that deployment. Anything else keeps no pointer and fails closed as `no-active-deployment`.
+- `drain` is for D3's restore and has no route yet. It stops the automation taking new work, drops its queued requests, and waits for running executions, by default 40 s and at most 120 s. It returns `drain-timeout` with the number still running rather than hiding it. Intake stays stopped until the next reconcile or `resume`.
+- With no deployment store (a test composition) or no migration 027, it registers what is stored, as before D2.
+
+Every path uses it: create, F1 install (recorded, then `stopped` because installs are disabled), `PUT /:id/project`, `PUT /:id`, `PUT /:id/package-metadata`, toggle, delete and startup. The automation routes return the resulting `runtime`. Lists and the deployment history carry `activeGeneration` and `runtime`, and `current` in history marks the active deployment.
+
+**Queued and running work.** `ExecutionGate.purge` drops a rule's queued requests when it is unregistered. At dequeue the gate also checks that the request's `Rule` object is still the registered one, and drops it if not. A dropped request settles its caller with "Superseded" and is logged, never run on the replaced source and never replayed. Running executions are not touched. Each registered `Rule` carries `deploymentGeneration`, which the execution context, the execution log and command records take from the rule the execution started with. An execution that finishes after the next activation therefore keeps its own generation.
+
+**F2-T1.** `AutomationScopeResolver.exists` reports whether the automation still exists. `CommandService.checkScope` refuses every action type for a deleted automation, including connector actions and custom handlers, before any handler runs or any command record is made. The sandbox checks the same thing at each host write, so an execution still running after a delete is refused automation state, Shared State, Data Store collections and buckets, `events.emit` and outbound HTTP.
+
+**F2-T2.** The delete transaction now removes the automation's state rows (`AutomationStateStore.deleteRows`). After the commit, `forgetDeleted` drops its cache and refuses any later write for that id in this process. No execution survives a restart, so nothing can recreate the state afterwards.
+
+**UI coherence.** `GET /:id/ui-module` sends the active generation in `X-Aeolus-Deployment-Generation`. With `?generation=` it answers `409 generation-changed` once another generation is active. It reads the module and the generation together, synchronously, so no activation falls between them. The automation pane passes the listed `activeGeneration` and remounts the sandbox host, with a fresh error boundary, when it changes.
+
+**Tests:**
+
+- `activation-service.test.ts` (18), with a real engine and a sandbox that records which compiled source ran:
+  - registration with the generation, and pointer moves on deployable saves only;
+  - stopped and deleted automations;
+  - each `not-running` reason, with no fallback;
+  - registration failure, with its cause;
+  - a schedule that did not start;
+  - form rules, and compositions without history;
+  - queued requests dropped on a swap;
+  - startup on a mixed installation, with pointer adoption and on a pre-027 schema;
+  - the drain: success, idle, unknown, timeout, and the default, clamped and negative limits.
+- `027-active-deployments.test.ts` (5): a fresh database; an upgrade from 026 with history and evidence that changes nothing else; repeat runs that move no pointer; both triggers.
+- `deployment-store.test.ts` (3 more): activation before retention, and an active deployment that is not the newest is never pruned, per automation or across the installation.
+- `execution-gate.test.ts` (3 more): purge, the dequeue check, and idle waits.
+- Unit tests for the `CommandService` refusal of a deleted automation, the state tombstone, and generation stamping in the execution log and command records, including older records and pre-027 schemas.
+- `f2-d2-activation.integration.test.ts` (5), through the real routes:
+  - pointer, stored source and registered generation coherent after every path;
+  - installation;
+  - retention never pruning the active deployment;
+  - `ui-module` generation handling;
+  - a restart that fails closed, visibly, on a mismatch, as enabling does, with no deployment rewritten.
+- `f2-d2-runtime.integration.test.ts` (3), in a real isolate behind the real routes, against a simulated actuator that records each command and can hold one open:
+  - a swap, a disable and a delete each drop the queued trigger;
+  - executions and commands record generations 1 then 2;
+  - a restart sends nothing;
+  - an execution still running when its automation is deleted reaches the actuator with nothing more, publishes nothing, and writes no state.
+- `sandbox-deleted-automation.integration.test.ts` (2), in a real isolate: Shared State, Data Store, events, HTTP and state writes all pass while the automation exists, and are all refused after it is deleted mid-execution.
+- `f2-d2-activation-crash.integration.test.ts` (5): a create, a source save and a metadata save, each killed with `SIGKILL` in a child process inside the save's transaction and between commit and reconcile, then a fresh start. Each restart is coherent: the pointer names a deployment equal to what is stored, and startup runs that generation.
+- `useSandboxedComponent.test.tsx` (3) and an `AutomationPane` test: the module request names the generation, a new generation rebuilds the frame, a `409` is reported as a changed UI, and the pane remounts on a new generation.
+
+`scripts/h6/pi-validation.mjs` now runs these suites on the ARM64 image as well (see [Validate Aeolus on a Raspberry Pi](../how-to/validate-on-raspberry-pi.md)). Until a run is recorded, D2 is unverified on Pi hardware.
+
+**Not in D2:** restore and its preview of running executions, a drain route, the Deployment History UI, and the Playwright and restore-time actuator tests. Those are D3.
 
 ## Integration test proposal
 
@@ -308,13 +369,13 @@ Found during D0. They are present behaviour, not caused by F2, and each is track
 
 | Id | Issue | Gate |
 |---|---|---|
-| F2-T1 | After an automation is deleted, `EMPTY_SCOPED` refuses device, publish and webhook actions, but `CommandService.checkScope` lets other action types through. | Must be fixed before D2 lifecycle safety is accepted |
-| F2-T2 | `stateStore.deleteAll` runs outside the delete transaction and `automation_state` has no foreign key, so an in-flight `state.set` can recreate state for a deleted automation. | Must be fixed before D2 lifecycle safety is accepted |
+| F2-T1 | After an automation is deleted, `EMPTY_SCOPED` refuses device, publish and webhook actions, but `CommandService.checkScope` lets other action types through. | Fixed in D2 (see [D2 as built](#d2-as-built)) |
+| F2-T2 | `stateStore.deleteAll` runs outside the delete transaction and `automation_state` has no foreign key, so an in-flight `state.set` can recreate state for a deleted automation. | Fixed in D2 (see [D2 as built](#d2-as-built)) |
 | F2-T3 | A Project API grant's route fingerprint covers method, path, handler name and response schema, not handler code, so republishing changed handler code keeps existing grants (ADR-0027 behaviour). | Separate security review. F2 never republishes. |
 ## Stage boundaries
 
-- **D1 (implemented, for review):** migration 026 (deployments, no pointer yet), capture on every deployable save (create, install, source, trigger and package metadata), baseline backfill, list, read, pin and pure preview, bounded retention. Save semantics are unchanged, and nothing is called staged deployment or rollback.
-- **D2:**
+- **D1 (accepted):** migration 026 (deployments, no pointer yet), capture on every deployable save (create, install, source, trigger and package metadata), baseline backfill, list, read, pin and pure preview, bounded retention. Save semantics are unchanged, and nothing is called staged deployment or rollback.
+- **D2 (implemented, for review; ARM64 run pending):**
   - the active pointer and the activation service used by every path;
   - queued-request dropping;
   - the startup fingerprint check and the failure state;

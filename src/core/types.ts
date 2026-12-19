@@ -161,6 +161,8 @@ export interface Rule {
    */
   triggerType?: AutomationTriggerType;
   cronExpression?: string;
+  /** The active deployment generation this rule object was built from (F2-D2). Absent for form rules. */
+  deploymentGeneration?: number;
   /** Compiled JavaScript for script rules; when present the engine dispatches through the sandbox. */
   compiled_js?: string;
 }

@@ -1,6 +1,6 @@
 // src/__integration__/f2-d0-baseline.integration.test.ts — F2-D0 design proof
 // (docs/architecture/project-deployments.md). These tests change no product code: they
-// pin the behaviour an F2 source rollback has to keep, and one seam D2 has to close,
+// pin the behaviour an F2 source rollback has to keep, and one seam D2 closed,
 // through the real automation routes, the real publication and access stores, the real
 // exposed router and a real isolated-vm handler sandbox.
 //
@@ -11,8 +11,9 @@
 //   2. Re-saving an enabled automation leaves exactly one registered rule and one cron
 //      timer; a restart registers it once; no command is issued or replayed.
 //   3. In-flight semantics in the engine today: an execution finishes on the source it
-//      started with, the next trigger runs the new source, and (the D2 seam) a request
-//      queued before the swap still runs the old source, even after unregistering.
+//      started with, the next trigger runs the new source, and (the D2 seam, closed in
+//      F2-D2) a request queued before the swap or before unregistering is dropped
+//      instead of running the old source.
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
@@ -249,32 +250,31 @@ describe("F2-D0 baseline: executions across a source swap (engine)", () => {
     await tick();
   });
 
-  it("seam D2 must close: a request queued before the swap, or before unregistering, still runs the old source", async () => {
+  it("seam D2 closed: a request queued before the swap, or before unregistering, is dropped instead of running the old source", async () => {
     engine.register(rule("SOURCE_N"));
     bus.emit(DEVICE_STATE_CHANGE, event(1));
     await tick();
     // Queued behind the active execution, holding the rule object for N.
     bus.emit(DEVICE_STATE_CHANGE, event(2));
     swap("SOURCE_M");
+    // The running execution finishes on N; the queued N request is dropped, not replayed.
     control.releaseNext();
     await tick();
     await tick();
-    expect(control.ran).toEqual(["SOURCE_N", "SOURCE_N"]);
-    control.releaseNext();
-    await tick();
+    expect(control.ran).toEqual(["SOURCE_N"]);
+    expect(control.pending()).toBe(0);
 
-    // The same after disabling: unregistering does not drop queued work.
+    // The same after disabling: unregistering drops queued work.
     bus.emit(DEVICE_STATE_CHANGE, event(3));
     await tick();
+    expect(control.ran).toEqual(["SOURCE_N", "SOURCE_M"]);
     bus.emit(DEVICE_STATE_CHANGE, event(4));
     engine.unregister("water");
     control.releaseNext();
     await tick();
     await tick();
-    expect(control.ran).toEqual(["SOURCE_N", "SOURCE_N", "SOURCE_M", "SOURCE_M"]);
+    expect(control.ran).toEqual(["SOURCE_N", "SOURCE_M"]);
     expect(engine.getRule("water")).toBeUndefined();
-    control.releaseNext();
-    await tick();
     expect(control.pending()).toBe(0);
   });
 });

@@ -25,7 +25,7 @@ import { assembleExecutionResult, type LogicOutcome } from "./execution-result.j
 import type { AutomationExecutionResult, CommandResult } from "./execution-types.js";
 import { RuleRegistry } from "./rule-registry.js";
 import { CronTimerManager } from "./cron-timer-manager.js";
-import { ExecutionGate, type GateConfig } from "./execution-gate.js";
+import { ExecutionGate, type GateConfig, type IdleResult } from "./execution-gate.js";
 import logger from "../logger.js";
 
 /** Optional dependencies for script/form rule execution (unified-command-boundary Req 4–8). */
@@ -132,6 +132,9 @@ export class AutomationEngine {
       onSuppress: (ruleId, deviceId, topic) => {
         logger.debug({ ruleId, deviceId, topic }, "Execution gate: request suppressed (duplicate)");
       },
+      onSupersede: (ruleId, deviceId, topic) => {
+        logger.info({ ruleId, deviceId, topic }, "Execution gate: queued request dropped; the automation's source was replaced, disabled or deleted");
+      },
     });
 
     this.cronTimerManager = new CronTimerManager();
@@ -173,6 +176,7 @@ export class AutomationEngine {
           deviceId: context.deviceId,
           topic: context.topic,
           execute: () => this.executeRule(rule, context),
+          isCurrent: () => this.isCurrent(rule),
         });
         if (result.status === "dropped" || result.status === "suppressed") {
           logger.debug({ ruleId: rule.id, status: result.status }, "Execution gate: rule not admitted");
@@ -186,11 +190,39 @@ export class AutomationEngine {
     logger.debug({ ruleId: rule.id, topic: rule.topic, name: rule.name }, "Rule registered");
   }
 
-  /** Remove a rule */
+  /**
+   * Remove a rule: stop its timer, and drop its queued requests (F2-D2), which were
+   * submitted for the source being removed. Running executions finish on their own
+   * source; nothing is cancelled and nothing is replayed.
+   */
   unregister(ruleId: string): void {
+    const registered = this.registry.getRule(ruleId) !== undefined;
     this.cronTimerManager.stop(ruleId);
     this.registry.unregister(ruleId);
-    this.eventBus.emit(AUTOMATION_RULE_UNREGISTERED, { ruleId });
+    this.gate.purge(ruleId);
+    // Announced only for a rule that was registered: reconciliation unregisters before
+    // every registration, and listeners such as metrics count these events.
+    if (registered) this.eventBus.emit(AUTOMATION_RULE_UNREGISTERED, { ruleId });
+  }
+
+  /** Whether this exact rule object is the one registered now. */
+  private isCurrent(rule: Rule): boolean {
+    return this.registry.getRule(rule.id) === rule;
+  }
+
+  /** Whether the rule has a running cron timer. */
+  hasCronTimer(ruleId: string): boolean {
+    return this.cronTimerManager.has(ruleId);
+  }
+
+  /** Executions of the rule running now. */
+  runningCount(ruleId: string): number {
+    return this.gate.activeCount(ruleId);
+  }
+
+  /** Resolve when the rule has no running execution, or after `timeoutMs`. Never rejects. */
+  waitForIdle(ruleId: string, timeoutMs: number): Promise<IdleResult> {
+    return this.gate.waitForIdle(ruleId, timeoutMs);
   }
 
   /** List all rules */
@@ -229,6 +261,13 @@ export class AutomationEngine {
         const result = await this.executeRule(rule, context);
         resolve(result);
       },
+      isCurrent: () => this.isCurrent(rule),
+      onSuperseded: () => resolve({
+        executionId: "",
+        success: false,
+        commandResults: [],
+        failureReason: "Superseded: the automation's source was replaced, disabled or deleted before this run started",
+      }),
     });
 
     if (gateResult.status === "admitted" || gateResult.status === "queued") {
@@ -309,6 +348,7 @@ export class AutomationEngine {
         // rule/source pair. Automation Events intentionally omit this key.
         coalesceKey: `${rule.id}:${context.deviceId}:${context.topic}`,
         execute: () => this.executeRule(rule, context),
+        isCurrent: () => this.isCurrent(rule),
       });
       if (result.status === "dropped" || result.status === "suppressed") {
         logger.debug({ ruleId: rule.id, status: result.status }, "Execution gate: rule not admitted");
@@ -362,6 +402,7 @@ export class AutomationEngine {
         deviceId: envelope.meta.eventId,
         topic: context.topic,
         execute: () => this.executeRule(rule, context),
+        isCurrent: () => this.isCurrent(rule),
       });
       if (result.status === "dropped" || result.status === "suppressed") {
         logger.debug({ ruleId: rule.id, status: result.status }, "Execution gate: rule not admitted");
@@ -469,6 +510,7 @@ export class AutomationEngine {
         // own coalescing group, which is the same as no coalescing at all.
         coalesceKey: `shared-state:${rule.id}:${change.bucket}:${change.key}`,
         execute: () => this.executeRule(rule, context),
+        isCurrent: () => this.isCurrent(rule),
       });
       if (result.status === "dropped" || result.status === "suppressed") {
         logger.debug({ ruleId: rule.id, path, status: result.status }, "Execution gate: rule not admitted");
@@ -551,6 +593,7 @@ export class AutomationEngine {
         automationId: rule.id,
         ...(context.meta ? { triggerMeta: context.meta } : {}),
         ...(context.topic ? { triggerTopic: context.topic } : {}),
+        ...(rule.deploymentGeneration !== undefined ? { deploymentGeneration: rule.deploymentGeneration } : {}),
       },
       () =>
         this.collector.context.run(executionId, () =>
@@ -607,6 +650,7 @@ export class AutomationEngine {
           automationId: rule.id,
           ...(context.meta ? { triggerMeta: context.meta } : {}),
           ...(context.topic ? { triggerTopic: context.topic } : {}),
+          ...(rule.deploymentGeneration !== undefined ? { deploymentGeneration: rule.deploymentGeneration } : {}),
         },
         () =>
           this.collector.context.run(
@@ -654,6 +698,7 @@ export class AutomationEngine {
       ...(rule.name ? { name: rule.name } : {}),
       ruleType,
       triggerTopic: ctx.topic,
+      ...(rule.deploymentGeneration !== undefined ? { deploymentGeneration: rule.deploymentGeneration } : {}),
     };
     this.executionRecorder.record({ rule: recordRule, result, durationMs });
   }

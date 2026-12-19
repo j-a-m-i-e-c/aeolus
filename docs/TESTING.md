@@ -70,7 +70,7 @@ Pixels cannot be scanned, which is why screenshots rely on masking. `npm run tes
 
 #### ARM64 and Raspberry Pi validation
 
-`node scripts/h6/pi-validation.mjs` (H6) runs on a Raspberry Pi or another ARM64 Docker host, or with `--emulate` under QEMU elsewhere. It builds the ARM64 images, checks the native modules and SQLite durability inside the image, exercises a disposable installation, an automation, Project API limits and an Aeolus Remote connection, and runs the security suites and the H5 drill on that image. It also measures project package verification and compilation (`scripts/h6/package-compile-bench.mjs`), which can run on its own inside any backend image. Its report states whether the results come from Pi hardware, another ARM64 host or emulation. See [Validate Aeolus on a Raspberry Pi](how-to/validate-on-raspberry-pi.md).
+`node scripts/h6/pi-validation.mjs` (H6) runs on a Raspberry Pi or another ARM64 Docker host, or with `--emulate` under QEMU elsewhere. It builds the ARM64 images, checks the native modules and SQLite durability inside the image, exercises a disposable installation, an automation, Project API limits and an Aeolus Remote connection, and runs the security suites, the F2-D2 deployment activation and crash-point suites, and the H5 drill on that image. It also measures project package verification and compilation (`scripts/h6/package-compile-bench.mjs`), which can run on its own inside any backend image. Its report states whether the results come from Pi hardware, another ARM64 host or emulation. See [Validate Aeolus on a Raspberry Pi](how-to/validate-on-raspberry-pi.md).
 
 ## Test pyramid
 

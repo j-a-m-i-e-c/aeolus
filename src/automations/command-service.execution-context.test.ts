@@ -7,6 +7,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
 import { initSchema } from "../db/database.js";
+import { runMigrations } from "../db/migration-runner.js";
+import { migrations } from "../db/migrations/index.js";
 import { CommandService, type CommandServiceDeps, automationSource } from "./command-service.js";
 import { CommandHistoryStore } from "./command-history-store.js";
 import { runInExecutionContext, currentExecutionContext } from "./execution-context.js";
@@ -163,5 +165,57 @@ describe("CommandService trigger provenance (showcase-cleanup §2.7)", () => {
     const rec = store.get(result.commandId!);
     expect(rec?.triggerTopic).toBeUndefined();
     expect(rec?.triggerKind).toBeUndefined();
+  });
+});
+
+// F2-D2: a command carries the deployment generation whose Logic issued it, fixed when
+// the execution started. Records from before migration 027 have none.
+describe("CommandService deployment generation stamping (F2-D2)", () => {
+  let migrated: DatabaseType;
+  beforeEach(() => {
+    migrated = new Database(":memory:");
+    migrated.pragma("foreign_keys = ON");
+    runMigrations(migrated, migrations, { skipCheckpoint: true });
+    store = new CommandHistoryStore(migrated);
+  });
+  afterEach(() => migrated.close());
+  const column = (commandId: string) => migrated.prepare("SELECT deployment_generation FROM command_records WHERE command_id = ?").pluck().get(commandId);
+
+  it("records the generation of the execution's own automation", async () => {
+    const svc = buildService();
+    const result = await runInExecutionContext(
+      { executionId: "X1", causationId: "E1", automationId: "A", deploymentGeneration: 3 },
+      () => svc.execute({ type: "device_action", target: "dev-1", params: {} }, automationSource("A")),
+    );
+    expect(store.get(result.commandId!)?.deploymentGeneration).toBe(3);
+    expect(column(result.commandId!)).toBe(3);
+  });
+
+  it("records none for a command attributed to another automation, a form rule, or no execution", async () => {
+    const svc = buildService();
+    const other = await runInExecutionContext(
+      { executionId: "X1", causationId: "E1", automationId: "A", deploymentGeneration: 3 },
+      () => svc.execute({ type: "device_action", target: "dev-1", params: {} }, automationSource("B")),
+    );
+    const form = await runInExecutionContext(
+      { executionId: "X2", causationId: "E2", automationId: "F" },
+      () => svc.execute({ type: "device_action", target: "dev-1", params: {} }, automationSource("F")),
+    );
+    const outside = await svc.execute({ type: "device_action", target: "dev-1", params: {} }, automationSource("A"));
+    for (const result of [other, form, outside]) {
+      expect(store.get(result.commandId!)).not.toHaveProperty("deploymentGeneration");
+      expect(column(result.commandId!)).toBeNull();
+    }
+  });
+
+  it("writes nothing extra on a schema before migration 027", async () => {
+    store = new CommandHistoryStore(db);
+    const svc = buildService();
+    const result = await runInExecutionContext(
+      { executionId: "X1", causationId: "E1", automationId: "A", deploymentGeneration: 3 },
+      () => svc.execute({ type: "device_action", target: "dev-1", params: {} }, automationSource("A")),
+    );
+    expect(result.success).toBe(true);
+    expect(store.get(result.commandId!)).not.toHaveProperty("deploymentGeneration");
   });
 });

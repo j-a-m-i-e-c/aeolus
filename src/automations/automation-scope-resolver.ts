@@ -30,6 +30,12 @@ export interface AutomationScopeResolver {
    * scoped scope; only `authored_unrestricted = 1` yields `unrestricted`.
    */
   resolve(ruleId: string): AuthorizationScope;
+  /**
+   * Whether the automation still exists (F2-T1). A deleted automation keeps no authority:
+   * an execution still running when it was deleted is refused every action and write.
+   * Optional so lightweight test resolvers need not implement it.
+   */
+  exists?(ruleId: string): boolean;
 }
 
 interface ScopeRow {
@@ -85,5 +91,10 @@ export function createAutomationScopeResolver(
     };
   }
 
-  return { resolve };
+  function exists(ruleId: string): boolean {
+    const db = dbOverride ?? getDatabase();
+    return db.prepare("SELECT 1 FROM automation_rules WHERE id = ?").get(ruleId) !== undefined;
+  }
+
+  return { resolve, exists };
 }

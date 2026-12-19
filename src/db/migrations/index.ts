@@ -64,6 +64,7 @@ import { machineAccessState } from "./023-machine-access-state.js";
 import { projectPackages } from "./024-project-packages.js";
 import { automationRoleBindings } from "./025-automation-role-bindings.js";
 import { projectDeployments } from "./026-project-deployments.js";
+import { activeDeployments } from "./027-active-deployments.js";
 
 export const migrations: Migration[] = [
   baseline,                      // id 1
@@ -92,4 +93,5 @@ export const migrations: Migration[] = [
   projectPackages,                  // id 24
   automationRoleBindings,           // id 25
   projectDeployments,               // id 26
+  activeDeployments,                // id 27
 ];

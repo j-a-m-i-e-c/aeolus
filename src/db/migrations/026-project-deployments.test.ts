@@ -11,6 +11,8 @@ import { encodeDeployment, readDeploymentContent } from "../../project-deploymen
 import { createProjectApiStore } from "../../project-api/publication-store.js";
 import { createDeploymentStore } from "../../project-deployments/deployment-store.js";
 
+/** Migrations up to 026: these tests are about 026, not the columns later ones add. */
+const upTo26 = migrations.filter((m) => m.id <= 26);
 const open = () => {
   const db = new Database(":memory:");
   db.pragma("foreign_keys = ON");
@@ -62,14 +64,14 @@ async function publishProjectApi(db: DatabaseType) {
 }
 
 describe("migration 026 (project deployments)", () => {
-  it("is registered once, as the latest migration", () => {
+  it("is registered once", () => {
     expect(migrations.filter((m) => m.id === 26).map((m) => m.name)).toEqual(["project-deployments"]);
-    expect(Math.max(...migrations.map((m) => m.id))).toBe(26);
+    expect(Math.max(...migrations.map((m) => m.id))).toBeGreaterThanOrEqual(26);
   });
 
   it("creates the table on a fresh database, with its checks, uniqueness and cascade", () => {
     const db = open();
-    runMigrations(db, migrations, { skipCheckpoint: true });
+    runMigrations(db, upTo26, { skipCheckpoint: true });
     expect(deployments(db)).toEqual([]);
     db.prepare("INSERT INTO automation_rules (id, name, trigger_topic, rule_type, enabled, created_at) VALUES ('a1', 'A', '', 'script', 1, 1)").run();
     const insert = (generation: number, origin = "created", fingerprint = "f".repeat(64)) => db.prepare(`INSERT INTO project_deployments
@@ -93,7 +95,7 @@ describe("migration 026 (project deployments)", () => {
     const before = Object.fromEntries(tables(db).map((t) => [t, rows(db, t)]));
     const expected = ["installed", "legacy", "project"].map((id) => [id, encodeDeployment(readDeploymentContent(db, id)!)] as const);
 
-    runMigrations(db, migrations, { skipCheckpoint: true });
+    runMigrations(db, upTo26, { skipCheckpoint: true });
 
     for (const table of Object.keys(before)) {
       if (table === "schema_migrations") continue;
@@ -134,9 +136,9 @@ describe("migration 026 (project deployments)", () => {
 
   it("adds nothing when run again, by the runner or directly", () => {
     const db = at025();
-    runMigrations(db, migrations, { skipCheckpoint: true });
+    runMigrations(db, upTo26, { skipCheckpoint: true });
     const first = rows(db, "project_deployments");
-    runMigrations(db, migrations, { skipCheckpoint: true });
+    runMigrations(db, upTo26, { skipCheckpoint: true });
     db.transaction(() => projectDeployments.up(db))();
     expect(rows(db, "project_deployments")).toEqual(first);
     // A script automation that somehow has no history gets one, and only that one.
@@ -150,7 +152,7 @@ describe("migration 026 (project deployments)", () => {
     const db = at025();
     db.prepare("UPDATE automation_package_metadata SET requirements = 'not json' WHERE automation_id = 'installed'").run();
     const before = Object.fromEntries(tables(db).map((t) => [t, rows(db, t)]));
-    expect(() => runMigrations(db, migrations, { skipCheckpoint: true })).toThrow();
+    expect(() => runMigrations(db, upTo26, { skipCheckpoint: true })).toThrow();
     expect(tables(db)).not.toContain("project_deployments");
     expect((db.prepare("SELECT MAX(id) AS v FROM schema_migrations").get() as { v: number }).v).toBe(25);
     for (const table of Object.keys(before)) expect(rows(db, table), table).toEqual(before[table]);

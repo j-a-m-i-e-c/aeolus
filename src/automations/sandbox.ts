@@ -1290,9 +1290,14 @@ export class Sandbox {
     if (!ivm) return;
     const service = this.automationEventService;
     if (!service) return;
+    const alive = executionContext?.automationId ? this.aliveCheck(executionContext.automationId) : () => true;
     await jail.set(
       "__eventsEmitRef",
       new ivm.Reference(function (name: unknown, payloadJson: unknown) {
+        if (!alive()) {
+          logger.warn({ ruleId: executionContext?.automationId, name }, "[sandbox] events.emit refused: the automation has been deleted");
+          return { published: false, error: "This automation has been deleted" };
+        }
         // The payload crosses the boundary as a JSON string (isolated-vm transfers
         // only primitives as call arguments); parse it back before emitting.
         const payload = typeof payloadJson === "string" ? JSON.parse(payloadJson) : payloadJson;
@@ -1367,9 +1372,21 @@ export class Sandbox {
    * actions use the shared public-outbound policy in security/outbound-http.ts:
    * public HTTP(S) only, checked at connection time, no redirects, timeout and body limits.
    */
+  /**
+   * F2-T1/T2: a check that the automation still exists, evaluated at each host write.
+   * An execution still running when its automation is deleted keeps no authority: its
+   * state, Shared State, Data Store, event and HTTP writes are refused. Device actions
+   * are refused in CommandService. Always true with no resolver (tests).
+   */
+  private aliveCheck(ruleId: string): () => boolean {
+    const resolver = this.scopeResolver;
+    return () => !resolver?.exists || resolver.exists(ruleId);
+  }
+
   private async setHttpRefs(jail: IvmGlobal, ruleId: string): Promise<void> {
     const runtime = ivm;
     if (!runtime) return;
+    const alive = this.aliveCheck(ruleId);
 
     const request = async (
       method: "GET" | "POST",
@@ -1378,6 +1395,10 @@ export class Sandbox {
       body?: string,
       timeoutMs?: unknown,
     ): Promise<unknown> => {
+      if (!alive()) {
+        logger.warn({ ruleId, method }, "[sandbox] outbound HTTP refused: the automation has been deleted");
+        return new runtime.ExternalCopy({ status: 0, body: "This automation has been deleted" }).copyInto();
+      }
       try {
         const headers = JSON.parse(headersJson) as Record<string, string>;
         const response = await requestPublicHttp(url, {
@@ -1422,6 +1443,7 @@ export class Sandbox {
 
     const stateStore = this.stateStore;
     const onStateChange = this.onStateChange;
+    const alive = this.aliveCheck(ruleId);
 
     // Host-side callback for devices.commandEvidence(commandId). Exposed only when
     // a history store is present, so an author gets `undefined` for the function
@@ -1498,6 +1520,10 @@ export class Sandbox {
       "__stateSetRef",
       new ivm.Reference(function (key: string, jsonValue: string) {
         if (!stateStore) return;
+        if (!alive()) {
+          logger.warn({ ruleId, key }, "[sandbox] state.set refused: the automation has been deleted");
+          return;
+        }
         let parsed: unknown;
         try {
           parsed = JSON.parse(jsonValue);
@@ -1531,6 +1557,7 @@ export class Sandbox {
       "__stateDeleteRef",
       new ivm.Reference(function (key: string) {
         if (!stateStore) return;
+        if (!alive()) return;
         stateStore.delete(ruleId, key);
       }),
     );
@@ -1561,6 +1588,7 @@ export class Sandbox {
 
     const sharedState = this.sharedStateStore;
     if (!sharedState) return;
+    const alive = this.aliveCheck(ruleId);
 
     const scoped = scope.kind === "scoped";
 
@@ -1615,6 +1643,10 @@ export class Sandbox {
           );
           return false;
         }
+        if (!alive()) {
+          logger.warn({ ruleId, bucket, key }, "[sandbox] shared.set refused: the automation has been deleted");
+          return false;
+        }
         try {
           const value = JSON.parse(valueJson);
           // Returns whether anything changed, so authored Logic can tell a real
@@ -1643,6 +1675,7 @@ export class Sandbox {
           );
           return false;
         }
+        if (!alive()) return false;
         try {
           return sharedState.delete(bucket, key, writeContext());
         } catch (err) {
@@ -1672,6 +1705,7 @@ export class Sandbox {
 
     const dataStore = this.dataStore;
 
+    const alive = this.aliveCheck(ruleId);
     // Only wire references when DataStore is provided and enabled
     if (!dataStore || !dataStore.isEnabled()) return;
 
@@ -1688,6 +1722,10 @@ export class Sandbox {
     await jail.set(
       "__dbWriteRef",
       new ivm.Reference(function (collection: string, payloadJson: string, optionsJson: string) {
+        if (!alive()) {
+          logger.warn({ ruleId, collection }, "[sandbox] db.write refused: the automation has been deleted");
+          return;
+        }
         if (!collectionAllowed(collection)) {
           logger.warn(
             { ruleId, collection },
@@ -1755,6 +1793,7 @@ export class Sandbox {
           logger.warn({ ruleId }, "[sandbox] db.set refused — global Shared State is not available to scoped automations");
           return false;
         }
+        if (!alive()) return false;
         try {
           const value = JSON.parse(valueJson);
           return dataStore.set(bucket, key, value);
@@ -1773,6 +1812,7 @@ export class Sandbox {
           logger.warn({ ruleId }, "[sandbox] db.delete refused — global Shared State is not available to scoped automations");
           return false;
         }
+        if (!alive()) return false;
         try {
           return dataStore.delete(bucket, key);
         } catch (err) {

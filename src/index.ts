@@ -40,7 +40,8 @@ import { SecretsUnavailableError } from "./secrets/errors.js";
 import { startSecrets } from "./secrets/startup.js";
 import { installMachineAccess, startMachineAccess } from "./access/service.js";
 import { createMqttRoutes } from "./api/routes/mqtt.routes.js";
-import { createAutomationRoutes, loadUiRules, automationExists } from "./api/routes/automation.routes.js";
+import { createAutomationRoutes, loadUiRules, automationExists, registerUiRule } from "./api/routes/automation.routes.js";
+import { createActivationService } from "./project-deployments/activation-service.js";
 import { createConnectorRoutes } from "./api/routes/connector.routes.js";
 import { createResourceOwnershipStore } from "./auth/resource-ownership-store.js";
 import { createCollectionOwnershipStore } from "./auth/collection-ownership-store.js";
@@ -437,7 +438,14 @@ async function main(): Promise<void> {
     executionRecorder,
     collector,
   });
-  loadUiRules(engine, db, registry, commandService, conditionRegistry);
+  // The one activation authority (F2-D2): startup and every route share it, so runtime
+  // status is one view. Startup registers each enabled automation from its verified
+  // active deployment; it fires nothing and replays nothing.
+  const activation = createActivationService({
+    db, engine, deployments,
+    register: (row, generation) => registerUiRule(engine, registry, commandService, row as Parameters<typeof registerUiRule>[3], conditionRegistry, generation),
+  });
+  loadUiRules(engine, db, registry, commandService, conditionRegistry, deployments, activation);
 
 
   // 7b. Initialize MetricsService
@@ -621,17 +629,17 @@ async function main(): Promise<void> {
   }));
   // Portable Automation Projects (F1): package metadata and export beside the automation
   // routes; inspect and the inert Library, admin only. None of it registers or runs anything.
-  app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), devices: () => registry.getAll(), deployments, publicDemo: config.publicDemo.enabled }));
-  app.use("/api/automations", createDeploymentRoutes({ db, deployments, requireAutomation, roleBindings, publicDemo: config.publicDemo.enabled }));
+  app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), devices: () => registry.getAll(), activation, publicDemo: config.publicDemo.enabled }));
+  app.use("/api/automations", createDeploymentRoutes({ db, deployments, requireAutomation, roleBindings, activation, publicDemo: config.publicDemo.enabled }));
   app.use("/api/project-packages", createProjectPackageRoutes({
     db,
     devices: () => registry.getAll(),
     connectorKnown: (connectorType) => connectorRegistry.getModule(connectorType) !== undefined,
     roleBindings,
-    deployments,
+    activation,
     publicDemo: config.publicDemo.enabled,
   }));
-  app.use("/api/automations", createAutomationRoutes(engine, db, registry, commandService, executionLog, sandboxTypesPath, requireAutomation, permissionResolver, connectorRegistry, stateStore, conditionRegistry, commandHistoryStore, projectApis, roleBindings, deployments));
+  app.use("/api/automations", createAutomationRoutes(engine, db, registry, commandService, executionLog, sandboxTypesPath, requireAutomation, permissionResolver, connectorRegistry, stateStore, conditionRegistry, commandHistoryStore, projectApis, roleBindings, deployments, activation));
   app.use("/api/connectors", createConnectorRoutes(connectorManager, connectorRegistry));
   app.use("/api/metrics", createMetricsSummaryRoute(metricsService));
   app.use("/api/commands", createCommandRoutes(commandHistoryStore));

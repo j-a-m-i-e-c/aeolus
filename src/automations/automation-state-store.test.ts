@@ -262,4 +262,38 @@ describe("AutomationStateStore", () => {
       expect(row).toBeUndefined();
     });
   });
+
+  // F2-T2: an execution still running when its automation is deleted cannot write
+  // state back for it, so a deleted automation's state never reappears.
+  describe("deleted automations", () => {
+    const stored = (ruleId: string) => db.prepare("SELECT key FROM automation_state WHERE rule_id = ? ORDER BY key").pluck().all(ruleId);
+
+    it("deletes the rows inside the caller's transaction, so a rolled-back delete keeps them", () => {
+      store.set("rule-1", "level", 42);
+      expect(() => db.transaction(() => {
+        store.deleteRows("rule-1");
+        throw new Error("the automation's delete failed");
+      })()).toThrow("delete failed");
+      expect(stored("rule-1")).toEqual(["level"]);
+      expect(store.get("rule-1", "level")).toBe(42);
+
+      db.transaction(() => store.deleteRows("rule-1"))();
+      expect(stored("rule-1")).toEqual([]);
+    });
+
+    it("refuses every later write for a forgotten automation, and leaves others alone", () => {
+      store.set("rule-1", "level", 42);
+      store.set("rule-2", "level", 7);
+      db.transaction(() => store.deleteRows("rule-1"))();
+      store.forgetDeleted("rule-1");
+
+      expect(store.getAll("rule-1")).toEqual({});
+      expect(store.set("rule-1", "level", 43)).toBe(false);
+      expect(store.set("rule-1", "other", "x")).toBe(false);
+      expect(stored("rule-1")).toEqual([]);
+
+      expect(store.set("rule-2", "level", 8)).toBe(true);
+      expect(store.get("rule-2", "level")).toBe(8);
+    });
+  });
 });

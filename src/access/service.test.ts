@@ -566,7 +566,14 @@ describe("withdrawing an API's availability", () => {
     const app = express();
     app.use(express.json());
     app.use((req, _res, next) => { (req as unknown as { user: unknown }).user = { userId: "u-admin", username: "admin", role: "admin", groupId: null }; next(); });
-    const engine = { register: vi.fn(), unregister: vi.fn() };
+    // Reconciliation (F2-D2) confirms a rule registered; this stub registers whatever it is given.
+    const registered = new Map<string, unknown>();
+    const engine = {
+      register: vi.fn((rule: { id: string }) => { registered.set(rule.id, rule); }),
+      unregister: vi.fn((id: string) => { registered.delete(id); }),
+      getRule: (id: string) => registered.get(id),
+      hasCronTimer: () => true,
+    };
     app.use("/api/automations", createAutomationRoutes(
       engine as never, site.db, {} as never, {} as never, {} as never, "", () => (_req, _res, next) => next(), {} as never,
       undefined, undefined, undefined, undefined, publications(),

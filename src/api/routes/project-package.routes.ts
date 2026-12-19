@@ -26,7 +26,7 @@ import { AutomationProjectCompileError, compileAutomationProject, type Automatio
 import type { AuthorizationScope } from "../../automations/automation-scope-resolver.js";
 import { insertScriptAutomation, resolveTriggerConfig } from "./automation.routes.js";
 import { deviceProblem, type RoleBindings } from "../../project-package/role-bindings.js";
-import type { DeploymentStore } from "../../project-deployments/deployment-store.js";
+import type { ActivationService } from "../../project-deployments/activation-service.js";
 import {
   decodeProjectPackage,
   MAX_PACKAGE_BYTES,
@@ -177,8 +177,11 @@ export interface AutomationPackageRouteOptions {
   scopeOf?: (automationId: string) => AuthorizationScope;
   /** Local devices, for the binding candidates the activation review offers. Read only. */
   devices?: () => Device[];
-  /** Deployment history (F2-D1): package declarations are deployable, so a metadata change is recorded. */
-  deployments?: Pick<DeploymentStore, "capture">;
+  /**
+   * The activation authority (F2-D2): package declarations are deployable, so a metadata
+   * change is a new active deployment, and the running rule takes its generation.
+   */
+  activation?: Pick<ActivationService, "commit" | "reconcile">;
   publicDemo?: boolean;
 }
 
@@ -215,12 +218,13 @@ export function createAutomationPackageRoutes(options: AutomationPackageRouteOpt
       // One transaction: the metadata, the revision it advances, and the deployment it makes.
       revision = options.db.transaction(() => {
         const advanced = store.setMetadata(automationId, parsed.value, expectedRevision, actorOf(req));
-        options.deployments?.capture(automationId, { origin: "metadata", actor: actorOf(req).userId });
+        options.activation?.commit(automationId, { origin: "metadata", actor: actorOf(req).userId });
         return advanced;
       })();
     } catch (error) {
       storeError(error);
     }
+    options.activation?.reconcile(automationId);
     eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "automation", id: automationId, revision, mutationId: mutationIdFromRequest(req) });
     res.setHeader("ETag", `"${revision}"`);
     res.json({ ...store.getMetadata(automationId)!, revision });
@@ -357,8 +361,8 @@ export interface ProjectPackageRouteOptions {
   /** Whether a connector type is built in here. */
   connectorKnown: (connectorType: string) => boolean;
   roleBindings: RoleBindings;
-  /** Deployment history (F2-D1): an installation is the automation's first deployment. */
-  deployments?: Pick<DeploymentStore, "capture">;
+  /** The activation authority (F2-D2): an installation is the automation's first, active deployment. */
+  activation?: Pick<ActivationService, "commit" | "reconcile">;
   publicDemo?: boolean;
 }
 
@@ -502,8 +506,10 @@ export function createProjectPackageRoutes(options: ProjectPackageRouteOptions):
       });
       store.insertInstalledMetadata(id, document, actor);
       options.roleBindings.write(id, bindings, actor.userId, now);
-      options.deployments?.capture(id, { origin: "installed", actor: actor.userId, provenanceDigest: document.integrity.document });
+      options.activation?.commit(id, { origin: "installed", actor: actor.userId, provenanceDigest: document.integrity.document });
     })();
+    // Disabled, so nothing registers; this records that it is stopped.
+    options.activation?.reconcile(id);
     logger.info({ automationId: id, libraryId: entry.id, packageId: entry.packageId, version: entry.version, digest: entry.digest, actor: actor.userId }, "Library package installed as a disabled automation");
     eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "automation", id, revision: 1, mutationId: mutationIdFromRequest(req) });
     const problems = options.roleBindings.activationProblems(id);

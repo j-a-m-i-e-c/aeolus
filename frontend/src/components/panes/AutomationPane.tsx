@@ -56,6 +56,8 @@ interface AutomationRule {
   triggerType?: AutomationTriggerType;
   cronExpression?: string | null;
   revision: number;
+  /** The active deployment generation (F2-D2); null for form rules and older servers. */
+  activeGeneration?: number | null;
   /** Present when the automation carries package metadata. */
   package?: { installed: boolean } | null;
   structured?: {
@@ -818,14 +820,19 @@ function DynamicCustomSection({
       history,
       state,
     };
+    const generation = rule.activeGeneration ?? null;
     return (
+      // A new active generation is a new UI: remount the host so its frame and its
+      // error boundary start fresh instead of carrying the old version's state (F2-D2).
       <SandboxHost
+        key={`${ruleId}:${generation ?? "none"}`}
         entityType="automation"
         entityId={ruleId}
         hasUiSource={hasUiSource}
         props={propsPayload}
         readOnly={readOnly}
         captureMode={CAPTURE_MODE}
+        generation={generation}
         className="h-full w-full"
       />
     );

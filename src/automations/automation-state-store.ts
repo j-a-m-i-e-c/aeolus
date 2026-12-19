@@ -29,6 +29,11 @@ export class AutomationStateStore {
    * what `JSON.stringify` produced when the value was written.
    */
   private serialized = new Map<string, Map<string, string>>();
+  /**
+   * Automations deleted since this process started (F2-T2). An execution that was
+   * running when its automation was deleted cannot write state back for it.
+   */
+  private deleted = new Set<string>();
 
   constructor(private readonly db: DatabaseType) {}
 
@@ -104,6 +109,10 @@ export class AutomationStateStore {
       return false;
     }
 
+    if (this.deleted.has(ruleId)) {
+      logger.warn({ ruleId, key }, "State write refused: the automation has been deleted");
+      return false;
+    }
     if (this.serialized.get(ruleId)?.get(key) === serialized) {
       return false;
     }
@@ -151,9 +160,27 @@ export class AutomationStateStore {
     return result.changes > 0;
   }
 
-  /** Delete all state entries for a rule (called on rule deletion). */
+  /** Delete all state entries for a rule, and forget them. */
   deleteAll(ruleId: string): void {
+    this.deleteRows(ruleId);
+    this.cache.delete(ruleId);
+    this.serialized.delete(ruleId);
+  }
+
+  /**
+   * Delete a deleted automation's rows. Run inside the transaction that deletes the
+   * automation, so its state goes in the same commit; then call {@link forgetDeleted}.
+   */
+  deleteRows(ruleId: string): void {
     this.db.prepare("DELETE FROM automation_state WHERE rule_id = ?").run(ruleId);
+  }
+
+  /**
+   * After the automation's deletion has committed: drop its cached state and refuse any
+   * later write for it, so an execution still running cannot recreate it (F2-T2).
+   */
+  forgetDeleted(ruleId: string): void {
+    this.deleted.add(ruleId);
     this.cache.delete(ruleId);
     this.serialized.delete(ruleId);
   }

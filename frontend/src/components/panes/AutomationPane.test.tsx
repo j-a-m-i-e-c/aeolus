@@ -43,11 +43,17 @@ vi.mock("../TriggerSelector", () => ({
   ),
 }));
 
-vi.mock("../../sandbox/SandboxHost", () => ({
-  SandboxHost: ({ entityType, entityId }: { entityType: string; entityId: string }) => (
-    <div data-testid="sandbox-host" data-entity-type={entityType} data-entity-id={entityId} />
-  ),
-}));
+const { sandboxMounts } = vi.hoisted(() => ({ sandboxMounts: [] as Array<number | null> }));
+vi.mock("../../sandbox/SandboxHost", async () => {
+  const { useEffect } = await import("react");
+  return {
+    SandboxHost: ({ entityType, entityId, generation }: { entityType: string; entityId: string; generation?: number | null }) => {
+      // Records each mount, so a test can tell a remount from a re-render.
+      useEffect(() => { sandboxMounts.push(generation ?? null); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+      return <div data-testid="sandbox-host" data-entity-type={entityType} data-entity-id={entityId} data-generation={String(generation ?? "")} />;
+    },
+  };
+});
 
 const updatePaneConfig = vi.fn();
 vi.mock("../../store/dashboard-store", () => ({
@@ -309,6 +315,30 @@ describe("AutomationPane — status mode", () => {
     expect(host).toBeInTheDocument();
     expect(host).toHaveAttribute("data-entity-type", "automation");
     expect(host).toHaveAttribute("data-entity-id", "r1");
+  });
+
+  it("mounts SandboxHost with the active generation, and a new one after an activation (F2-D2)", async () => {
+    sandboxMounts.length = 0;
+    let currentRule: Record<string, unknown> = { ...RULE, hasUi: true, activeGeneration: 3 };
+    mockAuthFetch.mockImplementation((url: string) => {
+      if (url.endsWith("/api/automations")) return Promise.resolve(jsonResponse([currentRule]));
+      if (url.includes("/history")) return Promise.resolve(jsonResponse([]));
+      return Promise.resolve(jsonResponse({}));
+    });
+    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    expect(await screen.findByTestId("sandbox-host")).toHaveAttribute("data-generation", "3");
+
+    currentRule = { ...currentRule, activeGeneration: 4 };
+    act(() => useConfigurationInvalidationStore.getState().noteReconcile());
+    await waitFor(() => expect(screen.getByTestId("sandbox-host")).toHaveAttribute("data-generation", "4"));
+    // Every mount presented the generation that was active when it was made.
+    expect(sandboxMounts[0]).toBe(3);
+    expect(sandboxMounts.at(-1)).toBe(4);
+
+    // An older server without deployment history sends no generation.
+    currentRule = { ...RULE, hasUi: true };
+    act(() => useConfigurationInvalidationStore.getState().noteReconcile());
+    await waitFor(() => expect(screen.getByTestId("sandbox-host")).toHaveAttribute("data-generation", ""));
   });
 
   it("shows the not-found state and resets the pane", async () => {

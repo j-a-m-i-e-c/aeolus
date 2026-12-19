@@ -24,12 +24,12 @@ function addAutomation(id: string, ruleType = "script") {
   if (ruleType === "script") db.prepare("INSERT INTO automation_projects (automation_id, logic_entry, created_at, updated_at) VALUES (?, 'logic/index.ts', 1, 1)").run(id);
 }
 /** A save as the routes make it: change the source, advance the revision, capture, in one transaction. */
-function save(s: ReturnType<typeof store>, id: string, content: string, origin: "created" | "source" = "source") {
+function save(s: ReturnType<typeof store>, id: string, content: string, origin: "created" | "source" = "source", activate = false) {
   return db.transaction(() => {
     db.prepare("DELETE FROM automation_project_files WHERE automation_id = ?").run(id);
     db.prepare("INSERT INTO automation_project_files (automation_id, path, content, created_at, updated_at) VALUES (?, 'logic/index.ts', ?, 1, 1)").run(id, content);
     db.prepare("UPDATE automation_rules SET revision = revision + 1 WHERE id = ?").run(id);
-    return s.capture(id, { origin, actor: "u1" });
+    return s.capture(id, { origin, actor: "u1", ...(activate ? { activate } : {}) });
   })();
 }
 const generations = (id: string) => (db.prepare("SELECT generation FROM project_deployments WHERE automation_id = ? ORDER BY generation").all(id) as Array<{ generation: number }>).map((r) => r.generation);
@@ -252,5 +252,52 @@ describe("deployment store", () => {
     s.setPinned("a1", 2, true);
     expect(s.usage("a1")).toMatchObject({ count: 5, pinnedCount: 1, limits: DEPLOYMENT_LIMITS });
     expect(s.usage("a1").bytes).toBe(s.usage("a1").installationBytes);
+  });
+
+  describe("the active deployment (F2-D2)", () => {
+    const pointer = (id: string) => db.prepare("SELECT active_deployment_id FROM automation_rules WHERE id = ?").pluck().get(id) as string | null;
+    const idOf = (id: string, generation: number) => db.prepare("SELECT id FROM project_deployments WHERE automation_id = ? AND generation = ?").pluck().get(id, generation) as string;
+
+    it("activating moves the pointer before retention, so the version it replaces can be pruned", () => {
+      const s = store({ perAutomationCount: 2 });
+      addAutomation("a1");
+      expect(save(s, "a1", "one", "created", true)).toMatchObject({ generation: 1, deploymentId: idOf("a1", 1) });
+      save(s, "a1", "two", "source", true);
+      save(s, "a1", "three", "source", true);
+      expect(generations("a1")).toEqual([2, 3]);
+      expect(pointer("a1")).toBe(idOf("a1", 3));
+      // An unchanged save activates the newest deployment it matches.
+      db.prepare("UPDATE automation_rules SET active_deployment_id = NULL WHERE id = 'a1'").run();
+      expect(save(s, "a1", "three", "source", true)).toMatchObject({ created: false, generation: 3, deploymentId: idOf("a1", 3) });
+      expect(pointer("a1")).toBe(idOf("a1", 3));
+    });
+
+    it("never prunes an active deployment that is not the newest, per automation", () => {
+      const s = store({ perAutomationCount: 2 });
+      addAutomation("a1");
+      save(s, "a1", "one", "created", true);
+      save(s, "a1", "two", "source", true);
+      // Active, but no longer newest: as after a restore that records nothing yet.
+      db.prepare("UPDATE automation_rules SET active_deployment_id = ? WHERE id = 'a1'").run(idOf("a1", 1));
+      save(s, "a1", "three");
+      expect(generations("a1")).toEqual([1, 3]);
+      expect(pointer("a1")).toBe(idOf("a1", 1));
+      expect(s.list("a1").map((d) => [d.generation, d.current])).toEqual([[3, false], [1, true]]);
+    });
+
+    it("skips another automation's active deployment when pruning across the installation", () => {
+      const unit = unitBytes(4_000);
+      const s = store({ installationBytes: unit * 3 + Math.floor(unit / 2), pinReserveBytes: 0 });
+      addAutomation("a1");
+      save(s, "a1", sized(4_000, "a1"), "created", true);
+      save(s, "a1", sized(4_000, "a2"), "source", true);
+      db.prepare("UPDATE automation_rules SET active_deployment_id = ? WHERE id = 'a1'").run(idOf("a1", 1));
+      addAutomation("b1");
+      save(s, "b1", sized(4_000, "b1"), "created", true);
+      // Over the limit: the oldest deployment is a1's generation 1, which is active.
+      save(s, "b1", sized(4_000, "b2"), "source", true);
+      expect(generations("a1")).toEqual([1, 2]);
+      expect(generations("b1")).toEqual([2]);
+    });
   });
 });

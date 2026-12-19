@@ -47,13 +47,16 @@ vi.mock("../../automations/transpiler.js", () => ({
 
 // Route unit tests exercise the API contract without invoking esbuild. Dedicated
 // Automation Project compiler/atomicity suites cover real compilation.
-vi.mock("../../automations/automation-project.js", () => {
+vi.mock("../../automations/automation-project.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../automations/automation-project.js")>();
   class AutomationProjectCompileError extends Error {
     constructor(public details: unknown[]) {
       super("Automation Project compilation failed");
     }
   }
   return {
+    // Only compilation is faked; the rest of the module (limits, readers) stays real.
+    ...original,
     AutomationProjectCompileError,
     compileAutomationProject: vi.fn(async (project: any) => {
       const logicEntry = project.logicEntry || "logic/index.ts";
@@ -218,6 +221,10 @@ function createMockStateStore() {
     deleteAll: vi.fn((ruleId: string) => {
       delete store[ruleId];
     }),
+    deleteRows: vi.fn((ruleId: string) => {
+      delete store[ruleId];
+    }),
+    forgetDeleted: vi.fn(),
     loadFromDb: vi.fn(),
   };
 }
@@ -663,7 +670,9 @@ describe("automation.routes", () => {
       expect(res.status).toBe(200);
       expect((res.body as any).success).toBe(true);
       expect(mockEngine.unregister).toHaveBeenCalledWith("rule-to-delete");
-      expect(mockStateStore.deleteAll).toHaveBeenCalledWith("rule-to-delete");
+      // F2-T2: rows go in the delete transaction, then later writes are refused.
+      expect(mockStateStore.deleteRows).toHaveBeenCalledWith("rule-to-delete");
+      expect(mockStateStore.forgetDeleted).toHaveBeenCalledWith("rule-to-delete");
     });
 
     it("removes the automation's Project API with the deleting user recorded (ADR-0027)", async () => {
@@ -1172,9 +1181,11 @@ describe("loadUiRules", () => {
       },
     ];
 
+    // Startup lists the automations, then reads each row by id.
     const mockDb = {
       prepare: vi.fn(() => ({
         all: vi.fn(() => rows),
+        get: vi.fn((id: string) => rows.find((r) => r.id === id)),
       })),
     };
 

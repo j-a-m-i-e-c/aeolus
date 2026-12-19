@@ -29,6 +29,8 @@ export interface ExecutionLogEntry {
   }>;
   duration: number; // ms
   timestamp: number;
+  /** The deployment generation the execution ran (F2-D2). Absent on older records and form rules. */
+  deploymentGeneration?: number;
   /**
    * Execution-level outcome recorded by the Execution_Owner
    * (unified-command-boundary Req 5.5, 8.1). Additive — optional so existing
@@ -56,18 +58,24 @@ export class ExecutionLog {
   private readonly db?: DatabaseType;
 
   private insertStmt?: ReturnType<DatabaseType["prepare"]>;
+  private hasGeneration = false;
 
   constructor(maxEntries = 200, db?: DatabaseType) {
     this.maxEntries = maxEntries;
     this.db = db;
 
     if (this.db) {
-      this.insertStmt = this.db.prepare(`
-        INSERT OR REPLACE INTO execution_history
-          (id, rule_id, rule_name, rule_type, trigger_topic, success, failure_reason, duration_ms, actions, timestamp)
-        VALUES
-          (@id, @ruleId, @ruleName, @ruleType, @triggerTopic, @success, @failureReason, @durationMs, @actions, @timestamp)
-      `);
+      // Migration 027 adds deployment_generation; an older schema is written without it.
+      this.hasGeneration = (this.db.prepare("PRAGMA table_info(execution_history)").all() as Array<{ name: string }>).some((c) => c.name === "deployment_generation");
+      this.insertStmt = this.db.prepare(this.hasGeneration
+        ? `INSERT OR REPLACE INTO execution_history
+            (id, rule_id, rule_name, rule_type, trigger_topic, success, failure_reason, duration_ms, actions, timestamp, deployment_generation)
+          VALUES
+            (@id, @ruleId, @ruleName, @ruleType, @triggerTopic, @success, @failureReason, @durationMs, @actions, @timestamp, @deploymentGeneration)`
+        : `INSERT OR REPLACE INTO execution_history
+            (id, rule_id, rule_name, rule_type, trigger_topic, success, failure_reason, duration_ms, actions, timestamp)
+          VALUES
+            (@id, @ruleId, @ruleName, @ruleType, @triggerTopic, @success, @failureReason, @durationMs, @actions, @timestamp)`);
       this.loadFromDb();
     }
   }
@@ -91,6 +99,7 @@ export class ExecutionLog {
         durationMs: entry.duration,
         actions: JSON.stringify(entry.actions),
         timestamp: entry.timestamp,
+        ...(this.hasGeneration ? { deploymentGeneration: entry.deploymentGeneration ?? null } : {}),
       });
     }
   }
@@ -162,6 +171,7 @@ export class ExecutionLog {
       duration_ms: number;
       actions: string;
       timestamp: number;
+      deployment_generation?: number | null;
     }>;
 
     return rows.map((row) => this.rowToEntry(row));
@@ -189,6 +199,7 @@ export class ExecutionLog {
       duration_ms: number;
       actions: string;
       timestamp: number;
+      deployment_generation?: number | null;
     }>;
 
     // Rows come newest-first; reverse to fill buffer in chronological order
@@ -219,6 +230,7 @@ export class ExecutionLog {
     duration_ms: number;
     actions: string;
     timestamp: number;
+    deployment_generation?: number | null;
   }): ExecutionLogEntry {
     return {
       id: row.id,
@@ -231,6 +243,7 @@ export class ExecutionLog {
       timestamp: row.timestamp,
       success: row.success === 1,
       failureReason: row.failure_reason ?? undefined,
+      ...(row.deployment_generation != null ? { deploymentGeneration: row.deployment_generation } : {}),
     };
   }
 }

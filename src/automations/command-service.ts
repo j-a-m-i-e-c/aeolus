@@ -60,6 +60,8 @@ export interface ExecutionContextProvider {
         triggerMeta?: { source?: { kind?: string; id?: string } };
         /** The subject the execution fired on. Available even when metadata is not. */
         triggerTopic?: string;
+        /** The deployment generation the execution's Logic came from (F2-D2). */
+        deploymentGeneration?: number;
       }
     | undefined;
 }
@@ -373,6 +375,11 @@ export class CommandService {
             : {}),
         ...(ctx?.executionId ? { executionId: ctx.executionId } : {}),
         ...(ctx?.causationId ? { causationId: ctx.causationId } : {}),
+        // Only for the automation the execution belongs to: a command attributed to it
+        // carries the generation that execution started on.
+        ...(src.kind === "automation" && ctx?.automationId === src.ruleId && ctx.deploymentGeneration !== undefined
+          ? { deploymentGeneration: ctx.deploymentGeneration }
+          : {}),
         targetDeviceId,
         actionType: action.type,
         ...(requiredTier ? { requestedTier: requiredTier } : {}),
@@ -663,6 +670,22 @@ export class CommandService {
       return null;
     }
     const ruleId = source.ruleId;
+    // F2-T1: a deleted automation has no authority at all. An execution that was still
+    // running when it was deleted is refused every action type, including actions
+    // contributed by connectors, not only the device, publish and webhook actions an
+    // empty scope refuses below.
+    if (this.deps.scopeResolver.exists && !this.deps.scopeResolver.exists(ruleId)) {
+      this.deps.logger.warn(
+        { ruleId, actionType: action.type },
+        `Automation ${ruleId} refused: it has been deleted`,
+      );
+      return {
+        success: false,
+        error: "This automation has been deleted, so it can no longer act",
+        lifecycleState: "FAILED",
+        failureKind: "unauthorized",
+      };
+    }
     const scope = this.deps.scopeResolver.resolve(ruleId);
     if (scope.kind === "unrestricted") {
       return null;

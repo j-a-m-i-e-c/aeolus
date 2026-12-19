@@ -20,6 +20,7 @@ import type { PermissionLevel } from "../../auth/permission-service.js";
 import { AutomationProjectCompileError, compileAutomationProject } from "../../automations/automation-project.js";
 import { encodeDeployment, type DeploymentContent } from "../../project-deployments/deployment-content.js";
 import type { DeploymentStore } from "../../project-deployments/deployment-store.js";
+import type { ActivationService } from "../../project-deployments/activation-service.js";
 import type { RoleBindings } from "../../project-package/role-bindings.js";
 import type { PackageRole } from "../../project-package/package-codec.js";
 import logger from "../../logger.js";
@@ -33,6 +34,8 @@ export interface DeploymentRouteOptions {
   deployments: DeploymentStore;
   requireAutomation: (level: PermissionLevel) => RequestHandler;
   roleBindings?: Pick<RoleBindings, "evaluate">;
+  /** Runtime status and the active generation (F2-D2). */
+  activation?: Pick<ActivationService, "status" | "activeGeneration">;
   publicDemo?: boolean;
 }
 
@@ -102,6 +105,9 @@ export function createDeploymentRoutes(options: DeploymentRouteOptions): Router 
       automationId: id,
       supported,
       revision: rule.revision,
+      activeGeneration: options.activation?.activeGeneration(id) ?? null,
+      /** "running", "stopped", "not-running" (with a reason) or "paused" by a drain; null before startup. */
+      runtime: options.activation?.status(id) ?? null,
       deployments: supported ? deployments.list(id, { before, limit }) : [],
       usage: deployments.usage(id),
     });

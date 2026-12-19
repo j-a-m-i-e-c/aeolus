@@ -26,6 +26,8 @@ export interface ExecutionRecordRule {
   name?: string;
   ruleType: "form" | "script";
   triggerTopic: string;
+  /** The deployment generation the execution ran (F2-D2). */
+  deploymentGeneration?: number;
 }
 
 /** Input to {@link ExecutionRecorder.record}. */
@@ -95,6 +97,7 @@ export class ExecutionRecorder {
       timestamp: Date.now(),
       success,
       ...(success ? {} : { failureReason: result.failureReason }),
+      ...(rule.deploymentGeneration !== undefined ? { deploymentGeneration: rule.deploymentGeneration } : {}),
     };
     this.executionLog.push(entry);
 
@@ -160,6 +163,7 @@ export class ExecutionRecorder {
       timestamp: Date.now(),
       success: false,
       failureReason: reason,
+      ...(rule.deploymentGeneration !== undefined ? { deploymentGeneration: rule.deploymentGeneration } : {}),
     };
     this.executionLog.push(entry);
 

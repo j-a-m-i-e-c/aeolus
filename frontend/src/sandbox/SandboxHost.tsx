@@ -24,6 +24,8 @@ export interface SandboxHostProps {
   readOnly?: boolean;
   /** Presentation-only: hide showcase stimulus controls inside the frame. */
   captureMode?: boolean;
+  /** The automation's active deployment generation (F2-D2); null when it has none. */
+  generation?: number | null;
   className?: string;
 }
 
@@ -35,6 +37,7 @@ export function SandboxHost({
   mode = "untrusted",
   readOnly = false,
   captureMode = false,
+  generation = null,
   className,
 }: SandboxHostProps) {
   const { status, error, containerRef, sendPropsPatch } = useSandboxedComponent(
@@ -45,6 +48,7 @@ export function SandboxHost({
     mode,
     readOnly,
     captureMode,
+    generation,
   );
 
   const [hostFallback, setHostFallback] = useState(false);

@@ -29,6 +29,8 @@ export interface CommandRecord {
   ruleId?: string;
   executionId?: string;
   causationId?: string;
+  /** The deployment generation whose Logic issued the command (F2-D2). Absent on older records. */
+  deploymentGeneration?: number;
   targetDeviceId: string;
   actionType: string;
   requestedTier?: ConfirmationTier;
@@ -193,6 +195,7 @@ interface CommandRow {
   trigger_kind: string | null;
   trigger_id: string | null;
   trigger_topic: string | null;
+  deployment_generation?: number | null;
 }
 
 interface TransitionRow {
@@ -213,6 +216,7 @@ function rowToRecord(row: CommandRow): CommandRecord {
     ...(row.rule_id !== null ? { ruleId: row.rule_id } : {}),
     ...(row.execution_id !== null ? { executionId: row.execution_id } : {}),
     ...(row.causation_id !== null ? { causationId: row.causation_id } : {}),
+    ...(row.deployment_generation != null ? { deploymentGeneration: row.deployment_generation } : {}),
     targetDeviceId: row.target_device_id,
     actionType: row.action_type,
     ...(row.requested_tier !== null ? { requestedTier: row.requested_tier as ConfirmationTier } : {}),
@@ -308,6 +312,12 @@ export class CommandHistoryStore {
     private readonly onTransitionRecorded?: (event: CommandLifecycleTransitionEvent) => void,
   ) {}
 
+  /** Whether migration 027's deployment_generation column exists. */
+  private generationColumn?: boolean;
+  private hasGenerationColumn(): boolean {
+    return (this.generationColumn ??= (this.db.prepare("PRAGMA table_info(command_records)").all() as Array<{ name: string }>).some((c) => c.name === "deployment_generation"));
+  }
+
   /** Forward a durably-recorded transition to the optional sink, never throwing. */
   private emitRecorded(event: CommandLifecycleTransitionEvent): void {
     if (!this.onTransitionRecorded) return;
@@ -370,6 +380,9 @@ export class CommandHistoryStore {
           record.triggerId ?? null,
           record.triggerTopic ?? null,
         );
+      if (record.deploymentGeneration !== undefined && this.hasGenerationColumn()) {
+        this.db.prepare("UPDATE command_records SET deployment_generation = ? WHERE command_id = ?").run(record.deploymentGeneration, record.commandId);
+      }
       this.db
         .prepare(
           "INSERT INTO command_transitions (command_id, from_state, to_state, timestamp, details) VALUES (?, ?, ?, ?, ?)",

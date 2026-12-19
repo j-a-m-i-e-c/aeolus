@@ -59,13 +59,16 @@ vi.mock("../../automations/transpiler.js", () => ({
 }));
 
 // Real esbuild compilation is covered by the Automation Project compiler suite.
-vi.mock("../../automations/automation-project.js", () => {
+vi.mock("../../automations/automation-project.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../automations/automation-project.js")>();
   class AutomationProjectCompileError extends Error {
     constructor(public details: unknown[]) {
       super("Automation Project compilation failed");
     }
   }
   return {
+    // Only compilation is faked; the rest of the module (limits, readers) stays real.
+    ...original,
     AutomationProjectCompileError,
     compileAutomationProject: vi.fn(async (project: any) => {
       const logicEntry = project.logicEntry || "logic/index.ts";

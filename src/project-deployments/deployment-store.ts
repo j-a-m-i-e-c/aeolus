@@ -8,9 +8,11 @@
 // transaction and either makes room deterministically or refuses, which rolls the whole
 // save back.
 //
-// Protected deployments are never pruned: each automation's newest deployment (the one
-// in effect until D2 adds the active pointer) and every pinned deployment. They count
-// toward every limit.
+// Protected deployments are never pruned: each automation's active deployment (its
+// `active_deployment_id`, migration 027), its newest deployment, and every pinned one.
+// Because Save is immediately active, the active and newest deployments are the same;
+// both are protected so neither can be pruned if they ever differ. They count toward
+// every limit.
 //
 // Nothing here registers, runs, publishes or deletes anything outside this table.
 import { randomUUID } from "node:crypto";
@@ -104,11 +106,19 @@ export class DeploymentPinError extends ConflictError {
 export interface CaptureOptions {
   origin: DeploymentOrigin;
   actor: string;
+  /**
+   * Make the captured deployment the automation's active one (F2-D2). Done before
+   * retention, so the version it replaces is no longer protected as active and can be
+   * pruned. Only the activation service passes it.
+   */
+  activate?: boolean;
   provenanceDigest?: string | null;
   restoredFromGeneration?: number | null;
 }
 
 export interface CaptureResult {
+  /** The deployment now matching what is stored: the new one, or the newest if unchanged. */
+  deploymentId: string;
   generation: number;
   /** False when the content equals the newest deployment, which then stays current. */
   created: boolean;
@@ -129,6 +139,25 @@ export function createDeploymentStore(db: DatabaseType, options: { limits?: Part
 
   const newest = (automationId: string) =>
     db.prepare(`SELECT ${SUMMARY_COLUMNS} FROM project_deployments WHERE automation_id = ? ORDER BY generation DESC LIMIT 1`).get(automationId) as Row | undefined;
+  /** Whether migration 027's pointer exists, so the store also works on a 026 schema. */
+  let pointer: boolean | undefined;
+  const hasPointer = () => (pointer ??= (db.prepare("PRAGMA table_info(automation_rules)").all() as Array<{ name: string }>).some((c) => c.name === "active_deployment_id"));
+  const activeIdOf = (automationId: string): string | null => {
+    if (!hasPointer()) return null;
+    const row = db.prepare("SELECT active_deployment_id AS id FROM automation_rules WHERE id = ?").get(automationId) as { id: string | null } | undefined;
+    return row?.id ?? null;
+  };
+  /** The generation the automation runs: its active deployment's, else its newest. */
+  const currentGeneration = (automationId: string): number | undefined => {
+    const activeId = activeIdOf(automationId);
+    if (activeId) {
+      const row = db.prepare("SELECT generation FROM project_deployments WHERE id = ?").get(activeId) as { generation: number } | undefined;
+      if (row) return row.generation;
+    }
+    return newest(automationId)?.generation;
+  };
+  /** SQL: the deployment is protected (pinned, newest, or an automation's active one). */
+  const protectedSql = () => `(d.pinned = 1 OR d.generation = (SELECT MAX(n.generation) FROM project_deployments n WHERE n.automation_id = d.automation_id)${hasPointer() ? " OR d.id IN (SELECT active_deployment_id FROM automation_rules WHERE active_deployment_id IS NOT NULL)" : ""})`;
 
   /** The Library digest an F1-installed automation came from, or null. */
   function installedFromDigest(automationId: string): string | null {
@@ -138,6 +167,7 @@ export function createDeploymentStore(db: DatabaseType, options: { limits?: Part
     return row?.installed_from_digest ?? null;
   }
 
+  /** `current` is the generation the automation runs (see currentGeneration). */
   function toSummary(row: Row, newestGeneration: number | undefined): DeploymentSummary {
     return {
       id: row.id, automationId: row.automation_id, generation: row.generation, origin: row.origin,
@@ -158,8 +188,7 @@ export function createDeploymentStore(db: DatabaseType, options: { limits?: Part
 
   /** Bytes of every protected deployment in the installation: each automation's newest, and every pinned one. */
   function protectedInstallationBytes(): number {
-    return (db.prepare(`SELECT COALESCE(SUM(d.content_bytes), 0) AS bytes FROM project_deployments d
-      WHERE d.pinned = 1 OR d.generation = (SELECT MAX(n.generation) FROM project_deployments n WHERE n.automation_id = d.automation_id)`).get() as { bytes: number }).bytes;
+    return (db.prepare(`SELECT COALESCE(SUM(d.content_bytes), 0) AS bytes FROM project_deployments d WHERE ${protectedSql()}`).get() as { bytes: number }).bytes;
   }
 
   /**
@@ -173,9 +202,10 @@ export function createDeploymentStore(db: DatabaseType, options: { limits?: Part
     const remove = db.prepare("DELETE FROM project_deployments WHERE id = ?");
     let rows = own();
     const newestGeneration = rows.at(-1)?.generation;
+    const activeId = activeIdOf(automationId);
     const over = () => rows.length > limits.perAutomationCount || rows.reduce((sum, r) => sum + r.content_bytes, 0) > limits.perAutomationBytes;
     while (over()) {
-      const victim = rows.find((r) => r.pinned !== 1 && r.generation !== newestGeneration);
+      const victim = rows.find((r) => r.pinned !== 1 && r.generation !== newestGeneration && r.id !== activeId);
       if (!victim) {
         const bytes = rows.reduce((sum, r) => sum + r.content_bytes, 0);
         throw new DeploymentQuotaError(rows.length > limits.perAutomationCount ? "automation-count" : "automation-bytes", {
@@ -186,8 +216,7 @@ export function createDeploymentStore(db: DatabaseType, options: { limits?: Part
       rows = own();
     }
     const total = () => (db.prepare("SELECT COALESCE(SUM(content_bytes), 0) AS bytes FROM project_deployments").get() as { bytes: number }).bytes;
-    const nextVictim = db.prepare(`SELECT d.id FROM project_deployments d
-      WHERE d.pinned = 0 AND d.generation < (SELECT MAX(n.generation) FROM project_deployments n WHERE n.automation_id = d.automation_id)
+    const nextVictim = db.prepare(`SELECT d.id FROM project_deployments d WHERE NOT ${protectedSql()}
       ORDER BY d.created_at, d.automation_id, d.generation LIMIT 1`);
     while (total() > limits.installationBytes) {
       const victim = nextVictim.get() as { id: string } | undefined;
@@ -223,27 +252,30 @@ export function createDeploymentStore(db: DatabaseType, options: { limits?: Part
       const encoded = encodeDeployment(content);
       const latest = newest(automationId);
       if (latest && latest.fingerprint === encoded.fingerprint) {
-        return { generation: latest.generation, created: false, fingerprint: encoded.fingerprint };
+        if (capture.activate && hasPointer()) db.prepare("UPDATE automation_rules SET active_deployment_id = ? WHERE id = ?").run(latest.id, automationId);
+        return { deploymentId: latest.id, generation: latest.generation, created: false, fingerprint: encoded.fingerprint };
       }
       const generation = (latest?.generation ?? 0) + 1;
       const revision = (db.prepare("SELECT revision FROM automation_rules WHERE id = ?").get(automationId) as { revision: number }).revision;
       // An F1 installation keeps its original provenance on every later deployment. It
       // records where the automation came from, not that later source matches it.
       const provenanceDigest = capture.provenanceDigest !== undefined ? capture.provenanceDigest : installedFromDigest(automationId);
+      const deploymentId = randomUUID();
       db.prepare(`INSERT INTO project_deployments
           (id, automation_id, generation, origin, authoring_revision, fingerprint, content, content_bytes, pinned,
            restored_from_generation, provenance_digest, created_by, created_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`)
-        .run(randomUUID(), automationId, generation, capture.origin, revision, encoded.fingerprint, encoded.json, encoded.bytes,
+        .run(deploymentId, automationId, generation, capture.origin, revision, encoded.fingerprint, encoded.json, encoded.bytes,
           capture.restoredFromGeneration ?? null, provenanceDigest, capture.actor, now());
+      if (capture.activate && hasPointer()) db.prepare("UPDATE automation_rules SET active_deployment_id = ? WHERE id = ?").run(deploymentId, automationId);
       enforceRetention(automationId);
-      return { generation, created: true, fingerprint: encoded.fingerprint };
+      return { deploymentId, generation, created: true, fingerprint: encoded.fingerprint };
     },
 
     /** Newest first, at most `limit`, optionally only generations below `before`. */
     list(automationId: string, page: { before?: number; limit?: number } = {}): DeploymentSummary[] {
       const limit = Math.min(Math.max(page.limit ?? 50, 1), 100);
-      const newestGeneration = newest(automationId)?.generation;
+      const newestGeneration = currentGeneration(automationId);
       const rows = (page.before !== undefined
         ? db.prepare(`SELECT ${SUMMARY_COLUMNS} FROM project_deployments WHERE automation_id = ? AND generation < ? ORDER BY generation DESC LIMIT ?`).all(automationId, page.before, limit)
         : db.prepare(`SELECT ${SUMMARY_COLUMNS} FROM project_deployments WHERE automation_id = ? ORDER BY generation DESC LIMIT ?`).all(automationId, limit)) as Row[];
@@ -253,7 +285,7 @@ export function createDeploymentStore(db: DatabaseType, options: { limits?: Part
     get(automationId: string, generation: number): Deployment | null {
       const row = db.prepare(`SELECT ${SUMMARY_COLUMNS}, content FROM project_deployments WHERE automation_id = ? AND generation = ?`).get(automationId, generation) as Row | undefined;
       if (!row) return null;
-      return { ...toSummary(row, newest(automationId)?.generation), content: decodeDeployment(row.content!) };
+      return { ...toSummary(row, currentGeneration(automationId)), content: decodeDeployment(row.content!) };
     },
 
     newest(automationId: string): DeploymentSummary | null {
@@ -290,7 +322,7 @@ export function createDeploymentStore(db: DatabaseType, options: { limits?: Part
           }
         }
         db.prepare("UPDATE project_deployments SET pinned = ? WHERE id = ?").run(pinned ? 1 : 0, row.id);
-        return toSummary({ ...row, pinned: pinned ? 1 : 0 }, newest(automationId)?.generation);
+        return toSummary({ ...row, pinned: pinned ? 1 : 0 }, currentGeneration(automationId));
       })();
     },
   };

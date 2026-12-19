@@ -73,7 +73,7 @@ or `TIMED_OUT` (504).
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/automations` | List rule metadata (`hasUi`, not authored UI source). `package` is `{ installed }` for an automation with package metadata (`installed: true` when it came from the Library) and `null` otherwise |
+| `GET` | `/api/automations` | List rule metadata (`hasUi`, not authored UI source). `package` is `{ installed }` for an automation with package metadata (`installed: true` when it came from the Library) and `null` otherwise. `activeGeneration` is the deployment a script automation runs (`null` for form rules), and `runtime` its [runtime status](#deployment-history) |
 | `POST` | `/api/automations` | Create a rule; new script rules require an Automation Project |
 | `PUT` | `/api/automations/:id` | Update rule metadata/trigger; script source updates use Project data |
 | `DELETE` | `/api/automations/:id` | Delete a rule |
@@ -86,7 +86,7 @@ or `TIMED_OUT` (504).
 | `GET` | `/api/automations/ui-types` | Custom UI type declarations |
 | `GET` | `/api/automations/:id/project` | Read the authored Automation Project source tree |
 | `PUT` | `/api/automations/:id/project` | Compile and replace the authored Project atomically |
-| `GET` | `/api/automations/:id/ui-module` | Compiled custom UI module |
+| `GET` | `/api/automations/:id/ui-module` | Compiled custom UI module, with the active generation in `X-Aeolus-Deployment-Generation`. With `?generation=` (the generation the client presents), `409` (`details.reason: "generation-changed"`, `generation`) once another generation is active, and `400` for a value that is not a positive integer |
 | `GET` | `/api/automations/:id/state` | Read private automation state |
 | `PUT` | `/api/automations/:id/state` | Save a state value |
 | `DELETE` | `/api/automations/:id/state/:key` | Delete a state value |
@@ -103,9 +103,17 @@ Package routes are refused in the public demo.
 
 Every save of a script automation that changes its deployable content (source, trigger and condition, or package declarations) records an immutable deployment in the same transaction: creating, installing, `PUT /:id/project`, `PUT /:id` and `PUT /:id/package-metadata`. Renames, bindings and enable or disable do not, nor does a save whose content equals the newest deployment. If retention cannot make room because only the current and pinned versions remain, the save is refused with `409` (`details.reason: "history-full"`, `limit`) and nothing changes. History is source and is never cached; reading it needs the same permission as reading the automation's source. Refused in the public demo.
 
+The saved deployment is active at once. Create, `PUT /:id/project`, `PUT /:id`, `PUT /:id/package-metadata`, install and toggle check what is stored against the active deployment before registering it, and the automation routes return the resulting `runtime`. It is one of:
+
+- `{ state: "running", generation }`;
+- `{ state: "stopped", generation }` for a disabled automation;
+- `{ state: "not-running", generation, reason, message }`: enabled, but failing closed. Nothing runs, and no older version runs in its place. `reason` is `projection-mismatch` (what is stored is not the active deployment, for example after a direct database edit), `no-active-deployment`, `active-deployment-missing`, `registration-failed` or `cron-not-started`. The next deployable save clears it.
+
+Lists report `runtime: null` for an automation this process has not reconciled yet. Execution history and command records carry the `deploymentGeneration` that ran; it is absent on older records and form rules.
+
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/automations/:id/deployments` | Newest first (`limit` up to 100, default 50; `before` a generation), with `revision`, `supported` (false for form rules) and retention `usage`. Read on the automation |
+| `GET` | `/api/automations/:id/deployments` | Newest first (`limit` up to 100, default 50; `before` a generation), with `revision`, `supported` (false for form rules), retention `usage`, `activeGeneration` and `runtime`. `current` marks the active deployment. Read on the automation |
 | `GET` | `/api/automations/:id/deployments/:generation` | One deployment with its `content`: files, entries, `trigger`, `condition` and `declarations`. Read on the automation |
 | `POST` | `/api/automations/:id/deployments/:generation/pin` | `{ pinned }`. A pinned version is never pruned. A pin that would leave no room for the next save is `409` (`pin-limit`). Write on the automation, and a non-admin cannot change an admin-authored one. Does not advance the revision |
 | `POST` | `/api/automations/:id/deployments/preview` | `{ fromGeneration, trigger?: "current" \| "historical" }`. What restoring that version would change: the file diff, the current and historical trigger and condition pair (`current` is kept by default), whether it compiles today, roles added and removed and how current bindings fill them, and its Project API against the published snapshot (`matchesPublished`, `republishRequired`). Returns `basedOnRevision` and `candidateFingerprint`. Writes, registers, publishes and emits nothing. At most two at once (`503 busy`). Write on the automation |

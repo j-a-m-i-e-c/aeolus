@@ -14,7 +14,8 @@ import { createAuthRoutes } from "../api/routes/auth.routes.js";
 import { createHealthRoutes } from "../api/routes/health.routes.js";
 import { createDeviceRoutes } from "../api/routes/device.routes.js";
 import { createStateRoutes } from "../api/routes/state.routes.js";
-import { createAutomationRoutes } from "../api/routes/automation.routes.js";
+import { createAutomationRoutes, registerUiRule } from "../api/routes/automation.routes.js";
+import { createActivationService } from "../project-deployments/activation-service.js";
 import { createAutomationPackageRoutes, createProjectPackageRoutes } from "../api/routes/project-package.routes.js";
 import { createRoleBindings } from "../project-package/role-bindings.js";
 import { createDeploymentStore, type DeploymentLimits } from "../project-deployments/deployment-store.js";
@@ -40,6 +41,8 @@ import { COMMAND_LIFECYCLE_TRANSITION } from "../core/event-bus.js";
 import { ConditionRegistry } from "../automations/condition-registry.js";
 import { ExecutionLog } from "../automations/execution-log.js";
 import { AutomationStateStore } from "../automations/automation-state-store.js";
+import { CommandResultCollector } from "../automations/command-result-collector.js";
+import { Sandbox } from "../automations/sandbox.js";
 import { DataStore } from "../data-store/data-store.js";
 import { _resetSecretCache } from "../auth/token-service.js";
 import { createPublicDemoGuard } from "../demo/public-demo-guard.js";
@@ -66,7 +69,17 @@ export const TEST_JWT_SECRET = "aeolus-test-secret-do-not-use-in-production";
 export function createTestApp(
   db: DatabaseType,
   eventBus: EventEmitter,
-  options?: { publicDemo?: boolean; deploymentLimits?: Partial<DeploymentLimits> },
+  options?: {
+    publicDemo?: boolean;
+    deploymentLimits?: Partial<DeploymentLimits>;
+    /**
+     * Run script Logic in a real isolated-vm sandbox wired to this app's command
+     * service, state store, scope resolver and command history, as src/index.ts does,
+     * and persist executions to `execution_history`. Off by default: most route tests
+     * do not execute Logic.
+     */
+    runLogic?: boolean;
+  },
 ): Express {
   // Set the JWT secret so the token service uses our known test secret
   process.env.JWT_SECRET = TEST_JWT_SECRET;
@@ -138,11 +151,17 @@ export function createTestApp(
   conditionRegistry.registerCondition("value_below", (v) => (context) => Number((context.state as Record<string, unknown>).value) < Number(v));
   conditionRegistry.registerCondition("equals", (v) => (context) => String((context.state as Record<string, unknown>).value) === v);
 
-  const executionLog = new ExecutionLog();
+  const executionLog = options?.runLogic ? new ExecutionLog(200, db) : new ExecutionLog();
   const stateStore = new AutomationStateStore(db);
   stateStore.loadFromDb();
 
-  const engine = new AutomationEngine(eventBus, { commandService: commandService, scopeResolver: automationScopeResolver, executionLog });
+  // Shared by the sandbox and the engine, so sandbox-issued commands are attributed to
+  // their execution, as in src/index.ts.
+  const collector = new CommandResultCollector();
+  const sandbox = options?.runLogic
+    ? new Sandbox({ commandService, deviceRegistry: registry, stateStore, collector, scopeResolver: automationScopeResolver, commandHistoryStore })
+    : undefined;
+  const engine = new AutomationEngine(eventBus, { commandService: commandService, scopeResolver: automationScopeResolver, executionLog, collector, ...(sandbox ? { sandbox } : {}) });
 
   // Stub MQTT service for health route
   const stubMqttService = createStubMqttService();
@@ -190,9 +209,14 @@ export function createTestApp(
   // Deployment history only on a schema that has it (migration 026), as role bindings.
   const hasDeployments = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_deployments'").get() !== undefined;
   const deployments = hasDeployments ? createDeploymentStore(db, { limits: options?.deploymentLimits }) : undefined;
-  app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), devices: () => registry.getAll(), deployments, publicDemo: options?.publicDemo }));
-  if (deployments) app.use("/api/automations", createDeploymentRoutes({ db, deployments, requireAutomation, roleBindings, publicDemo: options?.publicDemo }));
-  app.use("/api/project-packages", createProjectPackageRoutes({ db, devices: () => registry.getAll(), connectorKnown: (type) => type === "aeolus-remote", roleBindings, deployments, publicDemo: options?.publicDemo }));
+  // The one activation authority (F2-D2), shared by every route, as in src/index.ts.
+  const activation = createActivationService({
+    db, engine, deployments,
+    register: (row, generation) => registerUiRule(engine, registry, commandService, row as Parameters<typeof registerUiRule>[3], conditionRegistry, generation),
+  });
+  app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), devices: () => registry.getAll(), activation, publicDemo: options?.publicDemo }));
+  if (deployments) app.use("/api/automations", createDeploymentRoutes({ db, deployments, requireAutomation, roleBindings, activation, publicDemo: options?.publicDemo }));
+  app.use("/api/project-packages", createProjectPackageRoutes({ db, devices: () => registry.getAll(), connectorKnown: (type) => type === "aeolus-remote", roleBindings, activation, publicDemo: options?.publicDemo }));
   app.use("/api/automations", createAutomationRoutes(
     engine,
     db,
@@ -210,6 +234,7 @@ export function createTestApp(
     // Databases from the legacy initSchema() have no package tables; production always migrates.
     db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'automation_role_bindings'").get() ? roleBindings : undefined,
     deployments,
+    activation,
   ));
   app.use("/api/commands", createCommandRoutes(commandHistoryStore));
   app.use("/api/system", createSystemRoutes());
@@ -227,6 +252,9 @@ export function createTestApp(
   app.locals.conditionRegistry = conditionRegistry;
   app.locals.roleBindings = roleBindings;
   app.locals.deployments = deployments;
+  app.locals.activation = activation;
+  app.locals.stateStore = stateStore;
+  app.locals.executionLog = executionLog;
 
   return app;
 }

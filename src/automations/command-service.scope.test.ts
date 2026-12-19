@@ -9,8 +9,8 @@ function silentLogger() {
 }
 
 /** Build a CommandService with a fixed scope and spy handlers for each action type. */
-function buildService(scope: AuthorizationScope) {
-  const scopeResolver: AutomationScopeResolver = { resolve: () => scope };
+function buildService(scope: AuthorizationScope, exists?: (ruleId: string) => boolean) {
+  const scopeResolver: AutomationScopeResolver = { resolve: () => scope, ...(exists ? { exists } : {}) };
   const deps = {
     mqttService: { isConnected: () => true, publish: vi.fn() },
     connectorManager: { getAcknowledgementCapability: () => undefined },
@@ -140,5 +140,44 @@ describe("CommandService authorization-scope enforcement", () => {
       ),
       { numRuns: 100 },
     );
+  });
+});
+
+// F2-T1: an execution still running when its automation is deleted keeps no authority.
+// Every action type is refused, including a custom handler and a connector-backed device
+// action that an empty scope would not cover, and nothing is dispatched or recorded.
+describe("CommandService refuses a deleted automation (F2-T1)", () => {
+  function deletedService(existing: Set<string>) {
+    const { svc, handlers } = buildService({ kind: "unrestricted" }, (ruleId) => existing.has(ruleId));
+    const custom = vi.fn(async () => ({ success: true, lifecycleState: "DISPATCHED" as const }));
+    svc.registerHandler("irrigation_zone", custom);
+    return { svc, handlers, custom };
+  }
+
+  it("refuses every action type for a deleted automation without calling its handler", async () => {
+    const { svc, handlers, custom } = deletedService(new Set(["kept"]));
+    const actions = [
+      { type: "device_action", target: "hue-bridge-light-1", params: { actionType: "on" } },
+      { type: "toggle", target: "lamp", params: {} },
+      { type: "publish", target: "any/topic", params: { payload: "x" } },
+      { type: "webhook", target: "https://example.com", params: {} },
+      { type: "irrigation_zone", target: "zone-3", params: { minutes: 5 } },
+    ];
+    for (const action of actions) {
+      const result = await svc.execute(action, "deleted-rule");
+      expect(result, action.type).toMatchObject({ success: false, lifecycleState: "FAILED", failureKind: "unauthorized" });
+      expect(result.error).toMatch(/deleted/);
+      expect(result.commandId).toBeUndefined();
+    }
+    expect(custom).not.toHaveBeenCalled();
+    for (const handler of Object.values(handlers)) expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("still dispatches for an automation that exists, and for non-automation sources", async () => {
+    const { svc, custom, handlers } = deletedService(new Set(["kept"]));
+    expect((await svc.execute({ type: "irrigation_zone", target: "zone-3", params: {} }, "kept")).success).toBe(true);
+    expect(custom).toHaveBeenCalledOnce();
+    await svc.execute({ type: "device_action", target: "d1", params: { actionType: "on" } }, { kind: "rest", label: "dashboard" });
+    expect(handlers.device_action).toHaveBeenCalledOnce();
   });
 });

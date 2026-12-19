@@ -34,6 +34,12 @@ export interface ActiveExecutionContext {
    * trigger from `triggerMeta` alone (showcase-cleanup §2.7).
    */
   triggerTopic?: string;
+  /**
+   * The deployment generation the execution's Logic came from (F2-D2). Fixed when the
+   * execution starts, so one still running after a newer generation is activated keeps
+   * its own in evidence.
+   */
+  deploymentGeneration?: number;
 }
 
 const store = new AsyncLocalStorage<ActiveExecutionContext>();

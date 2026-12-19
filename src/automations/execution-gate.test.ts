@@ -237,3 +237,97 @@ describe("ExecutionGate", () => {
     });
   });
 });
+
+// F2-D2: a queued request belongs to the source it was submitted for. When that source
+// is replaced, disabled or deleted, the request is dropped, never run on superseded code
+// and never replayed; running executions are untouched. A drain waits for them.
+describe("ExecutionGate superseded requests and idle waits (F2-D2)", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  /** An execution that finishes when `finish` is called. */
+  function held() {
+    let finish!: () => void;
+    const done = new Promise<void>((r) => { finish = r; });
+    return { execute: vi.fn(() => done), finish };
+  }
+
+  it("purge drops a rule's queued requests, settles their callers, and leaves running and other rules' work alone", async () => {
+    const onSupersede = vi.fn();
+    const gate = new ExecutionGate({ maxActive: 1, maxQueuePerRule: 3 }, { onSupersede });
+    const running = held();
+    gate.submit(makeRequest({ ruleId: "r1", deviceId: "d0", execute: running.execute }));
+    const queued = [vi.fn(() => Promise.resolve()), vi.fn(() => Promise.resolve())];
+    const superseded = [vi.fn(), vi.fn()];
+    queued.forEach((execute, i) => gate.submit({ ...makeRequest({ ruleId: "r1", deviceId: `d${i + 1}`, execute }), onSuperseded: superseded[i] }));
+    const other = vi.fn(() => Promise.resolve());
+    gate.submit(makeRequest({ ruleId: "r2", deviceId: "d9", execute: other }));
+
+    expect(gate.purge("r1")).toBe(2);
+    expect(gate.purge("r1")).toBe(0);
+    expect(superseded.map((fn) => fn.mock.calls.length)).toEqual([1, 1]);
+    expect(onSupersede.mock.calls).toEqual([["r1", "d1", "sensors/temp"], ["r1", "d2", "sensors/temp"]]);
+    expect(gate.activeCount("r1")).toBe(1);
+
+    running.finish();
+    await settle();
+    await settle();
+    expect(queued.every((fn) => fn.mock.calls.length === 0)).toBe(true);
+    expect(other).toHaveBeenCalledOnce();
+    // The dropped request's duplicate key is free: the same request can queue again.
+    const again = held();
+    gate.submit(makeRequest({ ruleId: "r1", deviceId: "d0", execute: again.execute }));
+    expect(gate.submit(makeRequest({ ruleId: "r1", deviceId: "d1" })).status).toBe("queued");
+    again.finish();
+  });
+
+  it("checks a queued request at dequeue, dropping it when its source is no longer current", async () => {
+    const gate = new ExecutionGate({ maxActive: 1, maxQueuePerRule: 3 });
+    const running = held();
+    gate.submit(makeRequest({ ruleId: "r1", deviceId: "d0", execute: running.execute }));
+    let current = true;
+    const stale = vi.fn(() => Promise.resolve());
+    const onSuperseded = vi.fn();
+    gate.submit({ ...makeRequest({ ruleId: "r1", deviceId: "d1", execute: stale }), isCurrent: () => current, onSuperseded });
+    const fresh = vi.fn(() => Promise.resolve());
+    gate.submit({ ...makeRequest({ ruleId: "r1", deviceId: "d2", execute: fresh }), isCurrent: () => true });
+
+    current = false;
+    running.finish();
+    await settle();
+    await settle();
+    expect(stale).not.toHaveBeenCalled();
+    expect(onSuperseded).toHaveBeenCalledOnce();
+    expect(fresh).toHaveBeenCalledOnce();
+  });
+
+  it("waitForIdle resolves at once when idle, when the rule's last execution finishes, or with the count still running after the limit", async () => {
+    const gate = new ExecutionGate({ maxActive: 5 });
+    await expect(gate.waitForIdle("r1", 1_000)).resolves.toEqual({ idle: true, running: 0 });
+
+    const a = held();
+    const b = held();
+    gate.submit(makeRequest({ ruleId: "r1", deviceId: "a", execute: a.execute }));
+    gate.submit(makeRequest({ ruleId: "r1", deviceId: "b", execute: b.execute }));
+    const elsewhere = held();
+    gate.submit(makeRequest({ ruleId: "r2", deviceId: "c", execute: elsewhere.execute }));
+    expect(gate.activeCount("r1")).toBe(2);
+
+    let woke = false;
+    const waiting = gate.waitForIdle("r1", 60_000).then((result) => { woke = true; return result; });
+    a.finish();
+    await settle();
+    expect(woke).toBe(false);
+    b.finish();
+    await expect(waiting).resolves.toEqual({ idle: true, running: 0 });
+    // Another rule's execution does not count.
+    expect(gate.activeCount("r2")).toBe(1);
+
+    const c = held();
+    gate.submit(makeRequest({ ruleId: "r1", deviceId: "a", execute: c.execute }));
+    await expect(gate.waitForIdle("r1", 10)).resolves.toEqual({ idle: false, running: 1 });
+    // The timed-out waiter is gone; finishing later wakes nothing and throws nothing.
+    c.finish();
+    await settle();
+    expect(gate.activeCount("r1")).toBe(0);
+    elsewhere.finish();
+  });
+});

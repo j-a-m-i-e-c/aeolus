@@ -488,12 +488,17 @@ async function remote(tokenB) {
 }
 
 function suites() {
-  begin("existing security suites on ARM64");
+  begin("security and deployment suites on ARM64");
   const list = [
     "access", "secrets", "cli", "auth", "security", "project-api", "connectors/aeolus-remote", "metrics", "api/proxy-trust",
     "__integration__/access-journal-crash", "__integration__/secrets-rotation-crash", "__integration__/secrets-migration-crash",
     "__integration__/dashboard-rollback", "__integration__/mqtt-broker-provisioning", "__integration__/project-api-resilience",
     "__integration__/project-api-exposed", "__integration__/project-api-sandbox", "__integration__/sandbox-real-isolate", "__integration__/log-safety",
+    // F2-D2: activation, crash points (SIGKILL child processes), queued-request dropping and
+    // deleted-automation refusals in a real isolate, on the ARM64 image.
+    "project-deployments", "db/migrations/027-active-deployments", "__integration__/project-deployments", "__integration__/f2-d0-baseline",
+    "__integration__/f2-d2-activation", "__integration__/f2-d2-activation-crash", "__integration__/f2-d2-runtime",
+    "__integration__/sandbox-deleted-automation",
   ];
   let output;
   let status;

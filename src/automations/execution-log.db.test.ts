@@ -36,6 +36,7 @@ function makeEntry(overrides: Partial<ExecutionLogEntry> = {}): ExecutionLogEntr
     timestamp: overrides.timestamp ?? Date.now(),
     success: overrides.success,
     failureReason: overrides.failureReason,
+    ...(overrides.deploymentGeneration !== undefined ? { deploymentGeneration: overrides.deploymentGeneration } : {}),
   };
 }
 
@@ -271,6 +272,36 @@ describe("ExecutionLog (DB-backed)", () => {
       const log = new ExecutionLog(200); // no DB
       expect(() => log.loadFromDb()).not.toThrow();
       expect(log.list()).toEqual([]);
+    });
+  });
+
+  // F2-D2: which deployment an execution ran. Nullable: older records and form rules have none.
+  describe("deployment generation", () => {
+    const column = (id: string) => db.prepare("SELECT deployment_generation FROM execution_history WHERE id = ?").pluck().get(id);
+
+    it("stores and reloads the generation once migration 027's column exists, and leaves it null when absent", () => {
+      db.exec("ALTER TABLE execution_history ADD COLUMN deployment_generation INTEGER");
+      db.prepare(`INSERT INTO execution_history (id, rule_id, rule_name, rule_type, trigger_topic, success, duration_ms, actions, timestamp)
+        VALUES ('before-027', 'r1', 'Rule 1', 'script', 't', 1, 1, '[]', 500)`).run();
+      const log = new ExecutionLog(200, db);
+      log.push(makeEntry({ id: "gen-2", ruleType: "script", deploymentGeneration: 2, timestamp: 1000 }));
+      log.push(makeEntry({ id: "form", ruleType: "form", timestamp: 2000 }));
+      expect(column("gen-2")).toBe(2);
+      expect(column("form")).toBeNull();
+
+      const reloaded = new ExecutionLog(200, db);
+      const byId = Object.fromEntries(reloaded.list().map((e) => [e.id, e]));
+      expect(byId["gen-2"]!.deploymentGeneration).toBe(2);
+      expect(byId["form"]).not.toHaveProperty("deploymentGeneration");
+      expect(byId["before-027"]).not.toHaveProperty("deploymentGeneration");
+      expect(reloaded.query({ ruleId: "rule-1" }).find((e) => e.id === "gen-2")?.deploymentGeneration).toBe(2);
+    });
+
+    it("writes an entry carrying a generation on a schema before migration 027", () => {
+      const log = new ExecutionLog(200, db);
+      log.push(makeEntry({ id: "gen-2", deploymentGeneration: 2 }));
+      expect(db.prepare("SELECT id FROM execution_history").pluck().all()).toEqual(["gen-2"]);
+      expect(new ExecutionLog(200, db).list()[0]).not.toHaveProperty("deploymentGeneration");
     });
   });
 });

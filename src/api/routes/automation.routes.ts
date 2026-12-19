@@ -17,6 +17,7 @@ import type { ConditionRegistry } from "../../automations/condition-registry.js"
 import { transpileUi } from "../../automations/transpiler.js";
 import { compileAutomationProject, readAutomationProject, saveAutomationProject, AutomationProjectCompileError, type AutomationProject, type CompiledAutomationProject } from "../../automations/automation-project.js";
 import type { DeploymentStore } from "../../project-deployments/deployment-store.js";
+import { createActivationService, type ActivationService } from "../../project-deployments/activation-service.js";
 import type { RoleBindings } from "../../project-package/role-bindings.js";
 import { buildSnippetCatalog } from "../../automations/snippet-catalog.js";
 import { isValidCron } from "../../automations/cron-utils.js";
@@ -92,8 +93,17 @@ export function createAutomationRoutes(
    * the save's own transaction. A full history refuses the save (409 history-full).
    */
   deployments?: Pick<DeploymentStore, "capture">,
+  /**
+   * The one authority on what runs (F2-D2). Shared with startup in production; built
+   * here from the same engine when a composition does not pass one.
+   */
+  activationService?: ActivationService,
 ): Router {
   const router = Router();
+  const activation: ActivationService = activationService ?? createActivationService({
+    db, engine, deployments,
+    register: (row, generation) => registerUiRule(engine, registry, commandService, row as StoredRule, conditionRegistry, generation),
+  });
 
   /** True when the requesting user may read the automation without a resource check. */
   function canReadAutomation(req: import("express").Request, id: string): boolean {
@@ -200,19 +210,18 @@ export function createAutomationRoutes(
         throw new ConflictError("This automation changed on the server while you were editing it");
       }
       saveAutomationProject(db, id, compiled);
-      deployments?.capture(id, { origin: "source", actor: req.user?.userId ?? "unknown" });
+      activation.commit(id, { origin: "source", actor: req.user?.userId ?? "unknown" });
     })();
 
-    engine.unregister(id);
+    const runtime = activation.reconcile(id);
     const updated = queryRuleById(db, id)!;
-    if (updated.enabled) registerUiRule(engine, registry, commandService, updated, conditionRegistry);
     eventBus.emit(CONFIGURATION_INVALIDATED, {
       resource: "automation",
       id,
       revision: updated.revision,
       mutationId: mutationIdFromRequest(req),
     });
-    res.json({ success: true, id, project: readAutomationProject(db, id) });
+    res.json({ success: true, id, project: readAutomationProject(db, id), runtime });
   }));
 
   /**
@@ -338,8 +347,25 @@ export function createAutomationRoutes(
       res.status(404).json({ error: "No compiled UI module" });
       return;
     }
+    // F2-D2: the UI belongs to one deployment generation. A client that asks for the
+    // generation it is presenting gets 409 once another is active, so a mounted UI is
+    // never served, or kept, as the active one after an activation. The module and the
+    // generation are read synchronously together, so no activation falls between them.
+    const generation = activation.activeGeneration(id);
+    if (req.query.generation !== undefined) {
+      const asked = Number(req.query.generation);
+      if (!Number.isInteger(asked) || asked < 1) {
+        res.status(400).json({ error: "generation must be a positive integer" });
+        return;
+      }
+      if (generation !== null && asked !== generation) {
+        res.status(409).json({ error: "This automation's UI has changed; reload it", details: { reason: "generation-changed", generation } });
+        return;
+      }
+    }
     res.set("Content-Type", "application/javascript");
     res.set("Cache-Control", "no-cache");
+    if (generation !== null) res.set("X-Aeolus-Deployment-Generation", String(generation));
     res.send(rule.compiled_ui);
   });
 
@@ -350,6 +376,8 @@ export function createAutomationRoutes(
     // With package support wired: which automations carry package metadata, and whether
     // they were installed from the Library, so the dashboard sends those to activation review.
     const packages = roleBindings?.packageKinds();
+    // F2-D2: which deployment each runs, and whether its active source is running.
+    const generations = activation.activeGenerations();
     const dbRules: Record<string, unknown>[] = [];
     for (const row of rows) {
       const ruleType = row.rule_type || "form";
@@ -374,6 +402,8 @@ export function createAutomationRoutes(
         revision: row.revision,
       };
       if (packages) entry.package = packages.get(row.id) ?? null;
+      entry.activeGeneration = generations.get(row.id) ?? null;
+      entry.runtime = activation.status(row.id);
       if (ruleType === "form") {
         entry.actionType = row.action_type;
         entry.actionTarget = row.action_target;
@@ -457,15 +487,15 @@ export function createAutomationRoutes(
           conditionType: conditionType || null, conditionValue: conditionValue || null,
           compiled: compiledProject, authoredUnrestricted, ownerTabId, enabled: true, now,
         });
-        deployments?.capture(id, { origin: "created", actor: req.user?.userId ?? "unknown" });
+        activation.commit(id, { origin: "created", actor: req.user?.userId ?? "unknown" });
         return inserted;
       })();
 
-      registerUiRule(engine, registry, commandService, stored, conditionRegistry);
+      const runtime = activation.reconcile(stored.id);
 
       eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "automation", id, revision: 1, mutationId: mutationIdFromRequest(req) });
       logger.info({ ruleId: id, name, triggerTopic: effectiveTriggerTopic, ruleType: "script", ownerTabId }, "Script automation rule created");
-      res.json({ success: true, id, revision: 1, ownerTabId, authoredUnrestricted: authoredUnrestricted === 1 });
+      res.json({ success: true, id, revision: 1, ownerTabId, authoredUnrestricted: authoredUnrestricted === 1, runtime });
     } else {
       // Form rule (default). Legacy form rules may still pair a single UI
       // source blob; script rules use Automation Project UI exclusively.
@@ -479,21 +509,12 @@ export function createAutomationRoutes(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'form', ?, ?, ?, ?, ?, ?, 1, ?)`
       ).run(id, name, effectiveTriggerTopic, conditionType || null, conditionValue || null, actionType, actionTarget, JSON.stringify(actionParams || {}), uiSourceValue, compiledUiValue, triggerType, effectiveCronExpression, authoredUnrestricted, ownerTabId, now);
 
-      registerUiRule(engine, registry, commandService, {
-        id, name, trigger_topic: effectiveTriggerTopic,
-        condition_type: conditionType || null, condition_value: conditionValue || null,
-        action_type: actionType, action_target: actionTarget,
-        action_params: JSON.stringify(actionParams || {}),
-        rule_type: "form", script_source: null, compiled_js: null,
-        structured_metadata: null, ui_source: uiSourceValue, compiled_ui: compiledUiValue,
-        trigger_type: triggerType, cron_expression: effectiveCronExpression,
-        authored_unrestricted: authoredUnrestricted, owner_tab_id: ownerTabId,
-        enabled: 1, created_at: now, revision: 1,
-      }, conditionRegistry);
+      // Form rules have no deployment history; they are registered from the stored row.
+      const runtime = activation.reconcile(id);
 
       eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "automation", id, revision: 1, mutationId: mutationIdFromRequest(req) });
       logger.info({ ruleId: id, name, triggerTopic: effectiveTriggerTopic, ownerTabId }, "Form automation rule created");
-      res.json({ success: true, id, revision: 1, ownerTabId, authoredUnrestricted: authoredUnrestricted === 1 });
+      res.json({ success: true, id, revision: 1, ownerTabId, authoredUnrestricted: authoredUnrestricted === 1, runtime });
     }
   }));
 
@@ -572,19 +593,15 @@ export function createAutomationRoutes(
         }
         if (compiledProject) saveAutomationProject(db, id, compiledProject);
         // A trigger or condition change is deployable too; a rename alone records nothing.
-        deployments?.capture(id, { origin: "source", actor: req.user?.userId ?? "unknown" });
+        activation.commit(id, { origin: "source", actor: req.user?.userId ?? "unknown" });
       })();
 
-      // Re-register in engine
-      engine.unregister(id);
+      const runtime = activation.reconcile(id);
       const updated = queryRuleById(db, id)!;
-      if (updated.enabled) {
-        registerUiRule(engine, registry, commandService, updated, conditionRegistry);
-      }
 
       eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "automation", id, revision: updated.revision, mutationId: mutationIdFromRequest(req) });
       logger.info({ ruleId: id, name: updated.name }, "Script automation rule updated");
-      res.json({ success: true, id, revision: updated.revision });
+      res.json({ success: true, id, revision: updated.revision, runtime });
     } else {
       // Form rule update. Script UI source comes only from its Project.
       const { uiSourceValue, compiledUiValue } = resolveUiSource(uiSource, existing);
@@ -612,16 +629,12 @@ export function createAutomationRoutes(
         throw new ConflictError("This automation changed on the server while you were editing it");
       }
 
-      // Re-register in engine
-      engine.unregister(id);
+      const runtime = activation.reconcile(id);
       const updated = queryRuleById(db, id)!;
-      if (updated.enabled) {
-        registerUiRule(engine, registry, commandService, updated, conditionRegistry);
-      }
 
       eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "automation", id, revision: updated.revision, mutationId: mutationIdFromRequest(req) });
       logger.info({ ruleId: id, name: updated.name }, "Form automation rule updated");
-      res.json({ success: true, id, revision: updated.revision });
+      res.json({ success: true, id, revision: updated.revision, runtime });
     }
   }));
 
@@ -649,6 +662,8 @@ export function createAutomationRoutes(
       if (deleted.changes !== 1) {
         throw new ConflictError("This automation changed on the server before it could be deleted");
       }
+      // F2-T2: its state goes in the same commit as the automation.
+      stateStore?.deleteRows(id);
     };
     // A published API goes with its automation, audited and journaled in this one
     // transaction; the foreign-key cascade alone would remove it without a record.
@@ -661,10 +676,11 @@ export function createAutomationRoutes(
       db.transaction(deleteAutomation)();
     }
 
-    if (stateStore) {
-      stateStore.deleteAll(id);
-    }
-    engine.unregister(id);
+    // After the commit, synchronously: no later write may recreate its state, and its
+    // queued requests are dropped. A running execution finishes, refused every action
+    // and write (F2-T1).
+    stateStore?.forgetDeleted(id);
+    activation.reconcile(id);
     eventBus.emit(CONFIGURATION_INVALIDATED, {
       resource: "automation", id, revision: null, deleted: true,
       tabIds: [...tombstoneTabIds],
@@ -726,16 +742,12 @@ export function createAutomationRoutes(
       db.prepare("UPDATE automation_rules SET enabled = 0 WHERE id = ?").run(id);
     }
 
-    if (enabled) {
-      // Re-register — reload from DB to get latest state
-      const updated = queryRuleById(db, id)!;
-      registerUiRule(engine, registry, commandService, updated, conditionRegistry);
-    } else {
-      engine.unregister(id);
-    }
+    // Enabling registers the verified active deployment; disabling unregisters and drops
+    // queued requests. Running executions finish on their own source either way.
+    const runtime = activation.reconcile(id);
 
     eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "automation", id, revision: existing.revision, mutationId: mutationIdFromRequest(req) });
-    res.json({ success: true, enabled: !!enabled });
+    res.json({ success: true, enabled: !!enabled, runtime });
   }));
 
   /** POST /api/automations/:id/fire — manually fire a specific automation rule */
@@ -1069,12 +1081,13 @@ export function insertScriptAutomation(db: DatabaseType, input: NewScriptAutomat
 }
 
 /** Convert a stored UI rule into a live automation rule and register it */
-function registerUiRule(
+export function registerUiRule(
   engine: AutomationEngine,
   registry: DeviceRegistry,
   commandService: CommandService,
   stored: StoredRule,
   conditionRegistry?: ConditionRegistry,
+  deploymentGeneration?: number,
 ): void {
   // If trigger_topic is empty, the rule is manual-only — still register it
   // so it's accessible via getRule() for the /fire endpoint, but it will
@@ -1108,6 +1121,7 @@ function registerUiRule(
       compiled_js: compiledJs,
       triggerType,
       cronExpression,
+      ...(deploymentGeneration !== undefined ? { deploymentGeneration } : {}),
     };
     engine.register(rule);
   } else {
@@ -1135,21 +1149,23 @@ function registerUiRule(
   }
 }
 
-/** Load all enabled UI rules from DB into the engine on startup */
+/**
+ * Startup: register every enabled automation from its verified active deployment
+ * (F2-D2). Fires nothing and replays nothing. Pass `activation` to share runtime status
+ * with the routes; otherwise one is built for this engine.
+ */
 export function loadUiRules(
   engine: AutomationEngine,
   db: DatabaseType,
   registry: DeviceRegistry,
   commandService: CommandService,
   conditionRegistry?: ConditionRegistry,
+  deployments?: Pick<DeploymentStore, "capture">,
+  activation?: ActivationService,
 ): void {
-  const rows = db.prepare("SELECT * FROM automation_rules WHERE enabled = 1").all() as StoredRule[];
-  if (rows.length === 0) return;
-
-  let loaded = 0;
-  for (const row of rows) {
-    registerUiRule(engine, registry, commandService, row, conditionRegistry);
-    loaded++;
-  }
-  logger.info({ loaded }, "Loaded UI automation rules from database");
+  const service = activation ?? createActivationService({
+    db, engine, deployments,
+    register: (row, generation) => registerUiRule(engine, registry, commandService, row as StoredRule, conditionRegistry, generation),
+  });
+  service.startup();
 }

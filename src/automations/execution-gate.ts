@@ -30,6 +30,21 @@ export interface ExecutionRequest {
   coalesceKey?: string;
   /** Thunk called when the request is admitted. */
   execute: () => Promise<unknown>;
+  /**
+   * Checked when a queued request is about to start: false means the source it was
+   * submitted for has been replaced, disabled or deleted (F2-D2), and it is dropped
+   * instead of running superseded code. Absent means always current.
+   */
+  isCurrent?: () => boolean;
+  /** Called once if the request is dropped as superseded, so a waiting caller settles. */
+  onSuperseded?: () => void;
+}
+
+/** Whether a rule's running executions finished within a drain's time limit. */
+export interface IdleResult {
+  idle: boolean;
+  /** Executions of the rule still running when the wait ended (0 when idle). */
+  running: number;
 }
 
 /**
@@ -58,6 +73,8 @@ export interface GateStats {
 export interface ExecutionGateDeps {
   onDrop?: (ruleId: string, deviceId: string, topic: string) => void;
   onSuppress?: (ruleId: string, deviceId: string, topic: string) => void;
+  /** A queued request was dropped because its source is no longer current. */
+  onSupersede?: (ruleId: string, deviceId: string, topic: string) => void;
 }
 
 /** Internal bookkeeping for a queued execution. */
@@ -84,6 +101,8 @@ export class ExecutionGate {
   private readonly queues = new Map<string, QueuedEntry[]>();
   /** Set of dedup keys currently active or queued. */
   private readonly dedupKeys = new Set<string>();
+  /** ruleId → callers waiting for the rule to have no running execution. */
+  private readonly idleWaiters = new Map<string, Array<() => void>>();
 
   constructor(config?: Partial<GateConfig>, deps: ExecutionGateDeps = {}) {
     this.config = {
@@ -167,6 +186,59 @@ export class ExecutionGate {
 
     // Drain queued executions until at capacity or queues exhausted.
     this.drain();
+
+    if (this.activeCount(entry.ruleId) === 0) {
+      const waiters = this.idleWaiters.get(entry.ruleId);
+      this.idleWaiters.delete(entry.ruleId);
+      for (const wake of waiters ?? []) wake();
+    }
+  }
+
+  /** Executions of `ruleId` running now. */
+  activeCount(ruleId: string): number {
+    let count = 0;
+    for (const entry of this.activeSet.values()) if (entry.ruleId === ruleId) count += 1;
+    return count;
+  }
+
+  /**
+   * Drop every queued request for `ruleId` (F2-D2: its source was replaced, disabled or
+   * deleted). Running executions are not touched. Returns how many were dropped.
+   */
+  purge(ruleId: string): number {
+    const queue = this.queues.get(ruleId);
+    if (!queue) return 0;
+    this.queues.delete(ruleId);
+    for (const entry of queue) this.supersede(entry);
+    return queue.length;
+  }
+
+  /**
+   * Resolve once `ruleId` has no running execution, or after `timeoutMs` with how many
+   * are still running. Never rejects. Queued requests are not counted; purge them first.
+   */
+  waitForIdle(ruleId: string, timeoutMs: number): Promise<IdleResult> {
+    if (this.activeCount(ruleId) === 0) return Promise.resolve({ idle: true, running: 0 });
+    return new Promise((resolve) => {
+      let settled = false;
+      const wake = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ idle: true, running: 0 });
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        const waiters = this.idleWaiters.get(ruleId)?.filter((w) => w !== wake);
+        if (waiters?.length) this.idleWaiters.set(ruleId, waiters);
+        else this.idleWaiters.delete(ruleId);
+        resolve({ idle: false, running: this.activeCount(ruleId) });
+      }, Math.max(0, timeoutMs));
+      const list = this.idleWaiters.get(ruleId) ?? [];
+      list.push(wake);
+      this.idleWaiters.set(ruleId, list);
+    });
   }
 
   /**
@@ -220,6 +292,13 @@ export class ExecutionGate {
         this.queues.delete(ruleId);
       }
 
+      // A request whose source was replaced, disabled or deleted after it queued is
+      // dropped rather than run on superseded code.
+      if (entry.request.isCurrent && !entry.request.isCurrent()) {
+        this.supersede(entry);
+        continue;
+      }
+
       // The dedup key is already in the set from when it was enqueued.
       // Admit it as active now.
       const handle = randomUUID();
@@ -232,6 +311,13 @@ export class ExecutionGate {
       // Fire the thunk.
       void entry.request.execute().finally(() => this.complete(handle));
     }
+  }
+
+  /** Drop a queued entry as superseded: free its dedup key and settle its caller. */
+  private supersede(entry: QueuedEntry): void {
+    this.dedupKeys.delete(entry.dedupKey);
+    this.deps.onSupersede?.(entry.request.ruleId, entry.request.deviceId, entry.request.topic);
+    entry.request.onSuperseded?.();
   }
 
   /**

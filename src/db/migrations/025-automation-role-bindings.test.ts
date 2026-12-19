@@ -52,7 +52,8 @@ describe("migration 025 (automation role bindings)", () => {
     `);
     const before = { rules: rows(db, "automation_rules"), metadata: rows(db, "automation_package_metadata"), library: rows(db, "library_projects") };
     runMigrations(db, migrations, { skipCheckpoint: true });
-    expect(rows(db, "automation_rules")).toEqual(before.rules);
+    // Later migrations add columns (026 history, 027 the active pointer); every original value is kept.
+    expect(rows(db, "automation_rules").map((row) => Object.fromEntries(Object.entries(row).filter(([k]) => k in before.rules[0]!)))).toEqual(before.rules);
     expect(rows(db, "library_projects")).toEqual(before.library);
     expect(rows(db, "automation_package_metadata")).toEqual(before.metadata.map((row) => ({ ...row, installed_from_digest: null })));
     expect(rows(db, "automation_role_bindings")).toEqual([]);
