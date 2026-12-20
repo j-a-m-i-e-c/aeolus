@@ -37,6 +37,7 @@ import type { RoleBindings } from "../../project-package/role-bindings.js";
 import type { PackageRole } from "../../project-package/package-codec.js";
 import { eventBus, CONFIGURATION_INVALIDATED } from "../../core/event-bus.js";
 import logger from "../../logger.js";
+import { planEventReductions, withDeploymentReevaluation } from "../../event-subscriptions/re-evaluation.js";
 
 /** Preview compiles running at once; more get 503. */
 export const MAX_CONCURRENT_PREVIEWS = 2;
@@ -333,7 +334,11 @@ export function createDeploymentRoutes(options: DeploymentRouteOptions): Router 
           reason: "drain-timeout", running: drained.running, timeoutMs: drained.timeoutMs,
         });
       }
-      restored = db.transaction(() => {
+      // F3-E2: the approvals the restored version ends, journaled with the restore as one
+      // intent. Restoring a digest an approval was made for never brings that approval back;
+      // only an approval that still matches stays.
+      const reevaluation = planEventReductions(db, id, compiled.compiled.events, Date.now(), actor, "restore");
+      restored = withDeploymentReevaluation(db, reevaluation, () => {
         const now = db.prepare("SELECT revision, enabled FROM automation_rules WHERE id = ?").get(id) as { revision: number; enabled: number } | undefined;
         if (!now) throw new NotFoundError("Automation not found");
         if (now.revision !== expectedRevision) throw revisionChanged(now.revision);
@@ -361,7 +366,7 @@ export function createDeploymentRoutes(options: DeploymentRouteOptions): Router 
           throw new Error("The stored version after the restore does not match the version chosen");
         }
         return { generation: capture.generation, revision: expectedRevision + 1 };
-      })();
+      });
     } catch (error) {
       failure = error;
     }

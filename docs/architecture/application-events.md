@@ -1,6 +1,6 @@
 # Declared application events (F3)
 
-**Status:** design approved for staged implementation; **E1 is implemented and accepted** at `62596f9` ([E1 as built](#e1-as-built)). **The detailed E2 design is in this revision, for architecture review** (§6 to §9, the [test plan](#e2-test-plan), the [checkpoints](#e2-checkpoints-and-acceptance-gates) and the [open decisions](#open-decisions-for-the-e2-review)). **E2-C1 (storage and journal foundations) is implemented and awaiting review** ([E2-C1 as built](#e2-c1-as-built)); later checkpoints need approval, and E3 separately. The D0 inventory was taken at `03762cb`, when the latest migration was 028; E1 adds no migration. The decision record is [ADR-0029](../adr/0029-declared-application-events.md).
+**Status:** design approved for staged implementation; **E1 is implemented and accepted** at `62596f9` ([E1 as built](#e1-as-built)). **The detailed E2 design is in this revision, for architecture review** (§6 to §9, the [test plan](#e2-test-plan), the [checkpoints](#e2-checkpoints-and-acceptance-gates) and the [open decisions](#open-decisions-for-the-e2-review)). **E2-C1 is accepted** at `d85874c` ([E2-C1 as built](#e2-c1-as-built)). **E2-C2 (approvals and re-evaluation) is implemented and awaiting review** ([E2-C2 as built](#e2-c2-as-built)). C3 needs approval, and E3 separately. The D0 inventory was taken at `03762cb`, when the latest migration was 028; E1 adds no migration. The decision record is [ADR-0029](../adr/0029-declared-application-events.md).
 
 Decisions 1 to 9 were provisionally approved on 19 December 2026. The E1 review approved decisions 10 to 12, approved decision 13 provisionally, and added two amendments:
 
@@ -608,6 +608,36 @@ Tests:
 - `f3-e2-delete-route.integration.test.ts` (3): DELETE through the real routes ends approvals as producer and as subscriber, and a stale revision ends nothing.
 
 Each database and code guard was checked by removing it and seeing at least one test fail (37 removals).
+
+## E2-C2 as built
+
+C2 adds the approval API, re-evaluation in every path that activates a deployment, and startup reconciliation. Nothing dispatches, and the `events` trigger, provenance, buckets and UI are C3 and E3.
+
+| Part | Where |
+|---|---|
+| The admin API (§6.4): listing, discovery, bind, approve, withdraw; `If-Match`, or `If-None-Match: *` for a first binding; public demo refused; invalidations only after a commit | `src/api/routes/event-subscription.routes.ts` |
+| `activeEventContracts`, `planEventReductions`, `withDeploymentReevaluation`, `reconcileEventSubscriptions` | `src/event-subscriptions/re-evaluation.ts` |
+| Project save, rule update with a project, and F2 restore: the plan is computed before the transaction and journaled with it as one intent | `src/api/routes/automation.routes.ts`, `src/api/routes/deployment.routes.ts` |
+| Startup: journal verified and replayed, then reconciliation, then registration | `src/index.ts` |
+| Store: revision preconditions; approval refused from `withdrawn` | `src/event-subscriptions/subscription-store.ts` |
+| Migration 030: `withdrawn` → `approved` refused to direct SQL | `src/db/migrations/030-event-subscriptions-rebind-after-withdrawal.ts` |
+
+What re-evaluation compares, against the contracts the automation is about to run:
+
+- **as producer**, each approved subscription: the event missing → `unavailable` (`producer-not-declaring`); a different digest → `stale` (`producer-contract-changed`). The digest covers name, version and schema, so a version change is a digest change and a description change is not;
+- **as consumer**, each approved subscription: the alias missing → `unavailable` (`alias-removed`); a different event or version → `stale` (`consumer-declaration-changed`);
+- `pending` and `stale` rows whose counterpart disappears become `unavailable` in the same transaction, unjournaled, since no approval ends.
+
+Package install and metadata saves do not re-evaluate: an install creates a new automation, and a metadata save cannot change the files. Deletion stays on the C1 path.
+
+**Deviation: migration 030.** §6.2 says a withdrawn subscription leaves `withdrawn` only by a rebind. The store and the route refuse an approval of it; migration 030 adds the same rule as a trigger, beside migration 029's identity triggers, so direct SQL cannot skip it either.
+
+Tests:
+
+- `f3-e2-c2-approvals.integration.test.ts` (33, real routes, real journal on disk): every allowed and refused transition, with one invalidation per success and none for a refusal; a stale `expectedDigest`; producer and consumer saves (description only, schema, version, no longer publishing, alias removed, version or event changed, unapproved rows, rename without a project, rule update with a project); restores to matching and nonmatching contracts, and the approved digest restored after the approval went stale; `503` for a journal failure during a producer save, a restore and a withdrawal, with projection, revision, generation and approval unchanged; both rollback scenarios; startup reconciliation, deferred while the journal is unwritable, a crash after a save's intent, and recovery after a detected restore; package export and install; concurrent approvals, first bindings, a withdrawal racing an approval, and a producer save racing an approval.
+- `030-event-subscriptions-rebind-after-withdrawal.test.ts` (2) and `startup-order.test.ts` (2, the composition root's order and mount).
+
+Each C2 guard was checked by removing it and seeing at least one test fail (22 removals). Two planned guards were removed as redundant when no test could tell them apart from others: a separate producer-version comparison (the digest covers the version) and a route-level withdrawn check (the store and migration 030 refuse it).
 
 ## E2 test plan
 

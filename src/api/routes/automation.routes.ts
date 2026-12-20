@@ -38,6 +38,7 @@ import type { ProjectApiStore } from "../../project-api/publication-store.js";
 import logger from "../../logger.js";
 import { deletionReductions } from "../../event-subscriptions/event-authority.js";
 import { withEventReduction } from "../../event-subscriptions/subscription-store.js";
+import { NO_REEVALUATION, planEventReductions, withDeploymentReevaluation } from "../../event-subscriptions/re-evaluation.js";
 
 interface StoredRule {
   id: string;
@@ -203,7 +204,9 @@ export function createAutomationRoutes(
       throw error;
     }
 
-    db.transaction(() => {
+    // F3-E2: the approvals this version ends, journaled with the save as one intent.
+    const reevaluation = planEventReductions(db, id, compiled.events, Date.now(), req.user?.userId ?? "unknown", "save");
+    withDeploymentReevaluation(db, reevaluation, () => {
       const updated = db.prepare(`UPDATE automation_rules
         SET script_source = ?, compiled_js = ?, structured_metadata = NULL,
             ui_source = ?, compiled_ui = ?, revision = revision + 1
@@ -214,7 +217,7 @@ export function createAutomationRoutes(
       }
       saveAutomationProject(db, id, compiled);
       activation.commit(id, { origin: "source", actor: req.user?.userId ?? "unknown" });
-    })();
+    });
 
     const runtime = activation.reconcile(id);
     const updated = queryRuleById(db, id)!;
@@ -571,7 +574,11 @@ export function createAutomationRoutes(
         throw new BadRequestError("script automation has no compiled Automation Project runtime projection");
       }
 
-      db.transaction(() => {
+      // F3-E2: only a new project changes the contracts; anything else keeps them.
+      const reevaluation = compiledProject
+        ? planEventReductions(db, id, compiledProject.events, Date.now(), req.user?.userId ?? "unknown", "save")
+        : NO_REEVALUATION;
+      withDeploymentReevaluation(db, reevaluation, () => {
         const result = compiledProject
           ? db.prepare(
               `UPDATE automation_rules SET name = ?, trigger_topic = ?, condition_type = ?, condition_value = ?, script_source = ?, compiled_js = ?, structured_metadata = ?, ui_source = ?, compiled_ui = ?, trigger_type = ?, cron_expression = ?, revision = revision + 1 WHERE id = ? AND revision = ?`
@@ -597,7 +604,7 @@ export function createAutomationRoutes(
         if (compiledProject) saveAutomationProject(db, id, compiledProject);
         // A trigger or condition change is deployable too; a rename alone records nothing.
         activation.commit(id, { origin: "source", actor: req.user?.userId ?? "unknown" });
-      })();
+      });
 
       const runtime = activation.reconcile(id);
       const updated = queryRuleById(db, id)!;

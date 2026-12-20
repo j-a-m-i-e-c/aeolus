@@ -21,6 +21,7 @@ import { createAutomationPackageRoutes, createProjectPackageRoutes } from "../ap
 import { createRoleBindings } from "../project-package/role-bindings.js";
 import { createDeploymentStore, type DeploymentLimits } from "../project-deployments/deployment-store.js";
 import { createDeploymentRoutes } from "../api/routes/deployment.routes.js";
+import { createEventSubscriptionRoutes } from "../api/routes/event-subscription.routes.js";
 import { createDataStoreRoutes } from "../api/routes/data-store.routes.js";
 import { createLayoutRoutes } from "../api/routes/layout.routes.js";
 import { createSystemRoutes } from "../api/routes/system.routes.js";
@@ -228,6 +229,10 @@ export function createTestApp(
   });
   app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), devices: () => registry.getAll(), activation, publicDemo: options?.publicDemo }));
   if (deployments) app.use("/api/automations", createDeploymentRoutes({ db, deployments, requireAutomation, roleBindings, activation, publicDemo: options?.publicDemo }));
+  // Event subscriptions (F3-E2), on databases with migration 029.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_event_subscriptions'").get()) {
+    app.use("/api", createEventSubscriptionRoutes({ db, publicDemo: options?.publicDemo }));
+  }
   app.use("/api/project-packages", createProjectPackageRoutes({ db, devices: () => registry.getAll(), connectorKnown: (type) => type === "aeolus-remote", roleBindings, activation, publicDemo: options?.publicDemo }));
   app.use("/api/automations", createAutomationRoutes(
     engine,

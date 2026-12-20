@@ -67,6 +67,7 @@ import { projectDeployments } from "./026-project-deployments.js";
 import { activeDeployments } from "./027-active-deployments.js";
 import { deploymentNotes } from "./028-deployment-notes.js";
 import { eventSubscriptions } from "./029-event-subscriptions.js";
+import { eventSubscriptionsRebindAfterWithdrawal } from "./030-event-subscriptions-rebind-after-withdrawal.js";
 
 export const migrations: Migration[] = [
   baseline,                      // id 1
@@ -98,4 +99,5 @@ export const migrations: Migration[] = [
   activeDeployments,                // id 27
   deploymentNotes,                  // id 28
   eventSubscriptions,               // id 29
+  eventSubscriptionsRebindAfterWithdrawal, // id 30
 ];

@@ -304,6 +304,8 @@ describe("replay onto an earlier copy (property)", () => {
         if (st.kind === "snapshot") { snapshots.push({ image: db.serialize(), epoch: journal.length }); continue; }
         const row = s.get(slots[st.slot]!)!;
         if (st.kind === "approve") {
+          // A withdrawn row is bound again first (§6.2).
+          if (row.status === "withdrawn") s.bind({ subscriberAutomationId: row.subscriber_automation_id, alias: row.alias, eventName: "tank.low", eventVersion: 1, producerAutomationId: row.producer_automation_id! }, "u");
           if (row.status !== "approved") s.approve(row.id, D1, "u");
           continue;
         }

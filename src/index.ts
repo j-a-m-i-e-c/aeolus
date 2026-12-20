@@ -75,6 +75,8 @@ import { createAutomationPackageRoutes, createProjectPackageRoutes } from "./api
 import { createRoleBindings } from "./project-package/role-bindings.js";
 import { createDeploymentStore } from "./project-deployments/deployment-store.js";
 import { createDeploymentRoutes } from "./api/routes/deployment.routes.js";
+import { createEventSubscriptionRoutes } from "./api/routes/event-subscription.routes.js";
+import { reconcileEventSubscriptions } from "./event-subscriptions/re-evaluation.js";
 import { createLayoutRoutes } from "./api/routes/layout.routes.js";
 import { createDataStoreRoutes } from "./api/routes/data-store.routes.js";
 import { createSharedStateRoutes } from "./api/routes/shared-state.routes.js";
@@ -451,6 +453,9 @@ async function main(): Promise<void> {
     db, engine, deployments,
     register: (row, generation, extras) => registerUiRule(engine, registry, commandService, row as Parameters<typeof registerUiRule>[3], conditionRegistry, generation, extras),
   });
+  // F3-E2 (§6a step 3): the journal was verified and replayed above; end every event approval
+  // that no longer matches the active deployments, journaled, before anything registers.
+  reconcileEventSubscriptions(db);
   loadUiRules(engine, db, registry, commandService, conditionRegistry, deployments, activation);
 
 
@@ -637,6 +642,7 @@ async function main(): Promise<void> {
   // routes; inspect and the inert Library, admin only. None of it registers or runs anything.
   app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), devices: () => registry.getAll(), activation, publicDemo: config.publicDemo.enabled }));
   app.use("/api/automations", createDeploymentRoutes({ db, deployments, requireAutomation, roleBindings, activation, publicDemo: config.publicDemo.enabled }));
+  app.use("/api", createEventSubscriptionRoutes({ db, publicDemo: config.publicDemo.enabled }));
   app.use("/api/project-packages", createProjectPackageRoutes({
     db,
     devices: () => registry.getAll(),

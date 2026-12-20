@@ -522,9 +522,13 @@ A project can declare the events it publishes in an optional
 - **Saving** checks the file. Errors are reported on `contracts/events.json`
   and nothing is saved. The file is deployed content: changing it creates a new
   deployment generation, and restoring a generation restores its contracts.
-- **Subscriptions** are declarations only for now. Binding an alias to a
-  producer, approval and delivery are not implemented yet; consumers still use
-  topic triggers.
+- **Subscriptions** can be bound to a producer and approved by an admin through
+  the [event subscription API](api.md#event-subscriptions-admin-only). An
+  approval binds the producer's contract digest. A save or restore of either
+  automation that no longer matches it ends it (`stale` or `unavailable`),
+  journaled with the save; a description-only change does not. Delivery to
+  approved subscriptions is not implemented yet; consumers still use topic
+  triggers.
 
 When Logic emits a declared name, the host checks it before anything is
 published:

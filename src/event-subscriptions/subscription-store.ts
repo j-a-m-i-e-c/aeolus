@@ -58,11 +58,23 @@ export interface DecisionRow {
 }
 
 export class EventSubscriptionError extends Error {
-  constructor(readonly code: "not-found" | "conflict" | "suspended", message: string) {
+  constructor(
+    readonly code: "not-found" | "conflict" | "suspended",
+    message: string,
+    /** A stable reason for a conflict, for the API (`revision-changed`, `needs-rebind`, …). */
+    readonly reason?: string,
+  ) {
     super(message);
     this.name = "EventSubscriptionError";
   }
 }
+
+/**
+ * The revision a mutation expects: the row's current revision, or `null` when the slot must
+ * not be bound yet. Checked synchronously before anything is written; nothing can interleave
+ * between the check and the commit in the one backend process.
+ */
+export type ExpectedRevision = number | null | undefined;
 
 export interface BindInput {
   subscriberAutomationId: string;
@@ -101,6 +113,15 @@ export function createEventSubscriptionStore(db: DatabaseType, options: EventSub
     return row;
   }
 
+  /** `undefined` skips the check (storage tests); the API always passes one. */
+  function checkRevision(row: SubscriptionRow | undefined, expected: ExpectedRevision): void {
+    if (expected === undefined) return;
+    if (expected === null && row) throw new EventSubscriptionError("conflict", "This alias is already bound; send If-Match with its revision", "revision-changed");
+    if (expected !== null && (!row || row.revision !== expected)) {
+      throw new EventSubscriptionError("conflict", "This subscription changed on the server", "revision-changed");
+    }
+  }
+
   function decide(row: SubscriptionRow, kind: DecisionKind, fields: { digest?: string | null; endedApprovalId?: string | null; reason?: string | null; actor: string; journalSeq?: number | null; at: number; id?: string; producerRef?: string }): string {
     const id = fields.id ?? randomUUID();
     db.prepare(`INSERT INTO project_event_subscription_decisions
@@ -137,9 +158,10 @@ export function createEventSubscriptionStore(db: DatabaseType, options: EventSub
      * Bind a consumer slot to a producer (→ `pending`), or rebind it. Rebinding an approved
      * slot ends its approval through the journal first, in the same transaction.
      */
-    bind(input: BindInput, actor: string): SubscriptionRow {
+    bind(input: BindInput, actor: string, expectedRevision?: ExpectedRevision): SubscriptionRow {
       const at = now();
       const existing = bySlot(input.subscriberAutomationId, input.alias);
+      checkRevision(existing, expectedRevision);
       if (!existing) {
         const id = randomUUID();
         db.transaction(() => {
@@ -171,13 +193,16 @@ export function createEventSubscriptionStore(db: DatabaseType, options: EventSub
      * Refused while machine access is suspended (E2-4), for a row already approved, and
      * for one whose producer no longer exists.
      */
-    approve(subscriptionId: string, digest: string, actor: string): SubscriptionRow {
+    approve(subscriptionId: string, digest: string, actor: string, expectedRevision?: ExpectedRevision): SubscriptionRow {
       if (machineAccess().suspended()) {
         throw new EventSubscriptionError("suspended", "Event subscriptions cannot be approved while machine access is suspended; recover machine access first");
       }
       const row = required(subscriptionId);
-      if (row.status === "approved") throw new EventSubscriptionError("conflict", "This subscription is already approved");
-      if (!row.producer_automation_id) throw new EventSubscriptionError("conflict", "The bound producer no longer exists; bind the subscription to a producer again");
+      checkRevision(row, expectedRevision);
+      if (row.status === "approved") throw new EventSubscriptionError("conflict", "This subscription is already approved", "already-approved");
+      // Only a rebind leaves `withdrawn` (§6.2); migration 030 refuses it to direct SQL too.
+      if (row.status === "withdrawn") throw new EventSubscriptionError("conflict", "A withdrawn subscription must be bound again before it can be approved", "needs-rebind");
+      if (!row.producer_automation_id) throw new EventSubscriptionError("conflict", "The bound producer no longer exists; bind the subscription to a producer again", "producer-missing");
       const at = now();
       db.transaction(() => {
         const approvalId = decide(row, "approve", { digest, actor, at });
@@ -190,8 +215,9 @@ export function createEventSubscriptionStore(db: DatabaseType, options: EventSub
     },
 
     /** Withdraw (→ `withdrawn`). Ending an approval is journaled; refused when the journal cannot record it. */
-    withdraw(subscriptionId: string, actor: string): SubscriptionRow {
+    withdraw(subscriptionId: string, actor: string, expectedRevision?: ExpectedRevision): SubscriptionRow {
       const row = required(subscriptionId);
+      checkRevision(row, expectedRevision);
       if (row.status === "withdrawn") return row;
       const at = now();
       const targets = ending(row, "withdrawn", "admin", actor, at);
