@@ -164,7 +164,7 @@ async function main(): Promise<void> {
     const status = machineAccessService.status();
     if (status.suspended) {
       logger.error(
-        { reason: status.reason, credentials: status.invalidates.credentials, grants: status.invalidates.grants },
+        { reason: status.reason, credentials: status.invalidates.credentials, grants: status.invalidates.grants, eventApprovals: status.invalidates.eventApprovals },
         "Machine access is suspended: Project API callers get 503 until an admin runs access recovery (Endpoints, or aeolus-secrets access-recovery)",
       );
     } else {

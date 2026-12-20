@@ -15,6 +15,9 @@ import { journalContext, openSecret, type RootKey } from "../secrets/envelope.js
 import { keyById } from "../secrets/keyring.js";
 import { secretCodec } from "../secrets/secret-store.js";
 import type { JournalOp } from "./journal.js";
+import {
+  applyEventReductions, liveEventApprovals, validEventTargets, withdrawAllApprovals, type EventReductionTargets,
+} from "../event-subscriptions/event-authority.js";
 
 export type GrantRevokeReason = "revoked" | "unpublished" | "route-changed" | "api-deleted" | "publication-withdrawn" | "access-recovery" | "slug-retired";
 
@@ -29,7 +32,11 @@ export type ReductionTargets = {
   "client.disable": { clientId: string; at: number };
   "grants.revoke": { grantIds: string[]; at: number; revokedBy: string; reason: GrantRevokeReason };
   "api.unpublish": { apiId: string; grantIds: string[]; at: number; revokedBy: string };
-  "api.delete": { apiId: string; automationId: string; grantIds: string[]; at: number; revokedBy: string };
+  /**
+   * `events` (F3-E2): the event approvals the deleted automation ended, in the same intent.
+   * Absent from records written before E2, which replay exactly as they did.
+   */
+  "api.delete": { apiId: string; automationId: string; grantIds: string[]; at: number; revokedBy: string; events?: EventReductionTargets | null };
   "publisher.withdrawn": PublisherWithdrawal;
   "access.recovery": { recoveryId: string; at: number };
   /** An API stops answering to `slug`: renamed to `newSlug`. */
@@ -48,6 +55,8 @@ export type ReductionTargets = {
   /** The listed refresh sessions, and with `userId` every session that user held at `at`. */
   "sessions.revoke": { sessionIds: string[]; userId: string | null; at: number };
   "mqtt.credential.delete": { credentialId: string; username: string; at: number };
+  /** F3-E2: approvals of event subscriptions ended, each named by its approval id. */
+  "event.subscriptions.reduce": EventReductionTargets;
 };
 
 /** The sealed-hash location of a journaled password change. */
@@ -70,13 +79,23 @@ export interface ReductionEffect {
   users: number;
   sessions: number;
   mqttCredentials: number;
+  /** Event subscription approvals ended (F3-E2). */
+  eventApprovals: number;
 }
 
-export const emptyEffect = (): ReductionEffect => ({ credentials: 0, grants: 0, clients: 0, apis: 0, users: 0, sessions: 0, mqttCredentials: 0 });
+export const emptyEffect = (): ReductionEffect => ({ credentials: 0, grants: 0, clients: 0, apis: 0, users: 0, sessions: 0, mqttCredentials: 0, eventApprovals: 0 });
 
 export interface ApplyOptions {
   /** Root keys for sealed targets (replay passes the journal's keyring). Defaults to the installed codec's. */
   keyFor?: (id: string) => RootKey | undefined;
+  /**
+   * The journal sequence of the durable record being applied: the intent's seq on the live
+   * path and in replay, or a recovery journal's start epoch. Event decisions record it, and
+   * an operation that ends an event approval refuses to run without it.
+   */
+  journalSeq?: number;
+  /** Startup replay onto a database that missed the record. */
+  replay?: boolean;
 }
 
 export class ReductionTargetError extends Error {
@@ -106,7 +125,11 @@ export function checkTargets(op: JournalOp, t: Record<string, unknown>): Reducti
       if (!ids(t.grantIds) || !time(t.at) || !str(t.revokedBy) || !REASONS.includes(t.reason as GrantRevokeReason)) bad("grantIds, at, revokedBy, reason");
       break;
     case "api.unpublish": if (!str(t.apiId) || !ids(t.grantIds) || !time(t.at) || !str(t.revokedBy)) bad("apiId, grantIds, at, revokedBy"); break;
-    case "api.delete": if (!str(t.apiId) || !str(t.automationId) || !ids(t.grantIds) || !time(t.at) || !str(t.revokedBy)) bad("apiId, automationId, grantIds, at, revokedBy"); break;
+    case "api.delete":
+      if (!str(t.apiId) || !str(t.automationId) || !ids(t.grantIds) || !time(t.at) || !str(t.revokedBy)
+        || !(t.events === undefined || t.events === null || validEventTargets(t.events))) bad("apiId, automationId, grantIds, at, revokedBy, events");
+      break;
+    case "event.subscriptions.reduce": if (!validEventTargets(t)) bad("reductions, at, by, cause"); break;
     case "publisher.withdrawn": if (!validWithdrawal(t)) bad("userId, reason, apis, grantIds, at, revokedBy"); break;
     case "user.delete":
     case "user.demote":
@@ -188,6 +211,11 @@ export function applyReduction(db: DatabaseType, plan: ReductionPlan, options: A
       const reason = plan.op === "api.delete" ? "api-deleted" : "unpublished";
       effect.grants = revokeGrantIds(db, t.grantIds, t.at, t.revokedBy, reason) + revokeApiGrants(db, t.apiId, t.at, t.revokedBy, reason);
       effect.apis = unpublish(db, t.apiId, t.at);
+      if (plan.op === "api.delete" && plan.targets.events) effect.eventApprovals = applyEventReductions(db, plan.targets.events, eventOptions(plan.op, options));
+      break;
+    }
+    case "event.subscriptions.reduce": {
+      effect.eventApprovals = applyEventReductions(db, plan.targets, eventOptions(plan.op, options));
       break;
     }
     case "publisher.withdrawn": {
@@ -275,15 +303,22 @@ export function applyReduction(db: DatabaseType, plan: ReductionPlan, options: A
       effect.credentials = db.prepare("UPDATE api_credentials SET revoked_at = ? WHERE revoked_at IS NULL AND created_at <= ?").run(t.at, t.at).changes;
       effect.grants = db.prepare("UPDATE api_grants SET revoked_at = ?, revoked_by = 'access-recovery', revoke_reason = 'access-recovery' WHERE revoked_at IS NULL AND granted_at <= ?")
         .run(t.at, t.at).changes;
+      // F3-E2: every event approval given by then, in both recovery modes and in replay.
+      effect.eventApprovals = withdrawAllApprovals(db, t.at, { journalSeq: options.journalSeq ?? 0, replay: options.replay ?? false });
       break;
     }
   }
   return effect;
 }
 
+function eventOptions(op: string, options: ApplyOptions): { journalSeq: number; replay: boolean } {
+  if (options.journalSeq === undefined) throw new ReductionTargetError(op, "the journal sequence that recorded it");
+  return { journalSeq: options.journalSeq, replay: options.replay ?? false };
+}
+
 /** Machine authority that would work if access were not suspended. */
-export function liveMachineAuthority(db: DatabaseType, now: number): { credentials: number; grants: number } {
+export function liveMachineAuthority(db: DatabaseType, now: number): { credentials: number; grants: number; eventApprovals: number } {
   const credentials = (db.prepare("SELECT COUNT(*) AS n FROM api_credentials WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)").get(now) as { n: number }).n;
   const grants = (db.prepare("SELECT COUNT(*) AS n FROM api_grants WHERE revoked_at IS NULL").get() as { n: number }).n;
-  return { credentials, grants };
+  return { credentials, grants, eventApprovals: liveEventApprovals(db) };
 }

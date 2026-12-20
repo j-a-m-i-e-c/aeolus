@@ -698,7 +698,7 @@ describe("automation.routes", () => {
       expect(projectApis.deleteWithAutomation).toHaveBeenCalledWith("rule-with-api", {
         actor: { userId: "u-admin", username: "admin" },
         requestId: expect.any(String),
-      }, expect.any(Function));
+      }, expect.any(Function), null);
     });
   });
 

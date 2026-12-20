@@ -102,8 +102,8 @@ export interface AccessStatus {
   reason: SuspensionReason | null;
   /** What recovery would do: append to the trusted journal, or replace an untrusted one. */
   recovery: "journaled" | "discard-untrusted-journal";
-  /** What recovery would revoke now. */
-  invalidates: { credentials: number; grants: number };
+  /** What recovery would revoke now, including event subscription approvals (F3-E2). */
+  invalidates: { credentials: number; grants: number; eventApprovals: number };
   /** Withdrawals re-applied from the journal when a restore was detected. */
   reapplied: number | null;
 }
@@ -112,13 +112,20 @@ export interface RecoveryReport {
   mode: "journaled" | "discard-untrusted-journal";
   revokedCredentials: number;
   revokedGrants: number;
+  /** Event subscription approvals withdrawn (F3-E2). */
+  revokedEventApprovals: number;
   /** Where an untrusted journal was moved, when one was. */
   archivedJournal: string | null;
 }
 
 /** What the stores and routes depend on. */
 export interface MachineAccess {
-  reduce<T>(plan: ReductionPlan, apply: () => T): T;
+  /**
+   * Make `plan` durable in the journal, then run `apply` in one transaction with it.
+   * `apply` receives the sequence of the intent just made durable, which an event
+   * reduction records in its decisions.
+   */
+  reduce<T>(plan: ReductionPlan, apply: (journalSeq: number) => T): T;
   suspended(): boolean;
 }
 
@@ -279,7 +286,7 @@ export class MachineAccessService implements MachineAccess {
       if (marker) return { reason: "journal-missing", detail: null };
       if (state.epoch !== 0) return { reason: "journal-missing", detail: null };
       const live = liveMachineAuthority(this.db, this.now());
-      if (live.credentials > 0 || live.grants > 0) return { reason: "initialisation-required", detail: null };
+      if (live.credentials > 0 || live.grants > 0 || live.eventApprovals > 0) return { reason: "initialisation-required", detail: null };
       if (state.suspended) return { reason: "initialisation-required", detail: null };
       this.initialise(0, null);
       return none;
@@ -328,7 +335,8 @@ export class MachineAccessService implements MachineAccess {
     this.db.transaction(() => {
       for (const entry of entries) {
         const plan = checkTargets(entry.op, entry.targets);
-        const effect = applyReduction(this.db, plan, { keyFor: this.keyFor });
+        // The entry's own seq: event decisions name the durable record they come from.
+        const effect = applyReduction(this.db, plan, { keyFor: this.keyFor, journalSeq: entry.seq, replay: true });
         for (const key of Object.keys(total) as Array<keyof ReductionEffect>) total[key] += effect[key];
         if (plan.op === "mqtt.credential.delete" && effect.mqttCredentials > 0) this.startup.revokedMqttUsernames.push(plan.targets.username);
       }
@@ -403,7 +411,7 @@ export class MachineAccessService implements MachineAccess {
     return state.suspended !== 1 || state.suspended_reason === "restore-detected";
   }
 
-  reduce<T>(plan: ReductionPlan, apply: () => T): T {
+  reduce<T>(plan: ReductionPlan, apply: (journalSeq: number) => T): T {
     if (this.busy) throw new MachineAccessError("not-allowed", "A machine access change is already in progress");
     if (this.db.inTransaction) throw new MachineAccessError("not-allowed", "A machine access change cannot start inside an open transaction");
     const state = this.state();
@@ -431,7 +439,7 @@ export class MachineAccessService implements MachineAccess {
       let result: T;
       try {
         result = this.db.transaction(() => {
-          const value = apply();
+          const value = apply(seq);
           this.options.fault?.("in-transaction");
           this.setEpoch(seq);
           return value;
@@ -509,14 +517,14 @@ export class MachineAccessService implements MachineAccess {
     if (mode === "journaled") {
       const recoveryId = randomUUID();
       const at = this.now();
-      const effect = this.reduce({ op: "access.recovery", targets: { recoveryId, at } }, () => {
-        const done = applyReduction(this.db, { op: "access.recovery", targets: { recoveryId, at } });
+      const effect = this.reduce({ op: "access.recovery", targets: { recoveryId, at } }, (journalSeq) => {
+        const done = applyReduction(this.db, { op: "access.recovery", targets: { recoveryId, at } }, { journalSeq });
         this.clearSuspension();
-        writeAudit(this.db, ctx, "access.recovery", { metadata: { mode, revokedCredentials: done.credentials, revokedGrants: done.grants } }, at);
+        writeAudit(this.db, ctx, "access.recovery", { metadata: { mode, revokedCredentials: done.credentials, revokedGrants: done.grants, revokedEventApprovals: done.eventApprovals } }, at);
         return done;
       });
       this.cachedSuspended = this.state().suspended === 1;
-      return { mode, revokedCredentials: effect.credentials, revokedGrants: effect.grants, archivedJournal: null };
+      return { mode, revokedCredentials: effect.credentials, revokedGrants: effect.grants, revokedEventApprovals: effect.eventApprovals, archivedJournal: null };
     }
     if (!options.discardUntrustedJournal) {
       throw new MachineAccessError("needs-discard", "The access journal cannot be trusted, so recovery must replace it. Confirm that the untrusted journal may be archived and a new one started.");
@@ -532,11 +540,14 @@ export class MachineAccessService implements MachineAccess {
     let effect: ReductionEffect = emptyEffect();
     // R1: revoke everything in the database and bump the epoch, still suspended. A copy
     // of the database from before this step is older than the new journal's start.
+    // The new journal starts at that epoch, and its genesis records this recovery: that
+    // is the durable record event decisions name (replay uses the same number, §6a).
+    const startEpoch = resuming ? state.epoch : state.epoch + 1;
     this.db.transaction(() => {
-      effect = applyReduction(this.db, { op: "access.recovery", targets: { recoveryId, at } });
-      if (!resuming) this.setEpoch(state.epoch + 1);
+      effect = applyReduction(this.db, { op: "access.recovery", targets: { recoveryId, at } }, { journalSeq: startEpoch });
+      if (!resuming) this.setEpoch(startEpoch);
       this.setSuspended("recovery-in-progress", null, recoveryId);
-      writeAudit(this.db, ctx, "access.recovery", { metadata: { mode: "discard-untrusted-journal", step: "revoked", revokedCredentials: effect.credentials, revokedGrants: effect.grants } }, at);
+      writeAudit(this.db, ctx, "access.recovery", { metadata: { mode: "discard-untrusted-journal", step: "revoked", revokedCredentials: effect.credentials, revokedGrants: effect.grants, revokedEventApprovals: effect.eventApprovals } }, at);
     })();
     fault?.("recovery-revoked");
     const epoch = this.state().epoch;
@@ -573,7 +584,7 @@ export class MachineAccessService implements MachineAccess {
       writeAudit(this.db, ctx, "access.recovery", { metadata: { mode: "discard-untrusted-journal", step: "completed" } }, this.now());
     })();
     this.epoch = epoch;
-    return { mode: "discard-untrusted-journal", revokedCredentials: effect.credentials, revokedGrants: effect.grants, archivedJournal: archived };
+    return { mode: "discard-untrusted-journal", revokedCredentials: effect.credentials, revokedGrants: effect.grants, revokedEventApprovals: effect.eventApprovals, archivedJournal: archived };
   }
 
   /**
@@ -612,9 +623,14 @@ export function suspendForKeyringRecovery(db: DatabaseType, at: number): void {
  * Run a store change in a transaction: through the journal when it reduces machine
  * access (`plan` is set), directly when it only adds or changes nothing.
  */
-export function withReduction<T>(db: DatabaseType, plan: ReductionPlan | null, body: () => T): T {
-  const run = () => db.transaction(body)();
-  return plan ? machineAccess().reduce(plan, run) : run();
+export function withReduction<T>(db: DatabaseType, plan: ReductionPlan | null, body: (journalSeq: number | null) => T): T {
+  if (!plan) return db.transaction(() => body(null))();
+  return machineAccess().reduce(plan, (journalSeq) => db.transaction(() => body(journalSeq))());
+}
+
+/** Whether a plan ends event subscription approvals, which never fall back to an unjournaled change (E2-3). */
+function endsEventApprovals(plan: ReductionPlan): boolean {
+  return plan.op === "event.subscriptions.reduce" || (plan.op === "api.delete" && Boolean(plan.targets.events));
 }
 
 /**
@@ -631,6 +647,8 @@ export function withAuthorityReduction<T>(db: DatabaseType, plan: ReductionPlan,
     return withReduction(db, plan, body);
   } catch (error) {
     if (!(error instanceof MachineAccessError) || error.code !== "unavailable") throw error;
+    // F3-E2 (E2-3): an event approval never ends without a durable intent.
+    if (endsEventApprovals(plan)) throw error;
     logger.warn({ op: plan.op }, "The access journal could not record this change, so it was made without a journal record: a database restored to before it may not undo it");
     return db.transaction(body)();
   }
@@ -660,7 +678,8 @@ export function machineAccess(): MachineAccess {
  * For unit tests of the stores only (installed by the Vitest setup file): runs the
  * change without a journal. Never installed by the backend.
  */
+let unjournaledSeq = 0;
 export const unjournaledMachineAccessForTests: MachineAccess = {
-  reduce: (_plan, apply) => apply(),
+  reduce: (_plan, apply) => apply(++unjournaledSeq),
   suspended: () => false,
 };

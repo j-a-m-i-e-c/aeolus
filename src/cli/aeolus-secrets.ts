@@ -430,15 +430,19 @@ function withMachineAccess<T>(command: string, options: Map<string, string>, io:
   }
 }
 
+/** Event subscription approvals (F3-E2), mentioned only when there are any. */
+const eventApprovalsLive = (n: number): string => (n > 0 ? `, and ${n} event subscription approval(s) are in force` : "");
+const eventApprovalsEnded = (n: number, verb = "withdraws"): string => (n > 0 ? `, and ${verb} ${n} event subscription approval(s)` : "");
+
 function printStatus(status: AccessStatus, io: CliIo): void {
   if (!status.suspended) {
-    io.out(`Machine access: working. ${status.invalidates.credentials} Project API key(s) and ${status.invalidates.grants} grant(s) are live.`);
+    io.out(`Machine access: working. ${status.invalidates.credentials} Project API key(s) and ${status.invalidates.grants} grant(s) are live${eventApprovalsLive(status.invalidates.eventApprovals)}.`);
     return;
   }
   io.out(`Machine access: SUSPENDED (${status.reason}). Project API callers with a valid key and grant get 503.`);
   io.out(describeSuspension(status.reason));
   if (status.reapplied !== null) io.out(`Revocations re-applied to the restored database: ${status.reapplied}.`);
-  io.out(`Recovery revokes ${status.invalidates.credentials} Project API key(s) and ${status.invalidates.grants} grant(s); new ones must be issued afterwards.`);
+  io.out(`Recovery revokes ${status.invalidates.credentials} Project API key(s) and ${status.invalidates.grants} grant(s)${eventApprovalsEnded(status.invalidates.eventApprovals)}; new ones must be issued afterwards.`);
   io.out(status.reason === "initialisation-required"
     ? "To keep them, if you know they are all current: aeolus-secrets access-init --db <path> --trust-current-state. To revoke them all: aeolus-secrets access-recovery --db <path> --discard-untrusted-journal."
     : status.recovery === "journaled"
@@ -497,7 +501,7 @@ const CLI_ACTOR = { actor: { userId: "cli", username: "aeolus-secrets" }, reques
 function accessRecovery(options: Map<string, string>, io: CliIo): number {
   return withMachineAccess("access-recovery", options, io, (service) => {
     const report = service.recover({ discardUntrustedJournal: options.has("--discard-untrusted-journal"), force: options.has("--force"), actor: CLI_ACTOR });
-    io.out(`Revoked ${report.revokedCredentials} Project API key(s) and ${report.revokedGrants} grant(s).`);
+    io.out(`Revoked ${report.revokedCredentials} Project API key(s) and ${report.revokedGrants} grant(s)${eventApprovalsEnded(report.revokedEventApprovals, "withdrew")}.`);
     if (report.archivedJournal) io.out(`The untrusted access journal was moved to ${report.archivedJournal} (kept, never deleted). A new one was started and verified.`);
     io.out("Machine access is working again, with no keys or grants. Issue new keys and grants in Endpoints, and give the new keys to every consumer (Aeolus Remote connectors on other installations need them too).");
     return 0;

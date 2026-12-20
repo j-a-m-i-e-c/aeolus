@@ -406,7 +406,7 @@ describe("a restored database", () => {
     access().revokeKey(seeded.clientId, seeded.credentialId, ADMIN);
     const service = restoreDatabase(backup);
     expect(canCall(other)).toBe("503");
-    expect(service.status().invalidates).toEqual({ credentials: 1, grants: 4 });
+    expect(service.status().invalidates).toEqual({ credentials: 1, grants: 4, eventApprovals: 0 });
 
     const report = service.recover({ actor: ADMIN });
     expect(report).toMatchObject({ mode: "journaled", revokedCredentials: 1, revokedGrants: 4, archivedJournal: null });

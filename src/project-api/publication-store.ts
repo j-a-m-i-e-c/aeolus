@@ -20,6 +20,8 @@ import { parseApiManifest, type CompiledApiRoute } from "./manifest.js";
 import { activeGrantsOf, auditGrantRevocations, routeFingerprint, writeAudit, type AuditContext, type AuditFields } from "./audit.js";
 import { applyReduction, type ReductionPlan, type ReductionTargets } from "../access/reductions.js";
 import { MachineAccessError, withReduction } from "../access/service.js";
+import type { EventReductionTargets } from "../event-subscriptions/event-authority.js";
+import { withEventReduction } from "../event-subscriptions/subscription-store.js";
 
 export const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,46})[a-z0-9]$/;
 const MAX_AUDIT_PAGE = 200;
@@ -349,15 +351,21 @@ export function createProjectApiStore(db: DatabaseType, options: ProjectApiStore
      * recorded before the cascade removes their rows. Snapshots go with the API and the
      * slug is retired by trigger.
      */
-    deleteWithAutomation<T>(automationId: string, ctx: AuditContext, deleteAutomation: () => T): T {
+    deleteWithAutomation<T>(automationId: string, ctx: AuditContext, deleteAutomation: () => T, events: EventReductionTargets | null = null): T {
       const record = apiByAutomation(automationId);
-      if (!record) return db.transaction(deleteAutomation)();
+      // Without an API, the event approvals it ends are the whole reduction (or there is none).
+      if (!record) return withEventReduction(db, events, () => deleteAutomation());
       const grants = activeGrantsOf(db, record.id);
       const at = now();
-      const plan: ReductionPlan = { op: "api.delete", targets: { apiId: record.id, automationId, grantIds: grants.map((grant) => grant.id), at, revokedBy: ctx.actor.userId } };
-      return withReduction(db, plan, () => {
+      // One intent for the whole change: the API's grants and the event approvals (F3-E2).
+      // `events` is left out when there are none, so the record is exactly as before E2.
+      const plan: ReductionPlan = {
+        op: "api.delete",
+        targets: { apiId: record.id, automationId, grantIds: grants.map((grant) => grant.id), at, revokedBy: ctx.actor.userId, ...(events ? { events } : {}) },
+      };
+      return withReduction(db, plan, (journalSeq) => {
         auditGrantRevocations(db, ctx, record.id, grants, "api-deleted", at);
-        applyReduction(db, plan);
+        applyReduction(db, plan, { journalSeq: journalSeq! });
         audit(ctx, "api.deleted", { automationId, apiId: record.id, snapshotId: record.published_snapshot_id, metadata: { slug: record.slug, reason: "automation-deleted" } });
         db.prepare("DELETE FROM project_apis WHERE id = ?").run(record.id);
         return deleteAutomation();

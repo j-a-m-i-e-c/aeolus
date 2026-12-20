@@ -6,6 +6,9 @@
 //   node --import tsx h3a-crash-child.ts revoke <dbPath> <secretsDir> <clientId:credentialId> [point]
 //   node --import tsx h3a-crash-child.ts recover <dbPath> <secretsDir> - [point]
 //   node --import tsx h3a-crash-child.ts status <dbPath> <secretsDir>
+//   node --import tsx h3a-crash-child.ts event-withdraw <dbPath> <secretsDir> <subscriptionId> [point]
+//   node --import tsx h3a-crash-child.ts event-delete <dbPath> <secretsDir> <automationId> [point]
+//     (F3-E2-C1: an event approval withdrawn, or ended by deleting its automation)
 
 import Database from "better-sqlite3";
 import fs from "node:fs";
@@ -13,6 +16,9 @@ import path from "node:path";
 import { installMachineAccess, MachineAccessService, type AccessPoint } from "../access/service.js";
 import { createApiAccessStore } from "../project-api/access-store.js";
 import { loadKeyring } from "../secrets/keyring.js";
+import { createEventSubscriptionStore } from "../event-subscriptions/subscription-store.js";
+import { deletionReductions } from "../event-subscriptions/event-authority.js";
+import { createProjectApiStore } from "../project-api/publication-store.js";
 
 const [operation, dbPath, secretsDir, target, point] = process.argv.slice(2) as [string, string, string, string | undefined, string | undefined];
 const keyringFile = path.join(secretsDir, "keyring.json");
@@ -39,6 +45,15 @@ try {
     case "recover":
       service.recover({ discardUntrustedJournal: true, actor: ACTOR });
       break;
+    case "event-withdraw":
+      createEventSubscriptionStore(db).withdraw(target ?? "", "u-admin");
+      break;
+    case "event-delete": {
+      const id = target ?? "";
+      const events = deletionReductions(db, id, Date.now(), "u-admin");
+      createProjectApiStore(db).deleteWithAutomation(id, ACTOR, () => db.prepare("DELETE FROM automation_rules WHERE id = ?").run(id), events);
+      break;
+    }
     case "status":
       fs.writeSync(1, `${JSON.stringify(service.status())}\n`);
       break;

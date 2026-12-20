@@ -36,6 +36,8 @@ import { eventBus, AUTOMATION_STATE_CHANGE, CONFIGURATION_INVALIDATED, DEVICE_ST
 import type { AutomationStateStore } from "../../automations/automation-state-store.js";
 import type { ProjectApiStore } from "../../project-api/publication-store.js";
 import logger from "../../logger.js";
+import { deletionReductions } from "../../event-subscriptions/event-authority.js";
+import { withEventReduction } from "../../event-subscriptions/subscription-store.js";
 
 interface StoredRule {
   id: string;
@@ -667,14 +669,17 @@ export function createAutomationRoutes(
       stateStore?.deleteRows(id);
     };
     // A published API goes with its automation, audited and journaled in this one
-    // transaction; the foreign-key cascade alone would remove it without a record.
+    // transaction; the foreign-key cascade alone would remove it without a record. Event
+    // approvals it ends, as producer or subscriber, are in the same single intent (F3-E2):
+    // the database refuses to delete an approved subscription without one.
+    const events = deletionReductions(db, id, Date.now(), req.user?.userId ?? "unknown");
     if (projectApis) {
       projectApis.deleteWithAutomation(id, {
         actor: { userId: req.user?.userId ?? "unknown", username: req.user?.username ?? "unknown" },
         requestId: mutationIdFromRequest(req) ?? randomUUID(),
-      }, deleteAutomation);
+      }, deleteAutomation, events);
     } else {
-      db.transaction(deleteAutomation)();
+      withEventReduction(db, events, () => deleteAutomation());
     }
 
     // After the commit, synchronously: no later write may recreate its state, and its

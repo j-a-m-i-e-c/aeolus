@@ -44,6 +44,7 @@ export const JOURNAL_OPS = [
   "api.unpublish", "api.delete", "publisher.withdrawn", "access.recovery",
   "api.slug.retire", "automation.disable",
   "user.delete", "user.demote", "user.password", "sessions.revoke", "mqtt.credential.delete",
+  "event.subscriptions.reduce",
 ] as const;
 export type JournalOp = (typeof JOURNAL_OPS)[number];
 

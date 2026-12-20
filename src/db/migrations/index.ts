@@ -66,6 +66,7 @@ import { automationRoleBindings } from "./025-automation-role-bindings.js";
 import { projectDeployments } from "./026-project-deployments.js";
 import { activeDeployments } from "./027-active-deployments.js";
 import { deploymentNotes } from "./028-deployment-notes.js";
+import { eventSubscriptions } from "./029-event-subscriptions.js";
 
 export const migrations: Migration[] = [
   baseline,                      // id 1
@@ -96,4 +97,5 @@ export const migrations: Migration[] = [
   projectDeployments,               // id 26
   activeDeployments,                // id 27
   deploymentNotes,                  // id 28
+  eventSubscriptions,               // id 29
 ];

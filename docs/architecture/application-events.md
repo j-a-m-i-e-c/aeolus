@@ -1,6 +1,6 @@
 # Declared application events (F3)
 
-**Status:** design approved for staged implementation; **E1 is implemented and accepted** at `62596f9` ([E1 as built](#e1-as-built)). **The detailed E2 design is in this revision, for architecture review** (§6 to §9, the [test plan](#e2-test-plan), the [checkpoints](#e2-checkpoints-and-acceptance-gates) and the [open decisions](#open-decisions-for-the-e2-review)). No E2 code exists yet; E3 needs separate approval. The D0 inventory was taken at `03762cb`, when the latest migration was 028; E1 adds no migration. The decision record is [ADR-0029](../adr/0029-declared-application-events.md).
+**Status:** design approved for staged implementation; **E1 is implemented and accepted** at `62596f9` ([E1 as built](#e1-as-built)). **The detailed E2 design is in this revision, for architecture review** (§6 to §9, the [test plan](#e2-test-plan), the [checkpoints](#e2-checkpoints-and-acceptance-gates) and the [open decisions](#open-decisions-for-the-e2-review)). **E2-C1 (storage and journal foundations) is implemented and awaiting review** ([E2-C1 as built](#e2-c1-as-built)); later checkpoints need approval, and E3 separately. The D0 inventory was taken at `03762cb`, when the latest migration was 028; E1 adds no migration. The decision record is [ADR-0029](../adr/0029-declared-application-events.md).
 
 Decisions 1 to 9 were provisionally approved on 19 December 2026. The E1 review approved decisions 10 to 12, approved decision 13 provisionally, and added two amendments:
 
@@ -265,7 +265,12 @@ Migration 029 adds two tables and four evidence columns. It changes no existing 
 - `CHECK (subscriber_automation_id IS NOT producer_automation_id)`: no self-subscription (open decision E2-5).
 - Partial index for dispatch: `(producer_automation_id, event_name, event_version) WHERE status = 'approved'`.
 - Indexes for re-evaluation: `(subscriber_automation_id)` and `(producer_automation_id)`.
-- Trigger `project_event_subscriptions_fanout`: `BEFORE INSERT` and `BEFORE UPDATE OF status`, `WHEN NEW.status = 'approved'`, it refuses a 33rd approved row for one `(producer_automation_id, event_name, event_version)`. The approval route checks first; the trigger is the backstop.
+- Fan-out triggers on `INSERT` and on `UPDATE OF status, producer_automation_id, event_name, event_version`: a 33rd approved row for one `(producer_automation_id, event_name, event_version)` is refused, whichever column changed.
+- **Approval identity triggers**, so direct SQL cannot widen authority:
+  - entering `approved` (by `INSERT` or `UPDATE`) needs an `approve` decision with this approval id for exactly this row, producer, event, version, digest, time and actor; an id that was ever ended, or is in force on another row, is refused, and the bound producer must still exist;
+  - an approved row's subscriber, alias, event, version, producer, approval id, digest, time and approver cannot change in place, so it cannot be rebound or re-approved, and a producer delete cannot null its producer;
+  - an approval ends only if a reduction decision naming it and its journal sequence was written first, and without changing the binding in the same statement;
+  - an approved row cannot be deleted, so deleting either automation fails until its approvals are ended through the journal.
 
 **`project_event_subscription_decisions`**: append-only, the audit view of every decision and every reduction.
 
@@ -279,7 +284,7 @@ Migration 029 adds two tables and four evidence columns. It changes no existing 
 | `ended_approval_id` | For a reduction: the approval it ended |
 | `reason` | The `status_reason` it set |
 | `actor` | The admin's user id, or `system:activation`, `system:startup`, `system:access-journal` |
-| `journal_seq` | The journal intent that recorded a reduction. Always set for a reduction, since none commits without a durable intent (§6a); `NULL` only for additions |
+| `journal_seq` | The durable record of a reduction: the intent's sequence on the live path and in replay, or, for a recovery that replaced the journal, the new journal's start epoch, which its genesis records. A `CHECK` requires it on every decision that ends an approval; `NULL` only for additions and for changes to unapproved rows |
 | `at` | Host time |
 
 - No foreign keys: a decision outlives its subscription and both automations.
@@ -578,6 +583,31 @@ Tests:
 - `f3-d0-baseline.integration.test.ts`: the size test now proves the closed F3-T6 and F3-T7. The spoofing tests are unchanged and still pass, because E1 does not change the legacy path.
 
 Each guard was checked by removing it and seeing at least one test fail: strict mode, eligibility, the superseded check, the restore-lease check, the declared byte limit, schema validation, sending the validated value, the envelope byte limit, contracts failing closed at registration, and the ingest bound, and, for the activation instance, the instance check, a new instance per registration, recording the current instance, the engine copying it into the context, the route stamping it on the rule, and the event service passing it on.
+
+## E2-C1 as built
+
+C1 adds storage and the journal foundations only. Nothing binds or approves through a route, re-evaluates on save or restore, dispatches, or uses the `events` trigger; those are E2-C2 and E2-C3.
+
+| Part | Where |
+|---|---|
+| Migration 029: both tables, the evidence columns, every `CHECK`, index and trigger in §6.1 | `src/db/migrations/029-event-subscriptions.ts` |
+| Reductions: target checks, replay keyed by approval id, recovery withdrawal, authority accounting, the deletion plan | `src/event-subscriptions/event-authority.ts` |
+| The journal operation, `api.delete` with optional `events`, `access.recovery` withdrawing approvals | `src/access/journal.ts`, `src/access/reductions.ts` |
+| The intent's sequence passed to every reduction (`reduce(plan, apply(seq))`), in replay and both recovery modes; `eventApprovals` in `liveMachineAuthority`, `AccessStatus` and `RecoveryReport`; `withAuthorityReduction` never falls back for an event plan | `src/access/service.ts` |
+| The store: bind, approve (refused while suspended), withdraw and rebind through the journal | `src/event-subscriptions/subscription-store.ts` |
+| Deleting an automation: one intent for its API and its event approvals | `src/project-api/publication-store.ts`, `src/api/routes/automation.routes.ts` |
+
+**Delete is wired in C1.** §6.3 placed the delete path in C2. Because the database now refuses to delete an approved row, the DELETE route has to end approvals through the journal for a delete to work at all, and the composite `api.delete` needs the same plan, so both are in C1. Save and restore re-evaluation stay in C2.
+
+Tests:
+
+- `029-event-subscriptions.test.ts` (29): upgrade from 028 equals a fresh install and changes no row; every `CHECK`; direct SQL against every trigger: forged, reused or mismatched approvals, every in-place change of an approved row, ending without a journaled decision, ending and rebinding at once, deleting an approved row or either automation, fan-out by `INSERT` and by each updated column; decisions append-only.
+- `event-authority.test.ts` (19, one a fast-check property over 150 random histories): target checks; replay exact, idempotent and never touching a newer approval; the sequence required; pre-029 databases; recovery and accounting; the deletion plan and composite `api.delete`, with and without `events`; the store's rules; `withAuthorityReduction` refusing to fall back. The property restores every earlier copy, replays what it missed, and checks that no ended approval is in force and nothing is approved that the copy did not approve.
+- `event-journal.test.ts` (23, real journal on disk): one intent per change, including through the real DELETE route with Project APIs wired with its sequence in the decision; restored copies with and without later reductions; journal write failures during a withdrawal and during a composite delete, restart after the journal recovers, and restoring an older database after the failure; crashes at each fault point for a withdrawal and a composite delete; recovery in both modes and restoring copies from before it; initialisation required with approvals; H2 key rotation; an old pre-029 journal and database on the extended code. Every start checks that nothing became approved that was not approved before.
+- `f3-e2-event-journal-crash.integration.test.ts` (9): a withdrawal and a producer delete killed with SIGKILL at each fault point in a child process, and a restored database across processes.
+- `f3-e2-delete-route.integration.test.ts` (3): DELETE through the real routes ends approvals as producer and as subscriber, and a stale revision ends nothing.
+
+Each database and code guard was checked by removing it and seeing at least one test fail (35 removals).
 
 ## E2 test plan
 
