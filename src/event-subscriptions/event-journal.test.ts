@@ -181,6 +181,59 @@ describe("a journaled withdrawal", () => {
   });
 });
 
+describe("rebinding an approved subscription", () => {
+  const rebind = (row: SubscriptionRow, producer: string) =>
+    subs().bind({ subscriberAutomationId: row.subscriber_automation_id, alias: row.alias, eventName: "tank.high", eventVersion: 2, producerAutomationId: producer }, "u-admin");
+
+  it("journals the end of the old approval and records the new binding, in one transaction", () => {
+    start();
+    const row = approve("cons", "prod");
+    rebind(row, "other");
+    const entry = journal().entries.at(-1)!;
+    expect(journal().entries).toHaveLength(1);
+    expect(entry).toMatchObject({ op: "event.subscriptions.reduce", status: "committed", targets: { reductions: [{ subscriptionId: row.id, approvalId: row.approval_id, to: "pending", reason: "rebound" }] } });
+    const history = site.db.prepare(`SELECT kind, producer_ref, event_name, event_version, ended_approval_id, journal_seq
+      FROM project_event_subscription_decisions WHERE subscription_id = ? ORDER BY seq`).all(row.id);
+    expect(history.slice(2)).toEqual([
+      { kind: "rebind", producer_ref: "prod", event_name: "tank.low", event_version: 1, ended_approval_id: row.approval_id, journal_seq: entry.seq },
+      { kind: "rebind", producer_ref: "other", event_name: "tank.high", event_version: 2, ended_approval_id: null, journal_seq: null },
+    ]);
+    expect(rowOf(row.id)).toMatchObject({ status: "pending", producer_automation_id: "other", event_name: "tank.high", event_version: 2 });
+  });
+
+  it("a failure in the transaction rolls back both, and the aborted intent is never replayed", () => {
+    start();
+    const row = approve("cons", "prod");
+    const before = decisionsOf(row.id).length;
+    // A producer that does not exist: the binding update fails after the reduction applied.
+    expect(() => rebind(row, "no-such-automation")).toThrow(/FOREIGN KEY/);
+    expect(rowOf(row.id)).toMatchObject({ status: "approved", approval_id: row.approval_id, producer_automation_id: "prod", event_name: "tank.low" });
+    expect(decisionsOf(row.id)).toHaveLength(before);
+    expect(journal().entries).toMatchObject([{ status: "aborted" }]);
+    expect(restart().suspended()).toBe(false);
+    expect(rowOf(row.id)).toMatchObject({ status: "approved", approval_id: row.approval_id });
+  });
+
+  it("replay ends only the exact old approval and never recreates the new binding", () => {
+    start();
+    const row = approve("cons", "prod");
+    const backup = copyDatabase("before-rebind");
+    rebind(row, "other");
+    // Live: approve the new binding, then restart: replaying onto it changes nothing.
+    const renewed = subs().approve(row.id, D1, "u-admin");
+    restart();
+    expect(rowOf(row.id)).toMatchObject({ status: "approved", approval_id: renewed.approval_id, producer_automation_id: "other" });
+
+    // Restore the copy from before the rebind: the old approval is ended again, on the old binding.
+    startNoWider(() => restoreDatabase(backup), [row.approval_id!]);
+    expect(rowOf(row.id)).toMatchObject({ status: "pending", status_reason: "rebound", approval_id: null, producer_automation_id: "prod", event_name: "tank.low", event_version: 1 });
+    const replayed = decisionsOf(row.id).filter((d) => d.actor === REPLAY_ACTOR);
+    expect(replayed).toEqual([{ kind: "rebind", ended_approval_id: row.approval_id, journal_seq: 1, actor: REPLAY_ACTOR, reason: "rebound" }]);
+    // Nothing names the new producer in the restored database.
+    expect(site.db.prepare("SELECT COUNT(*) FROM project_event_subscription_decisions WHERE producer_ref = 'other'").pluck().get()).toBe(0);
+  });
+});
+
 describe("a restored database", () => {
   it("cannot bring a withdrawn approval back: replay ends it again, naming the intent, and access is suspended", () => {
     start();

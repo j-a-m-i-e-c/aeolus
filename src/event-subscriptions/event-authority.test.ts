@@ -201,14 +201,26 @@ describe("the subscription store", () => {
     expect(s.decisions(bound.id)).toHaveLength(3);
   });
 
-  it("rebinding an approved slot ends its approval through the journal, then changes the producer", () => {
+  it("rebinding an approved slot ends its approval through the journal, then records the new binding", () => {
     const s = store();
     const row = approved();
-    const rebound = s.bind({ subscriberAutomationId: "cons", alias: "tank", eventName: "tank.low", eventVersion: 1, producerAutomationId: "prod2" }, "u-admin");
-    expect(rebound).toMatchObject({ status: "pending", status_reason: "rebound", producer_automation_id: "prod2", approval_id: null });
-    expect(s.decisions(row.id).map((d) => [d.kind, d.ended_approval_id === row.approval_id, d.journal_seq !== null])).toEqual([
-      ["bind", false, false], ["approve", false, false], ["rebind", true, true],
+    const rebound = s.bind({ subscriberAutomationId: "cons", alias: "tank", eventName: "tank.high", eventVersion: 2, producerAutomationId: "prod2" }, "u-admin");
+    expect(rebound).toMatchObject({ status: "pending", status_reason: "rebound", producer_automation_id: "prod2", event_name: "tank.high", event_version: 2, approval_id: null });
+    expect(s.decisions(row.id).map((d) => ({ kind: d.kind, ended: d.ended_approval_id, journaled: d.journal_seq !== null, producer: d.producer_ref, event: `${d.event_name}@${d.event_version}` }))).toEqual([
+      { kind: "bind", ended: null, journaled: false, producer: "prod", event: "tank.low@1" },
+      { kind: "approve", ended: null, journaled: false, producer: "prod", event: "tank.low@1" },
+      // The old side: the journaled end of the old approval, naming the old producer and event.
+      { kind: "rebind", ended: row.approval_id, journaled: true, producer: "prod", event: "tank.low@1" },
+      // The new side: the binding it now has. Not a reduction.
+      { kind: "rebind", ended: null, journaled: false, producer: "prod2", event: "tank.high@2" },
     ]);
+  });
+
+  it("rebinding an unapproved slot is one non-reduction decision for the new binding", () => {
+    const s = store();
+    const bound = s.bind({ subscriberAutomationId: "cons", alias: "tank", eventName: "tank.low", eventVersion: 1, producerAutomationId: "prod" }, "u-admin");
+    s.bind({ subscriberAutomationId: "cons", alias: "tank", eventName: "tank.low", eventVersion: 1, producerAutomationId: "prod2" }, "u-admin");
+    expect(s.decisions(bound.id).map((d) => [d.kind, d.producer_ref, d.ended_approval_id])).toEqual([["bind", "prod", null], ["rebind", "prod2", null]]);
   });
 
   it("withdrawing an unapproved row is not a reduction: no journal, still one decision", () => {
@@ -254,6 +266,14 @@ describe("the subscription store", () => {
     const composite = { op: "api.delete" as const, targets: { apiId: "x", automationId: "prod", grantIds: [], at: 5, revokedBy: "u", events: targets } };
     expect(() => withAuthorityReduction(db, composite, () => 1)).toThrow(MachineAccessError);
     expect(rowOf(row.id).status).toBe("approved");
+    // Recovery withdraws event approvals too: it never falls back either, and its body never runs.
+    let ran = false;
+    expect(() => withAuthorityReduction(db, { op: "access.recovery", targets: { recoveryId: "r", at: clock + 10 } }, () => {
+      ran = true;
+      return applyReduction(db, { op: "access.recovery", targets: { recoveryId: "r", at: clock + 10 } }, { journalSeq: 1 });
+    })).toThrow(MachineAccessError);
+    expect(ran).toBe(false);
+    expect(rowOf(row.id)).toMatchObject({ status: "approved", approval_id: row.approval_id });
     // A session revocation still falls back, as H3b decided.
     expect(withAuthorityReduction(db, { op: "sessions.revoke", targets: { sessionIds: [], userId: null, at: 5 } }, () => "made")).toBe("made");
   });

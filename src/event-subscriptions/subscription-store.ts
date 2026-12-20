@@ -158,8 +158,10 @@ export function createEventSubscriptionStore(db: DatabaseType, options: EventSub
                 revision = revision + 1, updated_at = ?
             WHERE id = ?`)
           .run(input.eventName, input.eventVersion, input.producerAutomationId, input.producerAutomationId, at, existing.id);
-        // An ended approval already has its decision (kind `rebind`); a plain rebind records one here.
-        if (!targets) decide(byId(existing.id)!, "rebind", { actor, at, reason: "rebound" });
+        // The new binding is always recorded, after the journaled decision that ended any
+        // approval (which names the old producer): both sides are in the history, in this
+        // one transaction. This one ends nothing, so it names no approval or intent.
+        decide(byId(existing.id)!, "rebind", { actor, at, reason: "rebound" });
       });
       return byId(existing.id)!;
     },

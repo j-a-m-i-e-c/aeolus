@@ -628,9 +628,13 @@ export function withReduction<T>(db: DatabaseType, plan: ReductionPlan | null, b
   return machineAccess().reduce(plan, (journalSeq) => db.transaction(() => body(journalSeq))());
 }
 
-/** Whether a plan ends event subscription approvals, which never fall back to an unjournaled change (E2-3). */
+/**
+ * Whether a plan ends event subscription approvals, which never fall back to an unjournaled
+ * change (E2-3). `access.recovery` withdraws every approval, so it is one of them.
+ */
 function endsEventApprovals(plan: ReductionPlan): boolean {
-  return plan.op === "event.subscriptions.reduce" || (plan.op === "api.delete" && Boolean(plan.targets.events));
+  return plan.op === "event.subscriptions.reduce" || plan.op === "access.recovery"
+    || (plan.op === "api.delete" && Boolean(plan.targets.events));
 }
 
 /**
