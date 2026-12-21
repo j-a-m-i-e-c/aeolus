@@ -279,6 +279,35 @@ describe("AutomationEventService.emit, trusted path (F3-E2-C3)", () => {
     expect(publish).not.toHaveBeenCalled();
     expect(counted).toEqual(["rate_limited"]);
   });
+  it("warns about rate-limit refusals at most once a minute per bucket, with the count since the last (F3-E2-C4)", () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    try {
+      let bucket: "producer" | "installation" = "producer";
+      const warn = vi.fn();
+      const service = new AutomationEventService({
+        mqttService: { isConnected: () => true, publish: vi.fn() } as unknown as MqttService,
+        logger: { info: vi.fn(), warn, error: vi.fn(), debug: vi.fn() } as never,
+        rateLimiter: { take: () => ({ ok: false, bucket }) },
+      });
+      const emit = () => runInExecutionContext({ executionId: "X", automationId: "prod", eventContracts: C3 } as Ctx, () => service.emit("tank.low", { level: 1 }));
+      const warnings = () => warn.mock.calls.filter((c) => c[1] === "events.emit refused: rate limited").map((c) => c[0] as { bucket: string; refused: number });
+      for (let i = 0; i < 50; i++) expect(emit()).toMatchObject({ reason: "rate-limited" });
+      expect(warnings()).toEqual([expect.objectContaining({ bucket: "producer", refused: 1 })]);
+      bucket = "installation";
+      emit();
+      expect(warnings()).toHaveLength(2);
+      expect(warnings()[1]).toMatchObject({ bucket: "installation", refused: 1 });
+      vi.advanceTimersByTime(59_999);
+      bucket = "producer";
+      emit();
+      expect(warnings()).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      emit();
+      expect(warnings()[2]).toMatchObject({ bucket: "producer", refused: 51 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("takes a token only after every check passes", () => {
     const { emit, take, counted } = build();

@@ -3,7 +3,7 @@
 // test over random emit sequences and clocks.
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
-import { EventRateLimiter, INSTALLATION_BUCKET, PRODUCER_EVENT_BUCKET } from "./event-rate-limiter.js";
+import { EventRateLimiter, INSTALLATION_BUCKET, maxPartialBuckets, PRODUCER_EVENT_BUCKET } from "./event-rate-limiter.js";
 
 describe("EventRateLimiter", () => {
   it("uses 40/20 per producer event and 400/200 for the installation by default", () => {
@@ -40,14 +40,72 @@ describe("EventRateLimiter", () => {
     expect(other.peek("a", "e")).toEqual({ producer: 0, installation: 399 });
   });
 
-  it("sweeps buckets that have refilled, so memory stays bounded", () => {
+  it("never stores a bucket at capacity: a refusal or a refilled bucket leaves nothing behind", () => {
+    const clock = { now: 0 };
+    const limiter = new EventRateLimiter({ now: () => clock.now, installation: { capacity: 2, refillPerSecond: 1 } });
+    limiter.take("a", "e");
+    limiter.take("b", "e");
+    expect(limiter.size).toBe(2);
+    // Refused by the installation bucket: the new key's bucket is full, so it is not kept.
+    for (let i = 0; i < 1_000; i++) expect(limiter.take(`k${i}`, "e")).toEqual({ ok: false, bucket: "installation" });
+    expect(limiter.size).toBe(2);
+    // Two seconds later both have refilled; touching one forgets it.
+    clock.now += 2_000;
+    limiter.peek("a", "e");
+    expect(limiter.size).toBe(2);
+    expect(maxPartialBuckets(PRODUCER_EVENT_BUCKET, INSTALLATION_BUCKET)).toBe(800);
+    expect(new EventRateLimiter().sweepAbove).toBe(1600);
+  });
+
+  it("stays bounded under heavy churn of distinct producer-event keys", () => {
     const clock = { now: 0 };
     const limiter = new EventRateLimiter({ now: () => clock.now });
-    for (let i = 0; i < 1024; i++) limiter.take(`p${i}`, "e");
-    expect(limiter.size).toBe(1024);
-    clock.now += 10_000;
-    limiter.take("late", "e");
+    let peak = 0;
+    let accepted = 0;
+    // 600,000 attempts over 10 simulated minutes, each from a key never seen before, one
+    // every millisecond: far beyond the installation rate.
+    for (let i = 0; i < 600_000; i++) {
+      clock.now = i;
+      if (limiter.take(`producer-${i}`, `event-${i % 32}`).ok) accepted += 1;
+      peak = Math.max(peak, limiter.size);
+    }
+    expect(peak).toBeLessThanOrEqual(limiter.sweepAbove + 1);
+    // The installation bucket held: 400 burst plus 200 per second.
+    expect(accepted).toBeLessThanOrEqual(400 + 200 * 600);
+    // A minute of quiet, then one more take: everything else has refilled and is forgotten.
+    clock.now += 60_000;
+    limiter.take("last", "e");
     expect(limiter.size).toBe(1);
+  });
+
+  it("forgetting buckets never changes a decision: the same as a limiter that keeps every bucket (property)", () => {
+    // Reference: keeps every bucket forever.
+    function reference(producer: { capacity: number; refillPerSecond: number }, installation: { capacity: number; refillPerSecond: number }) {
+      const buckets = new Map<string, { tokens: number; at: number }>();
+      let inst = { tokens: installation.capacity, at: 0 };
+      const refill = (b: { tokens: number; at: number }, c: typeof producer, at: number) => ({ tokens: Math.min(c.capacity, b.tokens + ((at - b.at) * c.refillPerSecond) / 1000), at });
+      return (key: string, at: number) => {
+        const p = refill(buckets.get(key) ?? { tokens: producer.capacity, at }, producer, at);
+        inst = refill(inst, installation, at);
+        if (p.tokens < 1 || inst.tokens < 1) { buckets.set(key, p); return false; }
+        buckets.set(key, { tokens: p.tokens - 1, at });
+        inst = { tokens: inst.tokens - 1, at };
+        return true;
+      };
+    }
+    const step = fc.record({ key: fc.integer({ min: 0, max: 2_000 }), advance: fc.integer({ min: 0, max: 50 }) });
+    fc.assert(fc.property(fc.array(step, { minLength: 1, maxLength: 3_000 }), (steps) => {
+      const producer = { capacity: 4, refillPerSecond: 2 };
+      const installation = { capacity: 20, refillPerSecond: 10 };
+      const clock = { now: 0 };
+      const limiter = new EventRateLimiter({ now: () => clock.now, producer, installation });
+      const ref = reference(producer, installation);
+      for (const s of steps) {
+        clock.now += s.advance;
+        expect(limiter.take(`p${s.key}`, "e").ok).toBe(ref(`p${s.key}`, clock.now));
+        expect(limiter.size).toBeLessThanOrEqual(limiter.sweepAbove + 1);
+      }
+    }), { numRuns: 150 });
   });
 
   it("never goes negative, never exceeds capacity, and a refusal changes neither bucket (property)", () => {

@@ -4,7 +4,8 @@
 //
 //   node scripts/h6/pi-validation.mjs                    on the Pi (native ARM64 Docker)
 //   node scripts/h6/pi-validation.mjs --emulate          elsewhere: linux/arm64 under QEMU
-//   options: --skip-suites --skip-drill --skip-package-compile --keep --run-id <id>
+//   options: --skip-suites --skip-event-load --event-load-args "<options>" --skip-drill
+//            --skip-package-compile --keep --run-id <id>
 //
 // Steps: preflight (hardware, isolation, free resources) → ARM64 image builds → native
 // dependency and SQLite durability smoke → project package compilation (latency, memory)
@@ -12,7 +13,8 @@
 // WAL) → sign-in, dashboard and an automation →
 // Project API load, timeouts and sandbox cleanup → a real Aeolus Remote connection
 // between two disposable installations, then revocation → the existing security suites
-// (MQTT broker authentication, crash, restore) → the H5 drill on the ARM64 image →
+// (MQTT broker authentication, crash, restore) → the F3-E2-C4 event-dispatch load test
+// (scripts/h6/event-load.mjs, natively) → the H5 drill on the ARM64 image →
 // offline CLI checks → a credential scan. CPU, memory and disk are sampled throughout.
 //
 // Every container, volume and network is created for this run only (aeolus-h6-<run id>-…,
@@ -487,6 +489,14 @@ async function remote(tokenB) {
   stopInstallation(A);
 }
 
+// F3-E2 (C1 to C4): every one must run on ARM64 with no test skipped.
+const E2_INTEGRATION = ["f3-e2-event-journal-crash", "f3-e2-delete-route", "f3-e2-c2-approvals", "f3-e2-c3-dispatch"].map((f) => `__integration__/${f}`);
+const E2_SUITES = [
+  "event-subscriptions", "db/migrations/029-event-subscriptions", "db/migrations/030-event-subscriptions-rebind-after-withdrawal",
+  "automations/trusted-event-dispatcher", "automations/event-rate-limiter", "automations/execution-gate", "automations/automation-engine.events-trigger",
+  "automations/automation-engine.cron-origin", "automations/command-history-store.provenance", "api/routes/automation.routes.events-trigger",
+  ...E2_INTEGRATION,
+];
 function suites() {
   begin("security and deployment suites on ARM64");
   const list = [
@@ -505,6 +515,9 @@ function suites() {
     // F3-E1: declared event contracts, host validation with multibyte payloads, generation
     // eligibility in a real isolate, and the bounded event ingest.
     "automations/event-contracts", "automations/automation-event", "__integration__/f3-d0-baseline", "__integration__/f3-e1-contracts",
+    // F3-E2: subscriptions, approvals and the journal (SIGKILL children), re-evaluation, the
+    // events trigger, trusted dispatch in real isolates, provenance, buckets and counters.
+    ...E2_SUITES,
   ];
   let output;
   let status;
@@ -539,7 +552,48 @@ function suites() {
   const brokerDetail = broker.map((b) => `${b.file.replace("__integration__/", "")}: ${b.missing ? "missing" : `${b.passed} passed, ${b.failed} failed, ${b.skipped} skipped`}`).join("; ");
   const brokerRan = broker.every((b) => !b.missing && b.passed > 0 && b.failed === 0 && b.skipped === 0);
   if (EMULATE) check("MQTT broker suites (skipped without Docker in the emulated container)", true, `not verified here: ${brokerDetail}`);
-  else check("MQTT broker authentication, revocation and reload ran against a real broker", brokerRan, brokerDetail);  measure("suites duration", ((Date.now() - started) / 60_000).toFixed(1), "min");
+  else check("MQTT broker authentication, revocation and reload ran against a real broker", brokerRan, brokerDetail);
+  // F3-E2: the real-isolate suites skip only where isolated-vm cannot load; here none may.
+  const e2 = fileResults(report, E2_INTEGRATION.map((f) => `${f}.integration.test.ts`));
+  check("F3-E2 integration suites ran in real isolates with nothing skipped", e2.every((b) => !b.missing && b.passed > 0 && b.failed === 0 && b.skipped === 0),
+    e2.map((b) => `${b.file.replace("__integration__/", "")}: ${b.missing ? "missing" : `${b.passed} passed, ${b.failed} failed, ${b.skipped} skipped`}`).join("; "));  measure("suites duration", ((Date.now() - started) / 60_000).toFixed(1), "min");
+}
+
+// F3-E2-C4: the trusted event-dispatch load test and its scenarios (scripts/h6/event-load.mjs),
+// natively on this host, with an anonymous broker of this run's own that the broker-outage
+// scenario stops and starts. --event-load-args passes options through, e.g. "--rates 200,50".
+function eventLoad() {
+  begin("event dispatch load (F3-E2-C4)");
+  if (EMULATE) {
+    check("event dispatch load not measured under emulation", true, "QEMU timings say nothing about the hardware; run on the Pi without --emulate");
+    return;
+  }
+  const conf = path.join(OUT, "event-load-mosquitto.conf");
+  fs.writeFileSync(conf, "listener 1883\nallow_anonymous true\n");
+  const broker = run.name("load-broker");
+  run.runContainer(broker, ["-p", "127.0.0.1::1883", "-v", `${conf}:/mosquitto/config/mosquitto.conf:ro`, "eclipse-mosquitto:2"]);
+  const port = docker(["port", broker, "1883/tcp"]).trim().split("\n")[0].split(":").pop();
+  const out = path.join(OUT, "event-load");
+  const extra = (option("--event-load-args") ?? "").split(" ").filter(Boolean);
+  const started = Date.now();
+  const result = spawnSync(process.execPath, [path.join(ROOT, "scripts/h6/event-load.mjs"), "--out", out, "--mqtt-url", `mqtt://127.0.0.1:${port}`, "--mqtt-container", broker, ...extra],
+    { cwd: ROOT, encoding: "utf8", timeout: 14_400_000 });
+  fs.writeFileSync(path.join(OUT, "event-load.txt"), `${result.stdout ?? ""}${result.stderr ?? ""}`);
+  let report = null;
+  try { report = JSON.parse(fs.readFileSync(path.join(out, "event-load.json"), "utf8")); } catch { /* reported below */ }
+  check("the event-load report was written", report !== null, report ? path.relative(ROOT, path.join(out, "event-load.md")) : `${result.stderr ?? ""}`.slice(-300));
+  if (report) {
+    check("decision 13: a declared-event rate passes the §9 criteria", report.highestPassingRate !== null, `highest passing: ${report.highestPassingRate ?? "none"} per second (provisional limit 200)`);
+    measure("highest passing declared-event rate", report.highestPassingRate ?? "none", "/s");
+    for (const r of report.rungs) {
+      measure(`${r.rate}/s: accepted/s, deliveries started/s, loop p50/p99/max ms, CPU % of a core`, `${r.summary.acceptedPerSecond}, ${r.summary.deliveriesStartedPerSecond}, ${r.summary.loopDelayMs}, ${r.summary.cpuPercentOfOneCore}`);
+    }
+    for (const [name, s] of Object.entries(report.scenarios)) {
+      check(`event scenario: ${name}`, s.checks.every((c) => c.ok !== false), s.checks.filter((c) => c.ok === false).map((c) => `${c.name}: ${c.detail}`).join("; ") || "every check passed");
+    }
+  }
+  run.removeContainer(broker);
+  measure("event load duration", ((Date.now() - started) / 60_000).toFixed(1), "min");
 }
 
 function drill() {
@@ -572,8 +626,8 @@ function credentialScan() {
   begin("credential safety");
   for (const container of run.owned().filter((r) => r.kind === "container").map((r) => r.name)) saveLogs(container);
   fs.writeFileSync(path.join(OUT, "responses.json"), JSON.stringify(responses, null, 1));
-  const scanned = fs.readdirSync(OUT).filter((f) => f !== "drill.txt" && f !== "suites.txt").map((f) => path.join(OUT, f));
-  const scan = scanPaths(scanned);
+  const scanned = fs.readdirSync(OUT).filter((f) => f !== "drill.txt" && f !== "suites.txt").map((f) => path.join(OUT, f)).filter((f) => fs.statSync(f).isFile());
+  const scan = scanPaths([...scanned, path.join(OUT, "event-load")]);
   check("no API key in container logs, responses or CLI output", scan.findings.length === 0, `${scan.scanned} files ${scan.findings.join("; ")}`);
   const leaks = [];
   for (const file of scanned) {
@@ -616,6 +670,7 @@ try {
   await projectApi(token);
   await remote(token);
   if (!flag("--skip-suites")) suites();
+  if (!flag("--skip-event-load")) eventLoad();
   offline();
   credentialScan();
   if (!flag("--skip-drill")) drill();

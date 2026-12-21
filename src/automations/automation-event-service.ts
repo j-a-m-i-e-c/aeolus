@@ -138,6 +138,8 @@ export class AutomationEventService {
   private readonly dispatcher?: Pick<TrustedEventDispatcher, "dispatch">;
   private readonly rateLimiter?: Pick<EventRateLimiter, "take">;
   private readonly count?: (outcome: DeclaredEmitOutcome) => void;
+  /** Rate-limit refusals since each bucket's last warning, and when that was (§9: one a minute). */
+  private readonly rateWarnings = { producer: { at: -Infinity, refused: 0 }, installation: { at: -Infinity, refused: 0 } };
 
   constructor(deps: AutomationEventServiceDeps) {
     this.dispatcher = deps.dispatcher;
@@ -272,7 +274,16 @@ export class AutomationEventService {
     if (declaredEvent) {
       const rate = this.rateLimiter?.take(ruleId, eventName) ?? { ok: true as const };
       if (!rate.ok) {
-        this.logger.warn({ ruleId, name: eventName, bucket: rate.bucket }, "events.emit refused: rate limited");
+        // Counted every time (rate_limited); logged at most once a minute per bucket, since
+        // a refusal is cheap to provoke and each line would cost more than the emit.
+        const warning = this.rateWarnings[rate.bucket];
+        warning.refused += 1;
+        const now = Date.now();
+        if (now - warning.at >= 60_000) {
+          this.logger.warn({ ruleId, name: eventName, bucket: rate.bucket, refused: warning.refused }, "events.emit refused: rate limited");
+          warning.at = now;
+          warning.refused = 0;
+        }
         return refuse("rate-limited", `Too many declared events (${rate.bucket} limit); nothing was sent`, "rate_limited", { dispatched: 0, dropped: 0 });
       }
       this.count?.("accepted");

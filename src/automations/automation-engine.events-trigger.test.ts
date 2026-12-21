@@ -2,7 +2,7 @@
 // an `events` rule is woken only by a trusted delivery (never by device state, a broker
 // event or Shared State, whatever its topic), a fire never carries `context.event`, and
 // every execution records how its trigger arrived.
-import { describe, expect, it, afterEach } from "vitest";
+import { describe, expect, it, afterEach, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { AutomationEngine } from "./automation-engine.js";
 import { currentExecutionContext, type TriggerOrigin } from "./execution-context.js";
@@ -10,6 +10,7 @@ import { AUTOMATION_EVENT, DEVICE_STATE_CHANGE, SHARED_STATE_CHANGE } from "../c
 import { newEventMetadata } from "../core/event-metadata.js";
 import { AUTOMATION_EVENT_SCHEMA } from "./automation-event-service.js";
 import type { EventContext, NormalizedEvent, Rule } from "../core/types.js";
+import logger from "../logger.js";
 
 const engines: AutomationEngine[] = [];
 afterEach(() => { for (const e of engines.splice(0)) e.dispose(); });
@@ -86,6 +87,34 @@ describe("an events rule", () => {
     await tick();
     expect(ran).toBe(0);
     expect(superseded).toBe(1);
+  });
+  it("a full queue drops a delivery without the gate's per-drop warning; other requests keep it (F3-E2-C4)", async () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    try {
+      const engine = new AutomationEngine(new EventEmitter(), { gateConfig: { maxActive: 1, maxQueuePerRule: 1 } });
+      engines.push(engine);
+      let release!: () => void;
+      engine.register({ id: "blocker", topic: "", action: () => new Promise<void>((r) => { release = r; }) });
+      void engine.fire("blocker", { topic: "x", deviceId: "d", state: {}, timestamp: 1 });
+      const consumer: Rule = { id: "consumer", topic: "", triggerType: "events", action: () => undefined };
+      engine.register(consumer);
+      const submit = (eventId: string) => {
+        const d = { alias: "a", name: "n", version: 1, payload: {}, eventId, emittedAt: 1, producer: { automationId: "p" }, traceId: eventId, depth: 1, cause: { provenance: "host" as const, path: "fire" }, trusted: true as const };
+        return engine.submitTrustedDelivery(consumer, d, { subscriptionId: "s", eventId, traceId: eventId, depth: 1, producer: d.producer, causeProvenance: "host" },
+          { isCurrent: () => true, onStart: () => undefined, onSuperseded: () => undefined }).status;
+      };
+      expect(submit("e1")).toBe("queued");
+      expect(submit("e2")).toBe("dropped");
+      const gateWarnings = () => warn.mock.calls.filter((c) => c[1] === "Execution gate: request dropped (queue full)").length;
+      expect(gateWarnings()).toBe(0);
+      void engine.fire("blocker", { topic: "x", deviceId: "d2", state: {}, timestamp: 1 });
+      await engine.fire("blocker", { topic: "x", deviceId: "d3", state: {}, timestamp: 1 });
+      expect(gateWarnings()).toBe(1);
+      release();
+      await tick();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

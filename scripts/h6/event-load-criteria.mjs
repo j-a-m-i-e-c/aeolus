@@ -1,0 +1,207 @@
+// scripts/h6/event-load-criteria.mjs — the pass criteria of the F3-E2-C4 event-dispatch load
+// test (docs/architecture/application-events.md §9, decision 13), as pure functions over
+// the worker's results (src/__test-helpers__/event-load-worker.ts). Unit tested in
+// event-load-criteria.test.mjs.
+
+export const LOOP_P99_LIMIT_MS = 50;
+/** Heap after a full GC may grow by this much over the measured window, or by 5 %. */
+export const HEAP_GROWTH_ALLOWANCE_MIB = 4;
+export const GATE = { maxActive: 10, maxQueuePerRule: 3 };
+/** Dispatch outcomes that are not a drop at dispatch time. */
+const NOT_DISPATCH_DROPS = new Set(["enqueued", "delivered", "superseded"]);
+const MIB = 1048576;
+
+/** Emits per producer run: one below 80 per second, at most five, so lower rates are not bursts. */
+export function batchFor(rate) {
+  return Math.max(1, Math.min(5, Math.floor(rate / 40)));
+}
+
+const sum = (values) => values.reduce((a, b) => a + b, 0);
+const check = (name, ok, detail = "") => ({ name, ok, detail: String(detail) });
+
+/** Least-squares trend of heap-after-GC samples ([seconds, bytes]); null with fewer than three. */
+export function heapTrend(samples) {
+  if (!Array.isArray(samples) || samples.length < 3) return null;
+  const xs = samples.map(([t]) => t / 60);
+  const ys = samples.map(([, b]) => b / MIB);
+  const mx = sum(xs) / xs.length;
+  const my = sum(ys) / ys.length;
+  const sxx = sum(xs.map((x) => (x - mx) ** 2));
+  const slope = sxx === 0 ? 0 : sum(xs.map((x, i) => (x - mx) * (ys[i] - my))) / sxx;
+  const minutes = xs[xs.length - 1] - xs[0];
+  return { samples: samples.length, firstMiB: ys[0], lastMiB: ys[ys.length - 1], slopeMiBPerMin: slope, fittedGrowthMiB: slope * minutes };
+}
+
+/** No sustained growth: the fitted growth over the window is within the allowance. Null when not measurable. */
+export function heapCheck(samples) {
+  const trend = heapTrend(samples);
+  if (!trend) return check("heap after GC does not grow after warm-up", null, `not measured: ${samples?.length ?? 0} samples (one a minute; run at least three minutes)`);
+  const allowance = Math.max(HEAP_GROWTH_ALLOWANCE_MIB, 0.05 * trend.firstMiB);
+  return check("heap after GC does not grow after warm-up", trend.fittedGrowthMiB <= allowance,
+    `${trend.firstMiB.toFixed(1)} → ${trend.lastMiB.toFixed(1)} MiB over ${trend.samples} samples, fitted ${trend.fittedGrowthMiB.toFixed(2)} MiB (${trend.slopeMiBPerMin.toFixed(3)} MiB/min), allowance ${allowance.toFixed(1)} MiB`);
+}
+
+const dispatchDrops = (outcomes) => sum(Object.entries(outcomes ?? {}).filter(([k]) => !NOT_DISPATCH_DROPS.has(k)).map(([, v]) => v));
+const refusals = (emits) => Object.fromEntries(Object.entries(emits ?? {}).filter(([k, v]) => k !== "accepted" && v > 0));
+const fmt = (o) => Object.entries(o ?? {}).map(([k, v]) => `${k} ${v}`).join(", ") || "none";
+
+/**
+ * Accounting that must balance in every run, over the whole process (warm-up included):
+ * the emit results, the dispatcher's counters and Prometheus agree, and every enqueued
+ * delivery either started or was dropped at dequeue.
+ */
+export function accounting(result, { fanOut } = {}) {
+  const totals = result.outcomesTotal ?? {};
+  const enqueued = totals.enqueued ?? 0;
+  const drops = dispatchDrops(totals);
+  const accepted = result.emitsTotal?.accepted ?? 0;
+  const checks = [];
+  if (fanOut !== undefined) {
+    checks.push(check(`every accepted emit reached its ${fanOut} approved subscriptions (enqueued or dropped at dispatch)`, enqueued + drops === fanOut * accepted,
+      `${accepted} emits × ${fanOut} = ${fanOut * accepted}; enqueued ${enqueued} + dropped ${drops} = ${enqueued + drops}`));
+  }
+  checks.push(check("emit results agree with the dispatcher (dispatched = enqueued, dropped = dispatch drops)",
+    result.dispatchedTotal === enqueued && result.droppedAtDispatchTotal === drops,
+    `results: dispatched ${result.dispatchedTotal}, dropped ${result.droppedAtDispatchTotal}; dispatcher: enqueued ${enqueued}, drops ${drops}`));
+  checks.push(check("every enqueued delivery started or was dropped at dequeue", result.quiesced === true && (totals.delivered ?? 0) + (totals.superseded ?? 0) === enqueued,
+    `enqueued ${enqueued} = delivered ${totals.delivered ?? 0} + superseded ${totals.superseded ?? 0}${result.quiesced ? "" : "; the gate did not drain"}`));
+  const metric = result.metrics?.dispatch ?? {};
+  const keys = new Set([...Object.keys(metric), ...Object.keys(totals).filter((k) => totals[k] > 0)]);
+  const mismatched = [...keys].filter((k) => (metric[k] ?? 0) !== (totals[k] ?? 0));
+  const declared = result.metrics?.declared ?? {};
+  const emits = result.emitsTotal ?? {};
+  const declaredKeys = new Set([...Object.keys(declared), ...Object.keys(emits).map((k) => k.replace(/-/g, "_"))]);
+  const declaredMismatch = [...declaredKeys].filter((k) => (declared[k] ?? 0) !== (emits[k] ?? emits[k.replace(/_/g, "-")] ?? 0));
+  checks.push(check("Prometheus counters equal the dispatcher and the emit results", mismatched.length === 0 && declaredMismatch.length === 0,
+    mismatched.length || declaredMismatch.length
+      ? `aeolus_event_dispatch_total differs on ${mismatched.join(", ") || "-"}; aeolus_declared_events_total differs on ${declaredMismatch.join(", ") || "-"}`
+      : `dispatch: ${fmt(metric)}; declared: ${fmt(declared)}`));
+  checks.push(check("the gate bounds held (10 active, 3 queued per rule)", result.gate.maxActive <= GATE.maxActive && result.gate.maxPerRule <= GATE.maxQueuePerRule,
+    `max active ${result.gate.maxActive}, max queued per rule ${result.gate.maxPerRule}, max queued ${result.gate.maxQueued}`));
+  const failed = [...(result.consumerExecutions?.failed ?? []), ...(result.producerExecutions?.failed ?? [])];
+  checks.push(check("no execution failed", failed.length === 0, failed.map((f) => `${f.reason}: ${f.n}`).join("; ") || "none"));
+  return checks;
+}
+
+/** One rung of the primary load test at `rate` declared emits per second. */
+export function evaluateLoad(result, { rate, fanOut }) {
+  const acceptedPerSecond = (result.emits?.accepted ?? 0) / result.measuredSeconds;
+  const drops = Object.keys(result.outcomes ?? {}).filter((k) => !["enqueued", "delivered", "queue_full"].includes(k));
+  return [
+    check(`event-loop delay p99 under ${LOOP_P99_LIMIT_MS} ms`, result.loopDelayMs.p99 < LOOP_P99_LIMIT_MS,
+      `p50 ${result.loopDelayMs.p50.toFixed(1)}, p99 ${result.loopDelayMs.p99.toFixed(1)}, max ${result.loopDelayMs.max.toFixed(1)} ms`),
+    heapCheck(result.heapAfterGc),
+    check("the offered rate was emitted (≥ 95 %, no driver tick skipped, no producer run dropped)",
+      acceptedPerSecond >= 0.95 * rate && result.driverSkipped === 0 && Object.keys(result.firesDropped ?? {}).length === 0,
+      `${acceptedPerSecond.toFixed(1)} of ${rate}/s accepted; ${result.driverSkipped} ticks skipped; producer runs not started: ${fmt(result.firesDropped)}`),
+    check("no declared emit was refused", Object.keys(refusals(result.emits)).length === 0, fmt(refusals(result.emits))),
+    check("drops are queue_full only", drops.length === 0, `outcomes: ${fmt(result.outcomes)}`),
+    ...accounting(result, { fanOut }),
+  ];
+}
+
+export const passed = (checks) => checks.every((c) => c.ok !== false);
+
+/** The highest rate whose rung passed, or null. */
+export function highestPassing(rungs) {
+  const ok = rungs.filter((r) => passed(r.checks)).map((r) => r.rate);
+  return ok.length ? Math.max(...ok) : null;
+}
+
+const noReplay = (result) => [
+  check("no trusted delivery started twice", result.track?.duplicateStarts === 0, `${result.track?.duplicateStarts} duplicates`),
+  check("every delivery that started was emitted by this process", result.track?.foreignStarts === 0, `${result.track?.foreignStarts} foreign`),
+];
+
+/** Broker disconnect and reconnect under load: local dispatch continues and nothing is replayed. */
+export function evaluateBroker(result, { fanOut }) {
+  const b = result.broker;
+  const checks = [
+    check("local delivery continued while the broker was down", b.startsWhileDown > 0, `${b.startsWhileDown} deliveries started during the outage`),
+    check("emits during the outage reported the broker failure", b.refused > 0, `${b.refused} emits returned reason "broker"`),
+    b.real
+      ? check("no broker copy refused during the outage reached the broker afterwards", b.refusedObserved === 0, `${b.refusedObserved} of ${b.refused} seen by the observer; ${b.observed} copies observed in all`)
+      : check("no broker copy refused during the outage was sent afterwards", b.replayedRecordedCopies === 0, `${b.replayedRecordedCopies} replayed`),
+    ...noReplay(result),
+    ...accounting(result, { fanOut }),
+  ];
+  if (b.real) {
+    checks.push(check("the backend reconnected to the broker", result.marks.reconnected === true, `after ${result.marks.reconnectMs} ms`));
+    checks.push(check("the broker delivered no copy twice", b.duplicatesObserved === 0, `${b.duplicatesObserved} duplicated`));
+  }
+  return checks;
+}
+
+/** Withdrawal and consumer replacement while deliveries are queued. */
+export function evaluateDequeue(result, { producers }) {
+  const v = result.violations ?? {};
+  const withdrawn = result.marks.withdrawn ?? [];
+  const replaced = result.marks.replaced ?? [];
+  const drops = Object.keys(result.outcomes ?? {}).filter((k) => !["enqueued", "delivered", "queue_full", "superseded"].includes(k));
+  return [
+    check("deliveries were queued for the consumers when their approvals were withdrawn", result.marks.withdrawQueued > 0, `${result.marks.withdrawQueued} queued`),
+    check("deliveries were queued for the consumers when they were replaced", result.marks.replaceQueued > 0, `${result.marks.replaceQueued} queued`),
+    check("each withdrawal committed through the route", withdrawn.length > 0 && withdrawn.every((w) => w.status === "withdrawn" && w.http === 200 && w.at !== null),
+      withdrawn.map((w) => `${w.http} ${w.status}${w.at === null ? " (commit not seen)" : ""}`).join(", ")),
+    check("every delivery queued for a withdrawn subscription at its commit was dropped at dequeue", v.supersededWithdrawn >= result.marks.withdrawQueued,
+      `${result.marks.withdrawQueued} queued at the commits, ${v.supersededWithdrawn} superseded`),
+    check("no delivery started for a withdrawn subscription after its withdrawal", v.afterWithdrawal === 0, `${v.afterWithdrawal} started`),
+    check("no delivery started on a replaced generation after the new one was registered", v.oldGenerationAfterReplacement === 0, `${v.oldGenerationAfterReplacement} started`),
+    check("the new generations received deliveries", v.newGenerationStarts > 0, `${v.newGenerationStarts} started`),
+    check("replaced consumers kept their approvals (unchanged contracts)", replaced.length > 0 && replaced.every((r) => r.http === 200 && r.approved === producers && r.after !== null && r.after !== r.before),
+      replaced.map((r) => `${r.http} generation ${r.before}→${r.after}: ${r.approved} approved`).join("; ")),
+    check("drops are queue_full or superseded only", drops.length === 0, `outcomes: ${fmt(result.outcomes)}`),
+    ...noReplay(result),
+    ...accounting(result, {}),
+  ];
+}
+
+/** SIGKILL with deliveries queued, then a fresh process on the same database and journal. */
+export function evaluateRestart(killed, after, { fanOut, producers }) {
+  return [
+    check("the process was killed with deliveries queued", killed?.queued > 0, killed ? `${killed.queued} queued, ${killed.active} running, ${killed.emitted} emits accepted` : "not killed"),
+    check("every approval stands after the restart", after.approvedAtStart === fanOut * producers, `${after.approvedAtStart} approved`),
+    check("no delivery queued before the kill started after the restart", after.track?.foreignStarts === 0, `${after.track?.foreignStarts} started`),
+    check("no trusted delivery started twice", after.track?.duplicateStarts === 0, `${after.track?.duplicateStarts} duplicates`),
+    check("delivery resumed for new emits", after.starts > 0, `${after.starts} started`),
+    ...accounting(after, { fanOut }),
+  ];
+}
+
+/** Bucket-map churn: more than 1,024 keys, producers deleted and created, and the synthetic limiter. */
+export function evaluateChurn(result, { eventsPerProducer = 32, producerBucket = { capacity: 40, refill: 20 }, installation = { capacity: 400, refill: 200 } } = {}) {
+  const l = result.limiter;
+  const accepted = result.emitsTotal?.accepted ?? 0;
+  const seconds = result.sinceDriveStart;
+  const s = l.synthetic;
+  const declared = result.metrics?.declared ?? {};
+  return [
+    check("more than 1,024 distinct producer-event keys took tokens", l.keys > 1024, `${l.keys} keys`),
+    check("the installation bucket refused emits (the limit was exercised)", (result.emitsTotal?.["rate-limited"] ?? 0) > 0, `${result.emitsTotal?.["rate-limited"] ?? 0} refused`),
+    check("the bucket map never exceeded its sweep threshold + 1", l.maxSize <= l.sweepAbove + 1, `max ${l.maxSize}, threshold ${l.sweepAbove}, ${l.sweeps} sweeps`),
+    check("after a quiet refill window the map holds only the latest producer's buckets", l.afterQuiet !== null && l.afterQuiet <= eventsPerProducer, `${l.beforeQuiet} → ${l.afterQuiet}`),
+    check("no rate-limit bypass: accepted emits within the installation bound", accepted <= installation.capacity + installation.refill * seconds,
+      `${accepted} accepted in ${seconds.toFixed(1)} s; bound ${Math.floor(installation.capacity + installation.refill * seconds)}`),
+    check("no rate-limit bypass: no key above its producer bound", l.maxAcceptedPerKey <= producerBucket.capacity + producerBucket.refill * seconds, `max ${l.maxAcceptedPerKey} per key`),
+    check("synthetic: takes over 350,000 keys for five seconds keep the map bounded", s.maxSize <= s.sweepAbove + 1, `${s.takes} takes; max ${s.maxSize}, threshold ${s.sweepAbove}, ${s.sweeps} sweeps, final ${s.size}`),
+    check("synthetic: accepted within the installation bound", s.accepted <= installation.capacity + installation.refill * s.seconds, `${s.accepted} in ${s.seconds.toFixed(2)} s`),
+    check("synthetic: heap retained by the map under 1 MiB", s.heapDeltaBytes < MIB, `${(s.heapDeltaBytes / 1024).toFixed(0)} KiB`),
+    check("producer churn ran without error", !result.marks.churnError, result.marks.churnError ?? "none"),
+    check("Prometheus counted every accepted and refused emit", (declared.accepted ?? 0) === accepted && (declared.rate_limited ?? 0) === (result.emitsTotal?.["rate-limited"] ?? 0),
+      `declared: ${fmt(declared)}`),
+  ];
+}
+
+/** Count a logger line by level and message, with ids, numbers and paths folded so the keys stay few. */
+export function countLogLine(counts, line) {
+  const LEVELS = { 10: "trace", 20: "debug", 30: "info", 40: "warn", 50: "error", 60: "fatal" };
+  let key;
+  try {
+    const entry = JSON.parse(line);
+    const message = String(entry.msg ?? "").replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "<id>").replace(/\d+/g, "#").slice(0, 120);
+    key = `${LEVELS[entry.level] ?? entry.level} ${message}`;
+  } catch {
+    key = "(not JSON)";
+  }
+  counts[key] = (counts[key] ?? 0) + 1;
+}

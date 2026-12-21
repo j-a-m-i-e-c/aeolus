@@ -93,6 +93,26 @@ describe("ExecutionGate", () => {
       expect(dropped).toEqual({ status: "dropped", reason: "queue_full" });
       expect(onDrop).toHaveBeenCalledWith("r1", "d3", "t3");
     });
+    it("does not report a drop whose caller reports its own (F3-E2-C4)", () => {
+      const onDrop = vi.fn();
+      const gate = new ExecutionGate({ maxActive: 1, maxQueuePerRule: 1 }, { onDrop });
+      gate.submit(makeRequest({ ruleId: "r1", deviceId: "d1" }));
+      gate.submit(makeRequest({ ruleId: "r1", deviceId: "d2", topic: "t2" }));
+      expect(gate.submit({ ...makeRequest({ ruleId: "r1", deviceId: "d3", topic: "t3" }), reportsOwnDrops: true })).toEqual({ status: "dropped", reason: "queue_full" });
+      expect(onDrop).not.toHaveBeenCalled();
+      expect(gate.submit(makeRequest({ ruleId: "r1", deviceId: "d4", topic: "t4" })).status).toBe("dropped");
+      expect(onDrop).toHaveBeenCalledTimes(1);
+    });
+    it("does not report a coalescing drop whose caller reports its own", () => {
+      const onDrop = vi.fn();
+      const gate = new ExecutionGate({ maxActive: 1, maxQueuePerRule: 1 }, { onDrop });
+      expect(gate.submit(makeRequest({ ruleId: "r", deviceId: "a", coalesceKey: "k" })).status).toBe("admitted");
+      expect(gate.submit(makeRequest({ ruleId: "r", deviceId: "b", coalesceKey: "m" })).status).toBe("queued");
+      expect(gate.submit({ ...makeRequest({ ruleId: "r", deviceId: "c", coalesceKey: "k" }), reportsOwnDrops: true }).status).toBe("dropped");
+      expect(onDrop).not.toHaveBeenCalled();
+      expect(gate.submit(makeRequest({ ruleId: "r", deviceId: "d", coalesceKey: "k" })).status).toBe("dropped");
+      expect(onDrop).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("submit — duplicate suppression", () => {

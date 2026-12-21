@@ -46,7 +46,7 @@ import { CommandService, handlePublish, handleToggle, handleDeviceAction, handle
 import { CommandHistoryStore } from "../automations/command-history-store.js";
 import { currentExecutionContext } from "../automations/execution-context.js";
 import { createCommandRoutes } from "../api/routes/command.routes.js";
-import { COMMAND_LIFECYCLE_TRANSITION } from "../core/event-bus.js";
+import { COMMAND_LIFECYCLE_TRANSITION, DECLARED_EVENT_OUTCOME, EVENT_DISPATCH_OUTCOME } from "../core/event-bus.js";
 import { ConditionRegistry } from "../automations/condition-registry.js";
 import { ExecutionLog } from "../automations/execution-log.js";
 import { AutomationStateStore } from "../automations/automation-state-store.js";
@@ -92,6 +92,11 @@ export function createTestApp(
      * do not execute Logic.
      */
     runLogic?: boolean;
+    /**
+     * With runLogic: where events.emit sends the broker copy, such as a real MqttService
+     * (the F3-E2-C4 load test). Absent, copies are recorded in app.locals.eventPublishes.
+     */
+    eventPublisher?: { publish(topic: string, payload: string): void };
   },
 ): Express {
   // Set the JWT secret so the token service uses our known test secret
@@ -187,6 +192,7 @@ export function createTestApp(
     consumerState: (id) => (activation.restoring(id) ? "restoring" : activation.status(id)?.state ?? null),
     suspended: () => machineAccess().suspended(),
     reevaluate: () => { reconcileEventSubscriptions(db); },
+    count: (outcome) => eventBus.emit(EVENT_DISPATCH_OUTCOME, { outcome }),
   });
   trustedEventDispatcher.enable();
   const eventRateLimiter = new EventRateLimiter(options?.eventRateLimits);
@@ -194,13 +200,15 @@ export function createTestApp(
     ? new AutomationEventService({
       mqttService: { publish: (topic: string, payload: string) => {
         if (broker.down) throw new Error("MQTT client is not connected");
-        eventPublishes.push({ topic, payload });
+        if (options?.eventPublisher) options.eventPublisher.publish(topic, payload);
+        else eventPublishes.push({ topic, payload });
       } } as never,
       logger: createSilentLogger() as never,
       emissionEligibility: (automationId: string, run: EmittingRun): EmissionEligibility =>
         activation.eventEmissionEligibility(automationId, run),
       dispatcher: trustedEventDispatcher,
       rateLimiter: eventRateLimiter,
+      count: (outcome) => eventBus.emit(DECLARED_EVENT_OUTCOME, { outcome }),
     })
     : undefined;
   const sandbox = options?.runLogic
