@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AutomationProjectCompileError, type ProjectCompileError } from "./project-compile-error.js";
 import { declaredSchemaSchema, schemaLimitProblem, schemaValidator, withoutDocumentation, type DeclaredSchema } from "./json-schema-subset.js";
-import { excessNestingOffset, jsonValueOffsets, locateJsonPath, positionOfOffset, syntaxErrorPosition, type JsonPath, type JsonPosition } from "./json-position.js";
+import { excessNestingOffset, indexJsonValues, locateJsonPath, positionOfOffset, syntaxErrorPosition, type JsonPath, type JsonPosition, type JsonValueIndex } from "./json-position.js";
 
 export const EVENT_CONTRACTS_PATH = "contracts/events.json";
 export const MAX_EVENT_CONTRACTS_BYTES = 32 * 1024;
@@ -101,6 +101,11 @@ export function eventContractDigest(event: { name: string; version: number; sche
   return createHash("sha256").update(material, "utf8").digest("hex");
 }
 
+/** Longest message an error carries, and longest key or index it quotes from a path. */
+export const MAX_CONTRACT_ERROR_CHARS = 300;
+const MAX_QUOTED_SEGMENT_CHARS = 64;
+const shorten = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
 function fail(message: string, at: JsonPosition = { line: 1, column: 0 }): never {
   throw new AutomationProjectCompileError([{ path: EVENT_CONTRACTS_PATH, line: at.line, column: at.column, message }]);
 }
@@ -119,9 +124,10 @@ export function parseEventContracts(source: string): EventContracts {
   // checks) walks the value. JSON.parse itself does not recurse.
   const tooDeep = excessNestingOffset(source, MAX_EVENT_CONTRACTS_DEPTH);
   if (tooDeep !== null) fail(`is nested deeper than ${MAX_EVENT_CONTRACTS_DEPTH} levels of objects and arrays`, positionOfOffset(source, tooDeep));
-  // Where each value is, so every error names its line and column (F3-E3).
-  const offsets = jsonValueOffsets(source);
-  const at = (path: JsonPath) => locateJsonPath(source, path, offsets);
+  // Where each value is, so every error names its line and column (F3-E3). Built only for
+  // an error, once; its size is linear in the source (one node per value, each key once).
+  let index: JsonValueIndex | null | undefined;
+  const at = (path: JsonPath) => locateJsonPath(source, path, index === undefined ? (index = indexJsonValues(source)) : index);
   const parsed = fileSchema.safeParse(json);
   if (!parsed.success) {
     const details: ProjectCompileError[] = parsed.error.issues.slice(0, 20).map((issue) => {
@@ -129,7 +135,8 @@ export function parseEventContracts(source: string): EventContracts {
       return {
         path: EVENT_CONTRACTS_PATH,
         ...at(path),
-        message: `${issue.path.length ? issue.path.join(".") + ": " : ""}${issue.message}`,
+        // Shortened: a key may be thousands of characters long, and up to 20 errors quote it.
+        message: shorten(`${path.length ? path.map((p) => shorten(String(p), MAX_QUOTED_SEGMENT_CHARS)).join(".") + ": " : ""}${issue.message}`, MAX_CONTRACT_ERROR_CHARS),
       };
     });
     throw new AutomationProjectCompileError(details);

@@ -6,6 +6,7 @@ import {
   EVENT_CONTRACTS_PATH,
   MAX_EVENT_CONTRACTS_BYTES,
   MAX_EVENT_CONTRACTS_DEPTH,
+  MAX_CONTRACT_ERROR_CHARS,
   eventContractDigest,
   eventContractsFromFiles,
   parseEventContracts,
@@ -228,6 +229,26 @@ describe("parseEventContracts nesting bound (F3-E3)", () => {
     expect(parseEventContracts(JSON.stringify(file, null, 2)).publishes.get("deep.ok")?.digest).toMatch(/^[0-9a-f]{64}$/);
     const nine = { formatVersion: 1, publishes: [{ name: "deep.no", version: 1, schema: { type: "object", properties: { n: schema } } }] };
     expect(refusal(JSON.stringify(nine))[0]!.message).toMatch(/schema is nested deeper than 8$/);
+  });
+
+  it("positions errors normally in a shallow, wide file with a long key", () => {
+    // A 16,000-character property name over a 7,000-item enum: within 32 KiB, and the shape
+    // that made a path-keyed index store the long key once per item.
+    const longKey = "k".repeat(16_000);
+    const source = `{"formatVersion":1,"publishes":[{"name":"wide.one","version":1,"schema":{"type":"object","properties":{"${longKey}":{"type":"number","enum":[${Array(7_000).fill(0).join(",")}]}}}}]}`;
+    expect(Buffer.byteLength(source)).toBeLessThanOrEqual(MAX_EVENT_CONTRACTS_BYTES);
+    // Zod reports the over-long property name, at the value it names.
+    expect(refusal(source)).toEqual([{
+      path: "contracts/events.json",
+      line: 1,
+      column: source.indexOf(`"${longKey}":`) + longKey.length + 3,
+      message: `publishes.0.schema.properties.${"k".repeat(63)}…: Invalid key in record`,
+    }]);
+    // The same long key as an unknown top-level field: one ordinary error at the root.
+    const unknown = `{"formatVersion":1,"${longKey}":[${Array(7_000).fill(0).join(",")}]}`;
+    const [rootError] = refusal(unknown);
+    expect(rootError).toMatchObject({ line: 1, column: 0, message: expect.stringMatching(/^Unrecognized key: "k+…$/) });
+    expect(rootError!.message).toHaveLength(MAX_CONTRACT_ERROR_CHARS);
   });
 
   it("ignores brackets inside strings", () => {

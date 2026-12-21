@@ -1,7 +1,7 @@
 // src/automations/json-position.test.ts — where a value sits in a JSON document (F3-E3).
 import { describe, it, expect } from "vitest";
 import fc from "fast-check";
-import { MAX_SCAN_DEPTH, excessNestingOffset, jsonValueOffsets, locateJsonPath, positionOfOffset, syntaxErrorPosition } from "./json-position.js";
+import { MAX_SCAN_DEPTH, excessNestingOffset, indexJsonValues, locateJsonPath, offsetOfPath, positionOfOffset, syntaxErrorPosition, type JsonIndexNode, type JsonValueIndex } from "./json-position.js";
 
 /** Every path in a JSON value, with the value there. */
 function paths(value: unknown, prefix: Array<string | number> = []): Array<[Array<string | number>, unknown]> {
@@ -11,26 +11,44 @@ function paths(value: unknown, prefix: Array<string | number> = []): Array<[Arra
   return out;
 }
 
-describe("jsonValueOffsets", () => {
+/** Every indexed path with its offset, walking the tree. */
+function indexedPaths(index: JsonValueIndex): Map<string, number> {
+  const out = new Map<string, number>();
+  const walk = (node: JsonIndexNode, path: Array<string | number>) => {
+    out.set(JSON.stringify(path), node.offset);
+    for (const [segment, child] of node.children ?? []) walk(child, [...path, segment]);
+  };
+  walk(index.root, []);
+  return out;
+}
+
+describe("indexJsonValues", () => {
   it("records the start of every value by its path", () => {
     const source = `{\n  "a": [1, {"b": "x\\"y"}],\n  "c": null\n}`;
-    const offsets = jsonValueOffsets(source)!;
-    expect(source.slice(offsets.get(JSON.stringify(["a"]))!)).toMatch(/^\[1,/);
-    expect(source.slice(offsets.get(JSON.stringify(["a", 1, "b"]))!)).toMatch(/^"x\\"y"/);
-    expect(source.slice(offsets.get(JSON.stringify(["c"]))!)).toMatch(/^null/);
-    expect(offsets.get(JSON.stringify([]))).toBe(0);
+    const index = indexJsonValues(source)!;
+    expect(source.slice(offsetOfPath(index, ["a"]))).toMatch(/^\[1,/);
+    expect(source.slice(offsetOfPath(index, ["a", 1, "b"]))).toMatch(/^"x\\"y"/);
+    expect(source.slice(offsetOfPath(index, ["c"]))).toMatch(/^null/);
+    expect(offsetOfPath(index, [])).toBe(0);
+    expect(offsetOfPath(index, ["a", 5])).toBeUndefined();
+    // Array indices and object keys are different segments.
+    expect(offsetOfPath(index, ["a", "1"])).toBeUndefined();
+  });
+  it("keeps the last of a repeated key, as JSON.parse does", () => {
+    const source = '{"a": 1, "a": [true]}';
+    expect(source.slice(offsetOfPath(indexJsonValues(source)!, ["a"]))).toMatch(/^\[true\]/);
   });
   it("returns null for text that is not one JSON value", () => {
-    for (const bad of ["", "{", "[1,]", "{\"a\" 1}", "{\"a\":1}x", "\"open"]) expect(jsonValueOffsets(bad)).toBeNull();
+    for (const bad of ["", "{", "[1,]", "{\"a\" 1}", "{\"a\":1}x", "\"open"]) expect(indexJsonValues(bad)).toBeNull();
   });
   it("property: in compact JSON, every path's offset starts that value's own serialisation", () => {
     fc.assert(fc.property(fc.jsonValue({ maxDepth: 4 }), (value) => {
       const source = JSON.stringify(value);
-      const offsets = jsonValueOffsets(source);
-      expect(offsets).not.toBeNull();
+      const index = indexJsonValues(source);
+      expect(index).not.toBeNull();
       for (const [path, sub] of paths(JSON.parse(source))) {
         const text = JSON.stringify(sub);
-        const offset = offsets!.get(JSON.stringify(path));
+        const offset = offsetOfPath(index!, path);
         expect(offset, JSON.stringify(path)).toBeDefined();
         expect(source.slice(offset!, offset! + text.length)).toBe(text);
       }
@@ -40,11 +58,30 @@ describe("jsonValueOffsets", () => {
     fc.assert(fc.property(fc.jsonValue({ maxDepth: 4 }), (value) => {
       const pretty = JSON.stringify(value, null, 2);
       const compact = JSON.stringify(value);
-      const a = jsonValueOffsets(pretty)!;
-      const b = jsonValueOffsets(compact)!;
+      const a = indexedPaths(indexJsonValues(pretty)!);
+      const b = indexedPaths(indexJsonValues(compact)!);
       expect([...a.keys()].sort()).toEqual([...b.keys()].sort());
       for (const [k, offset] of a) expect(pretty[offset]).toBe(compact[b.get(k)!]);
     }), { numRuns: 200 });
+  });
+  it("property: storage is linear in the source, whatever the shape", () => {
+    fc.assert(fc.property(fc.jsonValue({ maxDepth: 5 }), (value) => {
+      const source = JSON.stringify(value);
+      const index = indexJsonValues(source)!;
+      expect(index.values).toBe(paths(value).length);
+      expect(index.values).toBeLessThanOrEqual(source.length);
+      expect(index.keyChars).toBeLessThanOrEqual(source.length);
+    }), { numRuns: 300 });
+  });
+  it("stores a long key once however many values sit under it", () => {
+    // A path-keyed map stored the 16,000-character key again for each of the 8,000
+    // array items: about 128 million characters for a 32 KB document.
+    const longKey = "k".repeat(16_000);
+    const source = `{"formatVersion":1,"${longKey}":[${Array(8_000).fill(0).join(",")}]}`;
+    const index = indexJsonValues(source)!;
+    expect(index.keyChars).toBe("formatVersion".length + longKey.length);
+    expect(index.values).toBe(1 + 2 + 8_000);
+    expect(source.slice(offsetOfPath(index, [longKey, 7_999]))).toBe("0]}");
   });
 });
 
@@ -95,9 +132,9 @@ describe("nesting bounds", () => {
 
   it("the position scanner gives up past its depth instead of overflowing", () => {
     const within = "[".repeat(MAX_SCAN_DEPTH) + "]".repeat(MAX_SCAN_DEPTH);
-    expect(jsonValueOffsets(within)?.size).toBe(MAX_SCAN_DEPTH);
+    expect(indexJsonValues(within)?.values).toBe(MAX_SCAN_DEPTH);
     const beyond = "[".repeat(20_000) + "]".repeat(20_000);
-    expect(jsonValueOffsets(beyond)).toBeNull();
+    expect(indexJsonValues(beyond)).toBeNull();
     expect(locateJsonPath(beyond, [0, 0])).toEqual({ line: 1, column: 0 });
   });
 });

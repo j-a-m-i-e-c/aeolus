@@ -82,6 +82,16 @@ describe("POST /api/event-contracts/inspect", () => {
       expect(res.body.errors[0].line).toBeGreaterThanOrEqual(1);
     }
   });
+  it("answers a shallow, wide file with a long key with ordinary positioned errors", async () => {
+    const longKey = "k".repeat(16_000);
+    const source = `{"formatVersion":1,"publishes":[{"name":"wide.one","version":1,"schema":{"type":"object","properties":{"${longKey}":{"type":"number","enum":[${Array(7_000).fill(0).join(",")}]}}}}]}`;
+    const res = await inspect(app, source);
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(false);
+    expect(res.body.errors).toEqual([{ path: "contracts/events.json", line: 1, column: source.indexOf(`"${longKey}":`) + longKey.length + 3, message: `publishes.0.schema.properties.${"k".repeat(63)}…: Invalid key in record` }]);
+    // The response quotes the key shortened, not 16,000 characters per error.
+    expect(JSON.stringify(res.body).length).toBeLessThan(1_000);
+  });
   it("refuses a missing token, a malformed body and a source beyond the character bound", async () => {
     expect((await inspect(app, contracts({}), null)).status).toBe(401);
     expect((await request(app).post("/api/event-contracts/inspect").set("Authorization", user()).send({})).status).toBe(400);
