@@ -1,6 +1,6 @@
 # Declared application events (F3)
 
-**Status:** design approved for staged implementation; **E1 is implemented and accepted** at `62596f9` ([E1 as built](#e1-as-built)). **The detailed E2 design is in this revision, for architecture review** (§6 to §9, the [test plan](#e2-test-plan), the [checkpoints](#e2-checkpoints-and-acceptance-gates) and the [open decisions](#open-decisions-for-the-e2-review)). **E2-C1 is accepted** at `d85874c` ([E2-C1 as built](#e2-c1-as-built)). **E2-C2 is accepted** at `3ffa9f1` ([E2-C2 as built](#e2-c2-as-built)). **E2-C3 is accepted** at `91e50fe` ([E2-C3 as built](#e2-c3-as-built)). **E2-C4 (Pi validation) is built with a revised acceptance:** realistic workloads (1 to 4 consumers per event, 8 measured) must meet the §9 criteria, and 32 consumers at 200 per second must degrade safely. The original 200-per-second × 32 target failed on the x86-64 baseline and is no longer a release requirement. **The Raspberry Pi run is still to be made** ([E2-C4 as built](#e2-c4-as-built)). E3 needs separate approval. The D0 inventory was taken at `03762cb`, when the latest migration was 028; E1 adds no migration. The decision record is [ADR-0029](../adr/0029-declared-application-events.md).
+**Status:** design approved for staged implementation; **E1 is implemented and accepted** at `62596f9` ([E1 as built](#e1-as-built)). **The detailed E2 design is in this revision, for architecture review** (§6 to §9, the [test plan](#e2-test-plan), the [checkpoints](#e2-checkpoints-and-acceptance-gates) and the [open decisions](#open-decisions-for-the-e2-review)). **E2-C1 is accepted** at `d85874c` ([E2-C1 as built](#e2-c1-as-built)). **E2-C2 is accepted** at `3ffa9f1` ([E2-C2 as built](#e2-c2-as-built)). **E2-C3 is accepted** at `91e50fe` ([E2-C3 as built](#e2-c3-as-built)). **E2-C4 (Pi validation) is accepted and closed** (21 December 2026, owner decision under a revised evidence scope; [the decision](#decision-c4-accepted-and-closed-21-december-2026)). The original 200-per-second × 32 target failed on the x86-64 baseline and is not a release requirement. The formal Pi run was not made, and the harness's formal result stays NOT ASSESSED. **E3 is authorised.** The D0 inventory was taken at `03762cb`, when the latest migration was 028; E1 adds no migration. The decision record is [ADR-0029](../adr/0029-declared-application-events.md).
 
 Decisions 1 to 9 were provisionally approved on 19 December 2026. The E1 review approved decisions 10 to 12, approved decision 13 provisionally, and added two amendments:
 
@@ -681,7 +681,30 @@ C4 validates trusted event dispatch on the hardware Aeolus targets. It adds:
 - the E2 files in the H6 suite list;
 - three corrections the tests called for.
 
-**The Raspberry Pi run has not been made.** C4 was built on a development machine that cannot reach a Pi and has no Docker. Every number below is an x86-64 baseline, which is not Raspberry Pi validation. C4 closes only after the Pi run passes the practical validation below.
+C4 was built on a development machine that cannot reach a Pi and has no Docker, so the measurements in this section are an x86-64 baseline unless they say otherwise.
+
+### Decision: C4 accepted and closed (21 December 2026)
+
+The owner accepted C4 and closed it on 21 December 2026, under a reduced, revised evidence scope, and moved the work on to E3. No run of the formal plan was made: every part, on a Pi, with a real broker. The harness's formal result therefore stays **NOT ASSESSED**.
+
+The decision rests on:
+
+- the x86-64 baseline below, reviewed independently, and the C4 harness passing review and CI;
+- the owner's run on a Raspberry Pi 5 (arm64, Node 24.20.0). It was a custom run of screening and the soak:
+  - 1 declared emit per second across the 10 producers, screened for 20 s after a 5 s warm-up. The p99 event-loop delay was 11.9 ms with 1 consumer, 13.4 ms with 2, 15.8 ms with 4 and 33.7 ms with 8;
+  - a 600 s soak of 4 consumers after a 15 s warm-up: p99 14.8 ms, maximum 50.5 ms, 2,404 deliveries measured. Heap after collection stayed between 34.6 and 35.0 MiB, a fitted growth of 0.29 MiB;
+  - over the whole run, 616 emits × 4 = 2,464 delivery starts = 2,464 execution-history rows, with no failures and no drops.
+
+What the Pi run did not establish:
+
+- a highest passing rate on the Pi for any number of consumers, since only 1 emit per second was run;
+- overload degradation and recovery;
+- the broker-outage scenario with a real broker, withdrawal and replacement with deliveries queued, crash and restart, and bucket churn;
+- which commit it ran: the report records no Git SHA.
+
+So on a Raspberry Pi 5 the documented result is only this: at 1 declared emit per second in aggregate, the 20 s screens of 1, 2, 4 and 8 consumers all passed, with a p99 event-loop delay under 50 ms. A 20 s screen collects too few heap samples to measure growth (the criteria leave heap growth unassessed with fewer than three samples), so only the 600 s soak of 4 consumers established heap stability. 1 emit per second is the rate tested, not a maximum; higher Pi rates are unmeasured. The limits table below is the x86 baseline.
+
+Next work: a formal run of `pi-validation.mjs` when a release needs Pi limits, and any optimisation listed under Findings, each with its own design.
 
 ### The acceptance criterion was changed
 
@@ -907,7 +930,10 @@ Fan-out × the probe's 6.4 ms predicts the stretch one emit blocks the loop: 26 
 
    `--benchmark` and `--stress` measure them.
 
-### What the Pi run must report
+### Running the formal Pi validation
+
+C4 closed without this run. It is how Pi limits are measured when they are needed.
+
 
 Run `node scripts/h6/pi-validation.mjs` on the Pi. It runs:
 
@@ -925,7 +951,7 @@ The report gives:
 - the overload's degradation and recovery;
 - the scenarios.
 
-When it passes, those limits are the documented Raspberry Pi limits, and C4 closes. Decision 13's installation bucket stays at 200 per second as an admission bound. F3-T1 is not affected.
+When a formal run passes, its limits become the documented Raspberry Pi limits. Decision 13's installation bucket stays at 200 per second as an admission bound. F3-T1 is not affected.
 
 ## E2 test plan
 
@@ -1014,15 +1040,15 @@ Each checkpoint is committed and pushed after all gates pass (lint, type-check, 
 | **E2-C1** Storage and journal | Migration 029; the subscription and decision stores; `event.subscriptions.reduce`, its `checkTargets` and replay; `api.delete` with `events`; `access.recovery` and `liveMachineAuthority` extended | Migration tests; replay idempotence (property test); every startup-table row and crash point with event reductions; key rotation; recovery withdrawing approvals. No route, trigger or dispatch exists yet |
 | **E2-C2** Approvals and re-evaluation | The approval API; `planEventReductions` in every save path, restore and delete; startup re-evaluation; the suspension rules for approvals and reductions | Every state-machine transition through the routes; F2 save, restore and delete cases; both rollback scenarios end to end; the five journal-failure and recovery tests (§6a, revised E2-3); package export and import with no rows. Still no dispatch |
 | **E2-C3** Trigger, dispatch and evidence | The `events` trigger (backend and minimal frontend); execution context; the dispatcher and admission; evidence columns written; atomic buckets; trusted depth; metrics | Every dispatch, forged-input, broker, admission, concurrency and limit test above; exactly-once counts per path; every E1 and D0 test still passes (the D0 forged-depth test uses legacy events, which keep the legacy check) |
-| **E2-C4** Pi validation | The Pi load test, the E2 files in the H6 suite list, the reference and changelog | Originally: the Pi run passes the §9 load criteria, or decision 13 is revised. Revised on 2026-12-21: the Pi run passes the practical validation (1, 2 and 4 consumers meet the §9 criteria, a 600 s soak, safe degradation at 32 consumers × 200/s, the scenarios), with the limits documented; and every E2 suite passes on ARM64 with none skipped ([E2-C4 as built](#e2-c4-as-built)) |
+| **E2-C4** Pi validation | The Pi load test, the E2 files in the H6 suite list, the reference and changelog | Originally: the Pi run passes the §9 load criteria, or decision 13 is revised. Revised on 2026-12-21: the Pi run passes the practical validation (1, 2 and 4 consumers meet the §9 criteria, a 600 s soak, safe degradation at 32 consumers × 200/s, the scenarios), with the limits documented; and every E2 suite passes on ARM64 with none skipped ([E2-C4 as built](#e2-c4-as-built))  Closed on 21 Dec 2026 by owner decision under the revised evidence scope; the formal result stays NOT ASSESSED ([decision](#decision-c4-accepted-and-closed-21-december-2026)) |
 
-E3 (the contracts panel, the bindings view, typed completions, package inspection and a two-application E2E test) needs its own approval after E2-C4.
+E3 (the contracts panel, the bindings view, typed completions, package inspection and a two-application E2E test) was authorised on 21 December 2026, after E2-C4 closed.
 
 **F3-T1 is in no checkpoint.** E2 does not reduce the risk that any authenticated broker client publishes on `aeolus/acks/#`; it needs its own security design and fix.
 
 ## Open decisions for the E2 review
 
-Preliminary review: E2-1, E2-2, E2-4 to E2-10 and E2-12 approved; E2-11 provisional pending the Pi load test; E2-3 revised below. C1 to C3 are built and accepted. E2-11 is supported by the x86 measurement (the read is 4 to 30 µs; [E2-C4 as built](#e2-c4-as-built)) and is confirmed with the Pi run.
+Preliminary review: E2-1, E2-2, E2-4 to E2-10 and E2-12 approved; E2-11 provisional pending the Pi load test; E2-3 revised below. C1 to C4 are built and accepted. E2-11 stands as built: the x86 measurement supports it (the read is 4 to 30 µs; [E2-C4 as built](#e2-c4-as-built)), and C4's acceptance did not depend on a Pi figure for it.
 
 1. **E2-1. Trusted delivery follows the machine-access suspension.** One state, one journal, one recovery, which also withdraws every event approval. *Recommended.* The alternative, a separate event-authority flag, would need its own startup decision and recovery for the same journal.
 2. **E2-2. Automatic reductions are journaled**, not only admin withdrawals. Without it, restoring a database copy taken before a producer's contract change revives the approval. *Recommended.*
@@ -1069,7 +1095,7 @@ Approved with E1:
 10. **Evidence provenance:** host or MQTT provenance and the producer's deployment generation in evidence, with immediate verified provenance kept apart from upstream causes that are not verified (§2).
 11. **Database rollback:** event withdrawals and other reductions of event authority survive a database rollback through the H3a journal, with fail-closed recovery; the decisions table is not the authority record (§6a). Built in E2.
 12. **Byte limits:** a 16 KiB payload and 64 KiB envelope for declared events, in UTF-8 bytes; the legacy check corrected to bytes with a changelog note; ingest bounded to 64 KiB before the `Buffer` is decoded or parsed (§4). Built in E1.
-13. **Installation bucket (provisional):** 200 declared events per second, burst 400, subject to a bounded-dispatch load test on a Pi; tokens from the producer and installation buckets are taken atomically (§9). **Revised in C4:** the load test it depended on (200 per second to 32 consumers each, p99 under 50 ms) failed on x86-64 at every rate, even one per second, because the cost is per delivery, not per emit; it is no longer a release requirement. The bucket stays at 200 per second, burst 400, as an admission bound, not a throughput promise; the measured limits per number of consumers are documented instead ([E2-C4 as built](#e2-c4-as-built)).
+13. **Installation bucket (provisional):** 200 declared events per second, burst 400, subject to a bounded-dispatch load test on a Pi; tokens from the producer and installation buckets are taken atomically (§9). **Revised in C4:** the load test it depended on (200 per second to 32 consumers each, p99 under 50 ms) failed on x86-64 at every rate, even one per second, because the cost is per delivery, not per emit; it is no longer a release requirement. The bucket stays at 200 per second, burst 400, as an admission bound, not a throughput promise; the measured limits per number of consumers are documented instead ([E2-C4 as built](#e2-c4-as-built)). Accepted with C4 on 21 December 2026.
 
 Amendments:
 
@@ -1096,5 +1122,5 @@ Found during D0. They are present behaviour, not caused by F3, and F3's trusted 
 
 - **D0 (done):** inventory, the baseline proof, the design and ADR-0029. No product change and no migration.
 - **E1 (done):** the declaration parser, the shared schema subset, save-time validation, contracts in the deployment fingerprint, strict mode, host validation at emit, generation eligibility (amendment A), the contract digest (amendment B), byte-accurate size limits and bounded ingest (F3-T6, F3-T7), with legacy behaviour otherwise unchanged. No migration, subscriptions, approvals, dispatch or `events` trigger.
-- **E2 (design for review; implementation needs approval):** migration 029, approvals and re-evaluation, the H3a journal extension (§6, §6a), the `events` trigger, trusted dispatch, provenance in evidence, atomic rate limits and metrics (§7 to §9), in the checkpoints E2-C1 to E2-C4, with the [test plan](#e2-test-plan). F3-T1 is not part of E2.
-- **E3 (needs approval):** the contracts panel, the bindings view, typed completions, package inspection, docs, and an E2E test with two applications on a Pi with a real broker: the producer emits, the consumer shows the event, and disabling, withdrawing or spoofing stops trusted delivery, with nothing replayed at restart.
+- **E2 (done):** migration 029, approvals and re-evaluation, the H3a journal extension (§6, §6a), the `events` trigger, trusted dispatch, provenance in evidence, atomic rate limits and metrics (§7 to §9), in the checkpoints E2-C1 to E2-C4, with the [test plan](#e2-test-plan). The design was accepted at `39e86d6`, C1 to C3 were accepted, and C4 was closed by owner decision on 21 December 2026 ([decision](#decision-c4-accepted-and-closed-21-december-2026)). F3-T1 is not part of E2.
+- **E3 (authorised 21 December 2026):** the contracts panel, the bindings view, typed completions, package inspection, docs, and an E2E test with two applications on a Pi with a real broker: the producer emits, the consumer shows the event, and disabling, withdrawing or spoofing stops trusted delivery, with nothing replayed at restart.

@@ -621,8 +621,11 @@ delivery suits a handful of consumers per event, not high-rate fan-out to many.
 
 Measured limits (declared emits per second meeting a p99 event-loop delay under
 50 ms) are in
-[E2-C4 as built](../architecture/application-events.md#e2-c4-as-built), with
-the Raspberry Pi figures once they are measured. They are installation-wide
+[E2-C4 as built](../architecture/application-events.md#e2-c4-as-built). They
+are an x86-64 baseline. On a Raspberry Pi 5, 1 declared emit per second in
+aggregate to 1, 2, 4 or 8 consumers kept the p99 event-loop delay under 50 ms;
+that is the rate tested, not a limit, and higher Pi rates have not been
+measured. They are installation-wide
 totals across several producers: one producer's event is limited to 20 per
 second (burst 40) by its own bucket, whatever the number of consumers. Beyond
 the limits, Aeolus degrades safely:
