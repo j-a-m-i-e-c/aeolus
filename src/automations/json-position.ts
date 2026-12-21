@@ -14,7 +14,38 @@ export interface JsonPosition {
 
 const key = (path: JsonPath) => JSON.stringify(path);
 
-/** Offsets of every value in a valid JSON document, keyed by its path; null when the scan fails. */
+/** The scanner recurses once per level, so it gives up beyond this depth. */
+export const MAX_SCAN_DEPTH = 64;
+
+/**
+ * The offset of the first `{` or `[` that opens a container nested deeper than `maxDepth`,
+ * or null when none does. One pass over the text without recursion, skipping strings. It
+ * does not check that the text is JSON, so callers bound depth before any recursive work.
+ */
+export function excessNestingOffset(source: string, maxDepth: number): number | null {
+  let depth = 0;
+  let inString = false;
+  for (let i = 0; i < source.length; i += 1) {
+    const c = source[i];
+    if (inString) {
+      if (c === "\\") i += 1;
+      else if (c === "\"") inString = false;
+    } else if (c === "\"") {
+      inString = true;
+    } else if (c === "{" || c === "[") {
+      depth += 1;
+      if (depth > maxDepth) return i;
+    } else if (c === "}" || c === "]") {
+      depth = Math.max(0, depth - 1);
+    }
+  }
+  return null;
+}
+
+/**
+ * Offsets of every value in a valid JSON document, keyed by its path; null when the scan
+ * fails or the document is nested deeper than MAX_SCAN_DEPTH.
+ */
 export function jsonValueOffsets(source: string): Map<string, number> | null {
   const offsets = new Map<string, number>();
   let i = 0;
@@ -35,6 +66,7 @@ export function jsonValueOffsets(source: string): Map<string, number> | null {
     }
   };
   const value = (path: Array<string | number>): boolean => {
+    if (path.length > MAX_SCAN_DEPTH) return false;
     ws();
     offsets.set(key(path), i);
     const c = source[i];

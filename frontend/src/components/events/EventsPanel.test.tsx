@@ -1,12 +1,11 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../../lib/auth-fetch", () => ({ authFetch: vi.fn(() => Promise.reject(new Error("no network in tests"))) }));
-vi.mock("../../lib/env", () => ({ API_URL: "http://aeolus.local:3001" }));
 vi.mock("../../lib/clipboard", () => ({ copyTextToClipboard: vi.fn() }));
 
-import { EventContractsRequestError, type InspectResult, type InspectedContracts } from "../../lib/event-contracts-api";
+import type { InspectedContracts } from "../../lib/event-contracts-api";
 import { EventsPanel, type EventsPanelProps } from "./EventsPanel";
+import { UNAVAILABLE_IN_SESSION } from "./use-contracts-check";
 
 const DIGEST = "ab".repeat(32);
 const CONTRACTS: InspectedContracts = {
@@ -25,43 +24,28 @@ const CONTRACTS: InspectedContracts = {
   subscribes: [{ alias: "sourceTank", event: "pump.started", version: 1, description: "The pump started" }],
 };
 const EMPTY: InspectedContracts = { strict: false, publishes: [], subscribes: [] };
-const ok = (contracts: InspectedContracts): InspectResult => ({ ok: true, contracts });
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
-  return { promise, resolve, reject };
-}
+const ERRORS = [
+  { path: "contracts/events.json", line: 3, column: 4, message: "publishes.0.version: Expected number, received string" },
+  { path: "contracts/events.json", line: 9, column: 0, message: "subscribes.1 (sourceTank): the alias is declared more than once" },
+];
 
 function setup(over: Partial<EventsPanelProps> = {}) {
   const props: EventsPanelProps = {
     source: "{}",
     readOnly: false,
+    check: { state: "ok", contracts: CONTRACTS },
+    lastGood: CONTRACTS,
     onCreate: vi.fn(),
     onShow: vi.fn(),
-    inspect: vi.fn(async () => ok(CONTRACTS)),
     ...over,
   };
-  const view = render(<EventsPanel {...props} />);
-  const rerender = (next: Partial<EventsPanelProps>) => {
-    Object.assign(props, next);
-    view.rerender(<EventsPanel {...props} />);
-  };
-  return { props, view, rerender };
+  render(<EventsPanel {...props} />);
+  return props;
 }
 
-/** Runs due timers and settles the resolved checks. */
-const advance = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
-
-beforeEach(() => { vi.useFakeTimers(); });
-afterEach(() => { vi.useRealTimers(); });
-
 describe("EventsPanel without contracts/events.json", () => {
-  it("offers a file that changes nothing, and checks nothing", async () => {
-    const { props } = setup({ source: null });
-    await advance(1000);
-    expect(props.inspect).not.toHaveBeenCalled();
+  it("offers a file that changes nothing", () => {
+    const props = setup({ source: null, check: { state: "idle" }, lastGood: null });
     expect(screen.getByText(/This project declares no events/)).toBeInTheDocument();
     expect(screen.getByText(/saving it changes no behaviour/)).toBeInTheDocument();
     expect(screen.getByText(/"tank.low"/)).toBeInTheDocument();
@@ -70,19 +54,15 @@ describe("EventsPanel without contracts/events.json", () => {
   });
 
   it("cannot create the file when read-only", () => {
-    setup({ source: null, readOnly: true });
+    setup({ source: null, readOnly: true, check: { state: "idle" }, lastGood: null });
     expect(screen.queryByRole("button", { name: /Create/ })).not.toBeInTheDocument();
     expect(screen.getByText(/This project declares no events/)).toBeInTheDocument();
   });
 });
 
 describe("EventsPanel with a valid file", () => {
-  it("checks at once, then shows what the file declares", async () => {
-    const { props } = setup();
-    expect(screen.getByText(/Checking/)).toBeInTheDocument();
-    await advance();
-    expect(props.inspect).toHaveBeenCalledTimes(1);
-    expect(props.inspect).toHaveBeenCalledWith("{}", expect.any(AbortSignal));
+  it("shows what the file declares", () => {
+    setup();
     expect(screen.getByText("Valid")).toBeInTheDocument();
     expect(screen.getByText("Strict")).toBeInTheDocument();
     expect(screen.getByText(/any other/)).toBeInTheDocument();
@@ -103,112 +83,56 @@ describe("EventsPanel with a valid file", () => {
     expect(screen.getByText(/an admin binds each alias to a producer/)).toBeInTheDocument();
   });
 
-  it("explains a file that publishes and subscribes to nothing", async () => {
-    setup({ inspect: vi.fn(async () => ok(EMPTY)) });
-    await advance();
+  it("explains a file that publishes and subscribes to nothing", () => {
+    setup({ check: { state: "ok", contracts: EMPTY }, lastGood: EMPTY });
     expect(screen.getByText("Not strict")).toBeInTheDocument();
     expect(screen.getByText(/Nothing is published/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copy the example event" })).toBeInTheDocument();
     expect(screen.getByText("Nothing is subscribed to.")).toBeInTheDocument();
   });
 
-  it("opens the file in the code view", async () => {
-    const { props } = setup();
-    await advance();
+  it("opens the file in the code view", () => {
+    const props = setup();
     fireEvent.click(screen.getByRole("button", { name: /Open file/ }));
     expect(props.onShow).toHaveBeenCalledWith(1, 0);
   });
 });
 
 describe("EventsPanel with errors", () => {
-  it("lists each error with its position and keeps the last good result", async () => {
-    const inspect = vi.fn(async (source: string): Promise<InspectResult> => source === "good" ? ok(CONTRACTS) : {
-      ok: false,
-      errors: [
-        { path: "contracts/events.json", line: 3, column: 4, message: "publishes.0.version: Expected number, received string" },
-        { path: "contracts/events.json", line: 9, column: 0, message: "Duplicate alias sourceTank" },
-      ],
-    });
-    const { props, rerender } = setup({ source: "good", inspect });
-    await advance();
-    rerender({ source: "bad" });
-    await advance(400);
+  it("lists each error with its position, and shows the last good result below", () => {
+    const props = setup({ check: { state: "invalid", errors: ERRORS } });
     expect(screen.getByText("Errors")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("The file has 2 errors. The project cannot be saved until it is fixed.");
     expect(screen.getByText("3:4")).toBeInTheDocument();
-    expect(screen.getByText("publishes.0.version: Expected number, received string")).toBeInTheDocument();
+    expect(screen.getByText(ERRORS[0].message)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show line 9 in contracts/events.json" }));
     expect(props.onShow).toHaveBeenCalledWith(9, 0);
-    // The last version without errors is still described below.
     expect(screen.getByText(/the last version of the file without errors/)).toBeInTheDocument();
     expect(screen.getByText("tank.low")).toBeInTheDocument();
   });
 
-  it("says 'an error' for one, with nothing to fall back on", async () => {
-    setup({ inspect: vi.fn(async (): Promise<InspectResult> => ({ ok: false, errors: [{ path: "contracts/events.json", line: 1, column: 0, message: "Unexpected end of JSON input" }] })) });
-    await advance();
+  it("says 'an error' for one, with nothing to fall back on", () => {
+    setup({ check: { state: "invalid", errors: [ERRORS[0]] }, lastGood: null });
     expect(screen.getByRole("alert")).toHaveTextContent("The file has an error.");
     expect(screen.queryByText(/the last version of the file without errors/)).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: /Publishes/ })).not.toBeInTheDocument();
   });
 });
 
-describe("EventsPanel checking", () => {
-  it("waits for typing to pause, and a newer draft cancels an older check", async () => {
-    const pending = deferred<InspectResult>();
-    const inspect = vi.fn()
-      .mockResolvedValueOnce(ok(EMPTY))
-      .mockReturnValueOnce(pending.promise)
-      .mockResolvedValueOnce(ok(CONTRACTS));
-    const { rerender } = setup({ source: "a", inspect });
-    await advance();
-    expect(inspect).toHaveBeenCalledTimes(1);
-
-    rerender({ source: "ab" });
-    await advance(200);
-    rerender({ source: "abc" });
-    await advance(399);
-    expect(inspect).toHaveBeenCalledTimes(1);
-    await advance(1);
-    expect(inspect).toHaveBeenCalledTimes(2);
-    expect(inspect).toHaveBeenLastCalledWith("abc", expect.any(AbortSignal));
-    const olderSignal = inspect.mock.calls[1][1] as AbortSignal;
-
-    rerender({ source: "abcd" });
-    expect(olderSignal.aborted).toBe(true);
-    // The cancelled check answers late; its answer is ignored.
-    pending.resolve({ ok: false, errors: [{ path: "contracts/events.json", line: 1, column: 0, message: "stale" }] });
-    await advance(400);
-    expect(inspect).toHaveBeenCalledTimes(3);
-    expect(screen.queryByText("stale")).not.toBeInTheDocument();
-    expect(screen.getByText("tank.low")).toBeInTheDocument();
+describe("EventsPanel while checking or unchecked", () => {
+  it("shows a check in progress over the last good result", () => {
+    for (const check of [{ state: "checking" }, { state: "idle" }] as const) {
+      const { unmount } = render(<EventsPanel source="{}" readOnly={false} check={check} lastGood={CONTRACTS} onCreate={vi.fn()} onShow={vi.fn()} />);
+      expect(screen.getByText(/Checking/)).toBeInTheDocument();
+      expect(screen.getByText("tank.low").closest("[aria-busy]")).toHaveAttribute("aria-busy", "true");
+      unmount();
+    }
   });
 
-  it("ignores a cancelled check that fails", async () => {
-    const pending = deferred<InspectResult>();
-    const inspect = vi.fn().mockReturnValueOnce(pending.promise);
-    const { view } = setup({ inspect });
-    await advance();
-    view.unmount();
-    pending.reject(new DOMException("aborted", "AbortError"));
-    await advance();
-    expect(inspect).toHaveBeenCalledTimes(1);
-  });
-
-  it("says when checks are refused, as in the public demo", async () => {
-    setup({ inspect: vi.fn(async () => { throw new EventContractsRequestError("Forbidden", 403); }) });
-    await advance();
+  it("says when checks are refused, as in the public demo", () => {
+    setup({ check: { state: "unavailable", message: UNAVAILABLE_IN_SESSION }, lastGood: null });
     expect(screen.getByText("Not checked")).toBeInTheDocument();
     expect(screen.getByText(/not available in this session/)).toBeInTheDocument();
     expect(screen.getByText(/still checked when the project is saved/)).toBeInTheDocument();
-  });
-
-  it("shows any other failure's message", async () => {
-    const { rerender } = setup({ inspect: vi.fn(async () => { throw new EventContractsRequestError("Request body too large", 413); }) });
-    await advance();
-    expect(screen.getByText("Request body too large")).toBeInTheDocument();
-    rerender({ source: "x", inspect: vi.fn(async () => { throw "offline"; }) });
-    await advance(400);
-    expect(screen.getByText("The contracts could not be checked")).toBeInTheDocument();
   });
 });

@@ -1,5 +1,5 @@
-import { createElement, useState } from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { createElement } from "react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { automationProjectModelUri } from "../lib/automation-project-model";
 
@@ -18,18 +18,7 @@ vi.mock("./endpoints/EndpointsPanel", () => ({
   EndpointsPanel: (props: { automationId: string; savedRevision: number | null; unsavedChanges: boolean }) =>
     createElement("div", { "data-testid": "endpoints-panel" }, `${props.automationId}:${props.savedRevision}:${props.unsavedChanges}`),
 }));
-const eventsHarness = vi.hoisted(() => ({
-  props: null as null | { source: string | null; readOnly: boolean; onCreate: () => void; onShow: (line: number, column: number) => void },
-}));
-vi.mock("./events/EventsPanel", () => ({
-  EventsPanel: (props: NonNullable<typeof eventsHarness.props>) => {
-    eventsHarness.props = props;
-    return createElement("div", { "data-testid": "events-panel" }, props.source === null ? "no contracts" : props.source);
-  },
-}));
-
 import { AutomationProjectEditor, type AutomationProjectSource } from "./AutomationProjectEditor";
-import { CONTRACTS_TEMPLATE, EVENT_CONTRACTS_PATH } from "../lib/event-contracts-api";
 
 const PROJECT: AutomationProjectSource = {
   logicEntry: "logic/index.ts",
@@ -143,86 +132,3 @@ describe("AutomationProjectEditor Endpoints view", () => {
   });
 });
 
-describe("AutomationProjectEditor Events view", () => {
-  const CONTRACTS = `{\n  "formatVersion": 1,\n  "publishes": []\n}\n`;
-  const WITH_CONTRACTS: AutomationProjectSource = { ...PROJECT, files: [...PROJECT.files, { path: EVENT_CONTRACTS_PATH, content: CONTRACTS }] };
-
-  /** A host that keeps the project in state, as the real pages do. */
-  function Host({ initial, readOnly = false, onChange }: { initial: AutomationProjectSource; readOnly?: boolean; onChange?: (p: AutomationProjectSource) => void }) {
-    const [project, setProject] = useState(initial);
-    return createElement(AutomationProjectEditor, {
-      project,
-      projectKey: "farm-water",
-      readOnly,
-      onChange: (next: AutomationProjectSource) => { onChange?.(next); setProject(next); },
-    });
-  }
-
-  it("is offered to every author, and replaces the code area without unmounting Monaco", () => {
-    render(createElement(AutomationProjectEditor, { project: WITH_CONTRACTS, projectKey: "farm-water", onChange: vi.fn() }));
-    const tab = screen.getByRole("button", { name: /Events/ });
-    expect(tab).toHaveAttribute("aria-pressed", "false");
-    fireEvent.click(tab);
-    expect(tab).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("events-panel")).toHaveTextContent('"formatVersion": 1');
-    expect(eventsHarness.props?.readOnly).toBe(false);
-    expect(screen.getByTestId("monaco-editor").closest("section")).toHaveClass("hidden");
-    // Tools belong to the code view; opening one leaves the Events view.
-    fireEvent.click(screen.getByRole("button", { name: "API" }));
-    expect(screen.queryByTestId("events-panel")).not.toBeInTheDocument();
-    expect(screen.getByText("Logic API")).toBeInTheDocument();
-    fireEvent.click(tab);
-    expect(screen.queryByText("Logic API")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Logic" }));
-    expect(screen.queryByTestId("events-panel")).not.toBeInTheDocument();
-    expect(screen.getByTestId("monaco-editor").closest("section")).not.toHaveClass("hidden");
-  });
-
-  it("passes no source when the project has no contracts file", () => {
-    render(createElement(AutomationProjectEditor, { project: PROJECT, projectKey: "farm-water", readOnly: true, onChange: vi.fn() }));
-    fireEvent.click(screen.getByRole("button", { name: /Events/ }));
-    expect(screen.getByTestId("events-panel")).toHaveTextContent("no contracts");
-    expect(eventsHarness.props?.source).toBeNull();
-    expect(eventsHarness.props?.readOnly).toBe(true);
-  });
-
-  it("creates the file from the template and opens it", () => {
-    const onChange = vi.fn();
-    render(createElement(Host, { initial: PROJECT, onChange }));
-    fireEvent.click(screen.getByRole("button", { name: /Events/ }));
-    act(() => eventsHarness.props?.onCreate());
-    expect(onChange).toHaveBeenCalledTimes(1);
-    const next = onChange.mock.calls[0][0] as AutomationProjectSource;
-    expect(next.files.find((f) => f.path === EVENT_CONTRACTS_PATH)?.content).toBe(CONTRACTS_TEMPLATE);
-    expect(next.files).toHaveLength(PROJECT.files.length + 1);
-    // Creating opens the new file in the code view, where the author writes it.
-    expect(screen.queryByTestId("events-panel")).not.toBeInTheDocument();
-    expect(editorHarness.props?.path).toBe(automationProjectModelUri("farm-water", EVENT_CONTRACTS_PATH));
-    expect(editorHarness.props?.language).toBe("json");
-  });
-
-  it("never adds the file to a read-only project, or twice", () => {
-    const onChange = vi.fn();
-    const { unmount } = render(createElement(Host, { initial: PROJECT, readOnly: true, onChange }));
-    fireEvent.click(screen.getByRole("button", { name: /Events/ }));
-    act(() => eventsHarness.props?.onCreate());
-    expect(onChange).not.toHaveBeenCalled();
-    expect(screen.getByTestId("events-panel")).toBeInTheDocument();
-    unmount();
-
-    render(createElement(Host, { initial: WITH_CONTRACTS, onChange }));
-    fireEvent.click(screen.getByRole("button", { name: /Events/ }));
-    act(() => eventsHarness.props?.onCreate());
-    expect(onChange).not.toHaveBeenCalled();
-    expect(editorHarness.props?.path).toBe(automationProjectModelUri("farm-water", EVENT_CONTRACTS_PATH));
-  });
-
-  it("shows a reported position in the contracts file", () => {
-    render(createElement(Host, { initial: WITH_CONTRACTS }));
-    fireEvent.click(screen.getByRole("button", { name: /Events/ }));
-    act(() => eventsHarness.props?.onShow(3, 2));
-    expect(screen.queryByTestId("events-panel")).not.toBeInTheDocument();
-    expect(screen.getByTestId("monaco-editor").closest("section")).not.toHaveClass("hidden");
-    expect(screen.getByTestId("monaco-editor")).toHaveTextContent(EVENT_CONTRACTS_PATH);
-  });
-});

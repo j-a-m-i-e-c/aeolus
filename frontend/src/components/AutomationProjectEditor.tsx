@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { EndpointsPanel, type EndpointsPanelProps } from "./endpoints/EndpointsPanel";
 import { EventsPanel } from "./events/EventsPanel";
+import { useEventContractsCheck } from "./events/use-contracts-check";
 import { CONTRACTS_TEMPLATE, EVENT_CONTRACTS_PATH } from "../lib/event-contracts-api";
 import { authFetch } from "../lib/auth-fetch";
 import { API_URL } from "../lib/env";
@@ -243,6 +244,9 @@ export function AutomationProjectEditor({
   const showingView = showingEndpoints || showingEvents;
   // A position in contracts/events.json to reveal once the code view shows that file.
   const [pendingReveal, setPendingReveal] = useState<{ line: number; column: number } | null>(null);
+  // The project whose Events view has been opened: its contracts are checked live from then
+  // on, in every view, so a project nobody looks at sends no checks.
+  const [eventsSeenFor, setEventsSeenFor] = useState<string | null>(null);
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<Monaco | null>(null);
 
@@ -334,6 +338,7 @@ export function AutomationProjectEditor({
   }, [activeFile, onChange, project]);
 
   const contractsSource = project.files.find((file) => file.path === EVENT_CONTRACTS_PATH)?.content ?? null;
+  const contractsCheck = useEventContractsCheck({ source: contractsSource, scope: projectKey, enabled: eventsSeenFor === projectKey });
 
   const showContracts = useCallback((line: number, column: number) => {
     setToolPanel(null);
@@ -463,7 +468,7 @@ export function AutomationProjectEditor({
             </button>
           )}
           <button
-            onClick={() => { setToolPanel(null); setView("events"); }}
+            onClick={() => { setToolPanel(null); setView("events"); setEventsSeenFor(projectKey); }}
             aria-pressed={showingEvents}
             className={`relative min-w-24 px-4 text-xs font-semibold transition-colors flex items-center gap-1.5 justify-center ${showingEvents ? "text-[#5CE1E6]" : "text-[#7E8A98] hover:text-[#C3CDD7]"}`}
             title="The events this project publishes and subscribes to"
@@ -536,7 +541,14 @@ export function AutomationProjectEditor({
         )}
         {showingEvents && (
           <div className="flex-1 min-w-0 bg-[#10161F]">
-            <EventsPanel source={contractsSource} readOnly={readOnly} onCreate={createContracts} onShow={showContracts} />
+            <EventsPanel
+              source={contractsSource}
+              readOnly={readOnly}
+              check={contractsCheck.check}
+              lastGood={contractsCheck.lastGood}
+              onCreate={createContracts}
+              onShow={showContracts}
+            />
           </div>
         )}
         <section className={`flex-1 min-w-0 flex flex-col ${showingView ? "hidden" : ""}`}>

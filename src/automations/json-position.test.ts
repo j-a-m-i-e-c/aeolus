@@ -1,7 +1,7 @@
 // src/automations/json-position.test.ts — where a value sits in a JSON document (F3-E3).
 import { describe, it, expect } from "vitest";
 import fc from "fast-check";
-import { jsonValueOffsets, locateJsonPath, positionOfOffset, syntaxErrorPosition } from "./json-position.js";
+import { MAX_SCAN_DEPTH, excessNestingOffset, jsonValueOffsets, locateJsonPath, positionOfOffset, syntaxErrorPosition } from "./json-position.js";
 
 /** Every path in a JSON value, with the value there. */
 function paths(value: unknown, prefix: Array<string | number> = []): Array<[Array<string | number>, unknown]> {
@@ -71,5 +71,33 @@ describe("positions", () => {
     expect(syntaxErrorPosition("{\n  \"a\": 1,\n}", "Expected double-quoted property name in JSON at position 12")).toEqual({ line: 3, column: 0 });
     expect(syntaxErrorPosition("{\"a\":", "Unexpected end of JSON input")).toEqual({ line: 1, column: 5 });
     expect(syntaxErrorPosition("x", "Unexpected token 'x', \"x\" is not valid JSON")).toBeNull();
+  });
+});
+
+describe("nesting bounds", () => {
+  it("finds the first bracket past a depth, without recursion and outside strings", () => {
+    expect(excessNestingOffset("[[[]]]", 3)).toBeNull();
+    expect(excessNestingOffset("[[[]]]", 2)).toBe(2);
+    expect(excessNestingOffset('{"a":{"b":[1]}}', 2)).toBe(10);
+    expect(excessNestingOffset('["[[[[", "\\"[[["]', 1)).toBeNull();
+    // Linear: 100,000 levels are counted, not walked recursively.
+    expect(excessNestingOffset("[".repeat(100_000), 64)).toBe(64);
+  });
+
+  it("property: agrees with the depth of any JSON value", () => {
+    const depthOf = (value: unknown): number =>
+      value !== null && typeof value === "object" ? 1 + Math.max(0, ...Object.values(value as object).map(depthOf)) : 0;
+    fc.assert(fc.property(fc.jsonValue({ maxDepth: 6 }), fc.integer({ min: 0, max: 8 }), (value, limit) => {
+      const source = JSON.stringify(value);
+      expect(excessNestingOffset(source, limit) === null).toBe(depthOf(value) <= limit);
+    }));
+  });
+
+  it("the position scanner gives up past its depth instead of overflowing", () => {
+    const within = "[".repeat(MAX_SCAN_DEPTH) + "]".repeat(MAX_SCAN_DEPTH);
+    expect(jsonValueOffsets(within)?.size).toBe(MAX_SCAN_DEPTH);
+    const beyond = "[".repeat(20_000) + "]".repeat(20_000);
+    expect(jsonValueOffsets(beyond)).toBeNull();
+    expect(locateJsonPath(beyond, [0, 0])).toEqual({ line: 1, column: 0 });
   });
 });

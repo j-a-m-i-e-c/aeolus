@@ -2,75 +2,31 @@
 // editor (F3-E3): what the project's contracts/events.json declares, checked as it is written.
 //
 // The draft is checked by the server's own parser (POST /api/event-contracts/inspect), so the
-// errors and digests shown are exactly what a save and an approval will see. Checks run
-// after typing pauses, at most one at a time; a newer draft cancels an older request. Nothing
-// is stored. Binding and approving subscriptions is an admin action on the saved version.
-import { useEffect, useRef, useState } from "react";
+// errors and digests shown are exactly what a save and an approval will see. The editor owns
+// the check (useEventContractsCheck), so it carries on while the file is edited in the code
+// view; this view only shows it. Binding and approving subscriptions is an admin action on
+// the saved version.
 import { FilePlus2, FileCode2, Loader2, Radio } from "lucide-react";
-import {
-  CONTRACTS_EXAMPLE, EVENT_CONTRACTS_PATH, EventContractsRequestError, inspectEventContracts,
-  type ContractError, type InspectResult, type InspectedContracts,
-} from "../../lib/event-contracts-api";
+import { CONTRACTS_EXAMPLE, EVENT_CONTRACTS_PATH, type InspectedContracts } from "../../lib/event-contracts-api";
 import { Button, CodeBlock, Notice, Pill, Section } from "../endpoints/ui";
 import { schemaFields, shortDigest, typeLabel } from "./contract-format";
+import type { ContractsCheck } from "./use-contracts-check";
 
 export interface EventsPanelProps {
   /** The draft text of contracts/events.json, or null when the project has none. */
   source: string | null;
   readOnly: boolean;
+  /** The live check of the draft. */
+  check: ContractsCheck;
+  /** The last result without errors. */
+  lastGood: InspectedContracts | null;
   /** Adds contracts/events.json with a template that changes no behaviour. */
   onCreate: () => void;
   /** Opens contracts/events.json in the code view at a position (line 1-based, column 0-based). */
   onShow: (line: number, column: number) => void;
-  /** For tests; defaults to the server check. */
-  inspect?: (source: string, signal: AbortSignal) => Promise<InspectResult>;
-  /** Milliseconds of quiet before a check. The first check runs at once. */
-  debounceMs?: number;
 }
 
-type Check =
-  | { state: "checking" }
-  | { state: "ok"; contracts: InspectedContracts }
-  | { state: "invalid"; errors: ContractError[] }
-  | { state: "unavailable"; message: string };
-
-export function EventsPanel({ source, readOnly, onCreate, onShow, inspect = inspectEventContracts, debounceMs = 400 }: EventsPanelProps) {
-  const [check, setCheck] = useState<Check>({ state: "checking" });
-  // The last good result stays visible while a newer draft is being checked or is invalid.
-  const [lastGood, setLastGood] = useState<InspectedContracts | null>(null);
-  const inspectRef = useRef(inspect);
-  inspectRef.current = inspect;
-  const checkedOnce = useRef(false);
-
-  useEffect(() => {
-    if (source === null) return undefined;
-    const controller = new AbortController();
-    setCheck({ state: "checking" });
-    const delay = checkedOnce.current ? debounceMs : 0;
-    checkedOnce.current = true;
-    const timer = setTimeout(() => {
-      inspectRef.current(source, controller.signal).then((result) => {
-        if (controller.signal.aborted) return;
-        if (result.ok) {
-          setCheck({ state: "ok", contracts: result.contracts });
-          setLastGood(result.contracts);
-        } else {
-          setCheck({ state: "invalid", errors: result.errors });
-        }
-      }).catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        const message = error instanceof EventContractsRequestError && error.status === 403
-          ? "Contract checks are not available in this session (for example, the public demo). The file is still checked when the project is saved."
-          : error instanceof Error ? error.message : "The contracts could not be checked";
-        setCheck({ state: "unavailable", message });
-      });
-    }, delay);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [source, debounceMs]);
-
+export function EventsPanel({ source, readOnly, check, lastGood, onCreate, onShow }: EventsPanelProps) {
   if (source === null) {
     return (
       <div className="h-full overflow-auto">
@@ -91,7 +47,7 @@ export function EventsPanel({ source, readOnly, onCreate, onShow, inspect = insp
 
   const shown = check.state === "ok" ? check.contracts : lastGood;
   return (
-    <div className="h-full overflow-auto" aria-busy={check.state === "checking"}>
+    <div className="h-full overflow-auto" aria-busy={check.state === "checking" || check.state === "idle"}>
       <Section
         title="Declared events"
         hint={<>From <code>{EVENT_CONTRACTS_PATH}</code> as you edit it, checked by the same rules a save uses.</>}
@@ -126,8 +82,8 @@ export function EventsPanel({ source, readOnly, onCreate, onShow, inspect = insp
   );
 }
 
-function CheckState({ check }: { check: Check }) {
-  if (check.state === "checking") return <span className="flex items-center gap-1 text-[10px] text-[#7E8A98]"><Loader2 size={11} className="animate-spin" /> Checking…</span>;
+function CheckState({ check }: { check: ContractsCheck }) {
+  if (check.state === "checking" || check.state === "idle") return <span className="flex items-center gap-1 text-[10px] text-[#7E8A98]"><Loader2 size={11} className="animate-spin" /> Checking…</span>;
   if (check.state === "ok") return <Pill tone="ok">Valid</Pill>;
   if (check.state === "invalid") return <Pill tone="error">Errors</Pill>;
   return <Pill tone="off">Not checked</Pill>;

@@ -71,6 +71,17 @@ describe("POST /api/event-contracts/inspect", () => {
     expect(oversized.body).toMatchObject({ ok: false, errors: [{ message: expect.stringMatching(/exceeds 32768 bytes/) }] });
   });
 
+  it("answers deeply nested input with a contract error, not a failed request", async () => {
+    // 16,000 levels fit the 32 KiB limit; they used to overflow the stack in the position scanner.
+    const deep = "[".repeat(16_000) + "]".repeat(16_000);
+    for (const source of [`{"formatVersion":1,"unknownField":${deep}}`, contracts({ publishes: [{ ...TANK_LOW, schema: { type: "object", enum: "ENUM" } }] }).replace('"ENUM"', deep)]) {
+      const res = await inspect(app, source);
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ ok: false, errors: [{ path: "contracts/events.json", message: "is nested deeper than 32 levels of objects and arrays" }] });
+      expect(res.body.errors).toHaveLength(1);
+      expect(res.body.errors[0].line).toBeGreaterThanOrEqual(1);
+    }
+  });
   it("refuses a missing token, a malformed body and a source beyond the character bound", async () => {
     expect((await inspect(app, contracts({}), null)).status).toBe(401);
     expect((await request(app).post("/api/event-contracts/inspect").set("Authorization", user()).send({})).status).toBe(400);

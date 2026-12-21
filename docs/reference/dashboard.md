@@ -54,7 +54,7 @@ The **Events** view, beside Logic and UI, is there for every author. It shows wh
 - whether the project is strict;
 - each subscription alias and the event it names.
 
-Errors are listed with their line and column, and **Show** opens the file at that position. While the draft has errors, the view keeps showing the last version that had none. A project without the file is offered one that publishes and subscribes to nothing, so saving it changes no behaviour. Binding and approving subscriptions remain admin actions on the saved version. In the public demo the check is refused, and the view says it is not checked.
+Errors are listed with their line and column, and **Show** opens the file at that position. Once the view has been opened, the check carries on while the file is edited in the code view, so the result is current on return. While the draft has errors, the view keeps showing the last version that had none. Results belong to one project and are cleared when the file is removed. A project without the file is offered one that publishes and subscribes to nothing, so saving it changes no behaviour. Binding and approving subscriptions remain admin actions on the saved version. In the public demo the check is refused, and the view says it is not checked.
 
 Form rules are runtime-only. Existing `rule_type = 'form'` automations continue to load, run, toggle and delete, but the dashboard no longer authors them; the Logic editor is the single authoring surface.
 

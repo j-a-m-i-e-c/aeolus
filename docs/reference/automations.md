@@ -520,7 +520,9 @@ A project can declare the events it publishes in an optional
   bounds, `minimum`, `maximum`, `enum` and `description`. No `pattern`, `$ref`,
   `format` or composition keywords; at most 8 KiB and depth 8 per schema.
 - **File limits:** 32 KiB, at most 32 published events and 32 subscription
-  aliases. Unknown keys are refused, so a declaration cannot name a producer
+  aliases, and at most 32 levels of nested objects and arrays (a valid file
+  needs at most 19). Nesting is checked before anything else walks the file,
+  so a deeper file gets one positioned error. Unknown keys are refused, so a declaration cannot name a producer
   automation, package or device.
 - **Saving** checks the file. Errors are reported on `contracts/events.json`
   at their line and column, and nothing is saved. The editor's

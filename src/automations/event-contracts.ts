@@ -13,10 +13,16 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AutomationProjectCompileError, type ProjectCompileError } from "./project-compile-error.js";
 import { declaredSchemaSchema, schemaLimitProblem, schemaValidator, withoutDocumentation, type DeclaredSchema } from "./json-schema-subset.js";
-import { jsonValueOffsets, locateJsonPath, syntaxErrorPosition, type JsonPath, type JsonPosition } from "./json-position.js";
+import { excessNestingOffset, jsonValueOffsets, locateJsonPath, positionOfOffset, syntaxErrorPosition, type JsonPath, type JsonPosition } from "./json-position.js";
 
 export const EVENT_CONTRACTS_PATH = "contracts/events.json";
 export const MAX_EVENT_CONTRACTS_BYTES = 32 * 1024;
+/**
+ * The deepest nesting of objects and arrays the file may have. A valid file needs at most
+ * 19: the root, `publishes`, one entry and a schema 8 levels deep (two per `properties`
+ * level), with an array of `type`, `enum` or `required` inside the deepest.
+ */
+export const MAX_EVENT_CONTRACTS_DEPTH = 32;
 export const MAX_PUBLISHED_EVENTS = 32;
 export const MAX_EVENT_SUBSCRIPTIONS = 32;
 /** The largest declared payload, in UTF-8 bytes of its JSON. */
@@ -109,6 +115,10 @@ export function parseEventContracts(source: string): EventContracts {
     const message = (error as Error).message;
     fail(`is not valid JSON: ${message}`, syntaxErrorPosition(source, message) ?? undefined);
   }
+  // Bound the nesting before anything recursive (the position scanner, Zod and the schema
+  // checks) walks the value. JSON.parse itself does not recurse.
+  const tooDeep = excessNestingOffset(source, MAX_EVENT_CONTRACTS_DEPTH);
+  if (tooDeep !== null) fail(`is nested deeper than ${MAX_EVENT_CONTRACTS_DEPTH} levels of objects and arrays`, positionOfOffset(source, tooDeep));
   // Where each value is, so every error names its line and column (F3-E3).
   const offsets = jsonValueOffsets(source);
   const at = (path: JsonPath) => locateJsonPath(source, path, offsets);

@@ -5,6 +5,7 @@ import { AutomationProjectCompileError } from "./project-compile-error.js";
 import {
   EVENT_CONTRACTS_PATH,
   MAX_EVENT_CONTRACTS_BYTES,
+  MAX_EVENT_CONTRACTS_DEPTH,
   eventContractDigest,
   eventContractsFromFiles,
   parseEventContracts,
@@ -163,6 +164,75 @@ describe("parseEventContracts error positions (F3-E3)", () => {
   it("points a JSON syntax error at its character", () => {
     expect(first('{\n  "formatVersion": 1,\n}')).toMatchObject({ line: 3, column: 0, message: expect.stringMatching(/^is not valid JSON/) });
     expect(first('{"formatVersion": ')).toMatchObject({ line: 1, column: 18 });
+  });
+});
+
+describe("parseEventContracts nesting bound (F3-E3)", () => {
+  /** The deepest nesting of objects and arrays in a value. */
+  const depthOf = (value: unknown): number =>
+    value !== null && typeof value === "object" ? 1 + Math.max(0, ...Object.values(value as object).map(depthOf)) : 0;
+  function refusal(source: string) {
+    try {
+      parseEventContracts(source);
+    } catch (error) {
+      expect(error).toBeInstanceOf(AutomationProjectCompileError);
+      return (error as AutomationProjectCompileError).details;
+    }
+    throw new Error("expected the file to be refused");
+  }
+  // Within the 32 KiB file limit: 16,000 levels used to overflow the stack (RangeError).
+  const deep = (levels: number) => "[".repeat(levels) + "]".repeat(levels);
+  const pretty = (body: Record<string, unknown>) => JSON.stringify({ formatVersion: 1, ...body }, null, 2);
+  /** The offset of the nth `{` or `[`, counting nesting from the root. */
+  const openingBracket = (source: string, nth: number) => {
+    let depth = 0;
+    for (let i = 0; i < source.length; i++) {
+      if (source[i] === "{" || source[i] === "[") depth++;
+      else if (source[i] === "}" || source[i] === "]") depth--;
+      if (depth === nth) return i;
+    }
+    return -1;
+  };
+
+  it("refuses deep nesting anywhere with one positioned compile error, before any recursive check", () => {
+    const cases = [
+      `{"formatVersion":1,"unknownField":${deep(16_000)}}`,
+      `{"formatVersion":1,"publishes":[{"name":"a","version":1,"schema":{"type":"object","enum":${deep(16_000)}}}]}`,
+      `{"formatVersion":1,"subscribes":[{"alias":"a","event":"b","version":1,"note":${deep(5_000)}}]}`,
+    ];
+    for (const source of cases) {
+      expect(Buffer.byteLength(source)).toBeLessThanOrEqual(MAX_EVENT_CONTRACTS_BYTES);
+      const details = refusal(source);
+      expect(details).toHaveLength(1);
+      expect(details[0]).toMatchObject({ path: "contracts/events.json", line: 1, message: `is nested deeper than ${MAX_EVENT_CONTRACTS_DEPTH} levels of objects and arrays` });
+      // The column is the first bracket past the bound (no string here holds a bracket).
+      expect(details[0]!.column).toBe(openingBracket(source, MAX_EVENT_CONTRACTS_DEPTH + 1));
+    }
+  });
+
+  it("refuses a schema nested past the file bound through properties", () => {
+    let schema: Record<string, unknown> = { type: "number" };
+    for (let i = 0; i < 20; i++) schema = { type: "object", properties: { n: schema } };
+    const source = pretty({ publishes: [{ name: "deep.one", version: 1, schema }] });
+    const [detail] = refusal(source);
+    expect(detail!.message).toMatch(/nested deeper than 32 levels/);
+    expect(source.split("\n")[detail!.line - 1]!.slice(detail!.column)).toMatch(/^\{/);
+  });
+
+  it("still accepts the deepest valid schema, and keeps the schema depth message just past it", () => {
+    // A schema 8 levels deep through properties, with every array keyword in the deepest.
+    let schema: Record<string, unknown> = { type: ["string", "null"], enum: ["a", null], required: [], properties: {} };
+    for (let i = 1; i < 8; i++) schema = { type: "object", required: ["n"], properties: { n: schema } };
+    const file = { formatVersion: 1, publishes: [{ name: "deep.ok", version: 1, schema }] };
+    expect(depthOf(file)).toBe(19);
+    expect(parseEventContracts(JSON.stringify(file, null, 2)).publishes.get("deep.ok")?.digest).toMatch(/^[0-9a-f]{64}$/);
+    const nine = { formatVersion: 1, publishes: [{ name: "deep.no", version: 1, schema: { type: "object", properties: { n: schema } } }] };
+    expect(refusal(JSON.stringify(nine))[0]!.message).toMatch(/schema is nested deeper than 8$/);
+  });
+
+  it("ignores brackets inside strings", () => {
+    const source = pretty({ publishes: [{ ...TANK_LOW, description: "[".repeat(200) + "{".repeat(200) }] });
+    expect(parseEventContracts(source).publishes.has("tank.low")).toBe(true);
   });
 });
 
