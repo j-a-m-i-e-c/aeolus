@@ -26,8 +26,14 @@
 //    degradation (bounded, nothing unauthorized, recovery), not throughput.
 // 5. Scenarios at fan-out 32 and --scenario-rate: a broker outage, withdrawal and consumer
 //    replacement with deliveries queued, SIGKILL and restart, bucket-map churn.
-// It PASSES when fan-outs 1, 2 and 4 pass at the lowest rate at least, the soak passes, the
-// overload degrades safely and every scenario passes. Fan-out 8 is measured, not required.
+// Its checks pass when fan-outs 1, 2 and 4 pass at the lowest rate at least, the 4-consumer
+// soak passes over its full window, the overload degrades safely and every scenario passes.
+// Fan-out 8 is measured, not required. Only a run of exactly the formal plan
+// (FORMAL_PRACTICAL_PLAN in event-load-criteria.mjs: these defaults, every part, no --only),
+// on Raspberry Pi hardware with a real broker (--mqtt-url and --mqtt-container, as H6 runs
+// it) reports C4 acceptance PASSED or FAILED. Any other run is a custom run: the JSON says
+// acceptance.formal false and c4 "NOT ASSESSED", the Markdown and console say "Custom run:
+// not C4 acceptance" with every difference listed, and its own checks are reported beside it.
 //
 // --benchmark screens fan-outs 1, 4, 8 and 32, soaks the largest that passed and PASSES only
 // if fan-out 32 passes screening and the soak (the original decision-13 target).
@@ -46,8 +52,9 @@
 //                       and start (H6 starts one)
 //   --out <dir> --keep  results directory; keep the databases
 //
-// Results: <out>/event-load.json and event-load.md. Exit 0 only when the validation (or the
-// benchmark, or with --stress every configuration) passed and every scenario passed.
+// Results: <out>/event-load.json and event-load.md. Exit 0 when the run's own checks (the
+// practical verdict, the benchmark, or with --stress every configuration) and every scenario
+// passed, formal or custom; whether it is C4 acceptance is acceptance.c4 in the JSON.
 import { fork } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -56,7 +63,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
   LOOP_P99_LIMIT_MS, accounting, batchFor, countLogLine, earlyStop, evaluateBroker, evaluateChurn, evaluateDequeue, evaluateLoad, evaluateRestart, passed,
-  evaluateOverload, practicalVerdict, searchHighestPassing, verdict,
+  acceptanceHeadline, evaluateOverload, planDeviations, practicalVerdict, searchHighestPassing, verdict,
 } from "./event-load-criteria.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -84,6 +91,23 @@ const KEEP = flag("--keep");
 const PRODUCERS = 10;
 const DESIGN_FANOUT = 32;
 fs.mkdirSync(OUT, { recursive: true });
+/** The board's model, from the device tree; a Raspberry Pi names itself there. */
+function hardware() {
+  try {
+    const model = fs.readFileSync("/proc/device-tree/model", "utf8").replace(/\0/g, "").trim();
+    return { raspberryPi: /raspberry pi/i.test(model), model };
+  } catch {
+    return { raspberryPi: false, model: `${os.cpus()[0]?.model ?? "unknown CPU"}, ${process.arch}` };
+  }
+}
+const KIND = STRESS ? "stress" : BENCHMARK ? "benchmark" : "practical";
+/** What this run actually is, compared with the formal C4 plan (FORMAL_PRACTICAL_PLAN). */
+const RUN = {
+  kind: KIND, only: ONLY || null, fanouts: FANOUTS, rates: RATES, screen: SCREEN, failWindows: FAIL_WINDOWS,
+  soak: flag("--no-soak") ? null : SOAK, overload: OVERLOAD, scenarios: { seconds: SCENARIO_SECONDS, rate: SCENARIO_RATE },
+  broker: MQTT?.container ? "real" : "recording", hardware: hardware(),
+};
+const DEVIATIONS = planDeviations(RUN);
 
 /**
  * One worker process. Resolves with its result, or with the kill marker when it killed itself.
@@ -170,7 +194,9 @@ function summary(r) {
 const report = {
   started: new Date().toISOString(),
   host: { arch: process.arch, platform: process.platform, release: os.release(), cpus: os.cpus().length, cpuModel: os.cpus()[0]?.model ?? null, totalMemMiB: Math.round(os.totalmem() / 1048576), node: process.version },
-  plan: { kind: STRESS ? "stress" : BENCHMARK ? "benchmark" : "practical", fanouts: FANOUTS, required: BENCHMARK ? [] : REQUIRED, rates: RATES, screen: SCREEN,
+  // formal is true only for the formal C4 plan on a Raspberry Pi with a real broker.
+  acceptance: { kind: KIND, formal: DEVIATIONS.length === 0, deviations: DEVIATIONS, hardware: RUN.hardware, broker: RUN.broker, c4: "NOT ASSESSED" },
+  plan: { kind: KIND, fanouts: FANOUTS, required: BENCHMARK ? [] : REQUIRED, rates: RATES, screen: SCREEN,
     soak: flag("--no-soak") ? null : SOAK, overload: BENCHMARK ? null : OVERLOAD, stress: STRESS, failWindows: FAIL_WINDOWS, limitMs: LOOP_P99_LIMIT_MS },
   probe: null, screened: [], soaks: [], overload: null, stress: [], verdict: null, benchmark: null, scenarios: {},
 };
@@ -183,11 +209,12 @@ const checkTable = (checks) => ["| Check | Result | Detail |", "|---|---|---|",
 function markdown() {
   const h = report.host;
   const lines = ["# F3-E2-C4 event-dispatch load test", "", `${report.started}; ${h.cpuModel ?? "?"} (${h.cpus} CPUs, ${h.totalMemMiB} MiB), ${h.platform} ${h.release} ${h.arch}, Node ${h.node}.`];
+  lines.push("", `## C4 acceptance: **${report.acceptance.c4}**`, "", ...acceptanceHeadline({ kind: KIND, deviations: DEVIATIONS, verdict: report.verdict }));
   if (report.verdict) {
     const v = report.verdict;
-    lines.push("", `## C4 practical validation: **${v.result}**`, "", `${v.reason}.`, "",
+    lines.push("",
       `Measured limits (highest rate passing the §9 criteria in screening, declared emits per second): ${Object.entries(v.limits).map(([f, r]) => `${f} consumer${f === "1" ? "" : "s"} → ${r ?? "none"}`).join("; ")}.`,
-      v.soakConfirmed ? `Soak-confirmed: ${v.soakConfirmed.fanOut} consumers at ${v.soakConfirmed.rate}/s for ${SOAK.seconds} s.` : "No soak passed.");
+      v.soakConfirmed ? `Soak-confirmed: ${v.soakConfirmed.fanOut} consumer${v.soakConfirmed.fanOut === 1 ? "" : "s"} at ${v.soakConfirmed.rate}/s for ${v.soakConfirmed.seconds} s.` : "No soak passed.");
   }
   if (report.benchmark) {
     const v = report.benchmark;
@@ -241,7 +268,7 @@ async function measure(kind, fanOut, rate, window, stopOnFailure) {
   const result = await work(name, { fresh: true, consumers: fanOut, rate, batch, ...window }, { stopOnFailure });
   const checks = evaluateLoad(result, { rate, fanOut });
   if (result.earlyStopRule) checks.unshift({ name: `p99 event-loop delay stayed under ${LOOP_P99_LIMIT_MS} ms in repeated windows`, ok: false, detail: `${result.earlyStopRule}: ${result.windows.map((w) => w.toFixed(1)).join(", ")} ms` });
-  const entry = { fanOut, rate, batch, status: passed(checks) ? "pass" : "fail", stoppedEarly: Boolean(result.earlyStopRule), earlyStopRule: result.earlyStopRule, checks, summary: summary(result) };
+  const entry = { fanOut, rate, batch, status: passed(checks) ? "pass" : "fail", stoppedEarly: Boolean(result.earlyStopRule), earlyStopRule: result.earlyStopRule, measuredSeconds: result.measuredSeconds, checks, summary: summary(result) };
   cleanSite(name);
   console.log(`   ${entry.status}: loop ${entry.summary.loopDelayMs} ms, windows ${entry.summary.windowP99Ms}, ${entry.summary.acceptedPerSecond}/s accepted, ${entry.summary.deliveriesStartedPerSecond}/s started`);
   for (const c of checks.filter((c) => c.ok === false)) console.log(`   FAIL ${c.name}: ${c.detail}`);
@@ -404,7 +431,11 @@ try {
   if (!ONLY || ONLY === "scenarios") await scenarios();
   if (!STRESS && report.screened.length) {
     if (BENCHMARK) report.benchmark = verdict({ screened: report.screened, soak: report.soaks[0] ?? null });
-    else if (!ONLY) report.verdict = practicalVerdict({ screened: report.screened, soaks: report.soaks, overload: report.overload, scenariosPassed: Object.values(report.scenarios).every((x) => passed(x.checks)), required: REQUIRED, extra: FANOUTS.filter((f) => !REQUIRED.includes(f)) });
+    else if (!ONLY) {
+      report.verdict = practicalVerdict({ screened: report.screened, soaks: report.soaks, overload: report.overload, scenariosPassed: Object.values(report.scenarios).every((x) => passed(x.checks)),
+        required: REQUIRED, extra: FANOUTS.filter((f) => !REQUIRED.includes(f)), soakSeconds: SOAK.seconds, deviations: DEVIATIONS });
+      report.acceptance.c4 = report.verdict.acceptance;
+    }
   }
 } finally {
   save();
@@ -415,5 +446,5 @@ const performanceOk = STRESS ? report.stress.every((e) => e.status === "pass")
   : BENCHMARK ? report.benchmark?.result === "PASSED"
     : report.verdict ? report.verdict.result === "PASSED" : report.overload ? report.overload.passed : true;
 const ok = performanceOk && scenariosOk;
-console.log(`\n${report.verdict ? `C4 practical validation: ${report.verdict.result} (${report.verdict.reason}). ` : ""}${report.benchmark ? `Benchmark: ${report.benchmark.result} (${report.benchmark.reason}). ` : ""}Scenarios: ${Object.keys(report.scenarios).length === 0 ? "not run" : scenariosOk ? "pass" : "FAIL"}. Report: ${path.relative(ROOT, path.join(OUT, "event-load.md"))}`);
+console.log(`\nC4 acceptance: ${report.acceptance.c4}${DEVIATIONS.length ? ` (custom run: ${DEVIATIONS.length} difference${DEVIATIONS.length === 1 ? "" : "s"} from the formal plan)` : ""}. ${report.verdict ? `This run's checks: ${report.verdict.result} (${report.verdict.reason}). ` : ""}${report.benchmark ? `Benchmark: ${report.benchmark.result} (${report.benchmark.reason}). ` : ""}Scenarios: ${Object.keys(report.scenarios).length === 0 ? "not run" : scenariosOk ? "pass" : "FAIL"}. Report: ${path.relative(ROOT, path.join(OUT, "event-load.md"))}`);
 process.exit(ok ? 0 : 1);

@@ -584,8 +584,10 @@ function eventLoad() {
   check("the event-load report was written", report !== null, report ? path.relative(ROOT, path.join(out, "event-load.md")) : `${result.stderr ?? ""}`.slice(-300));
   if (report) {
     const v = report.verdict;
-    check("C4 practical validation: 1, 2 and 4 consumers pass, the soak passes, overload degrades safely", v?.result === "PASSED",
-      v ? `${v.result}: ${v.reason}` : "no verdict");
+    // C4 acceptance needs the formal plan (no --event-load-args that change it), on the Pi, with this run's broker.
+    const deviations = report.acceptance?.deviations ?? ["no acceptance record"];
+    check("C4 practical validation (formal plan): 1, 2 and 4 consumers pass, the 4-consumer soak passes, overload degrades safely", report.acceptance?.c4 === "PASSED",
+      deviations.length ? `custom run, not C4 acceptance: ${deviations.join("; ")}${v ? `; its own checks: ${v.result}` : ""}` : v ? `${v.result}: ${v.reason}` : "no verdict");
     if (v) measure("measured limits, declared emits/s by consumers per emit", Object.entries(v.limits).map(([f, r]) => `${f} → ${r ?? "none"}`).join(", "));
     if (v?.soakConfirmed) measure("soak-confirmed", `${v.soakConfirmed.fanOut} consumers at ${v.soakConfirmed.rate}/s`);
     if (report.overload) {

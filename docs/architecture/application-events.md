@@ -777,6 +777,20 @@ Nothing in the harness changes the app's durability settings.
      - the synthetic map retained under 1 MiB;
      - the counters match.
 
+**Formal and custom runs.** Only a run of exactly the formal plan (`FORMAL_PRACTICAL_PLAN` in `event-load-criteria.mjs`) can be C4 acceptance. That means:
+
+- the defaults above, with every part and no `--only`;
+- on Raspberry Pi hardware (named by `/proc/device-tree/model`);
+- with a real broker for the outage scenario, as H6 runs it.
+
+Any other run, such as a smoke, shortened windows, other fan-outs or rates, x86, or the recording publisher, is a custom run:
+
+- its JSON has `acceptance.formal: false` and `acceptance.c4: "NOT ASSESSED"`, with every difference listed;
+- its Markdown and console output begin "Custom run: not C4 acceptance";
+- its own checks are reported beside that, so quick runs stay useful.
+
+The soak counts only if it is of the largest required fan-out and ran its whole window without stopping early. H6's check passes only on `acceptance.c4 === "PASSED"`.
+
 The **benchmark** (`--benchmark`) screens 1, 4, 8 and 32 consumers, soaks the largest that passed, and passes only if 32 pass both: the original target. **Stress** (`--stress`) runs every given fan-out × rate at full duration with no early stop and no search.
 
 ### Corrections
@@ -802,7 +816,7 @@ The **benchmark** (`--benchmark`) screens 1, 4, 8 and 32 consumers, soaks the la
 
 ### x86-64 baseline (not a Raspberry Pi)
 
-AMD Ryzen 7 9700X (16 logical CPUs, 15.2 GiB), WSL2 kernel 6.6.87.2 on Ubuntu 26.04, an ext4 virtual disk, Node 24.20.0. The practical validation took 39 minutes and **passed on this machine**. That is not the C4 result, which needs the Pi.
+AMD Ryzen 7 9700X (16 logical CPUs, 15.2 GiB), WSL2 kernel 6.6.87.2 on Ubuntu 26.04, an ext4 virtual disk, Node 24.20.0. The practical plan took 39 minutes and **its checks passed on this machine**. It is a custom run, not C4 acceptance: it is not Raspberry Pi hardware, and its outage scenario used the recording publisher. The harness now labels such a run that way (see formal and custom runs, above).
 
 **Probe** (main-thread milliseconds per operation):
 

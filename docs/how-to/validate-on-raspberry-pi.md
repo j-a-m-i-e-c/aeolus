@@ -92,7 +92,17 @@ The run has five steps:
 4. The overload test runs 32 consumers at 200 events per second for 60 s. Forged envelopes arrive through MQTT ingest, and one consumer is bound but never approved. Then the load stops for an idle recovery window, followed by one emit that must reach every subscription.
 5. The scenarios run.
 
-The validation passes when 1, 2 and 4 consumers pass at the lowest rate at least, the soak passes, the overload degrades safely and every scenario passes. The 8-consumer limit is measured and reported, not required.
+Its checks pass when 1, 2 and 4 consumers pass at the lowest rate at least, the 4-consumer soak passes over its full window, the overload degrades safely and every scenario passes. The 8-consumer limit is measured and reported, not required.
+
+Only a run with these defaults, every part, on the Pi and with a real broker counts as C4 acceptance; `pi-validation.mjs` provides the broker. The report's first section says **C4 acceptance: PASSED** or **FAILED** for such a run. Any other run is labelled **Custom run: not C4 acceptance**, with each difference from the formal plan listed and its own checks beside it. That includes a short smoke, `--only`, changed options, or `event-load.mjs` alone without `--mqtt-url` and `--mqtt-container`.
+
+A short smoke (informational, about 10 minutes on a Pi 5):
+
+```bash
+node scripts/h6/event-load.mjs --only probe --out test-results/event-load/pi-smoke
+node scripts/h6/event-load.mjs --only screen --fanouts 1,4 --rates 1,5 --screen-warmup 15 --screen-seconds 30 --no-soak --out test-results/event-load/pi-smoke-screen
+node scripts/h6/event-load.mjs --only overload --overload-seconds 20 --recovery-seconds 10 --out test-results/event-load/pi-smoke-overload
+```
 
 The original §9 target (32 consumers at 200 per second, p99 under 50 ms) is kept as a benchmark for future optimisation and is not a gate: `node scripts/h6/event-load.mjs --benchmark` screens 1, 4, 8 and 32 consumers and passes only if 32 pass.
 

@@ -1,7 +1,7 @@
 // scripts/h6/event-load-criteria.test.mjs — the F3-E2-C4 load-test criteria (npm run test:h5-harness).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accounting, batchFor, countLogLine, earlyStop, evaluateBroker, evaluateChurn, evaluateDequeue, evaluateLoad, evaluateOverload, evaluateRestart, heapCheck, heapTrend, passed, practicalVerdict, searchHighestPassing, verdict } from "./event-load-criteria.mjs";
+import { accounting, batchFor, countLogLine, earlyStop, evaluateBroker, evaluateChurn, evaluateDequeue, evaluateLoad, evaluateOverload, evaluateRestart, FORMAL_PRACTICAL_PLAN, acceptanceHeadline, heapCheck, heapTrend, passed, planDeviations, practicalVerdict, searchHighestPassing, verdict } from "./event-load-criteria.mjs";
 
 const MIB = 1048576;
 /** A run that passes every primary check at 200/s with 32 subscriptions per emit. */
@@ -183,21 +183,103 @@ test("broker scenario: the failure counter must equal the emits that reported th
   assert.ok(failing(evaluateBroker({ ...result, logs: { brokerErrors: 40 } }, { fanOut: 32 })).some((n) => /once a minute/.test(n)));
 });
 
-test("practicalVerdict: 1, 2 and 4 consumers required, 8 measured only, a soak, safe overload and the scenarios", () => {
-  const s = (fanOut, rate, status) => ({ fanOut, rate, status });
+test("practicalVerdict: 1, 2 and 4 consumers required, 8 measured only, a full soak, safe overload and the scenarios", () => {
+  const s = (fanOut, rate, status, measuredSeconds = 60, stoppedEarly = false) => ({ fanOut, rate, status, measuredSeconds, stoppedEarly });
   const screened = [s(1, 1, "pass"), s(1, 50, "pass"), s(2, 1, "pass"), s(2, 20, "pass"), s(4, 1, "pass"), s(4, 20, "pass"), s(8, 1, "fail")];
-  const ok = practicalVerdict({ screened, soaks: [s(4, 20, "pass")], overload: { passed: true }, scenariosPassed: true });
-  assert.deepEqual(ok, { result: "PASSED", reason: "realistic fan-outs pass, the soak passed and overload degrades safely", limits: { 1: 50, 2: 20, 4: 20, 8: null }, soakConfirmed: { fanOut: 4, rate: 20 } });
+  const soak = (rate, status = "pass", seconds = 601, early = false) => s(4, rate, status, seconds, early);
+  const ok = practicalVerdict({ screened, soaks: [soak(20)], overload: { passed: true }, scenariosPassed: true });
+  assert.deepEqual(ok, {
+    result: "PASSED", formal: true, acceptance: "PASSED", deviations: [],
+    reason: "realistic fan-outs pass, the soak passed and overload degrades safely",
+    limits: { 1: 50, 2: 20, 4: 20, 8: null }, soakConfirmed: { fanOut: 4, rate: 20, seconds: 601 },
+  });
   // A soak that failed at the limit but passed one rate lower confirms the lower rate.
-  assert.deepEqual(practicalVerdict({ screened, soaks: [s(4, 20, "fail"), s(4, 10, "pass")], overload: { passed: true }, scenariosPassed: true }).soakConfirmed, { fanOut: 4, rate: 10 });
-  const fails = (args) => practicalVerdict({ screened, soaks: [s(4, 20, "pass")], overload: { passed: true }, scenariosPassed: true, ...args });
+  assert.deepEqual(practicalVerdict({ screened, soaks: [soak(20, "fail"), soak(10)], overload: { passed: true }, scenariosPassed: true }).soakConfirmed, { fanOut: 4, rate: 10, seconds: 601 });
+  const fails = (args) => practicalVerdict({ screened, soaks: [soak(20)], overload: { passed: true }, scenariosPassed: true, ...args });
   assert.match(fails({ screened: screened.filter((e) => e.fanOut !== 2).concat(s(2, 1, "fail")) }).reason, /2 consumers failed/);
-  assert.match(fails({ soaks: [s(4, 20, "fail")] }).reason, /soak failed/);
+  assert.match(fails({ soaks: [soak(20, "fail")] }).reason, /no soak of 4 consumers passed/);
   assert.match(fails({ soaks: [] }).reason, /no soak/);
   assert.match(fails({ overload: { passed: false } }).reason, /degrade safely/);
   assert.match(fails({ overload: null }).reason, /not run/);
   assert.match(fails({ scenariosPassed: false }).reason, /scenario failed/);
-  for (const args of [{ soaks: [] }, { overload: null }, { scenariosPassed: false }]) assert.equal(fails(args).result, "FAILED");
+  for (const args of [{ soaks: [] }, { overload: null }, { scenariosPassed: false }]) {
+    assert.equal(fails(args).result, "FAILED");
+    assert.equal(fails(args).acceptance, "FAILED");
+  }
+});
+
+test("practicalVerdict: a soak counts only for the largest required fan-out over its full window", () => {
+  const screened = [1, 2, 4].map((fanOut) => ({ fanOut, rate: 5, status: "pass" }));
+  const base = { screened, overload: { passed: true }, scenariosPassed: true };
+  const soak = (patch) => ({ fanOut: 4, rate: 5, status: "pass", measuredSeconds: 601, stoppedEarly: false, ...patch });
+  assert.equal(practicalVerdict({ ...base, soaks: [soak({})] }).result, "PASSED");
+  assert.equal(practicalVerdict({ ...base, soaks: [soak({ fanOut: 2 })] }).result, "FAILED");
+  assert.equal(practicalVerdict({ ...base, soaks: [soak({ measuredSeconds: 120 })] }).result, "FAILED");
+  assert.equal(practicalVerdict({ ...base, soaks: [soak({ stoppedEarly: true })] }).result, "FAILED");
+  assert.equal(practicalVerdict({ ...base, soaks: [soak({ measuredSeconds: undefined })] }).result, "FAILED");
+  assert.match(practicalVerdict({ ...base, soaks: [soak({ measuredSeconds: 120 })] }).reason, /passed its full 600 s.*120 s/);
+});
+
+const FORMAL_RUN = () => ({
+  kind: "practical", only: null, fanouts: [1, 2, 4, 8], rates: [1, 2, 5, 10, 20, 50, 100, 200], screen: { warmupSeconds: 30, seconds: 60 }, failWindows: 3,
+  soak: { warmupSeconds: 60, seconds: 600 }, overload: { rate: 200, seconds: 60, recoverySeconds: 20 }, scenarios: { seconds: 60, rate: 200 },
+  broker: "real", hardware: { raspberryPi: true, model: "Raspberry Pi 5 Model B Rev 1.0" },
+});
+
+test("planDeviations: the formal plan on a Pi with a real broker has none; each change is named", () => {
+  assert.deepEqual(planDeviations(FORMAL_RUN()), []);
+  assert.deepEqual(FORMAL_PRACTICAL_PLAN.fanouts, FORMAL_RUN().fanouts);
+  const cases = [
+    [{ fanouts: [1] }, /--fanouts 1 \(formal: 1,2,4,8\)/],
+    [{ fanouts: [1, 2, 4] }, /--fanouts/],
+    [{ rates: [1, 5] }, /--rates 1,5/],
+    [{ screen: { warmupSeconds: 15, seconds: 30 } }, /screening 15 \+ 30 s/],
+    [{ failWindows: 2 }, /--fail-windows 2/],
+    [{ soak: null }, /--no-soak/],
+    [{ soak: { warmupSeconds: 60, seconds: 60 } }, /soak 60 \+ 60 s \(formal: 60 \+ 600 s\)/],
+    [{ overload: { rate: 200, seconds: 20, recoverySeconds: 10 } }, /overload 200\/s for 20 s/],
+    [{ scenarios: { seconds: 30, rate: 200 } }, /scenarios 200\/s for 30 s/],
+    [{ only: "screen" }, /--only screen/],
+    [{ kind: "benchmark" }, /benchmark run/],
+    [{ broker: "recording" }, /recording publisher/],
+    [{ hardware: { raspberryPi: false, model: "AMD Ryzen 7 9700X, x64" } }, /not Raspberry Pi hardware \(AMD Ryzen 7 9700X, x64\)/],
+  ];
+  for (const [patch, pattern] of cases) {
+    const d = planDeviations({ ...FORMAL_RUN(), ...patch });
+    assert.equal(d.length, 1, `${JSON.stringify(patch)} → ${d.join(" | ")}`);
+    assert.match(d[0], pattern);
+  }
+});
+
+test("regression: --fanouts 1 with a short soak whose checks pass is a custom run, never C4 acceptance", () => {
+  const run = { ...FORMAL_RUN(), fanouts: [1], soak: { warmupSeconds: 10, seconds: 60 } };
+  const deviations = planDeviations(run);
+  assert.equal(deviations.length, 2);
+  // As event-load.mjs calls it for that run: required filtered to [1], the run's own soak length.
+  const v = practicalVerdict({
+    screened: [{ fanOut: 1, rate: 50, status: "pass" }], soaks: [{ fanOut: 1, rate: 50, status: "pass", measuredSeconds: 60, stoppedEarly: false }],
+    overload: { passed: true }, scenariosPassed: true, required: [1], extra: [], soakSeconds: 60, deviations,
+  });
+  assert.equal(v.result, "PASSED");
+  assert.equal(v.formal, false);
+  assert.equal(v.acceptance, "NOT ASSESSED");
+  const headline = acceptanceHeadline({ kind: "practical", deviations, verdict: v }).join("\n");
+  assert.match(headline, /^\*\*Custom run: not C4 acceptance \(C4 acceptance: NOT ASSESSED\)\.\*\*/);
+  assert.match(headline, /--fanouts 1/);
+  assert.match(headline, /soak 10 \+ 60 s/);
+  assert.doesNotMatch(headline, /formal plan\): PASSED/);
+  // The same checks on the formal plan are C4 acceptance.
+  const formal = practicalVerdict({ screened: [1, 2, 4].map((fanOut) => ({ fanOut, rate: 5, status: "pass" })), soaks: [{ fanOut: 4, rate: 5, status: "pass", measuredSeconds: 601, stoppedEarly: false }], overload: { passed: true }, scenariosPassed: true });
+  assert.equal(formal.acceptance, "PASSED");
+  assert.match(acceptanceHeadline({ kind: "practical", deviations: [], verdict: formal })[0], /^\*\*C4 practical validation \(formal plan\): PASSED\.\*\*/);
+});
+
+test("acceptanceHeadline: partial, benchmark and stress runs are never C4 acceptance", () => {
+  assert.match(acceptanceHeadline({ kind: "practical", deviations: ["--only screen (formal: every part)"], verdict: null }).join(" "), /Custom run: not C4 acceptance.*No practical verdict/);
+  assert.match(acceptanceHeadline({ kind: "benchmark", deviations: ["benchmark run (not the practical plan)"], verdict: null })[0], /Benchmark run: not C4 acceptance/);
+  assert.match(acceptanceHeadline({ kind: "stress", deviations: ["stress run (not the practical plan)"], verdict: null })[0], /Stress run: not C4 acceptance/);
+  const failedCustom = acceptanceHeadline({ kind: "practical", deviations: ["x"], verdict: { result: "FAILED", reason: "no soak was run" } }).join(" ");
+  assert.match(failedCustom, /own checks: FAILED \(no soak was run\)/);
 });
 
 test("evaluateOverload: bounded, unauthorized work refused, and recovery", () => {

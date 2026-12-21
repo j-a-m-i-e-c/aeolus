@@ -68,31 +68,107 @@ export function verdict({ screened, soak }) {
 }
 
 /**
- * The practical C4 validation (revised acceptance, 2026-12-21): every required fan-out
- * (1, 2 and 4 consumers) passes the §9 criteria at the lowest rate screened at least; the
- * soak of the largest required fan-out passes at the rate it was soaked at; the overload
- * test degrades safely; every scenario passes. The 8-consumer limit is measured and
- * reported, not required. The original benchmark (fan-out 32 at 200/s) is `verdict()`.
+ * The formal C4 practical plan (revised acceptance, 2026-12-21). Only a run of exactly this
+ * plan, on Raspberry Pi hardware with a real broker for the outage scenario, can be C4
+ * acceptance. Any other run (a smoke, `--only`, shortened windows, other fan-outs or rates,
+ * x86, the recording publisher) is a custom run: its checks are reported, never as C4 acceptance.
  */
-export function practicalVerdict({ screened, soaks, overload, scenariosPassed, required = [1, 2, 4], extra = [8] }) {
+export const FORMAL_PRACTICAL_PLAN = Object.freeze({
+  fanouts: [1, 2, 4, 8],
+  required: [1, 2, 4],
+  rates: [1, 2, 5, 10, 20, 50, 100, 200],
+  screen: { warmupSeconds: 30, seconds: 60 },
+  failWindows: 3,
+  soak: { fanOut: 4, warmupSeconds: 60, seconds: 600 },
+  overload: { rate: 200, seconds: 60, recoverySeconds: 20 },
+  scenarios: { seconds: 60, rate: 200 },
+});
+
+const sameList = (a, b) => Array.isArray(a) && a.length === b.length && a.every((x, i) => x === b[i]);
+
+/**
+ * How a run differs from the formal plan, one line per difference; [] means formal. `run` is
+ * what was actually resolved: { kind, fanouts, rates, screen, failWindows, soak (null with
+ * --no-soak), overload, scenarios, only, broker ('real' | 'recording'), hardware: { raspberryPi, model } }.
+ */
+export function planDeviations(run, plan = FORMAL_PRACTICAL_PLAN) {
+  const d = [];
+  if (run.kind !== "practical") d.push(`${run.kind} run (not the practical plan)`);
+  if (run.only) d.push(`--only ${run.only} (formal: every part)`);
+  if (!sameList(run.fanouts, plan.fanouts)) d.push(`--fanouts ${run.fanouts?.join(",")} (formal: ${plan.fanouts.join(",")})`);
+  if (!sameList(run.rates, plan.rates)) d.push(`--rates ${run.rates?.join(",")} (formal: ${plan.rates.join(",")})`);
+  if (run.screen?.warmupSeconds !== plan.screen.warmupSeconds || run.screen?.seconds !== plan.screen.seconds) {
+    d.push(`screening ${run.screen?.warmupSeconds} + ${run.screen?.seconds} s (formal: ${plan.screen.warmupSeconds} + ${plan.screen.seconds} s)`);
+  }
+  if (run.failWindows !== plan.failWindows) d.push(`--fail-windows ${run.failWindows} (formal: ${plan.failWindows})`);
+  if (!run.soak) d.push(`--no-soak (formal: a ${plan.soak.seconds} s soak)`);
+  else if (run.soak.warmupSeconds !== plan.soak.warmupSeconds || run.soak.seconds !== plan.soak.seconds) {
+    d.push(`soak ${run.soak.warmupSeconds} + ${run.soak.seconds} s (formal: ${plan.soak.warmupSeconds} + ${plan.soak.seconds} s)`);
+  }
+  const o = run.overload;
+  if (!o || o.rate !== plan.overload.rate || o.seconds !== plan.overload.seconds || o.recoverySeconds !== plan.overload.recoverySeconds) {
+    d.push(`overload ${o ? `${o.rate}/s for ${o.seconds} s, ${o.recoverySeconds} s recovery` : "not planned"} (formal: ${plan.overload.rate}/s for ${plan.overload.seconds} s, ${plan.overload.recoverySeconds} s recovery)`);
+  }
+  if (run.scenarios?.seconds !== plan.scenarios.seconds || run.scenarios?.rate !== plan.scenarios.rate) {
+    d.push(`scenarios ${run.scenarios?.rate}/s for ${run.scenarios?.seconds} s (formal: ${plan.scenarios.rate}/s for ${plan.scenarios.seconds} s)`);
+  }
+  if (run.broker !== "real") d.push("the broker-outage scenario used the recording publisher (formal: a real broker, as H6 runs it)");
+  if (!run.hardware?.raspberryPi) d.push(`not Raspberry Pi hardware (${run.hardware?.model ?? "unknown"})`);
+  return d;
+}
+
+/**
+ * The practical C4 validation (revised acceptance, 2026-12-21). The checks: every required
+ * fan-out (1, 2 and 4 consumers) passes the §9 criteria at the lowest rate screened at least;
+ * a soak of the largest required fan-out ran its full window and passed; the overload test
+ * degrades safely; every scenario passes. The 8-consumer limit is measured, not required.
+ * `result` is what the checks found; `acceptance` is C4's: PASSED or FAILED only for a formal
+ * run (no deviations), NOT ASSESSED for any other. The original benchmark is `verdict()`.
+ */
+export function practicalVerdict({ screened, soaks, overload, scenariosPassed, required = [1, 2, 4], extra = [8], soakSeconds = FORMAL_PRACTICAL_PLAN.soak.seconds, deviations = [] }) {
   const limit = (f) => {
     const ok = screened.filter((s) => s.fanOut === f && s.status === "pass").map((s) => s.rate);
     return ok.length ? Math.max(...ok) : null;
   };
   const limits = Object.fromEntries([...required, ...extra].map((f) => [f, limit(f)]));
-  const soaked = soaks.find((s) => s.status === "pass") ?? null;
+  // The soak counts only for the largest required fan-out, over its whole window, not stopped early.
+  const soakFanOut = required.length ? Math.max(...required) : null;
+  const full = (s) => s.fanOut === soakFanOut && !s.stoppedEarly && (s.measuredSeconds ?? 0) >= soakSeconds * 0.99;
+  const soaked = soaks.find((s) => s.status === "pass" && full(s)) ?? null;
   const reasons = [];
   for (const f of required) if (limits[f] === null) reasons.push(`${f} consumer${f === 1 ? "" : "s"} failed at every rate screened`);
-  if (!soaked) reasons.push(soaks.length ? `the soak failed (${soaks.map((s) => `fan-out ${s.fanOut} at ${s.rate}/s`).join(", ")})` : "no soak was run");
+  if (!required.length) reasons.push("no required fan-out was screened");
+  if (!soaked) {
+    reasons.push(soaks.length
+      ? `no soak of ${soakFanOut} consumers passed its full ${soakSeconds} s (${soaks.map((s) => `fan-out ${s.fanOut} at ${s.rate}/s: ${s.status}, ${Math.round(s.measuredSeconds ?? 0)} s${s.stoppedEarly ? ", stopped early" : ""}`).join("; ")})`
+      : "no soak was run");
+  }
   if (!overload) reasons.push("the overload test was not run");
   else if (!overload.passed) reasons.push("the overload test did not degrade safely");
   if (!scenariosPassed) reasons.push("a scenario failed");
+  const result = reasons.length ? "FAILED" : "PASSED";
+  const formal = deviations.length === 0;
   return {
-    result: reasons.length ? "FAILED" : "PASSED",
+    result,
+    formal,
+    acceptance: formal ? result : "NOT ASSESSED",
+    deviations,
     reason: reasons.length ? reasons.join("; ") : "realistic fan-outs pass, the soak passed and overload degrades safely",
     limits,
-    soakConfirmed: soaked ? { fanOut: soaked.fanOut, rate: soaked.rate } : null,
+    soakConfirmed: soaked ? { fanOut: soaked.fanOut, rate: soaked.rate, seconds: Math.round(soaked.measuredSeconds) } : null,
   };
+}
+
+/**
+ * The first lines of a report, the same in Markdown and on the console: whether this run is
+ * C4 acceptance, and what its own checks found. A custom run never reads as C4 acceptance.
+ */
+export function acceptanceHeadline({ kind, deviations, verdict: v }) {
+  if (kind === "benchmark" || kind === "stress") return [`**${kind === "benchmark" ? "Benchmark" : "Stress"} run: not C4 acceptance.**`];
+  if (deviations.length === 0 && v) return [`**C4 practical validation (formal plan): ${v.result}.** ${v.reason}.`];
+  const lines = ["**Custom run: not C4 acceptance (C4 acceptance: NOT ASSESSED).**", `Differences from the formal plan: ${deviations.join("; ")}.`];
+  lines.push(v ? `This run's own checks: ${v.result === "PASSED" ? "all passed" : "FAILED"} (${v.reason}).` : "No practical verdict: the run did not include every part; see each section's checks.");
+  return lines;
 }
 
 /** Overload at fan-out 32: bounded, nothing unauthorized runs, and the service recovers. */
