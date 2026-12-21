@@ -11,6 +11,62 @@ export const GATE = { maxActive: 10, maxQueuePerRule: 3 };
 const NOT_DISPATCH_DROPS = new Set(["enqueued", "delivered", "superseded"]);
 const MIB = 1048576;
 
+/**
+ * Early stop for a failing configuration: the measurement ends once this many consecutive
+ * 10-second windows each have a p99 event-loop delay at or above the limit. The pass
+ * criterion is unchanged (the whole window's p99 under the limit); a configuration stopped
+ * early fails it, and the windows are kept as the evidence.
+ */
+export function earlyStop({ limitMs = LOOP_P99_LIMIT_MS, windows = 3 } = {}) {
+  const seen = [];
+  let run = 0;
+  return {
+    /** Record one window's p99; true when the configuration has clearly failed. */
+    add(p99) {
+      seen.push(p99);
+      run = p99 >= limitMs ? run + 1 : 0;
+      return run >= windows;
+    },
+    get windows() { return [...seen]; },
+    rule: `${windows} consecutive 10 s windows with p99 ≥ ${limitMs} ms`,
+  };
+}
+
+/**
+ * The highest passing index of `rates` (ascending) up to `hi`, assuming that a higher rate
+ * at the same fan-out never does better. `run(index)` screens one rate and resolves true
+ * when it passes. Index 0 is screened first; above it, a binary search. Returns -1 when
+ * index 0 fails. Every rate not screened is reported by the caller as not run.
+ */
+export async function searchHighestPassing(rates, hi, run) {
+  if (!(await run(0))) return -1;
+  let lo = 0;
+  let top = Math.min(hi, rates.length - 1);
+  while (lo < top) {
+    const mid = Math.ceil((lo + top) / 2);
+    if (await run(mid)) lo = mid;
+    else top = mid - 1;
+  }
+  return lo;
+}
+
+/**
+ * C4 performance validation: PASSED only when fan-out 32, the design's limit, passes both
+ * screening and the full soak; its rate is then decision 13's value. Anything else FAILED,
+ * with the envelope of what did pass as evidence.
+ */
+export function verdict({ screened, soak }) {
+  const envelope = Object.fromEntries([...new Set(screened.map((s) => s.fanOut))].sort((a, b) => a - b).map((f) => {
+    const passed = screened.filter((s) => s.fanOut === f && s.status === "pass").map((s) => s.rate);
+    return [f, passed.length ? Math.max(...passed) : null];
+  }));
+  if (soak && soak.fanOut === 32 && soak.status === "pass") return { result: "PASSED", decision13Rate: soak.rate, envelope, reason: `fan-out 32 at ${soak.rate}/s passed screening and the soak` };
+  const reason = envelope[32] === undefined ? "fan-out 32 was not screened"
+    : envelope[32] === null ? "fan-out 32 failed screening at every rate screened"
+    : !soak ? "no soak was run" : soak.status !== "pass" ? `the soak of fan-out ${soak.fanOut} at ${soak.rate}/s failed` : `the soak was of fan-out ${soak.fanOut}, not 32`;
+  return { result: "FAILED", decision13Rate: null, envelope, reason };
+}
+
 /** Emits per producer run: one below 80 per second, at most five, so lower rates are not bursts. */
 export function batchFor(rate) {
   return Math.max(1, Math.min(5, Math.floor(rate / 40)));
@@ -102,12 +158,6 @@ export function evaluateLoad(result, { rate, fanOut }) {
 
 export const passed = (checks) => checks.every((c) => c.ok !== false);
 
-/** The highest rate whose rung passed, or null. */
-export function highestPassing(rungs) {
-  const ok = rungs.filter((r) => passed(r.checks)).map((r) => r.rate);
-  return ok.length ? Math.max(...ok) : null;
-}
-
 const noReplay = (result) => [
   check("no trusted delivery started twice", result.track?.duplicateStarts === 0, `${result.track?.duplicateStarts} duplicates`),
   check("every delivery that started was emitted by this process", result.track?.foreignStarts === 0, `${result.track?.foreignStarts} foreign`),
@@ -122,6 +172,10 @@ export function evaluateBroker(result, { fanOut }) {
     b.real
       ? check("no broker copy refused during the outage reached the broker afterwards", b.refusedObserved === 0, `${b.refusedObserved} of ${b.refused} seen by the observer; ${b.observed} copies observed in all`)
       : check("no broker copy refused during the outage was sent afterwards", b.replayedRecordedCopies === 0, `${b.replayedRecordedCopies} replayed`),
+    check("aeolus_event_broker_copy_failures_total counted every broker failure, by kind", (result.metrics?.brokerCopyFailures?.declared ?? 0) === b.refused && (result.metrics?.brokerCopyFailures?.legacy ?? 0) === 0,
+      `declared ${result.metrics?.brokerCopyFailures?.declared ?? 0}, legacy ${result.metrics?.brokerCopyFailures?.legacy ?? 0}; ${b.refused} emits reported reason "broker"`),
+    check("broker failures were logged at most once a minute", (result.logs?.brokerErrors ?? 0) <= Math.ceil((result.sinceDriveStart ?? 0) / 60) + 1,
+      `${result.logs?.brokerErrors ?? 0} error lines in ${(result.sinceDriveStart ?? 0).toFixed(0)} s`),
     ...noReplay(result),
     ...accounting(result, { fanOut }),
   ];

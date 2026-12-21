@@ -3,70 +3,91 @@
 // scenarios (docs/architecture/application-events.md §9, decision 13). Each run is a fresh
 // process: src/__test-helpers__/event-load-worker.ts, the real app with real isolates.
 //
-//   node scripts/h6/event-load.mjs                       the primary test, then the scenarios
-//   options:
-//     --seconds 600 --warmup 60          the primary test's measured window and warm-up
-//     --rates 200,100,50,20,10,5,2,1     tried in order until one passes (decision 13)
-//     --scenario-seconds 60 --scenario-rate 200
-//     --only load|scenarios              one part only
-//     --mqtt-url <url> --mqtt-container <name>
-//                                        a real broker for the broker scenario: an anonymous
-//                                        listener this run may stop and start (H6 starts one)
-//     --synchronous NORMAL               diagnostic only: SQLite synchronous=NORMAL instead of
-//                                        FULL, which machine access requires of the connection
-//                                        (H3a); never a pass
-//     --consumers 32                     diagnostic only below 32: the fan-out per emit
-//     --out <dir> --keep                 results directory; keep the databases
+//   node scripts/h6/event-load.mjs          probe, screening, one soak, then the scenarios
 //
-// Primary: 10 producers emit a combined <rate> declared events per second, 32 consumers are
-// each subscribed (bound and approved through the routes) to all 10, and consumer Logic
-// returns at once. Scenarios at --scenario-rate: a broker outage, withdrawal and consumer
-// replacement with deliveries queued, SIGKILL and restart with deliveries queued, and the
-// bucket map under more than 1,024 keys with producer churn.
+// 1. Probe: what one execution costs the main thread, part by part (the execution-history
+//    write, an isolate's lifecycle, a full no-op execution), a minute or less.
+// 2. Screening: 10 producers, and per fan-out F (1, 4, 8, 32) F consumers each subscribed
+//    to all 10 producers, bound and approved through the routes; consumer Logic returns at
+//    once. Each configuration runs a short window (30 s warm-up, 60 s measured) and stops
+//    early once 3 consecutive 10 s windows each have p99 event-loop delay ≥ 50 ms; that is
+//    recorded as a failure of the unchanged criterion. Per fan-out, the lowest rate is
+//    screened, then a binary search finds the highest passing rate, bounded by the smaller
+//    fan-out's (a higher rate or fan-out is assumed never to do better). Rates not screened
+//    are listed as not run.
+// 3. Soak: one full window (60 s warm-up, 600 s measured) of the largest fan-out that passed,
+//    at its highest passing rate, with the same early stop.
+// 4. Scenarios at fan-out 32 and --scenario-rate: a broker outage, withdrawal and consumer
+//    replacement with deliveries queued, SIGKILL and restart, bucket-map churn.
 //
-// Results: <out>/event-load.json and event-load.md. Exit 0 when a rate passed and every
-// scenario passed.
+// C4 performance validation PASSES only if fan-out 32 passes screening and the soak; its
+// rate is decision 13's value. Otherwise it FAILS, with the passing envelope as evidence.
+//
+// Options:
+//   --fanouts 1,4,8,32  --rates 1,2,5,10,20,50,100,200
+//   --screen-warmup 30 --screen-seconds 60 --fail-windows 3
+//   --soak-warmup 60 --soak-seconds 600 --no-soak
+//   --stress            regression: every fan-out × rate given, full duration (--stress-warmup
+//                       60, --stress-seconds 600), no early stop and no search
+//   --scenario-seconds 60 --scenario-rate 200
+//   --only probe|screen|scenarios
+//   --mqtt-url <url> --mqtt-container <name>
+//                       a real broker for the outage: an anonymous listener this run may stop
+//                       and start (H6 starts one)
+//   --out <dir> --keep  results directory; keep the databases
+//
+// Results: <out>/event-load.json and event-load.md. Exit 0 only when performance validation
+// passed (or, with --stress, every configuration passed) and every scenario passed.
 import { fork } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { accounting, batchFor, countLogLine, evaluateBroker, evaluateChurn, evaluateDequeue, evaluateLoad, evaluateRestart, highestPassing, passed } from "./event-load-criteria.mjs";
+import {
+  LOOP_P99_LIMIT_MS, accounting, batchFor, countLogLine, earlyStop, evaluateBroker, evaluateChurn, evaluateDequeue, evaluateLoad, evaluateRestart, passed,
+  searchHighestPassing, verdict,
+} from "./event-load-criteria.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const WORKER = path.join(ROOT, "src/__test-helpers__/event-load-worker.ts");
 const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(name);
 const option = (name, fallback) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : fallback; };
-const SECONDS = Number(option("--seconds", "600"));
-const WARMUP = Number(option("--warmup", "60"));
-const RATES = option("--rates", "200,100,50,20,10,5,2,1").split(",").map(Number).filter((n) => n > 0);
+const list = (name, fallback) => option(name, fallback).split(",").map(Number).filter((n) => n > 0).sort((a, b) => a - b);
+const FANOUTS = list("--fanouts", "1,4,8,32");
+const RATES = list("--rates", "1,2,5,10,20,50,100,200");
+const SCREEN = { warmupSeconds: Number(option("--screen-warmup", "30")), seconds: Number(option("--screen-seconds", "60")) };
+const SOAK = { warmupSeconds: Number(option("--soak-warmup", "60")), seconds: Number(option("--soak-seconds", "600")) };
+const STRESS = flag("--stress") ? { warmupSeconds: Number(option("--stress-warmup", "60")), seconds: Number(option("--stress-seconds", "600")) } : null;
+const FAIL_WINDOWS = Number(option("--fail-windows", "3"));
 const SCENARIO_SECONDS = Number(option("--scenario-seconds", "60"));
 const SCENARIO_RATE = Number(option("--scenario-rate", "200"));
 const ONLY = option("--only", "");
-const SYNCHRONOUS = option("--synchronous", undefined);
 const MQTT = option("--mqtt-url") ? { url: option("--mqtt-url"), ...(option("--mqtt-container") ? { container: option("--mqtt-container") } : {}) } : undefined;
 const OUT = path.resolve(option("--out", path.join(ROOT, "test-results", "event-load", new Date().toISOString().replace(/[:.]/g, "-"))));
 const KEEP = flag("--keep");
 const PRODUCERS = 10;
-const CONSUMERS = Number(option("--consumers", "32"));
+const DESIGN_FANOUT = 32;
 fs.mkdirSync(OUT, { recursive: true });
 
-/** One worker process. Resolves with its result, or with the kill handshake when it asks to be killed. */
-function work(name, config) {
+/**
+ * One worker process. Resolves with its result, or with the kill marker when it killed itself.
+ * With `stopOnFailure`, it is asked to end its measurement once repeated windows fail p99.
+ */
+function work(name, config, { stopOnFailure = false } = {}) {
   const site = path.join(OUT, "sites", config.site ?? name);
   if (config.fresh) fs.rmSync(site, { recursive: true, force: true });
   fs.mkdirSync(path.join(site, "data"), { recursive: true });
   const full = {
-    mode: "load", producers: PRODUCERS, consumers: CONSUMERS, actions: [], track: false, ...config,
+    mode: "load", producers: PRODUCERS, consumers: DESIGN_FANOUT, actions: [], track: false, ...config,
     dbPath: path.join(site, "data", "aeolus.db"), secretsDir: path.join(site, "secrets"), out: path.join(OUT, `${name}.json`),
-    ...(SYNCHRONOUS ? { synchronous: SYNCHRONOUS } : {}),
   };
   delete full.site;
   fs.rmSync(full.out, { force: true });
   fs.rmSync(`${full.out}.killed`, { force: true });
-  console.log(`\n== ${name}: ${full.mode}, ${full.rate}/s, batch ${full.batch}, ${full.warmupSeconds}+${full.seconds} s${full.mqtt ? ", real broker" : ""}`);
+  console.log(`\n== ${name}: ${full.mode}${full.mode === "probe" ? "" : `, fan-out ${full.consumers}, ${full.rate}/s, batch ${full.batch}, ${full.warmupSeconds}+${full.seconds} s`}${full.mqtt ? ", real broker" : ""}`);
+  const stop = stopOnFailure ? earlyStop({ windows: FAIL_WINDOWS }) : null;
   return new Promise((resolve, reject) => {
     const child = fork(WORKER, [JSON.stringify(full)], {
       cwd: ROOT, execArgv: ["--expose-gc", "--no-node-snapshot", "--import", "tsx"], stdio: ["ignore", "pipe", "pipe", "ipc"],
@@ -78,13 +99,19 @@ function work(name, config) {
     let stderr = "";
     child.stderr.on("data", (d) => { stderr = (stderr + d).slice(-4000); });
     let timedOut = false;
-    const limit = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, (full.warmupSeconds + full.seconds + 900) * 1000);
+    let stopSent = false;
+    const limit = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, ((full.warmupSeconds ?? 0) + (full.seconds ?? 0) + 900) * 1000);
     child.on("message", (m) => {
       if (m.type === "measuring") console.log(`   set up in ${m.setupSeconds.toFixed(1)} s; measuring`);
+      if (m.type === "window" && stop && stop.add(m.loopP99Ms) && !stopSent) {
+        stopSent = true;
+        console.log(`   stopping early: ${stop.rule} (${stop.windows.map((w) => w.toFixed(0)).join(", ")} ms)`);
+        child.send({ type: "stop" });
+      }
     });
     child.on("exit", (code, signal) => {
       clearTimeout(limit);
-      const logSummary = { lines, top: Object.entries(logs).sort((a, b) => b[1] - a[1]).slice(0, 12) };
+      const logSummary = { lines, brokerErrors: logs["error events.emit failed to publish to the broker"] ?? 0, top: Object.entries(logs).sort((a, b) => b[1] - a[1]).slice(0, 12) };
       // The kill action: the worker wrote what was queued, then sent itself SIGKILL.
       const marker = `${full.out}.killed`;
       if (signal === "SIGKILL" && !timedOut && fs.existsSync(marker)) {
@@ -94,6 +121,8 @@ function work(name, config) {
       } else {
         const result = JSON.parse(fs.readFileSync(full.out, "utf8"));
         result.logs = logSummary;
+        result.windows = stop ? stop.windows : (result.series ?? []).map((s) => s.loopP99Ms);
+        result.earlyStopRule = stop && stopSent ? stop.rule : null;
         fs.writeFileSync(full.out, JSON.stringify(result, null, 1));
         resolve(result);
       }
@@ -102,15 +131,16 @@ function work(name, config) {
 }
 const cleanSite = (name) => { if (!KEEP) fs.rmSync(path.join(OUT, "sites", name), { recursive: true, force: true }); };
 
-function summary(result) {
-  const r = result;
+function summary(r) {
   const f = (x, d = 1) => (x === null || x === undefined ? "-" : Number(x).toFixed(d));
   return {
+    measuredSeconds: f(r.measuredSeconds, 0),
     acceptedPerSecond: f((r.emits?.accepted ?? 0) / r.measuredSeconds),
     deliveriesStartedPerSecond: f(r.starts / r.measuredSeconds),
     queueFullPerSecond: f((r.outcomes?.queue_full ?? 0) / r.measuredSeconds),
     loopDelayMs: `${f(r.loopDelayMs.p50)} / ${f(r.loopDelayMs.p99)} / ${f(r.loopDelayMs.max)}`,
-    emitMicros: r.emitMicros ? `${f(r.emitMicros.p50, 0)} / ${f(r.emitMicros.p99, 0)} / ${f(r.emitMicros.max, 0)}` : "-",
+    windowP99Ms: (r.windows ?? []).map((w) => f(w, 0)).join(", ") || "-",
+    emitMicros: r.emitMicros ? `${f(r.emitMicros.p50, 0)} / ${f(r.emitMicros.p99, 0)}` : "-",
     dispatchMicros: r.dispatchMicros ? `${f(r.dispatchMicros.p50, 0)} / ${f(r.dispatchMicros.p99, 0)}` : "-",
     emitToStartMs: r.startLatencyMs ? `${f(r.startLatencyMs.p50, 0)} / ${f(r.startLatencyMs.p99, 0)}` : "-",
     consumerExecutionMs: r.consumerExecutions ? `${r.consumerExecutions.durationMs.p50} / ${r.consumerExecutions.durationMs.p99}` : "-",
@@ -123,55 +153,117 @@ function summary(result) {
   };
 }
 
-const report = { started: new Date().toISOString(), host: { arch: process.arch, platform: process.platform, release: os.release(), cpus: os.cpus().length, cpuModel: os.cpus()[0]?.model ?? null, totalMemMiB: Math.round(os.totalmem() / 1048576), node: process.version },
-  diagnosticSynchronous: SYNCHRONOUS ?? null, rungs: [], highestPassingRate: null, scenarios: {} };
+const report = {
+  started: new Date().toISOString(),
+  host: { arch: process.arch, platform: process.platform, release: os.release(), cpus: os.cpus().length, cpuModel: os.cpus()[0]?.model ?? null, totalMemMiB: Math.round(os.totalmem() / 1048576), node: process.version },
+  plan: { fanouts: FANOUTS, rates: RATES, screen: SCREEN, soak: flag("--no-soak") ? null : SOAK, stress: STRESS, failWindows: FAIL_WINDOWS, limitMs: LOOP_P99_LIMIT_MS },
+  probe: null, screened: [], soak: null, stress: [], verdict: null, scenarios: {},
+};
 const save = () => {
   fs.writeFileSync(path.join(OUT, "event-load.json"), JSON.stringify(report, null, 1));
   fs.writeFileSync(path.join(OUT, "event-load.md"), markdown());
 };
+const checkTable = (checks) => ["| Check | Result | Detail |", "|---|---|---|",
+  ...checks.map((c) => `| ${c.name} | ${c.ok === null ? "not measured" : c.ok ? "pass" : "**FAIL**"} | ${c.detail.replace(/\|/g, "/")} |`)];
 function markdown() {
-  const lines = [`# F3-E2-C4 event-dispatch load test`, "", `${report.started}; ${report.host.cpuModel ?? "?"} (${report.host.cpus} CPUs, ${report.host.totalMemMiB} MiB), ${report.host.platform} ${report.host.release} ${report.host.arch}, Node ${report.host.node}.`];
-  if (report.diagnosticSynchronous) lines.push("", `**Diagnostic run: SQLite synchronous=${report.diagnosticSynchronous}, not the production setting. Not a pass.**`);
-  if (CONSUMERS !== 32) lines.push("", `**Diagnostic run: ${CONSUMERS} consumers per producer, not the fan-out of 32 that decision 13 is tested at. Not a pass.**`);
-  if (report.rungs.length) {
-    lines.push("", `## Primary: ${PRODUCERS} producers, ${CONSUMERS} consumers each subscribed to all, ${WARMUP} s warm-up + ${SECONDS} s`, "",
-      `Highest passing rate: **${report.highestPassingRate ?? "none"}**.`, "",
-      "| Rate | Batch | Pass | Accepted/s | Started/s | queue_full/s | Loop p50/p99/max ms | Emit µs p50/p99/max | Dispatch µs p50/p99 | Emit→start ms p50/p99 | Consumer run ms p50/p99 | CPU % of a core | RSS MiB | Log lines/s |",
-      "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
-    for (const r of report.rungs) {
-      const s = r.summary;
-      lines.push(`| ${r.rate} | ${r.batch} | ${passed(r.checks) ? "pass" : "**fail**"} | ${s.acceptedPerSecond} | ${s.deliveriesStartedPerSecond} | ${s.queueFullPerSecond} | ${s.loopDelayMs} | ${s.emitMicros} | ${s.dispatchMicros} | ${s.emitToStartMs} | ${s.consumerExecutionMs} | ${s.cpuPercentOfOneCore} | ${s.rssMiB} | ${s.logLinesPerSecond} |`);
-    }
-    for (const r of report.rungs) {
-      lines.push("", `### ${r.rate}/s`, "", `Heap after GC (MiB, one a minute): ${r.summary.heapAfterGcMiB}. Gate: ${r.summary.gate}. SQLite read (µs): ${r.summary.sqliteReadMicros}.`, "", "| Check | Result | Detail |", "|---|---|---|",
-        ...r.checks.map((c) => `| ${c.name} | ${c.ok === null ? "not measured" : c.ok ? "pass" : "**FAIL**"} | ${c.detail.replace(/\|/g, "/")} |`),
-        "", "Most frequent log lines: " + r.logs.top.map(([k, n]) => `\`${k}\` ${n}`).join("; "));
-    }
+  const h = report.host;
+  const lines = ["# F3-E2-C4 event-dispatch load test", "", `${report.started}; ${h.cpuModel ?? "?"} (${h.cpus} CPUs, ${h.totalMemMiB} MiB), ${h.platform} ${h.release} ${h.arch}, Node ${h.node}.`];
+  if (report.verdict) {
+    const v = report.verdict;
+    lines.push("", `## C4 performance validation: **${v.result}**`, "", `${v.reason}.${v.decision13Rate ? ` Decision 13: ${v.decision13Rate} declared events per second.` : ""}`, "",
+      `Highest passing rate per fan-out (screening): ${Object.entries(v.envelope).map(([f, r]) => `${f} → ${r ?? "none"}`).join("; ")}.`);
   }
+  if (report.probe) {
+    const p = report.probe;
+    const m = (x) => Number(x).toFixed(2);
+    lines.push("", "## Cost of one execution (probe)", "", "Main-thread time (event-loop utilisation) and wall time per operation, one at a time.", "",
+      "| Part | Main thread ms | Wall ms p50 / p99 |", "|---|---|---|",
+      `| execution_history write, synchronous=FULL (production) | ${m(p.history.full.mainThreadMsPerOp)} | ${m(p.history.full.wallMs.p50)} / ${m(p.history.full.wallMs.p99)} |`,
+      `| the same write, synchronous=NORMAL on a scratch database (diagnostic only) | ${m(p.history.normalDiagnostic.mainThreadMsPerOp)} | ${m(p.history.normalDiagnostic.wallMs.p50)} / ${m(p.history.normalDiagnostic.wallMs.p99)} |`,
+      `| isolate lifecycle (create, context, compile, run, dispose); constructor alone ${m(p.isolate.constructMs.p50)} ms | ${m(p.isolate.mainThreadMsPerOp)} | ${m(p.isolate.wallMs.p50)} / ${m(p.isolate.wallMs.p99)} |`,
+      `| full no-op execution through the engine | ${m(p.execution.mainThreadMsPerOp)} | ${m(p.execution.wallMs.p50)} / ${m(p.execution.wallMs.p99)} |`,
+      `| of which not the history write (sandbox wiring, engine, gate, recorder) | ${m(p.restMainThreadMsPerExecution)} | |`, "",
+      `Predicted loop stretch per emit (fan-out × main-thread time per execution): ${Object.entries(p.predictedStretchMs).map(([f, ms]) => `${f} → ${Number(ms).toFixed(0)} ms`).join("; ")}.`);
+  }
+  const rows = (entries) => ["| Fan-out | Rate | Batch | Status | Measured s | Accepted/s | Started/s | queue_full/s | Loop p50 / p99 / max ms | Window p99s ms | Dispatch µs p50/p99 | Emit→start ms | CPU % | Log lines/s |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ...entries.map((e) => e.status === "not-run"
+      ? `| ${e.fanOut} | ${e.rate} | ${e.batch} | not run: ${e.reason} | | | | | | | | | | |`
+      : `| ${e.fanOut} | ${e.rate} | ${e.batch} | ${e.status === "pass" ? "pass" : `**fail**${e.stoppedEarly ? " (stopped early)" : ""}`} | ${e.summary.measuredSeconds} | ${e.summary.acceptedPerSecond} | ${e.summary.deliveriesStartedPerSecond} | ${e.summary.queueFullPerSecond} | ${e.summary.loopDelayMs} | ${e.summary.windowP99Ms} | ${e.summary.dispatchMicros} | ${e.summary.emitToStartMs} | ${e.summary.cpuPercentOfOneCore} | ${e.summary.logLinesPerSecond} |`)];
+  const details = (e) => e.status === "not-run" ? [] : ["", `### Fan-out ${e.fanOut}, ${e.rate}/s: ${e.status}`, "",
+    `Heap after GC (MiB, one a minute): ${e.summary.heapAfterGcMiB}. RSS ${e.summary.rssMiB} MiB. Gate: ${e.summary.gate}. SQLite read (µs): ${e.summary.sqliteReadMicros}.${e.earlyStopRule ? ` Stopped early: ${e.earlyStopRule}.` : ""}`, "",
+    ...checkTable(e.checks)];
+  if (report.screened.length) {
+    lines.push("", `## Screening (${SCREEN.warmupSeconds} s warm-up + up to ${SCREEN.seconds} s; early stop after ${FAIL_WINDOWS} consecutive 10 s windows with p99 ≥ ${LOOP_P99_LIMIT_MS} ms)`, "", ...rows(report.screened));
+  }
+  if (report.soak) lines.push("", `## Soak (${SOAK.warmupSeconds} s warm-up + ${SOAK.seconds} s)`, "", ...rows([report.soak]), ...details(report.soak));
+  if (report.stress.length) lines.push("", `## Stress (${STRESS.warmupSeconds} s warm-up + ${STRESS.seconds} s, no early stop)`, "", ...rows(report.stress), ...report.stress.flatMap(details));
+  if (report.screened.length) lines.push("", "## Screening details", ...report.screened.flatMap(details));
   for (const [name, s] of Object.entries(report.scenarios)) {
     lines.push("", `## Scenario: ${name}${s.error ? " (**did not complete**)" : ""}`, "");
     if (s.error) { lines.push(s.error); continue; }
-    lines.push(...(s.notes ?? []).map((n) => `- ${n}`), "", "| Check | Result | Detail |", "|---|---|---|",
-      ...s.checks.map((c) => `| ${c.name} | ${c.ok === null ? "not measured" : c.ok ? "pass" : "**FAIL**"} | ${c.detail.replace(/\|/g, "/")} |`));
+    lines.push(...(s.notes ?? []).map((n) => `- ${n}`), "", ...checkTable(s.checks));
   }
   return lines.join("\n") + "\n";
 }
 
-async function primary() {
-  for (const rate of RATES) {
-    const batch = batchFor(rate);
-    const name = `load-${rate}`;
-    const result = await work(name, { fresh: true, rate, batch, warmupSeconds: WARMUP, seconds: SECONDS });
-    const checks = evaluateLoad(result, { rate, fanOut: CONSUMERS });
-    report.rungs.push({ rate, batch, checks, summary: summary(result), logs: result.logs });
-    cleanSite(name);
-    console.log(`   ${passed(checks) ? "pass" : "FAIL"}: ${JSON.stringify(summary(result))}`);
-    for (const c of checks.filter((c) => c.ok === false)) console.log(`   FAIL ${c.name}: ${c.detail}`);
-    save();
-    if (passed(checks)) break;
-  }
-  report.highestPassingRate = SYNCHRONOUS || CONSUMERS !== 32 ? null : highestPassing(report.rungs);
+/** One configuration of the primary test. */
+async function measure(kind, fanOut, rate, window, stopOnFailure) {
+  const batch = batchFor(rate);
+  const name = `${kind}-f${fanOut}-r${rate}`;
+  const result = await work(name, { fresh: true, consumers: fanOut, rate, batch, ...window }, { stopOnFailure });
+  const checks = evaluateLoad(result, { rate, fanOut });
+  if (result.earlyStopRule) checks.unshift({ name: `p99 event-loop delay stayed under ${LOOP_P99_LIMIT_MS} ms in repeated windows`, ok: false, detail: `${result.earlyStopRule}: ${result.windows.map((w) => w.toFixed(1)).join(", ")} ms` });
+  const entry = { fanOut, rate, batch, status: passed(checks) ? "pass" : "fail", stoppedEarly: Boolean(result.earlyStopRule), earlyStopRule: result.earlyStopRule, checks, summary: summary(result) };
+  cleanSite(name);
+  console.log(`   ${entry.status}: loop ${entry.summary.loopDelayMs} ms, windows ${entry.summary.windowP99Ms}, ${entry.summary.acceptedPerSecond}/s accepted, ${entry.summary.deliveriesStartedPerSecond}/s started`);
+  for (const c of checks.filter((c) => c.ok === false)) console.log(`   FAIL ${c.name}: ${c.detail}`);
+  return entry;
+}
+
+async function probe() {
+  report.probe = await work("probe", { mode: "probe", fresh: true, producers: 0, consumers: 0, rate: 0, batch: 1, warmupSeconds: 0, seconds: 0, probeIterations: 200 });
+  cleanSite("probe");
   save();
+}
+
+async function screen() {
+  // A larger fan-out never passes a rate the smaller one failed, so its search is bounded.
+  let hi = RATES.length - 1;
+  for (const fanOut of FANOUTS) {
+    const ran = new Map();
+    const best = await searchHighestPassing(RATES, hi, async (i) => {
+      const entry = await measure("screen", fanOut, RATES[i], SCREEN, true);
+      ran.set(i, entry);
+      report.screened.push(entry);
+      save();
+      return entry.status === "pass";
+    });
+    for (let i = 0; i < RATES.length; i++) {
+      if (ran.has(i)) continue;
+      const reason = best < 0 ? `fan-out ${fanOut} failed at ${RATES[0]}/s`
+        : i > hi ? `fan-out ${FANOUTS[FANOUTS.indexOf(fanOut) - 1]} did not pass ${RATES[i]}/s`
+          : i < best ? `${RATES[best]}/s passed` : `a lower rate failed at fan-out ${fanOut}`;
+      report.screened.push({ fanOut, rate: RATES[i], batch: batchFor(RATES[i]), status: "not-run", reason });
+    }
+    report.screened.sort((a, b) => a.fanOut - b.fanOut || a.rate - b.rate);
+    hi = Math.max(0, best);
+    save();
+  }
+  // One soak: the largest fan-out that passed, at its highest passing rate.
+  const passing = report.screened.filter((e) => e.status === "pass").sort((a, b) => b.fanOut - a.fanOut || b.rate - a.rate);
+  if (!flag("--no-soak") && passing.length) {
+    report.soak = await measure("soak", passing[0].fanOut, passing[0].rate, SOAK, true);
+  }
+  report.verdict = verdict({ screened: report.screened, soak: report.soak });
+  save();
+}
+
+async function stress() {
+  for (const fanOut of FANOUTS) for (const rate of RATES) {
+    report.stress.push(await measure("stress", fanOut, rate, STRESS, false));
+    save();
+  }
 }
 
 async function scenario(name, run) {
@@ -189,17 +281,17 @@ async function scenario(name, run) {
 }
 
 async function scenarios() {
-  const base = { rate: SCENARIO_RATE, batch: batchFor(SCENARIO_RATE), warmupSeconds: 10, seconds: SCENARIO_SECONDS, track: true };
+  const base = { rate: SCENARIO_RATE, batch: batchFor(SCENARIO_RATE), consumers: DESIGN_FANOUT, warmupSeconds: 10, seconds: SCENARIO_SECONDS, track: true };
   const third = Math.round(SCENARIO_SECONDS / 3);
   await scenario("broker-outage", async () => {
     const result = await work("broker-outage", { ...base, fresh: true, ...(MQTT ? { mqtt: MQTT } : {}),
       actions: [{ at: third, action: "broker-down" }, { at: 2 * third, action: "broker-up" }] });
     return {
-      checks: evaluateBroker(result, { fanOut: CONSUMERS }),
+      checks: evaluateBroker(result, { fanOut: DESIGN_FANOUT }),
       notes: [
         MQTT ? "A real Mosquitto broker, stopped and started with docker; an observer client records every copy it delivers." : "No broker was given (--mqtt-url): the broker is the test app's recording publisher, which throws while down as MqttService.publish does when not connected.",
         `Outage from ${(result.marks.brokerDownAt / 1000).toFixed(1)} s to ${(result.marks.brokerUpAt / 1000).toFixed(1)} s of the measured window; ${result.broker.refused} emits returned reason "broker"; ${result.broker.startsWhileDown} deliveries started meanwhile.`,
-        "No Prometheus counter records a failed broker copy: it is logged at error level for every emit and returned to Logic as reason \"broker\" (the MQTT connection gauge shows the outage).",
+        `aeolus_event_broker_copy_failures_total: ${Object.entries(result.metrics.brokerCopyFailures ?? {}).map(([k, v]) => `${k} ${v}`).join(", ") || "none"}; ${result.logs.brokerErrors} error lines.`,
         `Log lines: ${result.logs.lines}; most frequent: ${result.logs.top.slice(0, 4).map(([k, n]) => `${k} (${n})`).join("; ")}.`,
       ],
     };
@@ -222,7 +314,7 @@ async function scenarios() {
     if (!killed.killed) throw new Error("the first process was not killed");
     const after = await work("kill-and-restart-b", { ...base, site: "kill-and-restart", fresh: false, warmupSeconds: 0, seconds: Math.round(SCENARIO_SECONDS / 2) });
     return {
-      checks: evaluateRestart(killed.killed, after, { fanOut: CONSUMERS, producers: PRODUCERS }),
+      checks: evaluateRestart(killed.killed, after, { fanOut: DESIGN_FANOUT, producers: PRODUCERS }),
       notes: [`SIGKILL with ${killed.killed.queued} deliveries queued and ${killed.killed.active} running; the second process started on the same database and journal (reconciliation, then registration) and ran ${after.measuredSeconds.toFixed(0)} s.`],
     };
   });
@@ -238,12 +330,16 @@ async function scenarios() {
 }
 
 try {
-  if (ONLY !== "scenarios") await primary();
-  if (ONLY !== "load") await scenarios();
+  if (!ONLY || ONLY === "probe") await probe();
+  if (STRESS) await stress();
+  else if (!ONLY || ONLY === "screen") await screen();
+  if (!ONLY || ONLY === "scenarios") await scenarios();
 } finally {
   save();
   if (!KEEP) fs.rmSync(path.join(OUT, "sites"), { recursive: true, force: true });
 }
-const ok = !SYNCHRONOUS && CONSUMERS === 32 && (ONLY === "scenarios" || report.highestPassingRate !== null) && Object.values(report.scenarios).every((s) => passed(s.checks));
-console.log(`\n${ok ? "Passed" : "Not passed"}. Highest passing rate: ${report.highestPassingRate ?? "none"}. Report: ${path.relative(ROOT, path.join(OUT, "event-load.md"))}`);
+const scenariosOk = Object.values(report.scenarios).every((s) => passed(s.checks));
+const performanceOk = STRESS ? report.stress.every((e) => e.status === "pass") : report.verdict ? report.verdict.result === "PASSED" : true;
+const ok = performanceOk && scenariosOk;
+console.log(`\n${report.verdict ? `C4 performance validation: ${report.verdict.result} (${report.verdict.reason}). ` : ""}Scenarios: ${scenariosOk ? "pass" : "FAIL"}. Report: ${path.relative(ROOT, path.join(OUT, "event-load.md"))}`);
 process.exit(ok ? 0 : 1);

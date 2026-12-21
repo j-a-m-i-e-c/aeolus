@@ -321,6 +321,35 @@ describe("AutomationEventService.emit, trusted path (F3-E2-C3)", () => {
     const { emit } = build({ publishThrows: true });
     expect(emit({})).toMatchObject({ published: false, reason: "broker", declared: true, dispatched: 2, dropped: 1 });
   });
+  it("counts every broker-copy failure by kind and logs it at most once a minute (F3-E2-C4)", () => {
+    vi.useFakeTimers({ now: 5_000_000 });
+    try {
+      const error = vi.fn();
+      const failures: string[] = [];
+      let up = false;
+      const service = new AutomationEventService({
+        mqttService: { isConnected: () => up, publish: () => { if (!up) throw new Error("MQTT client not connected"); } } as unknown as MqttService,
+        logger: { info: vi.fn(), warn: vi.fn(), error, debug: vi.fn() } as never,
+        countBrokerFailure: (kind) => failures.push(kind),
+      });
+      // A project without contracts emits legacy events.
+      const emit = (name: string) => runInExecutionContext({ executionId: "X", automationId: "prod", ...(name === "tank.low" ? { eventContracts: C3 } : {}) } as Ctx, () => service.emit(name, { level: 1 }));
+      const logged = () => error.mock.calls.filter((c) => c[1] === "events.emit failed to publish to the broker").map((c) => (c[0] as { failed: number }).failed);
+      for (let i = 0; i < 30; i++) expect(emit("tank.low")).toMatchObject({ reason: "broker", declared: true });
+      expect(emit("legacy-thing")).toMatchObject({ reason: "broker" });
+      expect(failures).toEqual([...Array(30).fill("declared"), "legacy"]);
+      expect(logged()).toEqual([1]);
+      vi.advanceTimersByTime(60_000);
+      emit("tank.low");
+      expect(logged()).toEqual([1, 31]);
+      // A published copy counts nothing.
+      up = true;
+      expect(emit("tank.low")).toMatchObject({ published: true });
+      expect(failures).toHaveLength(32);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("counts each eligibility refusal by its outcome", () => {
     for (const reason of ["superseded", "disabled", "paused", "not-running"] as const) {

@@ -561,7 +561,7 @@ function suites() {
 
 // F3-E2-C4: the trusted event-dispatch load test and its scenarios (scripts/h6/event-load.mjs),
 // natively on this host, with an anonymous broker of this run's own that the broker-outage
-// scenario stops and starts. --event-load-args passes options through, e.g. "--rates 200,50".
+// scenario stops and starts. --event-load-args passes options through, e.g. "--fanouts 32 --rates 1,2".
 function eventLoad() {
   begin("event dispatch load (F3-E2-C4)");
   if (EMULATE) {
@@ -583,10 +583,16 @@ function eventLoad() {
   try { report = JSON.parse(fs.readFileSync(path.join(out, "event-load.json"), "utf8")); } catch { /* reported below */ }
   check("the event-load report was written", report !== null, report ? path.relative(ROOT, path.join(out, "event-load.md")) : `${result.stderr ?? ""}`.slice(-300));
   if (report) {
-    check("decision 13: a declared-event rate passes the §9 criteria", report.highestPassingRate !== null, `highest passing: ${report.highestPassingRate ?? "none"} per second (provisional limit 200)`);
-    measure("highest passing declared-event rate", report.highestPassingRate ?? "none", "/s");
-    for (const r of report.rungs) {
-      measure(`${r.rate}/s: accepted/s, deliveries started/s, loop p50/p99/max ms, CPU % of a core`, `${r.summary.acceptedPerSecond}, ${r.summary.deliveriesStartedPerSecond}, ${r.summary.loopDelayMs}, ${r.summary.cpuPercentOfOneCore}`);
+    const v = report.verdict;
+    check("C4 performance validation: fan-out 32 passes screening and the soak (§9 criteria)", v?.result === "PASSED",
+      v ? `${v.result}: ${v.reason}; highest passing rate per fan-out: ${Object.entries(v.envelope).map(([f, r]) => `${f} → ${r ?? "none"}`).join(", ")}` : "no verdict");
+    measure("decision 13 rate (fan-out 32)", v?.decision13Rate ?? "none", "/s");
+    if (report.probe) {
+      const p = report.probe;
+      measure("main thread per execution: total, execution_history write (FULL), isolate lifecycle", `${p.execution.mainThreadMsPerOp.toFixed(2)}, ${p.history.full.mainThreadMsPerOp.toFixed(2)}, ${p.isolate.mainThreadMsPerOp.toFixed(2)}`, "ms");
+    }
+    for (const e of [...report.screened, ...(report.soak ? [{ ...report.soak, soak: true }] : [])].filter((x) => x.status !== "not-run")) {
+      measure(`${e.soak ? "soak" : "screen"} fan-out ${e.fanOut} at ${e.rate}/s: ${e.status}; loop p50/p99/max ms; window p99s`, `${e.summary.loopDelayMs}; ${e.summary.windowP99Ms}`);
     }
     for (const [name, s] of Object.entries(report.scenarios)) {
       check(`event scenario: ${name}`, s.checks.every((c) => c.ok !== false), s.checks.filter((c) => c.ok === false).map((c) => `${c.name}: ${c.detail}`).join("; ") || "every check passed");

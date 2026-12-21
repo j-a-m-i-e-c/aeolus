@@ -13,12 +13,15 @@
 //   heap, gate occupancy, every emit and dispatch outcome, the Prometheus counters, the
 //   recorded executions, and the cost of the dispatcher's SQLite read.
 //
+// In probe mode it instead measures what one execution costs the main thread, part by part.
 // The logger is the real one, at LOG_LEVEL, writing to stdout; the driver counts its lines.
+// A `stop` message over IPC ends the measurement early (repeated windows failing p99).
 // Results go to `config.out` as JSON and progress over IPC. The kill action writes what was
 // queued to `<out>.killed` and sends this process SIGKILL.
 //
 // DB_PATH must name config.dbPath: the auth middleware reads users through getDatabase().
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
 import os from "node:os";
 import { EventEmitter } from "node:events";
 import { execFile } from "node:child_process";
@@ -32,6 +35,7 @@ import client from "prom-client";
 import mqtt, { type MqttClient } from "mqtt";
 import type { Express } from "express";
 import { createTestApp, TEST_JWT_SECRET } from "./app-factory.js";
+import logger from "../logger.js";
 import { runMigrations } from "../db/migration-runner.js";
 import { migrations } from "../db/migrations/index.js";
 import { createKeyringExclusive, generateKeyring, loadKeyring } from "../secrets/keyring.js";
@@ -40,6 +44,7 @@ import { installMachineAccess, MachineAccessService } from "../access/service.js
 import { reconcileEventSubscriptions } from "../event-subscriptions/re-evaluation.js";
 import { AutomationEventService } from "../automations/automation-event-service.js";
 import { EventRateLimiter } from "../automations/event-rate-limiter.js";
+import { ExecutionLog, type ExecutionLogEntry } from "../automations/execution-log.js";
 import { metricsService as metrics } from "../metrics/metrics-service.js";
 import { MqttService } from "../mqtt/mqtt-service.js";
 import { eventBus as globalBus, CONFIGURATION_INVALIDATED } from "../core/event-bus.js";
@@ -55,7 +60,8 @@ const execFileAsync = promisify(execFile);
 
 export type LoadAction = "broker-down" | "broker-up" | "withdraw" | "replace" | "kill";
 export interface LoadConfig {
-  mode: "load" | "churn";
+  /** load: the primary test and its scenarios; churn: the bucket map; probe: the cost of one execution. */
+  mode: "load" | "churn" | "probe";
   dbPath: string;
   secretsDir: string;
   /** Create the database, keyring, automations and approvals; otherwise start on the existing ones. */
@@ -80,8 +86,8 @@ export interface LoadConfig {
   consumerHoldMs?: number;
   /** A real broker for the broker copy, and the container to stop and start for an outage. */
   mqtt?: { url: string; container?: string };
-  /** Diagnostic only: SQLite `synchronous` (production leaves SQLite's default, FULL). */
-  synchronous?: "FULL" | "NORMAL";
+  /** probe: iterations of each measurement. */
+  probeIterations?: number;
   out: string;
 }
 
@@ -137,8 +143,6 @@ if (config.fresh) {
 // reconciled, then registration (activation.startup), then dispatch.
 const machineAccess = new MachineAccessService(db, { secretsDir: config.secretsDir, keyringFile, keyring }).start();
 installMachineAccess(machineAccess);
-// The diagnostic, after start(): machine access sets synchronous=FULL on this connection (H3a).
-if (config.synchronous) db.pragma(`synchronous = ${config.synchronous}`);
 reconcileEventSubscriptions(db);
 
 const bus = new EventEmitter();
@@ -149,7 +153,8 @@ if (config.mqtt) {
   mqttService = new MqttService({ brokerUrl: config.mqtt.url, topics: [], automationEventTopicFilter: "aeolus/events/#" } as never, bus);
   await mqttService.connect();
 }
-const app: Express = createTestApp(db, bus, { runLogic: true, ...(mqttService ? { eventPublisher: mqttService } : {}) });
+// The real logger for the event service too, so its log volume is what production's is.
+const app: Express = createTestApp(db, bus, { runLogic: true, eventServiceLogger: logger, ...(mqttService ? { eventPublisher: mqttService } : {}) });
 const engine = app.locals.engine as AutomationEngine;
 const activation = app.locals.activation as ActivationService;
 const dispatcher = app.locals.trustedEventDispatcher as TrustedEventDispatcher;
@@ -337,6 +342,74 @@ if (config.mode === "churn") {
 }
 const approvedAtStart = db.prepare("SELECT COUNT(*) FROM project_event_subscriptions WHERE status = 'approved'").pluck().get() as number;
 const setupSeconds = (performance.now() - setupStarted) / 1000;
+
+// ─── Probe: what one execution costs the main thread, part by part ──────────
+// Each part is measured on its own, one at a time, with the event-loop utilisation (the
+// main thread's busy time; isolate threads excluded) and wall time:
+//   history   ExecutionLog.push, the one execution_history row every execution writes, on
+//             this connection (synchronous=FULL, which machine access requires, H3a); and,
+//             as a diagnostic only, on a scratch database with synchronous=NORMAL. The
+//             app's connection is never changed;
+//   isolate   an isolate's lifecycle alone, as the sandbox runs one per execution: create
+//             (synchronous), a context, compile and run an empty script, dispose;
+//   execution a full no-op execution through the engine (gate, sandbox with every API
+//             wired, recorder and its history write), one at a time.
+if (config.mode === "probe") {
+  const n = config.probeIterations ?? 200;
+  const pct = (xs: number[], q: number) => [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(q * xs.length))]!;
+  const stats = (xs: number[]) => ({ n: xs.length, p50: pct(xs, 0.5), p99: pct(xs, 0.99), mean: xs.reduce((a, b) => a + b, 0) / xs.length });
+  async function timed(each: () => unknown) {
+    const wall: number[] = [];
+    const before = performance.eventLoopUtilization();
+    for (let i = 0; i < n; i++) {
+      const t = performance.now();
+      await each();
+      wall.push(performance.now() - t);
+    }
+    return { wallMs: stats(wall), mainThreadMsPerOp: performance.eventLoopUtilization(before).active / n };
+  }
+  const entry = (): ExecutionLogEntry => ({ id: randomUUID(), ruleId: "probe", ruleName: "probe", ruleType: "script", triggerTopic: "probe", actions: [], duration: 1, timestamp: Date.now() });
+  const historyOn = (target: DatabaseType) => { const log = new ExecutionLog(200, target); return timed(() => log.push(entry())); };
+  const historyFull = { synchronous: db.pragma("synchronous", { simple: true }), ...(await historyOn(db)) };
+  const scratch = openDb(`${config.dbPath}.scratch`);
+  runMigrations(scratch, migrations, { skipCheckpoint: true });
+  scratch.pragma("synchronous = NORMAL");
+  const historyNormal = { synchronous: scratch.pragma("synchronous", { simple: true }), diagnosticOnly: true, ...(await historyOn(scratch)) };
+  scratch.close();
+  const ivm = ((await import("isolated-vm")) as unknown as { default: typeof import("isolated-vm") }).default;
+  const constructMs: number[] = [];
+  const isolate = await timed(async () => {
+    const t = performance.now();
+    const iso = new ivm.Isolate({ memoryLimit: 32 });
+    constructMs.push(performance.now() - t);
+    const context = await iso.createContext();
+    const script = await iso.compileScript("undefined");
+    await script.run(context);
+    iso.dispose();
+  });
+  const noop = await create("probe-noop", [{ path: "logic/index.ts", content: "export default async function run() {}\n" }], "none");
+  let failures = 0;
+  const execution = await timed(async () => {
+    const r = await engine.fire(noop, { topic: "probe", deviceId: `probe-${randomUUID()}`, state: {}, timestamp: Date.now() });
+    if (!r.success) failures += 1;
+  });
+  const perExecution = execution.mainThreadMsPerOp;
+  const probe = {
+    config: { mode: "probe", iterations: n },
+    runtime: { node: process.version, arch: process.arch, platform: process.platform, cpus: os.cpus().length, cpuModel: os.cpus()[0]?.model ?? null },
+    history: { full: historyFull, normalDiagnostic: historyNormal },
+    isolate: { ...isolate, constructMs: stats(constructMs) },
+    execution: { ...execution, failures },
+    // What the main thread spends per execution besides the history write: the sandbox's
+    // wiring and the engine, gate and recorder.
+    restMainThreadMsPerExecution: perExecution - historyFull.mainThreadMsPerOp,
+    // One emit's deliveries run back to back: the stretch it blocks the loop, per fan-out.
+    predictedStretchMs: Object.fromEntries([1, 4, 8, 32].map((f) => [f, f * perExecution])),
+  };
+  fs.writeFileSync(config.out, JSON.stringify(probe, null, 1));
+  send({ type: "done" });
+  process.exit(0);
+}
 
 // ─── Real broker: an observer of what the broker delivers ───────────────────
 const observed = { messages: 0, eventIds: new Map<string, number>() };
@@ -538,7 +611,12 @@ let windowAt = performance.now();
 let windowStarts = rec.starts;
 let windowAccepted = rec.emits.accepted ?? 0;
 let lastGc = performance.now();
-while (performance.now() - measureStart < config.seconds * 1000) {
+// The driver may end the measurement early, after repeated windows fail the p99 criterion.
+let stopRequested: { at: number } | null = null;
+process.on("message", (m: { type?: string }) => {
+  if (m?.type === "stop" && !stopRequested) stopRequested = { at: (performance.now() - measureStart) / 1000 };
+});
+while (performance.now() - measureStart < config.seconds * 1000 && !stopRequested) {
   await sleep(1000);
   const elapsed = (performance.now() - measureStart) / 1000;
   while (pending.length && pending[0]!.at <= elapsed) await act(pending.shift()!.action);
@@ -563,6 +641,7 @@ while (performance.now() - measureStart < config.seconds * 1000) {
       heapMiB: mem.heapUsed / 1048576,
       limiterSize: limiter.size,
     });
+    send({ type: "window", ...series[series.length - 1] });
     loopWindow.reset();
     windowCpu = process.cpuUsage(); windowAt = performance.now(); windowStarts = rec.starts; windowAccepted = rec.emits.accepted ?? 0;
   }
@@ -620,11 +699,11 @@ const diff = (now: Record<string, number>, before: Record<string, number>) =>
 const hist = (h: RecordableHistogram, scale: number) => h.count === 0 ? null : {
   count: h.count, p50: h.percentile(50) / scale, p99: h.percentile(99) / scale, max: h.max / scale, mean: h.mean / scale,
 };
-async function counter(name: string): Promise<Record<string, number>> {
+async function counter(name: string, label = "outcome"): Promise<Record<string, number>> {
   const metric = client.register.getSingleMetric(name);
   if (!metric) return {};
   const values = (await metric.get()).values;
-  return Object.fromEntries(values.map((v) => [String(v.labels.outcome ?? ""), v.value]));
+  return Object.fromEntries(values.map((v) => [String(v.labels[label] ?? ""), v.value]));
 }
 const consumerIds = new Set(consumers);
 const executions = (ids: string[]) => {
@@ -680,7 +759,9 @@ const result = {
   droppedAtDispatchTotal: rec.droppedAtDispatch,
   outcomesTotal: dispatcher.outcomes(),
   outcomes,
-  metrics: { declared: await counter("aeolus_declared_events_total"), dispatch: await counter("aeolus_event_dispatch_total") },
+  metrics: { declared: await counter("aeolus_declared_events_total"), dispatch: await counter("aeolus_event_dispatch_total"),
+    brokerCopyFailures: await counter("aeolus_event_broker_copy_failures_total", "kind") },
+  stoppedEarly: stopRequested,
   starts: rec.starts - baseline.starts,
   startsTotal: rec.starts,
   // Latency and load.

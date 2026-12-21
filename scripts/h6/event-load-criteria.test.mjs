@@ -1,7 +1,7 @@
 // scripts/h6/event-load-criteria.test.mjs — the F3-E2-C4 load-test criteria (npm run test:h5-harness).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accounting, batchFor, countLogLine, evaluateChurn, evaluateDequeue, evaluateLoad, evaluateRestart, heapCheck, heapTrend, highestPassing, passed } from "./event-load-criteria.mjs";
+import { accounting, batchFor, countLogLine, earlyStop, evaluateBroker, evaluateChurn, evaluateDequeue, evaluateLoad, evaluateRestart, heapCheck, heapTrend, passed, searchHighestPassing, verdict } from "./event-load-criteria.mjs";
 
 const MIB = 1048576;
 /** A run that passes every primary check at 200/s with 32 subscriptions per emit. */
@@ -70,13 +70,6 @@ test("heap: a flat or noisy series passes, steady growth fails, fewer than three
   assert.equal(heapCheck([[60, 200 * MIB], [120, 204 * MIB], [180, 209 * MIB]]).ok, true);
 });
 
-test("highestPassing picks the highest rate whose checks pass", () => {
-  const rung = (rate, ok) => ({ rate, checks: [{ name: "x", ok, detail: "" }] });
-  assert.equal(highestPassing([rung(200, false), rung(100, false), rung(50, true)]), 50);
-  assert.equal(highestPassing([rung(200, false)]), null);
-  assert.equal(highestPassing([rung(20, true), rung(200, true)]), 200);
-});
-
 test("accounting needs no fan-out when subscriptions change during the run", () => {
   const checks = accounting(good({ outcomesTotal: { enqueued: 1100, delivered: 1000, superseded: 100, queue_full: 5 }, droppedAtDispatchTotal: 5, metrics: { dispatch: { enqueued: 1100, delivered: 1000, superseded: 100, queue_full: 5 }, declared: { accepted: 132_000 } } }), {});
   assert.deepEqual(failing(checks), []);
@@ -132,4 +125,60 @@ test("countLogLine folds ids and numbers and names the level", () => {
   countLogLine(counts, JSON.stringify({ level: 30, msg: "POST /api/automations/7c9e6679-7425-40de-944b-e07fc1f90ae7/fire 200 12ms" }));
   countLogLine(counts, "not json");
   assert.deepEqual(counts, { "warn Execution gate: request dropped (queue full)": 1, "info POST /api/automations/<id>/fire # #ms": 2, "(not JSON)": 1 });
+});
+
+test("earlyStop: three consecutive windows at or above 50 ms, never fewer, and a passing window resets the run", () => {
+  const stop = earlyStop();
+  assert.deepEqual([60, 49.9, 50, 70].map((w) => stop.add(w)), [false, false, false, false]);
+  assert.equal(stop.add(51), true);
+  assert.deepEqual(stop.windows, [60, 49.9, 50, 70, 51]);
+  assert.match(stop.rule, /3 consecutive 10 s windows with p99 ≥ 50 ms/);
+  const never = earlyStop();
+  for (let i = 0; i < 20; i++) assert.equal(never.add(i % 2 ? 80 : 10), false);
+});
+
+test("searchHighestPassing: the lowest rate first, then a binary search below the bound", async () => {
+  const rates = [1, 2, 5, 10, 20, 50, 100, 200];
+  const runs = (limit) => { const ran = []; return { ran, run: async (i) => { ran.push(rates[i]); return rates[i] <= limit; } }; };
+  let r = runs(20);
+  assert.equal(await searchHighestPassing(rates, 7, r.run), 4);
+  assert.deepEqual(r.ran, [1, 20, 100, 50]);
+  r = runs(0);
+  assert.equal(await searchHighestPassing(rates, 7, r.run), -1);
+  assert.deepEqual(r.ran, [1]);
+  r = runs(1000);
+  assert.equal(await searchHighestPassing(rates, 7, r.run), 7);
+  // Bounded by a smaller fan-out's best: never above it.
+  r = runs(1000);
+  assert.equal(await searchHighestPassing(rates, 2, r.run), 2);
+  assert.ok(r.ran.every((x) => x <= 5));
+  r = runs(1000);
+  assert.equal(await searchHighestPassing(rates, 0, r.run), 0);
+  assert.deepEqual(r.ran, [1]);
+});
+
+test("verdict: PASSED only for fan-out 32 passing screening and the soak", () => {
+  const s = (fanOut, rate, status) => ({ fanOut, rate, status });
+  const screened = [s(1, 1, "pass"), s(1, 20, "pass"), s(4, 1, "pass"), s(8, 1, "fail"), s(32, 1, "fail")];
+  const failed = verdict({ screened, soak: s(4, 1, "pass") });
+  assert.equal(failed.result, "FAILED");
+  assert.match(failed.reason, /fan-out 32 failed screening/);
+  assert.deepEqual(failed.envelope, { 1: 20, 4: 1, 8: null, 32: null });
+  assert.equal(verdict({ screened: [...screened.slice(0, 4), s(32, 2, "pass")], soak: s(32, 2, "fail") }).result, "FAILED");
+  assert.match(verdict({ screened: [s(32, 2, "pass")], soak: null }).reason, /no soak/);
+  assert.deepEqual(verdict({ screened: [s(32, 2, "pass"), s(32, 5, "fail")], soak: s(32, 2, "pass") }), { result: "PASSED", decision13Rate: 2, envelope: { 32: 2 }, reason: "fan-out 32 at 2/s passed screening and the soak" });
+  assert.match(verdict({ screened: [s(4, 1, "pass")], soak: s(4, 1, "pass") }).reason, /not screened/);
+});
+
+test("broker scenario: the failure counter must equal the emits that reported the broker, and logging is once a minute", () => {
+  const result = {
+    ...good(), sinceDriveStart: 80, marks: { reconnected: true },
+    broker: { real: false, refused: 700, startsWhileDown: 3000, replayedRecordedCopies: 0 },
+    track: { duplicateStarts: 0, foreignStarts: 0 },
+    logs: { brokerErrors: 1 },
+  };
+  result.metrics = { ...result.metrics, brokerCopyFailures: { declared: 700 } };
+  assert.deepEqual(failing(evaluateBroker(result, { fanOut: 32 })), []);
+  assert.ok(failing(evaluateBroker({ ...result, metrics: { ...result.metrics, brokerCopyFailures: { declared: 699 } } }, { fanOut: 32 })).some((n) => /broker_copy_failures_total/.test(n)));
+  assert.ok(failing(evaluateBroker({ ...result, logs: { brokerErrors: 40 } }, { fanOut: 32 })).some((n) => /once a minute/.test(n)));
 });

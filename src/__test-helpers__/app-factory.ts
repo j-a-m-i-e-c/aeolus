@@ -46,7 +46,7 @@ import { CommandService, handlePublish, handleToggle, handleDeviceAction, handle
 import { CommandHistoryStore } from "../automations/command-history-store.js";
 import { currentExecutionContext } from "../automations/execution-context.js";
 import { createCommandRoutes } from "../api/routes/command.routes.js";
-import { COMMAND_LIFECYCLE_TRANSITION, DECLARED_EVENT_OUTCOME, EVENT_DISPATCH_OUTCOME } from "../core/event-bus.js";
+import { COMMAND_LIFECYCLE_TRANSITION, DECLARED_EVENT_OUTCOME, EVENT_BROKER_COPY_FAILED, EVENT_DISPATCH_OUTCOME } from "../core/event-bus.js";
 import { ConditionRegistry } from "../automations/condition-registry.js";
 import { ExecutionLog } from "../automations/execution-log.js";
 import { AutomationStateStore } from "../automations/automation-state-store.js";
@@ -97,6 +97,8 @@ export function createTestApp(
      * (the F3-E2-C4 load test). Absent, copies are recorded in app.locals.eventPublishes.
      */
     eventPublisher?: { publish(topic: string, payload: string): void };
+    /** With runLogic: the event service's logger, such as the real one (the load test). Absent, silent. */
+    eventServiceLogger?: unknown;
   },
 ): Express {
   // Set the JWT secret so the token service uses our known test secret
@@ -203,12 +205,13 @@ export function createTestApp(
         if (options?.eventPublisher) options.eventPublisher.publish(topic, payload);
         else eventPublishes.push({ topic, payload });
       } } as never,
-      logger: createSilentLogger() as never,
+      logger: (options?.eventServiceLogger ?? createSilentLogger()) as never,
       emissionEligibility: (automationId: string, run: EmittingRun): EmissionEligibility =>
         activation.eventEmissionEligibility(automationId, run),
       dispatcher: trustedEventDispatcher,
       rateLimiter: eventRateLimiter,
       count: (outcome) => eventBus.emit(DECLARED_EVENT_OUTCOME, { outcome }),
+      countBrokerFailure: (kind) => eventBus.emit(EVENT_BROKER_COPY_FAILED, { kind }),
     })
     : undefined;
   const sandbox = options?.runLogic

@@ -243,7 +243,7 @@ Free-form secrets such as passwords have no recognisable shape, so the last pass
 - MQTT throughput;
 - device and automation counts;
 - automation execution data;
-- declared application events by outcome (`aeolus_declared_events_total`), trusted dispatch by outcome (`aeolus_event_dispatch_total`), and messages over 64 KiB dropped on the event namespace (`aeolus_event_ingest_oversize_dropped_total`). These carry only an `outcome` label, never an automation, event or subscription id; per-subscription delivery and drop counts are in the [event subscription API](api.md#event-subscriptions-admin-only).
+- declared application events by outcome (`aeolus_declared_events_total`), trusted dispatch by outcome (`aeolus_event_dispatch_total`), messages over 64 KiB dropped on the event namespace (`aeolus_event_ingest_oversize_dropped_total`), and emits whose broker copy could not be published (`aeolus_event_broker_copy_failures_total{kind}`, `declared` or `legacy`; the error is logged at most once a minute, with the count since the last). These carry only an `outcome` or `kind` label, never an automation, event or subscription id; per-subscription delivery and drop counts are in the [event subscription API](api.md#event-subscriptions-admin-only).
 
 Prometheus output is served at `/metrics`. The endpoint is closed until `METRICS_TOKEN` is set: without it every request gets `503` with `{"error":"Metrics are not available"}`. With it, a request needs `Authorization: Bearer <METRICS_TOKEN>` (compared in constant time); anything else gets `401`. A scrape configuration:
 
