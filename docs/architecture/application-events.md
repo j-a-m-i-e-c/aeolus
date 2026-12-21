@@ -702,7 +702,7 @@ What the Pi run did not establish:
 - the broker-outage scenario with a real broker, withdrawal and replacement with deliveries queued, crash and restart, and bucket churn;
 - which commit it ran: the report records no Git SHA.
 
-So on a Raspberry Pi 5 the documented limit is only this: 1 declared emit per second to 1, 2, 4 or 8 consumers meets the §9 criteria, and 4 consumers do so for 10 minutes. Higher Pi rates are unmeasured. The limits table below is the x86 baseline.
+So on a Raspberry Pi 5 the documented result is only this: at 1 declared emit per second in aggregate, the 20 s screens of 1, 2, 4 and 8 consumers all passed, with a p99 event-loop delay under 50 ms. A 20 s screen collects too few heap samples to measure growth (the criteria leave heap growth unassessed with fewer than three samples), so only the 600 s soak of 4 consumers established heap stability. 1 emit per second is the rate tested, not a maximum; higher Pi rates are unmeasured. The limits table below is the x86 baseline.
 
 Next work: a formal run of `pi-validation.mjs` when a release needs Pi limits, and any optimisation listed under Findings, each with its own design.
 
@@ -1042,7 +1042,7 @@ Each checkpoint is committed and pushed after all gates pass (lint, type-check, 
 | **E2-C3** Trigger, dispatch and evidence | The `events` trigger (backend and minimal frontend); execution context; the dispatcher and admission; evidence columns written; atomic buckets; trusted depth; metrics | Every dispatch, forged-input, broker, admission, concurrency and limit test above; exactly-once counts per path; every E1 and D0 test still passes (the D0 forged-depth test uses legacy events, which keep the legacy check) |
 | **E2-C4** Pi validation | The Pi load test, the E2 files in the H6 suite list, the reference and changelog | Originally: the Pi run passes the §9 load criteria, or decision 13 is revised. Revised on 2026-12-21: the Pi run passes the practical validation (1, 2 and 4 consumers meet the §9 criteria, a 600 s soak, safe degradation at 32 consumers × 200/s, the scenarios), with the limits documented; and every E2 suite passes on ARM64 with none skipped ([E2-C4 as built](#e2-c4-as-built))  Closed on 21 Dec 2026 by owner decision under the revised evidence scope; the formal result stays NOT ASSESSED ([decision](#decision-c4-accepted-and-closed-21-december-2026)) |
 
-E3 (the contracts panel, the bindings view, typed completions, package inspection and a two-application E2E test) needs its own approval after E2-C4.
+E3 (the contracts panel, the bindings view, typed completions, package inspection and a two-application E2E test) was authorised on 21 December 2026, after E2-C4 closed.
 
 **F3-T1 is in no checkpoint.** E2 does not reduce the risk that any authenticated broker client publishes on `aeolus/acks/#`; it needs its own security design and fix.
 
@@ -1122,5 +1122,5 @@ Found during D0. They are present behaviour, not caused by F3, and F3's trusted 
 
 - **D0 (done):** inventory, the baseline proof, the design and ADR-0029. No product change and no migration.
 - **E1 (done):** the declaration parser, the shared schema subset, save-time validation, contracts in the deployment fingerprint, strict mode, host validation at emit, generation eligibility (amendment A), the contract digest (amendment B), byte-accurate size limits and bounded ingest (F3-T6, F3-T7), with legacy behaviour otherwise unchanged. No migration, subscriptions, approvals, dispatch or `events` trigger.
-- **E2 (design for review; implementation needs approval):** migration 029, approvals and re-evaluation, the H3a journal extension (§6, §6a), the `events` trigger, trusted dispatch, provenance in evidence, atomic rate limits and metrics (§7 to §9), in the checkpoints E2-C1 to E2-C4, with the [test plan](#e2-test-plan). F3-T1 is not part of E2.
-- **E3 (needs approval):** the contracts panel, the bindings view, typed completions, package inspection, docs, and an E2E test with two applications on a Pi with a real broker: the producer emits, the consumer shows the event, and disabling, withdrawing or spoofing stops trusted delivery, with nothing replayed at restart.
+- **E2 (done):** migration 029, approvals and re-evaluation, the H3a journal extension (§6, §6a), the `events` trigger, trusted dispatch, provenance in evidence, atomic rate limits and metrics (§7 to §9), in the checkpoints E2-C1 to E2-C4, with the [test plan](#e2-test-plan). The design was accepted at `39e86d6`, C1 to C3 were accepted, and C4 was closed by owner decision on 21 December 2026 ([decision](#decision-c4-accepted-and-closed-21-december-2026)). F3-T1 is not part of E2.
+- **E3 (authorised 21 December 2026):** the contracts panel, the bindings view, typed completions, package inspection, docs, and an E2E test with two applications on a Pi with a real broker: the producer emits, the consumer shows the event, and disabling, withdrawing or spoofing stops trusted delivery, with nothing replayed at restart.
