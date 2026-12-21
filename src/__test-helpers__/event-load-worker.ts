@@ -204,6 +204,7 @@ const rec = {
   replayedBrokerCopies: 0,
   fires: 0,
   driverSkipped: 0,
+  publishedAt: [] as Array<[string, number]>,
 };
 let brokerOutage = false;
 const bump = (bag: Record<string, number>, key: string, by = 1) => { bag[key] = (bag[key] ?? 0) + by; };
@@ -224,7 +225,11 @@ AutomationEventService.prototype.emit = function emit(this: AutomationEventServi
     if (config.mode === "churn" && result.topic) rec.acceptedPerKey.set(result.topic, (rec.acceptedPerKey.get(result.topic) ?? 0) + 1);
   }
   if (result.reason === "broker" && result.eventId) rec.brokerRefused.add(result.eventId);
-  if (result.published) rec.brokerPublished += 1;
+  if (result.published) {
+    rec.brokerPublished += 1;
+    // With a real broker: when each copy was accepted, to match against what the observer saw.
+    if (config.mqtt && result.eventId) rec.publishedAt.push([result.eventId, performance.now() - measureStart]);
+  }
   return result;
 };
 // The dispatcher's own cost: the SQLite read and up to 32 admissions.
@@ -510,7 +515,7 @@ const collect = () => {
 const measureStartWall = { at: 0 };
 let measureStart = 0;
 let cpuStart = process.cpuUsage();
-const baseline = { starts: 0, emits: {} as Record<string, number>, outcomes: {} as Record<string, number>, fires: 0 };
+const baseline = { starts: 0, emits: {} as Record<string, number>, outcomes: {} as Record<string, number>, fires: 0, driverSkipped: 0, firesDropped: {} as Record<string, number> };
 const marks: Record<string, unknown> = {};
 
 async function brokerDown(): Promise<void> {
@@ -621,6 +626,8 @@ limiterSizes.max = 0;
 baseline.starts = rec.starts;
 baseline.emits = { ...rec.emits };
 baseline.fires = rec.fires;
+baseline.driverSkipped = rec.driverSkipped;
+baseline.firesDropped = { ...rec.firesDropped };
 baseline.outcomes = { ...dispatcher.outcomes() };
 const heapAtStart = process.memoryUsage().heapUsed;
 const rssAtStart = process.memoryUsage().rss;
@@ -825,6 +832,40 @@ function sqliteRead() {
   return { rows, readPreparedPerCallMicros: preparedPerCall, readCachedMicros: cachedStatement, prepareRecheckMicros: prepareRecheck };
 }
 
+/**
+ * Whole-run completion, on one interval: every consumer execution this process recorded in
+ * execution_history (no timestamp filter) against every delivery start it observed and the
+ * dispatcher's `delivered`, all counted from process start to now, after the drain (and the
+ * recovery emit). Only meaningful on a fresh database: on a restart the history also holds
+ * the earlier process's executions.
+ */
+const completion = (() => {
+  const ids = [...consumerIds, ...(unapproved ? [unapproved] : [])];
+  const historyTotal = ids.length
+    ? db.prepare(`SELECT COUNT(*) FROM execution_history WHERE rule_id IN (${ids.map(() => "?").join(",")})`).pluck().get(...ids) as number
+    : 0;
+  return { fresh: config.fresh, quiesced: idle(), historyTotal, startsTotal: rec.starts, delivered: dispatcher.outcomes().delivered };
+})();
+/**
+ * With a real broker: positive evidence that the observer client saw the broker copies,
+ * before the outage and again after reconnection. Copies accepted in the 5 s after the
+ * broker came back are left out, so the observer's own resubscription has settled.
+ */
+function brokerCoverage() {
+  if (!config.mqtt) return null;
+  const down = typeof marks.brokerDownAt === "number" ? marks.brokerDownAt : null;
+  const up = typeof marks.brokerUpAt === "number" ? marks.brokerUpAt : null;
+  const settleMs = 5000;
+  const window = (keep: (t: number) => boolean) => {
+    const ids = rec.publishedAt.filter(([, t]) => keep(t)).map(([id]) => id);
+    return { published: ids.length, observed: ids.filter((id) => observed.eventIds.has(id)).length };
+  };
+  return {
+    settleSeconds: settleMs / 1000,
+    beforeOutage: down === null ? null : window((t) => t < down),
+    afterReconnect: up === null ? null : window((t) => t >= up + settleMs),
+  };
+}
 const outcomes = diff(dispatcher.outcomes(), baseline.outcomes);
 const result = {
   config: { ...config, mqtt: config.mqtt ? { url: "(set)", container: config.mqtt.container ?? null } : null },
@@ -837,9 +878,13 @@ const result = {
   sinceDriveStart: (performance.now() - driveStarted) / 1000,
   quiesced,
   // Offered and admitted.
+  // Windowed like fires: the measurement only. The totals include the warm-up.
   fires: rec.fires - baseline.fires,
-  firesDropped: rec.firesDropped,
-  driverSkipped: rec.driverSkipped,
+  firesDropped: diff(rec.firesDropped, baseline.firesDropped),
+  driverSkipped: rec.driverSkipped - baseline.driverSkipped,
+  firesTotal: rec.fires,
+  firesDroppedTotal: rec.firesDropped,
+  driverSkippedTotal: rec.driverSkipped,
   emits: diff(rec.emits, baseline.emits),
   emitsTotal: rec.emits,
   dispatchedTotal: rec.dispatched,
@@ -862,6 +907,7 @@ const result = {
   heapAfterGc,
   series,
   consumerExecutions: executions([...consumerIds]),
+  completion,
   producerExecutions: executions(producers),
   dbBytes: fs.statSync(config.dbPath).size + (fs.existsSync(`${config.dbPath}-wal`) ? fs.statSync(`${config.dbPath}-wal`).size : 0),
   sqlite: config.mode === "load" ? sqliteRead() : null,
@@ -872,6 +918,7 @@ const result = {
   broker: { real: Boolean(config.mqtt), refused: rec.brokerRefused.size, published: rec.brokerPublished, startsWhileDown: rec.startsWhileBrokerDown,
     replayedRecordedCopies: rec.replayedBrokerCopies, observed: observed.messages,
     refusedObserved: [...rec.brokerRefused].filter((id) => observed.eventIds.has(id)).length,
+    coverage: brokerCoverage(),
     duplicatesObserved: [...observed.eventIds.values()].filter((n) => n > 1).length,
     connectedAtEnd: mqttService ? mqttService.isConnected() : null },
   track: config.track ? { duplicateStarts: rec.duplicateStarts, foreignStarts: rec.foreignStarts, ownEvents: rec.ownEvents.size } : null,

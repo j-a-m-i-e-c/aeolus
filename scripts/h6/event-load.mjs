@@ -50,7 +50,8 @@
 //   --mqtt-url <url> --mqtt-container <name>
 //                       a real broker for the outage: an anonymous listener this run may stop
 //                       and start (H6 starts one)
-//   --out <dir> --keep  results directory; keep the databases
+//   --out <dir> --keep  results directory, new or empty (refused otherwise); keep the databases
+//                       (they are in <out>/.event-load-sites-*, the only directory removed)
 //
 // Results: <out>/event-load.json and event-load.md. Exit 0 when the run's own checks (the
 // practical verdict, the benchmark, or with --stress every configuration) and every scenario
@@ -65,6 +66,7 @@ import {
   LOOP_P99_LIMIT_MS, accounting, batchFor, countLogLine, earlyStop, evaluateBroker, evaluateChurn, evaluateDequeue, evaluateLoad, evaluateRestart, passed,
   acceptanceHeadline, evaluateOverload, planDeviations, practicalVerdict, searchHighestPassing, verdict,
 } from "./event-load-criteria.mjs";
+import { createScratch, optionErrors, prepareOut, removeScratch } from "./event-load-files.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const WORKER = path.join(ROOT, "src/__test-helpers__/event-load-worker.ts");
@@ -90,7 +92,27 @@ const OUT = path.resolve(option("--out", path.join(ROOT, "test-results", "event-
 const KEEP = flag("--keep");
 const PRODUCERS = 10;
 const DESIGN_FANOUT = 32;
-fs.mkdirSync(OUT, { recursive: true });
+// Every option is checked, and --out must be new or empty, before anything is started,
+// created or removed.
+const problems = optionErrors({
+  only: ONLY, benchmark: BENCHMARK, stress: Boolean(STRESS),
+  numbers: {
+    "--screen-warmup": [SCREEN.warmupSeconds, 0], "--screen-seconds": [SCREEN.seconds, 1], "--soak-warmup": [SOAK.warmupSeconds, 0], "--soak-seconds": [SOAK.seconds, 1],
+    "--fail-windows": [FAIL_WINDOWS, 1], "--overload-rate": [OVERLOAD.rate, 1], "--overload-seconds": [OVERLOAD.seconds, 1], "--recovery-seconds": [OVERLOAD.recoverySeconds, 1],
+    "--scenario-seconds": [SCENARIO_SECONDS, 3], "--scenario-rate": [SCENARIO_RATE, 1],
+    ...(STRESS ? { "--stress-warmup": [STRESS.warmupSeconds, 0], "--stress-seconds": [STRESS.seconds, 1] } : {}),
+  },
+  lists: { "--fanouts": FANOUTS, "--rates": RATES },
+});
+try {
+  if (problems.length) throw new Error(problems.join("; "));
+  prepareOut(OUT);
+} catch (error) {
+  console.error(`event-load: ${error instanceof Error ? error.message : error}. Nothing was started.`);
+  process.exit(2);
+}
+/** This run's databases, and the only directory cleanup removes. */
+const SCRATCH = createScratch(OUT);
 /** The board's model, from the device tree; a Raspberry Pi names itself there. */
 function hardware() {
   try {
@@ -114,7 +136,7 @@ const DEVIATIONS = planDeviations(RUN);
  * With `stopOnFailure`, it is asked to end its measurement once repeated windows fail p99.
  */
 function work(name, config, { stopOnFailure = false } = {}) {
-  const site = path.join(OUT, "sites", config.site ?? name);
+  const site = path.join(SCRATCH, config.site ?? name);
   if (config.fresh) fs.rmSync(site, { recursive: true, force: true });
   fs.mkdirSync(path.join(site, "data"), { recursive: true });
   const full = {
@@ -167,7 +189,7 @@ function work(name, config, { stopOnFailure = false } = {}) {
     });
   });
 }
-const cleanSite = (name) => { if (!KEEP) fs.rmSync(path.join(OUT, "sites", name), { recursive: true, force: true }); };
+const cleanSite = (name) => { if (!KEEP) fs.rmSync(path.join(SCRATCH, name), { recursive: true, force: true }); };
 
 function summary(r) {
   const f = (x, d = 1) => (x === null || x === undefined ? "-" : Number(x).toFixed(d));
@@ -175,6 +197,7 @@ function summary(r) {
     measuredSeconds: f(r.measuredSeconds, 0),
     acceptedPerSecond: f((r.emits?.accepted ?? 0) / r.measuredSeconds),
     deliveriesStartedPerSecond: f(r.starts / r.measuredSeconds),
+    completedPerSecond: f(r.consumerExecutions?.perSecond),
     queueFullPerSecond: f((r.outcomes?.queue_full ?? 0) / r.measuredSeconds),
     loopDelayMs: `${f(r.loopDelayMs.p50)} / ${f(r.loopDelayMs.p99)} / ${f(r.loopDelayMs.max)}`,
     windowP99Ms: (r.windows ?? []).map((w) => f(w, 0)).join(", ") || "-",
@@ -233,11 +256,11 @@ function markdown() {
       `| of which not the history write (sandbox wiring, engine, gate, recorder) | ${m(p.restMainThreadMsPerExecution)} | |`, "",
       `Predicted loop stretch per emit (fan-out × main-thread time per execution): ${Object.entries(p.predictedStretchMs).map(([f, ms]) => `${f} → ${Number(ms).toFixed(0)} ms`).join("; ")}.`);
   }
-  const rows = (entries) => ["| Fan-out | Rate | Batch | Status | Measured s | Accepted/s | Started/s | queue_full/s | Loop p50 / p99 / max ms | Window p99s ms | Dispatch µs p50/p99 | Emit→start ms | CPU % | Log lines/s |",
-    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+  const rows = (entries) => ["| Fan-out | Rate | Batch | Status | Measured s | Accepted/s | Started/s | Completed/s | queue_full/s | Loop p50 / p99 / max ms | Window p99s ms | Dispatch µs p50/p99 | Emit→start ms | CPU % | Log lines/s |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ...entries.map((e) => e.status === "not-run"
-      ? `| ${e.fanOut} | ${e.rate} | ${e.batch} | not run: ${e.reason} | | | | | | | | | | |`
-      : `| ${e.fanOut} | ${e.rate} | ${e.batch} | ${e.status === "pass" ? "pass" : `**fail**${e.stoppedEarly ? " (stopped early)" : ""}`} | ${e.summary.measuredSeconds} | ${e.summary.acceptedPerSecond} | ${e.summary.deliveriesStartedPerSecond} | ${e.summary.queueFullPerSecond} | ${e.summary.loopDelayMs} | ${e.summary.windowP99Ms} | ${e.summary.dispatchMicros} | ${e.summary.emitToStartMs} | ${e.summary.cpuPercentOfOneCore} | ${e.summary.logLinesPerSecond} |`)];
+      ? `| ${e.fanOut} | ${e.rate} | ${e.batch} | not run: ${e.reason} | | | | | | | | | | | |`
+      : `| ${e.fanOut} | ${e.rate} | ${e.batch} | ${e.status === "pass" ? "pass" : `**fail**${e.stoppedEarly ? " (stopped early)" : ""}`} | ${e.summary.measuredSeconds} | ${e.summary.acceptedPerSecond} | ${e.summary.deliveriesStartedPerSecond} | ${e.summary.completedPerSecond} | ${e.summary.queueFullPerSecond} | ${e.summary.loopDelayMs} | ${e.summary.windowP99Ms} | ${e.summary.dispatchMicros} | ${e.summary.emitToStartMs} | ${e.summary.cpuPercentOfOneCore} | ${e.summary.logLinesPerSecond} |`)];
   const details = (e) => e.status === "not-run" ? [] : ["", `### Fan-out ${e.fanOut}, ${e.rate}/s: ${e.status}`, "",
     `Heap after GC (MiB, one a minute): ${e.summary.heapAfterGcMiB}. RSS ${e.summary.rssMiB} MiB. Gate: ${e.summary.gate}. SQLite read (µs): ${e.summary.sqliteReadMicros}.${e.earlyStopRule ? ` Stopped early: ${e.earlyStopRule}.` : ""}`, "",
     ...checkTable(e.checks)];
@@ -268,7 +291,8 @@ async function measure(kind, fanOut, rate, window, stopOnFailure) {
   const result = await work(name, { fresh: true, consumers: fanOut, rate, batch, ...window }, { stopOnFailure });
   const checks = evaluateLoad(result, { rate, fanOut });
   if (result.earlyStopRule) checks.unshift({ name: `p99 event-loop delay stayed under ${LOOP_P99_LIMIT_MS} ms in repeated windows`, ok: false, detail: `${result.earlyStopRule}: ${result.windows.map((w) => w.toFixed(1)).join(", ")} ms` });
-  const entry = { fanOut, rate, batch, status: passed(checks) ? "pass" : "fail", stoppedEarly: Boolean(result.earlyStopRule), earlyStopRule: result.earlyStopRule, measuredSeconds: result.measuredSeconds, checks, summary: summary(result) };
+  const heapOk = checks.find((c) => c.name.startsWith("heap after GC"))?.ok ?? null;
+  const entry = { fanOut, rate, batch, status: passed(checks) ? "pass" : "fail", stoppedEarly: Boolean(result.earlyStopRule), earlyStopRule: result.earlyStopRule, measuredSeconds: result.measuredSeconds, heapOk, checks, summary: summary(result) };
   cleanSite(name);
   console.log(`   ${entry.status}: loop ${entry.summary.loopDelayMs} ms, windows ${entry.summary.windowP99Ms}, ${entry.summary.acceptedPerSecond}/s accepted, ${entry.summary.deliveriesStartedPerSecond}/s started`);
   for (const c of checks.filter((c) => c.ok === false)) console.log(`   FAIL ${c.name}: ${c.detail}`);
@@ -432,14 +456,14 @@ try {
   if (!STRESS && report.screened.length) {
     if (BENCHMARK) report.benchmark = verdict({ screened: report.screened, soak: report.soaks[0] ?? null });
     else if (!ONLY) {
-      report.verdict = practicalVerdict({ screened: report.screened, soaks: report.soaks, overload: report.overload, scenariosPassed: Object.values(report.scenarios).every((x) => passed(x.checks)),
+      report.verdict = practicalVerdict({ screened: report.screened, soaks: report.soaks, overload: report.overload, scenarios: report.scenarios,
         required: REQUIRED, extra: FANOUTS.filter((f) => !REQUIRED.includes(f)), soakSeconds: SOAK.seconds, deviations: DEVIATIONS });
       report.acceptance.c4 = report.verdict.acceptance;
     }
   }
 } finally {
   save();
-  if (!KEEP) fs.rmSync(path.join(OUT, "sites"), { recursive: true, force: true });
+  if (!KEEP) removeScratch(OUT, SCRATCH);
 }
 const scenariosOk = Object.values(report.scenarios).every((s) => passed(s.checks));
 const performanceOk = STRESS ? report.stress.every((e) => e.status === "pass")

@@ -1,7 +1,7 @@
 // scripts/h6/event-load-criteria.test.mjs — the F3-E2-C4 load-test criteria (npm run test:h5-harness).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accounting, batchFor, countLogLine, earlyStop, evaluateBroker, evaluateChurn, evaluateDequeue, evaluateLoad, evaluateOverload, evaluateRestart, FORMAL_PRACTICAL_PLAN, acceptanceHeadline, heapCheck, heapTrend, passed, planDeviations, practicalVerdict, searchHighestPassing, verdict } from "./event-load-criteria.mjs";
+import { accounting, batchFor, completionCheck, countLogLine, earlyStop, evaluateBroker, evaluateChurn, evaluateDequeue, evaluateLoad, evaluateOverload, evaluateRestart, FORMAL_PRACTICAL_PLAN, acceptanceHeadline, heapCheck, heapTrend, passed, planDeviations, practicalVerdict, searchHighestPassing, verdict } from "./event-load-criteria.mjs";
 
 const MIB = 1048576;
 /** A run that passes every primary check at 200/s with 32 subscriptions per emit. */
@@ -18,10 +18,12 @@ function good(overrides = {}) {
     metrics: { dispatch: { enqueued: 1100, delivered: 1100, queue_full: 32 * (accepted + 12_000) - 1100 }, declared: { accepted: accepted + 12_000 } },
     gate: { maxActive: 10, maxPerRule: 3, maxQueued: 96 },
     consumerExecutions: { failed: [] }, producerExecutions: { failed: [] },
+    completion: { fresh: true, quiesced: true, historyTotal: 1100, startsTotal: 1100, delivered: 1100 },
     ...overrides,
   };
 }
 const failing = (checks) => checks.filter((c) => c.ok === false).map((c) => c.name);
+const ALL_SCENARIOS = () => Object.fromEntries(["broker-outage", "withdraw-and-replace", "kill-and-restart", "bucket-churn"].map((n) => [n, { checks: [{ name: "x", ok: true, detail: "" }] }]));
 
 test("batchFor: one emit per run below 80/s, at most five", () => {
   assert.deepEqual([1, 5, 50, 79, 80, 100, 200, 1000].map(batchFor), [1, 1, 1, 1, 2, 2, 5, 5]);
@@ -184,40 +186,51 @@ test("broker scenario: the failure counter must equal the emits that reported th
 });
 
 test("practicalVerdict: 1, 2 and 4 consumers required, 8 measured only, a full soak, safe overload and the scenarios", () => {
-  const s = (fanOut, rate, status, measuredSeconds = 60, stoppedEarly = false) => ({ fanOut, rate, status, measuredSeconds, stoppedEarly });
+  const s = (fanOut, rate, status, measuredSeconds = 60, stoppedEarly = false, heapOk = null) => ({ fanOut, rate, status, measuredSeconds, stoppedEarly, heapOk });
   const screened = [s(1, 1, "pass"), s(1, 50, "pass"), s(2, 1, "pass"), s(2, 20, "pass"), s(4, 1, "pass"), s(4, 20, "pass"), s(8, 1, "fail")];
-  const soak = (rate, status = "pass", seconds = 601, early = false) => s(4, rate, status, seconds, early);
-  const ok = practicalVerdict({ screened, soaks: [soak(20)], overload: { passed: true }, scenariosPassed: true });
+  const soak = (rate, status = "pass", seconds = 601, early = false) => s(4, rate, status, seconds, early, true);
+  const ok = practicalVerdict({ screened, soaks: [soak(20)], overload: { passed: true }, scenarios: ALL_SCENARIOS() });
   assert.deepEqual(ok, {
     result: "PASSED", formal: true, acceptance: "PASSED", deviations: [],
     reason: "realistic fan-outs pass, the soak passed and overload degrades safely",
     limits: { 1: 50, 2: 20, 4: 20, 8: null }, soakConfirmed: { fanOut: 4, rate: 20, seconds: 601 },
   });
   // A soak that failed at the limit but passed one rate lower confirms the lower rate.
-  assert.deepEqual(practicalVerdict({ screened, soaks: [soak(20, "fail"), soak(10)], overload: { passed: true }, scenariosPassed: true }).soakConfirmed, { fanOut: 4, rate: 10, seconds: 601 });
-  const fails = (args) => practicalVerdict({ screened, soaks: [soak(20)], overload: { passed: true }, scenariosPassed: true, ...args });
+  assert.deepEqual(practicalVerdict({ screened, soaks: [soak(20, "fail"), soak(10)], overload: { passed: true }, scenarios: ALL_SCENARIOS() }).soakConfirmed, { fanOut: 4, rate: 10, seconds: 601 });
+  const fails = (args) => practicalVerdict({ screened, soaks: [soak(20)], overload: { passed: true }, scenarios: ALL_SCENARIOS(), ...args });
   assert.match(fails({ screened: screened.filter((e) => e.fanOut !== 2).concat(s(2, 1, "fail")) }).reason, /2 consumers failed/);
   assert.match(fails({ soaks: [soak(20, "fail")] }).reason, /no soak of 4 consumers passed/);
   assert.match(fails({ soaks: [] }).reason, /no soak/);
   assert.match(fails({ overload: { passed: false } }).reason, /degrade safely/);
   assert.match(fails({ overload: null }).reason, /not run/);
-  assert.match(fails({ scenariosPassed: false }).reason, /scenario failed/);
-  for (const args of [{ soaks: [] }, { overload: null }, { scenariosPassed: false }]) {
+  const brokenScenario = { ...ALL_SCENARIOS(), "kill-and-restart": { checks: [{ name: "x", ok: false, detail: "" }] } };
+  assert.match(fails({ scenarios: brokenScenario }).reason, /scenarios failed: kill-and-restart/);
+  const { "bucket-churn": _dropped, ...three } = ALL_SCENARIOS();
+  assert.match(fails({ scenarios: three }).reason, /scenarios not run: bucket-churn/);
+  assert.match(fails({ scenarios: {} }).reason, /scenarios not run: broker-outage, withdraw-and-replace, kill-and-restart, bucket-churn/);
+  // The informational fan-out must still have been measured.
+  assert.match(fails({ screened: screened.filter((e) => e.fanOut !== 8) }).reason, /8 consumers were not measured/);
+  assert.match(fails({ screened: screened.filter((e) => e.fanOut !== 8).concat({ fanOut: 8, rate: 1, status: "not-run" }) }).reason, /8 consumers were not measured/);
+  for (const args of [{ soaks: [] }, { overload: null }, { scenarios: brokenScenario }, { scenarios: three }]) {
     assert.equal(fails(args).result, "FAILED");
     assert.equal(fails(args).acceptance, "FAILED");
   }
 });
 
 test("practicalVerdict: a soak counts only for the largest required fan-out over its full window", () => {
-  const screened = [1, 2, 4].map((fanOut) => ({ fanOut, rate: 5, status: "pass" }));
-  const base = { screened, overload: { passed: true }, scenariosPassed: true };
-  const soak = (patch) => ({ fanOut: 4, rate: 5, status: "pass", measuredSeconds: 601, stoppedEarly: false, ...patch });
+  const screened = [1, 2, 4, 8].map((fanOut) => ({ fanOut, rate: 5, status: fanOut === 8 ? "fail" : "pass" }));
+  const base = { screened, overload: { passed: true }, scenarios: ALL_SCENARIOS() };
+  const soak = (patch) => ({ fanOut: 4, rate: 5, status: "pass", measuredSeconds: 601, stoppedEarly: false, heapOk: true, ...patch });
   assert.equal(practicalVerdict({ ...base, soaks: [soak({})] }).result, "PASSED");
   assert.equal(practicalVerdict({ ...base, soaks: [soak({ fanOut: 2 })] }).result, "FAILED");
   assert.equal(practicalVerdict({ ...base, soaks: [soak({ measuredSeconds: 120 })] }).result, "FAILED");
   assert.equal(practicalVerdict({ ...base, soaks: [soak({ stoppedEarly: true })] }).result, "FAILED");
   assert.equal(practicalVerdict({ ...base, soaks: [soak({ measuredSeconds: undefined })] }).result, "FAILED");
   assert.match(practicalVerdict({ ...base, soaks: [soak({ measuredSeconds: 120 })] }).reason, /passed its full 600 s.*120 s/);
+  // Missing soak samples: a soak whose heap trend could not be measured does not count, nor one whose heap grew.
+  assert.equal(practicalVerdict({ ...base, soaks: [soak({ heapOk: null })] }).result, "FAILED");
+  assert.match(practicalVerdict({ ...base, soaks: [soak({ heapOk: null })] }).reason, /heap not measured/);
+  assert.match(practicalVerdict({ ...base, soaks: [soak({ heapOk: false })] }).reason, /heap grew/);
 });
 
 const FORMAL_RUN = () => ({
@@ -257,8 +270,8 @@ test("regression: --fanouts 1 with a short soak whose checks pass is a custom ru
   assert.equal(deviations.length, 2);
   // As event-load.mjs calls it for that run: required filtered to [1], the run's own soak length.
   const v = practicalVerdict({
-    screened: [{ fanOut: 1, rate: 50, status: "pass" }], soaks: [{ fanOut: 1, rate: 50, status: "pass", measuredSeconds: 60, stoppedEarly: false }],
-    overload: { passed: true }, scenariosPassed: true, required: [1], extra: [], soakSeconds: 60, deviations,
+    screened: [{ fanOut: 1, rate: 50, status: "pass" }], soaks: [{ fanOut: 1, rate: 50, status: "pass", measuredSeconds: 60, stoppedEarly: false, heapOk: true }],
+    overload: { passed: true }, scenarios: ALL_SCENARIOS(), required: [1], extra: [], soakSeconds: 60, deviations,
   });
   assert.equal(v.result, "PASSED");
   assert.equal(v.formal, false);
@@ -269,7 +282,7 @@ test("regression: --fanouts 1 with a short soak whose checks pass is a custom ru
   assert.match(headline, /soak 10 \+ 60 s/);
   assert.doesNotMatch(headline, /formal plan\): PASSED/);
   // The same checks on the formal plan are C4 acceptance.
-  const formal = practicalVerdict({ screened: [1, 2, 4].map((fanOut) => ({ fanOut, rate: 5, status: "pass" })), soaks: [{ fanOut: 4, rate: 5, status: "pass", measuredSeconds: 601, stoppedEarly: false }], overload: { passed: true }, scenariosPassed: true });
+  const formal = practicalVerdict({ screened: [1, 2, 4, 8].map((fanOut) => ({ fanOut, rate: 5, status: "pass" })), soaks: [{ fanOut: 4, rate: 5, status: "pass", measuredSeconds: 601, stoppedEarly: false, heapOk: true }], overload: { passed: true }, scenarios: ALL_SCENARIOS() });
   assert.equal(formal.acceptance, "PASSED");
   assert.match(acceptanceHeadline({ kind: "practical", deviations: [], verdict: formal })[0], /^\*\*C4 practical validation \(formal plan\): PASSED\.\*\*/);
 });
@@ -303,4 +316,65 @@ test("evaluateOverload: bounded, unauthorized work refused, and recovery", () =>
   assert.ok(failing(evaluateOverload({ ...base, track: { foreignStarts: 1, duplicateStarts: 0 } }, { fanOut: 32 })).some((n) => /forged/.test(n)));
   assert.ok(failing(evaluateOverload({ ...base, gate: { maxActive: 6, maxPerRule: 0, maxQueued: 0 } }, { fanOut: 32 })).some((n) => /overloaded the gate/.test(n)));
   assert.ok(failing(evaluateOverload({ ...base, outcomes: { enqueued: 1, delivered: 1, not_running: 1 } }, { fanOut: 32 })).some((n) => /queue_full only/.test(n)));
+});
+
+test("completion: whole-run history, observed starts and dispatcher delivered must agree after the drain", () => {
+  const c = (patch) => completionCheck({ fresh: true, quiesced: true, historyTotal: 600, startsTotal: 600, delivered: 600, ...patch });
+  assert.equal(c({}).ok, true);
+  assert.equal(completionCheck(undefined).ok, false);
+  assert.match(completionCheck(undefined).detail, /missing evidence/);
+  assert.equal(c({ historyTotal: 0 }).ok, false);
+  assert.equal(c({ historyTotal: 599 }).ok, false);
+  assert.equal(c({ delivered: 601 }).ok, false);
+  assert.equal(c({ quiesced: false }).ok, false);
+  assert.equal(c({ fresh: false }).ok, null);
+  assert.match(c({ fresh: false }).detail, /not applicable/);
+});
+
+test("regression: consistent counters with no recorded completions fail", () => {
+  const run = {
+    ...good(),
+    measuredSeconds: 600, emits: { accepted: 600 }, emitsTotal: { accepted: 600 },
+    outcomes: { enqueued: 600, delivered: 600 }, outcomesTotal: { enqueued: 600, delivered: 600 },
+    dispatchedTotal: 600, droppedAtDispatchTotal: 0, startsTotal: 600,
+    metrics: { dispatch: { enqueued: 600, delivered: 600 }, declared: { accepted: 600 } },
+    consumerExecutions: { count: 0, failed: [] }, heapAfterGc: [],
+    completion: { fresh: true, quiesced: true, historyTotal: 0, startsTotal: 600, delivered: 600 },
+  };
+  const names = failing(evaluateLoad(run, { rate: 1, fanOut: 1 }));
+  assert.ok(names.some((n) => /completed and was recorded/.test(n)), names.join(" | "));
+  // Without the completion record at all, it fails too.
+  const { completion: _gone, ...noRecord } = run;
+  assert.ok(failing(evaluateLoad(noRecord, { rate: 1, fanOut: 1 })).some((n) => /completed and was recorded/.test(n)));
+  // queue_full is still allowed when every started delivery completed.
+  const qf = { ...run, outcomes: { enqueued: 600, delivered: 600, queue_full: 50 }, completion: { ...run.completion, historyTotal: 600 } };
+  assert.ok(!failing(evaluateLoad(qf, { rate: 1, fanOut: 1 })).some((n) => /completed|queue_full/.test(n)));
+});
+
+test("broker scenario with a real broker needs positive observer evidence before the outage and after reconnection", () => {
+  const base = {
+    ...good(), sinceDriveStart: 80, marks: { reconnected: true, reconnectMs: 900 }, track: { duplicateStarts: 0, foreignStarts: 0 }, logs: { brokerErrors: 1 },
+    broker: { real: true, refused: 700, startsWhileDown: 3000, observed: 9000, refusedObserved: 0, duplicatesObserved: 0,
+      coverage: { settleSeconds: 5, beforeOutage: { published: 4000, observed: 4000 }, afterReconnect: { published: 3000, observed: 2990 } } },
+  };
+  base.metrics = { ...base.metrics, brokerCopyFailures: { declared: 700 } };
+  assert.deepEqual(failing(evaluateBroker(base, { fanOut: 32 })), []);
+  const real = (coverage, extra = {}) => failing(evaluateBroker({ ...base, broker: { ...base.broker, ...extra, coverage } }, { fanOut: 32 }));
+  // Reconnected, consistent counters, but the observer saw nothing: fails, with explicit reasons.
+  const none = real({ settleSeconds: 5, beforeOutage: { published: 4000, observed: 0 }, afterReconnect: { published: 3000, observed: 0 } }, { observed: 0 });
+  assert.ok(none.some((n) => /before the outage/.test(n)) && none.some((n) => /after reconnection/.test(n)), none.join(" | "));
+  // Missing post-reconnect observation alone.
+  const after = real({ settleSeconds: 5, beforeOutage: { published: 4000, observed: 4000 }, afterReconnect: { published: 3000, observed: 0 } });
+  assert.deepEqual(after.filter((n) => /observer/.test(n)), ["the observer saw broker copies accepted after reconnection (from 5 s after it)"]);
+  assert.ok(real({ settleSeconds: 5, beforeOutage: { published: 4000, observed: 4000 }, afterReconnect: null }).some((n) => /after reconnection/.test(n)));
+  assert.ok(real(undefined).some((n) => /before the outage/.test(n)));
+  const detail = evaluateBroker({ ...base, broker: { ...base.broker, coverage: { settleSeconds: 5, beforeOutage: { published: 10, observed: 10 }, afterReconnect: { published: 3, observed: 0 } } } }, { fanOut: 32 })
+    .find((c) => /after reconnection/.test(c.name)).detail;
+  assert.match(detail, /^missing evidence: 0 of 3 copies accepted after reconnection/);
+  // The recording publisher is reported as such, never as real-broker evidence.
+  const recording = evaluateBroker({ ...base, broker: { real: false, refused: 700, startsWhileDown: 3000, replayedRecordedCopies: 0 } }, { fanOut: 32 });
+  const note = recording.find((c) => c.name === "real-broker observer evidence");
+  assert.equal(note.ok, null);
+  assert.match(note.detail, /recording publisher/);
+  assert.ok(!recording.some((c) => /observer saw/.test(c.name)));
 });

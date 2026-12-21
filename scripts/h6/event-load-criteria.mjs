@@ -125,27 +125,35 @@ export function planDeviations(run, plan = FORMAL_PRACTICAL_PLAN) {
  * `result` is what the checks found; `acceptance` is C4's: PASSED or FAILED only for a formal
  * run (no deviations), NOT ASSESSED for any other. The original benchmark is `verdict()`.
  */
-export function practicalVerdict({ screened, soaks, overload, scenariosPassed, required = [1, 2, 4], extra = [8], soakSeconds = FORMAL_PRACTICAL_PLAN.soak.seconds, deviations = [] }) {
+export const PRACTICAL_SCENARIOS = Object.freeze(["broker-outage", "withdraw-and-replace", "kill-and-restart", "bucket-churn"]);
+
+export function practicalVerdict({ screened, soaks, overload, scenarios = {}, required = [1, 2, 4], extra = [8], soakSeconds = FORMAL_PRACTICAL_PLAN.soak.seconds, deviations = [] }) {
   const limit = (f) => {
     const ok = screened.filter((s) => s.fanOut === f && s.status === "pass").map((s) => s.rate);
     return ok.length ? Math.max(...ok) : null;
   };
   const limits = Object.fromEntries([...required, ...extra].map((f) => [f, limit(f)]));
-  // The soak counts only for the largest required fan-out, over its whole window, not stopped early.
+  // The soak counts only for the largest required fan-out, over its whole window, not stopped
+  // early, with the heap trend measured and passing (a soak too short to measure it does not count).
   const soakFanOut = required.length ? Math.max(...required) : null;
-  const full = (s) => s.fanOut === soakFanOut && !s.stoppedEarly && (s.measuredSeconds ?? 0) >= soakSeconds * 0.99;
+  const full = (s) => s.fanOut === soakFanOut && !s.stoppedEarly && (s.measuredSeconds ?? 0) >= soakSeconds * 0.99 && s.heapOk === true;
   const soaked = soaks.find((s) => s.status === "pass" && full(s)) ?? null;
   const reasons = [];
   for (const f of required) if (limits[f] === null) reasons.push(`${f} consumer${f === 1 ? "" : "s"} failed at every rate screened`);
   if (!required.length) reasons.push("no required fan-out was screened");
+  // An informational fan-out still has to be measured: its result is part of the report.
+  for (const f of extra) if (!screened.some((s) => s.fanOut === f && (s.status === "pass" || s.status === "fail"))) reasons.push(`${f} consumers were not measured`);
   if (!soaked) {
     reasons.push(soaks.length
-      ? `no soak of ${soakFanOut} consumers passed its full ${soakSeconds} s (${soaks.map((s) => `fan-out ${s.fanOut} at ${s.rate}/s: ${s.status}, ${Math.round(s.measuredSeconds ?? 0)} s${s.stoppedEarly ? ", stopped early" : ""}`).join("; ")})`
+      ? `no soak of ${soakFanOut} consumers passed its full ${soakSeconds} s with a measured heap trend (${soaks.map((s) => `fan-out ${s.fanOut} at ${s.rate}/s: ${s.status}, ${Math.round(s.measuredSeconds ?? 0)} s${s.stoppedEarly ? ", stopped early" : ""}${s.heapOk === true ? "" : s.heapOk === false ? ", heap grew" : ", heap not measured"}`).join("; ")})`
       : "no soak was run");
   }
   if (!overload) reasons.push("the overload test was not run");
   else if (!overload.passed) reasons.push("the overload test did not degrade safely");
-  if (!scenariosPassed) reasons.push("a scenario failed");
+  const missing = PRACTICAL_SCENARIOS.filter((n) => !scenarios[n]);
+  const failedScenarios = PRACTICAL_SCENARIOS.filter((n) => scenarios[n] && !passed(scenarios[n].checks));
+  if (missing.length) reasons.push(`scenarios not run: ${missing.join(", ")}`);
+  if (failedScenarios.length) reasons.push(`scenarios failed: ${failedScenarios.join(", ")}`);
   const result = reasons.length ? "FAILED" : "PASSED";
   const formal = deviations.length === 0;
   return {
@@ -268,7 +276,22 @@ export function accounting(result, { fanOut } = {}) {
     `max active ${result.gate.maxActive}, max queued per rule ${result.gate.maxPerRule}, max queued ${result.gate.maxQueued}`));
   const failed = [...(result.consumerExecutions?.failed ?? []), ...(result.producerExecutions?.failed ?? [])];
   checks.push(check("no execution failed", failed.length === 0, failed.map((f) => `${f.reason}: ${f.n}`).join("; ") || "none"));
+  checks.push(completionCheck(result.completion));
   return checks;
+}
+
+const COMPLETION = "every delivery that started completed and was recorded (whole run, after the drain)";
+/**
+ * Completion on one interval, the whole process: consumer rows in execution_history, the
+ * delivery starts observed, and the dispatcher's `delivered` must be equal once the gate has
+ * drained. No failed row is not proof of completed work; a missing row is a failure. On a
+ * database an earlier process also wrote (a restart), it is not applicable.
+ */
+export function completionCheck(c) {
+  if (!c) return check(COMPLETION, false, "missing evidence: no completion record");
+  if (!c.fresh) return check(COMPLETION, null, `not applicable: the database also holds an earlier process's executions (history ${c.historyTotal}, starts here ${c.startsTotal})`);
+  const ok = c.quiesced === true && c.historyTotal === c.startsTotal && c.delivered === c.startsTotal;
+  return check(COMPLETION, ok, `execution_history ${c.historyTotal}, starts observed ${c.startsTotal}, dispatcher delivered ${c.delivered}${c.quiesced ? "" : "; the gate did not drain"}`);
 }
 
 /** One rung of the primary load test at `rate` declared emits per second. */
@@ -312,8 +335,20 @@ export function evaluateBroker(result, { fanOut }) {
     ...accounting(result, { fanOut }),
   ];
   if (b.real) {
+    // Reconnection alone proves nothing about what the broker delivered: the observer must
+    // positively have seen known copies on both sides of the outage.
+    const cov = b.coverage ?? {};
+    const seen = (w, when) => (w
+      ? `${w.observed} of ${w.published} copies accepted ${when} were seen by the observer`
+      : `no record of copies accepted ${when}`);
     checks.push(check("the backend reconnected to the broker", result.marks.reconnected === true, `after ${result.marks.reconnectMs} ms`));
+    checks.push(check("the observer saw broker copies accepted before the outage", (cov.beforeOutage?.observed ?? 0) > 0,
+      (cov.beforeOutage?.observed ?? 0) > 0 ? seen(cov.beforeOutage, "before the outage") : `missing evidence: ${seen(cov.beforeOutage, "before the outage")}`));
+    checks.push(check(`the observer saw broker copies accepted after reconnection (from ${cov.settleSeconds ?? 5} s after it)`, (cov.afterReconnect?.observed ?? 0) > 0,
+      (cov.afterReconnect?.observed ?? 0) > 0 ? seen(cov.afterReconnect, "after reconnection") : `missing evidence: ${seen(cov.afterReconnect, "after reconnection")}`));
     checks.push(check("the broker delivered no copy twice", b.duplicatesObserved === 0, `${b.duplicatesObserved} duplicated`));
+  } else {
+    checks.push(check("real-broker observer evidence", null, "not applicable: the recording publisher stood in for the broker (no --mqtt-url and --mqtt-container); this is not the formal outage scenario"));
   }
   return checks;
 }

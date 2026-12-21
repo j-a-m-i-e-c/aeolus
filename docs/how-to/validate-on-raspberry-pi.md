@@ -84,6 +84,8 @@ To run only the event-dispatch load test, on the Pi from the same checkout (no D
 node scripts/h6/event-load.mjs --out test-results/event-load/pi
 ```
 
+`--out` must be a new or empty directory (each command here uses its own); the run refuses anything else before it starts, and removes only its own scratch directory inside it.
+
 The run has five steps:
 
 1. A probe measures what one execution costs the main thread.

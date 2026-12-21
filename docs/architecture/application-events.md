@@ -760,6 +760,7 @@ Nothing in the harness changes the app's durability settings.
      - no copy refused during the outage reaches the broker later;
      - no delivery starts twice, and every delivery that starts was emitted by this process;
      - the backend reconnects;
+     - with a real broker, the observer has positive evidence: it saw copies accepted before the outage, and again copies accepted from 5 s after reconnection. Reconnection alone proves nothing about delivery. With the recording publisher this check is marked not applicable, and the run is not the formal scenario;
      - the accounting balances.
    - **withdraw-and-replace:** eight subscriptions are withdrawn through the route at once, each the one with the most deliveries queued at that moment. Then four consumers are replaced by project saves. The queued counts are taken at each commit and at registration. Consumer Logic here sends one device command that a simulated actuator holds for 100 ms, so deliveries stay queued while routes are served. Checks:
      - deliveries were queued at each commit;
@@ -789,7 +790,17 @@ Any other run, such as a smoke, shortened windows, other fan-outs or rates, x86,
 - its Markdown and console output begin "Custom run: not C4 acceptance";
 - its own checks are reported beside that, so quick runs stay useful.
 
-The soak counts only if it is of the largest required fan-out and ran its whole window without stopping early. H6's check passes only on `acceptance.c4 === "PASSED"`.
+The soak counts only if it is of the largest required fan-out, ran its whole window without stopping early, and measured a passing heap trend (three samples at least). The 8-consumer case must have been measured, and all four scenarios must have run and passed. H6's check passes only on `acceptance.c4 === "PASSED"` from a run that exited normally.
+
+**Completion.** No failed row is not proof that work completed. For every run on a fresh database, three counts must be equal once the gate has drained:
+
+- consumer rows in `execution_history`;
+- the delivery starts observed;
+- the dispatcher's `delivered`.
+
+All three are counted over the whole process, so they share one interval. A missing record fails the check. On the restart scenario's second process, whose database also holds the first process's executions, the check is marked not applicable. Windowed figures (completed per second, durations) stay for performance. The driver's skipped ticks and refused producer runs are counted from the end of the warm-up, like the other windowed figures; whole-run totals are kept beside them.
+
+**Files.** `--out` must be a new or empty directory, and nothing starts otherwise. Every option is checked first. The databases go in one scratch directory the run creates inside it (`.event-load-sites-*`, on the same disk, since SQLite's fsync cost is measured), and cleanup removes only that.
 
 The **benchmark** (`--benchmark`) screens 1, 4, 8 and 32 consumers, soaks the largest that passed, and passes only if 32 pass both: the original target. **Stress** (`--stress`) runs every given fan-out × rate at full duration with no early stop and no search.
 
@@ -828,7 +839,7 @@ AMD Ryzen 7 9700X (16 logical CPUs, 15.2 GiB), WSL2 kernel 6.6.87.2 on Ubuntu 26
 | full no-op execution | 6.40 | 8.57 / 12.46 |
 | of which not the history write (sandbox wiring, engine, gate, recorder) | 2.78 | |
 
-**Measured limits:** the highest rate meeting the §9 criteria, in declared emits per second.
+**Measured limits:** the highest rate meeting the §9 criteria, in declared emits per second, **combined across the 10 producers**. Each producer emits one tenth of it (5 per second at 50), well under its own producer-event bucket. One producer event can never exceed 20 per second sustained (burst 40), whatever the number of consumers. No emit was rate-limited in any screening, soak or overload run; only the bucket-churn scenario reaches the limiter.
 
 | Consumers per event | Limit | Deliveries/s at the limit | Loop p50 / p99 / max ms at the limit | First failing rate (window p99s, ms) |
 |---|---|---|---|---|
