@@ -15,7 +15,7 @@ export const PACKAGE_FILE_EXTENSION = ".aeolus-project.json";
 /** The server refuses larger package documents. */
 export const MAX_PACKAGE_BYTES = 2 * 1024 * 1024;
 
-export type PackageTriggerType = "mqtt" | "cron" | "none" | "shared-state";
+export type PackageTriggerType = "mqtt" | "cron" | "none" | "shared-state" | "events";
 
 export interface PackageTrigger {
   type: PackageTriggerType;
@@ -282,6 +282,7 @@ export function describePackageTrigger(trigger: PackageTrigger): string {
   if (trigger.type === "cron") return `Schedule ${trigger.cronExpression ?? ""}`.trim();
   if (trigger.type === "none") return "Manual or event-driven (no trigger)";
   if (trigger.type === "shared-state") return `Shared State ${trigger.topic ?? ""}`.trim();
+  if (trigger.type === "events") return "Approved events";
   return trigger.topic ? `MQTT ${trigger.topic}` : "MQTT, no topic suggested";
 }
 /** A short, readable form of a SHA-256 digest; the full value stays available to copy. */

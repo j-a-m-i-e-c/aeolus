@@ -19,7 +19,7 @@ import type {
   SharedStateStoreContract,
   SharedStateWriteContext,
 } from "../shared-state/shared-state-types.js";
-import type { Device, ActionResult, BulkActionResult, ConfirmOptions, EventMetadata } from "../core/types.js";
+import type { Device, ActionResult, BulkActionResult, ConfirmOptions, EventMetadata, TrustedEventDelivery } from "../core/types.js";
 import logger from "../logger.js";
 import { requestPublicHttp, resolveOutboundTimeoutMs } from "../security/outbound-http.js";
 import { loggableUrl } from "../log-safety.js";
@@ -394,6 +394,8 @@ export interface SandboxContext {
   timestamp: number;
   /** Optional additive provenance/causation envelope (phase-1 Req 5). */
   meta?: EventMetadata;
+  /** A trusted delivery (F3-E2-C3). Set only by the engine's trusted dispatch path. */
+  event?: TrustedEventDelivery;
 }
 
 /** Memory limit in MB for each V8 isolate. */

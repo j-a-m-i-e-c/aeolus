@@ -34,7 +34,10 @@ A rule can use:
 - a Shared State path pattern (`shared-state`);
 - a five-field cron schedule;
 - manual-only mode;
-- a UI event fired by its paired custom component.
+- a UI event fired by its paired custom component;
+- `events`: a declared event delivered by Aeolus to one of the automation's approved
+  subscriptions (see [Trusted delivery](#trusted-delivery-the-events-trigger)). No MQTT
+  message, device state or Shared State change wakes it.
 
 Cron rules are managed by `CronTimerManager`. The engine creates a normal event context when the schedule fires, so scheduled and MQTT rules use the same execution pipeline.
 
@@ -526,9 +529,9 @@ A project can declare the events it publishes in an optional
   the [event subscription API](api.md#event-subscriptions-admin-only). An
   approval binds the producer's contract digest. A save or restore of either
   automation that no longer matches it ends it (`stale` or `unavailable`),
-  journaled with the save; a description-only change does not. Delivery to
-  approved subscriptions is not implemented yet; consumers still use topic
-  triggers.
+  journaled with the save; a description-only change does not. Approved
+  subscriptions are delivered to `events` automations by the host
+  ([Trusted delivery](#trusted-delivery-the-events-trigger)).
 
 When Logic emits a declared name, the host checks it before anything is
 published:
@@ -547,9 +550,15 @@ legacy behaviour, unvalidated. A project without `contracts/events.json` behaves
 exactly as before.
 
 `events.emit()` returns `{ published, eventId?, topic?, error?, reason?,
-declared?, contract? }`. `published: true` means only that the local broker
-client accepted the message. `declared` and `contract: { name, version }` are
-set for a declared event. `reason` says why nothing was published:
+declared?, contract?, dispatched?, dropped? }`. `published: true` means only
+that the local broker client accepted the message. `declared` and
+`contract: { name, version }` are set for a declared event, and so are
+`dispatched` (approved subscriptions scheduled for host delivery, not yet
+processed) and `dropped` (approved subscriptions refused, for example because
+the consumer is not running or its queue is full). Host delivery does not depend
+on the broker: with the broker down, a declared event still dispatches
+(`published: false, reason: "broker", dispatched: n`). `reason` says why nothing
+was published:
 
 | `reason` | Meaning |
 |---|---|
@@ -558,12 +567,49 @@ set for a declared event. `reason` says why nothing was published:
 | `payload-too-large` | The declared payload is over 16 KiB of UTF-8 |
 | `superseded` | This execution started on an older deployment generation, or before the automation was registered again (re-enabled, resumed after a drain, or a restore that did not complete) |
 | `disabled`, `paused`, `not-running` | The automation is disabled; draining, drained or being restored; or deleted or not running |
+| `rate-limited` | More than 20 per second (burst 40) of this event from this automation, or 200 per second (burst 400) of declared events across the installation; nothing was published or dispatched |
 | `not-serializable`, `too-large` | The payload is not JSON, or the envelope is over 64 KiB of UTF-8 |
 | `invalid-name`, `depth`, `no-context`, `broker` | As for any event: a bad name, the causal depth limit (16), no execution context, or a broker failure |
 
-Declared events are delivered the same way as any other event: through the
-broker, to topic triggers, with unverified metadata. Declaring an event checks
-what its producer sends. It does not stop a broker client forging one.
+Every event, declared or not, is also published to the broker, where topic
+triggers, the simulator and external listeners receive it with **unverified**
+metadata: a broker client can forge that copy.
+
+### Trusted delivery (the `events` trigger)
+
+An automation with the `events` trigger runs when Aeolus delivers a declared
+event to one of its approved subscriptions. The host does this in-process,
+straight from the producer's `events.emit()`: nothing received from the broker,
+the REST publish route or an automation's `mqtt.publish()` ever reaches it, so a
+forged envelope cannot wake it.
+
+A delivery requires, at the moment of the emit: the producer's current
+activation (as for any declared emit), an approval for exactly the contract it
+emitted under, and a consumer that is running, uses the `events` trigger, and
+declares the alias in the version it runs. It waits in the consumer's own queue
+like any trigger, and is checked again when it starts: the same registered
+version of the consumer, the same approval, and machine access not suspended. A
+withdrawal, rebind, re-approval, save, disable or restore while it waits drops
+it. One that has started runs to the end. Nothing is retried or replayed,
+including after a restart, and nothing is delivered while machine access is
+suspended.
+
+The consumer receives the payload as `context.state` and the delivery as
+`context.event`: `alias`, `name`, `version`, `payload`, `eventId`, `emittedAt`,
+`receivedAt`, `producer: { automationId, deploymentGeneration }`,
+`causationId`, `traceId`, `depth`, `cause` and `trusted: true`. Every field is
+generated by Aeolus. `cause.provenance` says how the producer's own trigger
+arrived: `host` (a schedule, Shared State, a manual fire, a connector, another
+trusted delivery) or `mqtt` (an MQTT message, which Aeolus cannot verify). A
+trusted event caused by an MQTT message has a verified producer and an
+unverified cause.
+
+A chain of trusted deliveries has its own causal depth, kept by the host and
+limited to 16; the depth in a legacy broker event can neither reset nor exhaust
+it. Its commands record `trigger_provenance: "host"`, the producer's
+generation, the subscription and the cause's provenance; commands after an MQTT
+trigger record `"mqtt"`. See
+[Declared application events](../architecture/application-events.md#8-trusted-dispatch-and-consumer-admission-e2-design-for-review).
 
 **Sizes.** Every envelope is limited to 64 KiB measured in UTF-8 bytes. The
 backend drops a larger message on `aeolus/events/` before decoding it, counts

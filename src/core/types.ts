@@ -180,10 +180,14 @@ export interface Rule {
 }
 
 /** Every way an automation can be triggered. */
-export type AutomationTriggerType = "mqtt" | "cron" | "none" | "shared-state";
+export type AutomationTriggerType = "mqtt" | "cron" | "none" | "shared-state" | "events";
 
 /** The trigger types accepted by the API, in one place so validation cannot drift. */
-export const AUTOMATION_TRIGGER_TYPES = ["mqtt", "cron", "none", "shared-state"] as const;
+/**
+ * `events` (F3-E2-C3): woken only by a trusted host dispatch of a declared event to an approved
+ * subscription. It has no topic and no cron expression, and no MQTT or Shared State path wakes it.
+ */
+export const AUTOMATION_TRIGGER_TYPES = ["mqtt", "cron", "none", "shared-state", "events"] as const;
 
 /** Context passed to rule condition and action functions */
 export interface EventContext {
@@ -197,6 +201,32 @@ export interface EventContext {
    * device events do once event-metadata generation is wired in).
    */
   meta?: EventMetadata;
+  /**
+   * A declared event delivered by the host to an approved subscription (F3-E2-C3). Set only by
+   * the trusted dispatcher; every other path leaves it absent.
+   */
+  event?: TrustedEventDelivery;
+}
+
+/** How the host saw an execution's trigger arrive. `mqtt` is a claim the host cannot verify. */
+export type TriggerProvenance = "host" | "mqtt";
+
+/** What `context.event` holds for a trusted delivery (application-events §7.2). Host-generated throughout. */
+export interface TrustedEventDelivery {
+  alias: string;
+  name: string;
+  version: number;
+  payload: unknown;
+  eventId: string;
+  emittedAt: number;
+  receivedAt: number;
+  producer: { automationId: string; deploymentGeneration?: number };
+  causationId?: string;
+  traceId: string;
+  depth: number;
+  /** How the producer's own trigger arrived: verified only when `host`. */
+  cause: { provenance: TriggerProvenance; path: string };
+  trusted: true;
 }
 
 /** Command sent to an integration to control a device */

@@ -7,7 +7,7 @@ import path from "node:path";
 import { config } from "./config.js";
 import logger from "./logger.js";
 import { getDatabase, closeDatabase } from "./db/database.js";
-import { eventBus, DEVICE_STATE_CHANGE, AUTOMATION_STATE_CHANGE, WS_STATE_CHANGE, MQTT_RAW_MESSAGE, AUTOMATION_FIRED, AUTOMATION_COMPLETED, DATA_STORE_WRITE, DATA_STORE_COLLECTION_DELETED, COMMAND_LIFECYCLE_TRANSITION, AUTOMATION_EVENT, SHARED_STATE_CHANGE, CONFIGURATION_INVALIDATED } from "./core/event-bus.js";
+import { eventBus, DECLARED_EVENT_OUTCOME, EVENT_DISPATCH_OUTCOME, DEVICE_STATE_CHANGE, AUTOMATION_STATE_CHANGE, WS_STATE_CHANGE, MQTT_RAW_MESSAGE, AUTOMATION_FIRED, AUTOMATION_COMPLETED, DATA_STORE_WRITE, DATA_STORE_COLLECTION_DELETED, COMMAND_LIFECYCLE_TRANSITION, AUTOMATION_EVENT, SHARED_STATE_CHANGE, CONFIGURATION_INVALIDATED } from "./core/event-bus.js";
 import { DeviceRegistry } from "./core/device-registry.js";
 import { MqttService } from "./mqtt/mqtt-service.js";
 import { createPrivateTopicStore } from "./mqtt/private-topic-store.js";
@@ -76,6 +76,10 @@ import { createRoleBindings } from "./project-package/role-bindings.js";
 import { createDeploymentStore } from "./project-deployments/deployment-store.js";
 import { createDeploymentRoutes } from "./api/routes/deployment.routes.js";
 import { createEventSubscriptionRoutes } from "./api/routes/event-subscription.routes.js";
+import type { AdmitResult } from "./automations/execution-gate.js";
+import type { Rule } from "./core/types.js";
+import { TrustedEventDispatcher } from "./automations/trusted-event-dispatcher.js";
+import { EventRateLimiter } from "./automations/event-rate-limiter.js";
 import { reconcileEventSubscriptions } from "./event-subscriptions/re-evaluation.js";
 import { createLayoutRoutes } from "./api/routes/layout.routes.js";
 import { createDataStoreRoutes } from "./api/routes/data-store.routes.js";
@@ -424,10 +428,28 @@ async function main(): Promise<void> {
   // Verified Command. Declared events (F3-E1) may be emitted only by the active,
   // running generation; the activation service below decides that. It is called only
   // while Logic runs, after `activation` is initialised.
+  // F3-E2-C3: the trusted path. Only events.emit reaches the dispatcher; it delivers a declared
+  // event to approved subscriptions in-process, never through the broker. It is enabled after
+  // the journal, subscription reconciliation and registration below.
+  const trustedEventDispatcher: TrustedEventDispatcher = new TrustedEventDispatcher({
+    db,
+    engine: {
+      getRule: (id: string): Rule | undefined => engine.getRule(id),
+      submitTrustedDelivery: (...args: Parameters<AutomationEngine["submitTrustedDelivery"]>): AdmitResult => engine.submitTrustedDelivery(...args),
+    },
+    // A restore lease holds the consumer from its start, before its drain pauses it.
+    consumerState: (id) => (activation.restoring(id) ? "restoring" : activation.status(id)?.state ?? null),
+    suspended: () => machineAccessService.suspended(),
+    reevaluate: () => { reconcileEventSubscriptions(db); },
+    count: (outcome) => eventBus.emit(EVENT_DISPATCH_OUTCOME, { outcome }),
+  });
   const automationEventService = new AutomationEventService({
     mqttService, logger,
     emissionEligibility: (automationId: string, run: EmittingRun): EmissionEligibility =>
         activation.eventEmissionEligibility(automationId, run),
+    dispatcher: trustedEventDispatcher,
+    rateLimiter: new EventRateLimiter(),
+    count: (outcome) => eventBus.emit(DECLARED_EVENT_OUTCOME, { outcome }),
   });
 
   // Package device-role bindings (F1): read by roles.device() and the enable guard.
@@ -457,6 +479,7 @@ async function main(): Promise<void> {
   // that no longer matches the active deployments, journaled, before anything registers.
   reconcileEventSubscriptions(db);
   loadUiRules(engine, db, registry, commandService, conditionRegistry, deployments, activation);
+  trustedEventDispatcher.enable();
 
 
   // 7b. Initialize MetricsService
@@ -642,7 +665,7 @@ async function main(): Promise<void> {
   // routes; inspect and the inert Library, admin only. None of it registers or runs anything.
   app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), devices: () => registry.getAll(), activation, publicDemo: config.publicDemo.enabled }));
   app.use("/api/automations", createDeploymentRoutes({ db, deployments, requireAutomation, roleBindings, activation, publicDemo: config.publicDemo.enabled }));
-  app.use("/api", createEventSubscriptionRoutes({ db, publicDemo: config.publicDemo.enabled }));
+  app.use("/api", createEventSubscriptionRoutes({ db, publicDemo: config.publicDemo.enabled, diagnostics: (id) => trustedEventDispatcher.diagnostics(id) }));
   app.use("/api/project-packages", createProjectPackageRoutes({
     db,
     devices: () => registry.getAll(),

@@ -85,7 +85,7 @@ describe("automation authoring contract", () => {
     });
 
     it("lists exactly the trigger types the backend accepts", () => {
-      expect([...AUTOMATION_TRIGGER_TYPES].sort()).toEqual(["cron", "mqtt", "none", "shared-state"]);
+      expect([...AUTOMATION_TRIGGER_TYPES].sort()).toEqual(["cron", "events", "mqtt", "none", "shared-state"]);
     });
   });
 });

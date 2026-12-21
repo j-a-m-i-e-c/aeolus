@@ -993,7 +993,8 @@ export function resolveTriggerConfig(
     };
   }
 
-  if (triggerType === "none") {
+  // `events` (F3-E2-C3) is woken only by a trusted dispatch: it carries no pattern at all.
+  if (triggerType === "none" || triggerType === "events") {
     return { triggerType, effectiveTriggerTopic: "", effectiveCronExpression: null };
   }
 

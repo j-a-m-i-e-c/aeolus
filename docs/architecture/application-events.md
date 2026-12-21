@@ -1,6 +1,6 @@
 # Declared application events (F3)
 
-**Status:** design approved for staged implementation; **E1 is implemented and accepted** at `62596f9` ([E1 as built](#e1-as-built)). **The detailed E2 design is in this revision, for architecture review** (§6 to §9, the [test plan](#e2-test-plan), the [checkpoints](#e2-checkpoints-and-acceptance-gates) and the [open decisions](#open-decisions-for-the-e2-review)). **E2-C1 is accepted** at `d85874c` ([E2-C1 as built](#e2-c1-as-built)). **E2-C2 (approvals and re-evaluation) is implemented and awaiting review** ([E2-C2 as built](#e2-c2-as-built)). C3 needs approval, and E3 separately. The D0 inventory was taken at `03762cb`, when the latest migration was 028; E1 adds no migration. The decision record is [ADR-0029](../adr/0029-declared-application-events.md).
+**Status:** design approved for staged implementation; **E1 is implemented and accepted** at `62596f9` ([E1 as built](#e1-as-built)). **The detailed E2 design is in this revision, for architecture review** (§6 to §9, the [test plan](#e2-test-plan), the [checkpoints](#e2-checkpoints-and-acceptance-gates) and the [open decisions](#open-decisions-for-the-e2-review)). **E2-C1 is accepted** at `d85874c` ([E2-C1 as built](#e2-c1-as-built)). **E2-C2 is accepted** at `3ffa9f1` ([E2-C2 as built](#e2-c2-as-built)). **E2-C3 (trigger, dispatch and evidence) is implemented and awaiting review** ([E2-C3 as built](#e2-c3-as-built)). C4 needs approval, and E3 separately. The D0 inventory was taken at `03762cb`, when the latest migration was 028; E1 adds no migration. The decision record is [ADR-0029](../adr/0029-declared-application-events.md).
 
 Decisions 1 to 9 were provisionally approved on 19 December 2026. The E1 review approved decisions 10 to 12, approved decision 13 provisionally, and added two amendments:
 
@@ -630,7 +630,7 @@ What re-evaluation compares, against the contracts the automation is about to ru
 
 Package install and metadata saves do not re-evaluate: an install creates a new automation, and a metadata save cannot change the files. Deletion stays on the C1 path.
 
-**Deviation: migration 030.** §6.2 says a withdrawn subscription leaves `withdrawn` only by a rebind. The store and the route refuse an approval of it; migration 030 adds the same rule as a trigger, beside migration 029's identity triggers, so direct SQL cannot skip it either.
+**Deviation: migration 030.** §6.2 says a withdrawn subscription leaves `withdrawn` only by a rebind. Migration 030 enforces part of that at the database boundary: it directly prevents `withdrawn` → `approved`, so direct SQL cannot approve a withdrawn row. It does not enforce the rebind's audit trail: a direct SQL change of a withdrawn row to `pending` writes no `rebind` decision. The full rebind (the new binding and its decision row, after the journaled end of any approval) is enforced by the application store, which is the only path the routes use. A subsequent approval still needs a new `approve` decision for exactly that row (migration 029), so even direct SQL cannot reach `approved` without one.
 
 Tests:
 
@@ -638,6 +638,38 @@ Tests:
 - `030-event-subscriptions-rebind-after-withdrawal.test.ts` (2) and `startup-order.test.ts` (2, the composition root's order and mount).
 
 Each C2 guard was checked by removing it and seeing at least one test fail (22 removals). Two planned guards were removed as redundant when no test could tell them apart from others: a separate producer-version comparison (the digest covers the version) and a route-level withdrawn check (the store and migration 030 refuse it).
+
+## E2-C3 as built
+
+C3 adds the `events` trigger, the trusted dispatcher, `context.event`, verified trigger provenance in command evidence, the trusted causal depth, the rate limits and the event metrics. C4 (the Pi load test and suite list) and E3 (the UI) are not started.
+
+| Part | Where |
+|---|---|
+| `events` in the one trigger list; no topic or cron; packages and deployments carry it; minimal editor option | `src/core/types.ts`, `src/api/routes/automation.routes.ts`, `src/project-package/package-codec.ts`, `frontend/src/components/TriggerSelector.tsx`, `automation-authoring.ts`, `lib/package-api.ts`, `lib/deployment-api.ts` |
+| `events` rules never wake on device state, broker events or Shared State; every execution records its trigger origin; the one trusted entry point `submitTrustedDelivery` | `src/automations/automation-engine.ts` |
+| The dispatcher: admission at dispatch, the dequeue recheck, per-subscription diagnostics, outcome counters, the stale-digest backstop | `src/automations/trusted-event-dispatcher.ts` |
+| `emit`: the trusted depth for declared events, the rate limits after every check, dispatch before the broker copy, `dispatched` and `dropped` in the result | `src/automations/automation-event-service.ts` |
+| Atomic buckets, 20/s burst 40 per producer event and 200/s burst 400 for the installation | `src/automations/event-rate-limiter.ts` |
+| `triggerOrigin` and `trustedEvent` in the execution context; the four evidence columns written | `src/automations/execution-context.ts`, `command-service.ts`, `command-history-store.ts` |
+| Counters `aeolus_declared_events_total`, `aeolus_event_dispatch_total`, `aeolus_event_ingest_oversize_dropped_total` | `src/metrics/metrics-service.ts`, `src/core/event-bus.ts`, `src/mqtt/mqtt-service.ts` |
+| Composition: dispatcher handed only to the event service, enabled after registration; diagnostics in the subscription API | `src/index.ts`, `src/api/routes/event-subscription.routes.ts` |
+
+Decisions made while building it:
+
+- **Trigger origin of device state.** MQTT device state, and anything not positively a host path, is `mqtt`. A connector instance's poll and the admin service-trigger route are `host`: the host attests where the state came from, not that the outside world is as reported. Commands issued outside any execution (REST device actions) record no provenance, as they record no trigger.
+- **A restore lease refuses delivery from its start** (`not_running`), before its drain pauses the consumer, the same as a drain or disable.
+- **Memory of the producer buckets** is bounded by sweeping buckets that have refilled to capacity once more than 1,024 exist, which is indistinguishable from forgetting a deleted automation's buckets, instead of a delete hook.
+- **`dispatched` and `dropped`** are present on every declared emit result that passes the checks, 0 when nothing subscribes.
+- **`delivered`** in the diagnostics counts deliveries that started; a delivery dropped at dequeue counts as `superseded`, whichever recheck failed.
+- **The gate's existing semantics** decide queueing: one rule's occurrences run concurrently up to the ten active slots, and wait in its queue of three only once those are full.
+- **The crash test is an in-process restart**, not a SIGKILL child: queued deliveries exist only in memory, so a restart that abandons the old composition is what a crash leaves.
+
+Tests:
+
+- `f3-e2-c3-dispatch.integration.test.ts` (21, real isolates, real routes, real journal): one host delivery beside one broker copy that reaches only a legacy listener; local dispatch with the broker down; forged envelopes through MQTT ingest, the REST publish route (retained) and an automation's `mqtt.publish`, none reaching the `events` consumer and all recorded as `mqtt` evidence; device state never waking it; a consumer disabled, drained, held by a restore, on another trigger, failing registration, or no longer declaring the alias; a producer disabled or superseded before emitting; a stale digest dropped and ended by the scheduled re-evaluation; a queued delivery run, or dropped at dequeue after a withdrawal, a re-approval, a withdraw-rebind-re-approve, a consumer save or a suspension, and not replayed after a restart; verified immediate provenance with an unverified MQTT cause, and the four evidence columns; a trusted cycle stopped at depth 16; forged legacy depths 0 and 99 giving trusted depth 1; the producer bucket (40 accepted, 5 refused, refill) and queue overflow with every counter agreeing; suspension dispatching nothing.
+- Unit: `trusted-event-dispatcher.test.ts` (17, every drop reason, the dequeue recheck, and source-level checks that only the event service and composition roots reach the dispatcher and only the dispatcher calls the engine's entry point), `event-rate-limiter.test.ts` (4, one a fast-check property of atomicity and bounds), `automation-event-service.test.ts` (8 added), `automation-engine.events-trigger.test.ts` (11, including a replaced rule that skipped unregister), `automation-engine.cron-origin.test.ts` (1), `command-history-store.provenance.test.ts` (2), `metrics-service.events.test.ts` (1), the events trigger in the codec and routes (4), `startup-order.test.ts` (dispatch enabled last, and the dispatcher handed only to the event service), and the frontend (3 added, 2 updated).
+
+Each C3 guard was checked by removing it and seeing at least one test fail (46 removals). Two first survived and got tests: the engine's own rule-identity check at dequeue (the gate's purge usually drops such a delivery first) and MQTT metadata taking precedence over any other field of a device event.
 
 ## E2 test plan
 

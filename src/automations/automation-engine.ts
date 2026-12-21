@@ -10,7 +10,7 @@ import {
   AUTOMATION_EVENT,
   SHARED_STATE_CHANGE,
 } from "../core/event-bus.js";
-import type { NormalizedEvent, EventContext, EventSourceKind, Rule } from "../core/types.js";
+import type { NormalizedEvent, EventContext, EventSourceKind, Rule, TrustedEventDelivery } from "../core/types.js";
 import type { SharedStateChange, SharedStateSource } from "../shared-state/shared-state-types.js";
 import { sharedStatePath } from "../shared-state/shared-state-store.js";
 import { MAX_EVENT_DEPTH, type AutomationEventEnvelopeV1 } from "./automation-event-service.js";
@@ -20,12 +20,12 @@ import type { AutomationScopeResolver } from "./automation-scope-resolver.js";
 import type { ExecutionLog } from "./execution-log.js";
 import { ExecutionRecorder, type ExecutionRecordRule } from "./execution-recorder.js";
 import { CommandResultCollector } from "./command-result-collector.js";
-import { runInExecutionContext } from "./execution-context.js";
+import { runInExecutionContext, type TriggerOrigin, type TrustedEventContext } from "./execution-context.js";
 import { assembleExecutionResult, type LogicOutcome } from "./execution-result.js";
 import type { AutomationExecutionResult, CommandResult } from "./execution-types.js";
 import { RuleRegistry } from "./rule-registry.js";
 import { CronTimerManager } from "./cron-timer-manager.js";
-import { ExecutionGate, type GateConfig, type IdleResult } from "./execution-gate.js";
+import { ExecutionGate, type AdmitResult, type GateConfig, type IdleResult } from "./execution-gate.js";
 import logger from "../logger.js";
 
 /** Optional dependencies for script/form rule execution (unified-command-boundary Req 4–8). */
@@ -175,7 +175,7 @@ export class AutomationEngine {
           ruleId: rule.id,
           deviceId: context.deviceId,
           topic: context.topic,
-          execute: () => this.executeRule(rule, context),
+          execute: () => this.executeRule(rule, context, { provenance: "host", path: "cron" }),
           isCurrent: () => this.isCurrent(rule),
         });
         if (result.status === "dropped" || result.status === "suppressed") {
@@ -244,9 +244,11 @@ export class AutomationEngine {
    * If the gate drops or suppresses the request, a failure result is returned
    * immediately rather than throwing.
    */
-  async fire(ruleId: string, context: EventContext): Promise<AutomationExecutionResult> {
+  async fire(ruleId: string, given: EventContext): Promise<AutomationExecutionResult> {
     const rule = this.registry.getRule(ruleId);
     if (!rule) throw new Error(`Rule ${ruleId} not found`);
+    // Only the trusted dispatcher sets `context.event` (F3-E2-C3): a fire never carries one.
+    const { event: _notTrusted, ...context } = given;
 
     // Use a deferred so we can await the thunk's result regardless of whether
     // the gate admits immediately or promotes from queue later.
@@ -258,7 +260,7 @@ export class AutomationEngine {
       deviceId: context.deviceId,
       topic: context.topic,
       execute: async () => {
-        const result = await this.executeRule(rule, context);
+        const result = await this.executeRule(rule, context, { provenance: "host", path: "fire" });
         resolve(result);
       },
       isCurrent: () => this.isCurrent(rule),
@@ -302,6 +304,7 @@ export class AutomationEngine {
 
   /** Evaluate all matching rules for an event */
   private evaluate(event: NormalizedEvent): void {
+    const origin = deviceEventOrigin(event);
     const context: EventContext = {
       topic: event.topic,
       deviceId: event.deviceId,
@@ -347,7 +350,7 @@ export class AutomationEngine {
         // execution is active keep only the newest pending state for this
         // rule/source pair. Automation Events intentionally omit this key.
         coalesceKey: `${rule.id}:${context.deviceId}:${context.topic}`,
-        execute: () => this.executeRule(rule, context),
+        execute: () => this.executeRule(rule, context, origin),
         isCurrent: () => this.isCurrent(rule),
       });
       if (result.status === "dropped" || result.status === "suppressed") {
@@ -401,7 +404,8 @@ export class AutomationEngine {
         // for duplicate state. The EventContext itself remains non-device data.
         deviceId: envelope.meta.eventId,
         topic: context.topic,
-        execute: () => this.executeRule(rule, context),
+        // A broker message: whatever it claims, the host cannot verify it (F3-E2-C3).
+        execute: () => this.executeRule(rule, context, { provenance: "mqtt", path: "broker-event" }),
         isCurrent: () => this.isCurrent(rule),
       });
       if (result.status === "dropped" || result.status === "suppressed") {
@@ -509,7 +513,7 @@ export class AutomationEngine {
         // change's event id: a unique id per change would make every change its
         // own coalescing group, which is the same as no coalescing at all.
         coalesceKey: `shared-state:${rule.id}:${change.bucket}:${change.key}`,
-        execute: () => this.executeRule(rule, context),
+        execute: () => this.executeRule(rule, context, { provenance: "host", path: "shared-state" }),
         isCurrent: () => this.isCurrent(rule),
       });
       if (result.status === "dropped" || result.status === "suppressed") {
@@ -526,7 +530,8 @@ export class AutomationEngine {
    * `shared-state` rules carry one that must not be matched against a topic.
    */
   private wakesOnTopics(rule: Rule): boolean {
-    return rule.triggerType !== "shared-state";
+    // An `events` rule is woken only by a trusted dispatch (F3-E2-C3), never by a topic.
+    return rule.triggerType !== "shared-state" && rule.triggerType !== "events";
   }
 
   /**
@@ -540,12 +545,57 @@ export class AutomationEngine {
   }
 
   /** Route a rule to the script or form execution path. Never rejects. */
-  private executeRule(rule: Rule, context: EventContext): Promise<AutomationExecutionResult> {
+  private executeRule(rule: Rule, context: EventContext, origin: TriggerOrigin, trusted?: TrustedEventContext): Promise<AutomationExecutionResult> {
     const compiledJs = rule.compiled_js;
     if (compiledJs && this.sandbox) {
-      return this.executeScriptRule(rule, compiledJs, context);
+      return this.executeScriptRule(rule, compiledJs, context, origin, trusted);
     }
-    return this.executeDirectRule(rule, context);
+    return this.executeDirectRule(rule, context, origin, trusted);
+  }
+
+  /**
+   * The trusted dispatcher's one entry point (F3-E2-C3, application-events §8). Submits a
+   * declared event to an approved subscriber's own gate queue as a discrete occurrence.
+   * `isCurrent` is checked again when it leaves the queue, beside this rule object still
+   * being the registered one. Nothing on a broker or REST path calls this.
+   */
+  submitTrustedDelivery(
+    rule: Rule,
+    delivery: Omit<TrustedEventDelivery, "receivedAt">,
+    trusted: TrustedEventContext,
+    hooks: { isCurrent: () => boolean; onStart: () => void; onSuperseded: () => void },
+  ): AdmitResult {
+    const payload = delivery.payload;
+    const state: Record<string, unknown> =
+      typeof payload === "object" && payload !== null && !Array.isArray(payload) ? (payload as Record<string, unknown>) : { value: payload };
+    const topic = `events/${delivery.alias}`;
+    return this.gate.submit({
+      ruleId: rule.id,
+      // An occurrence: unique per subscription and event, never coalesced.
+      deviceId: `events:${trusted.subscriptionId}:${delivery.eventId}`,
+      topic,
+      execute: () => {
+        hooks.onStart();
+        const context: EventContext = {
+          topic,
+          deviceId: "",
+          state,
+          timestamp: delivery.emittedAt,
+          meta: {
+            eventId: delivery.eventId,
+            timestamp: delivery.emittedAt,
+            source: { kind: "automation", id: delivery.producer.automationId },
+            ...(delivery.causationId ? { causationId: delivery.causationId } : {}),
+            traceId: delivery.traceId,
+            depth: delivery.depth,
+          },
+          event: { ...delivery, receivedAt: Date.now() },
+        };
+        return this.executeRule(rule, context, { provenance: "host", path: "trusted-event" }, trusted);
+      },
+      isCurrent: () => this.isCurrent(rule) && hooks.isCurrent(),
+      onSuperseded: hooks.onSuperseded,
+    });
   }
 
   /**
@@ -565,6 +615,8 @@ export class AutomationEngine {
     rule: Rule,
     compiledJs: string,
     context: EventContext,
+    origin: TriggerOrigin,
+    trusted?: TrustedEventContext,
   ): Promise<AutomationExecutionResult> {
     const executionId = randomUUID();
     const start = Date.now();
@@ -580,6 +632,7 @@ export class AutomationEngine {
       state: context.state,
       timestamp: context.timestamp,
       ...(context.meta ? { meta: context.meta } : {}),
+      ...(context.event ? { event: context.event } : {}),
     };
 
     // Sandbox.execute() resolves for every outcome and never rejects. Run inside
@@ -596,6 +649,8 @@ export class AutomationEngine {
         ...(rule.deploymentGeneration !== undefined ? { deploymentGeneration: rule.deploymentGeneration } : {}),
         ...(rule.eventContracts ? { eventContracts: rule.eventContracts } : {}),
         ...(rule.activationId !== undefined ? { activationId: rule.activationId } : {}),
+        triggerOrigin: origin,
+        ...(trusted ? { trustedEvent: trusted } : {}),
       },
       () =>
         this.collector.context.run(executionId, () =>
@@ -631,7 +686,7 @@ export class AutomationEngine {
    * migrated), incorporates it into the {@link AutomationExecutionResult}, and
    * records the execution (Req 5.1, 5.2).
    */
-  private async executeDirectRule(rule: Rule, context: EventContext): Promise<AutomationExecutionResult> {
+  private async executeDirectRule(rule: Rule, context: EventContext, origin: TriggerOrigin, trusted?: TrustedEventContext): Promise<AutomationExecutionResult> {
     const executionId = randomUUID();
     const start = Date.now();
 
@@ -654,6 +709,8 @@ export class AutomationEngine {
           ...(context.topic ? { triggerTopic: context.topic } : {}),
           ...(rule.deploymentGeneration !== undefined ? { deploymentGeneration: rule.deploymentGeneration } : {}),
           ...(rule.eventContracts ? { eventContracts: rule.eventContracts } : {}),
+          triggerOrigin: origin,
+          ...(trusted ? { trustedEvent: trusted } : {}),
         },
         () =>
           this.collector.context.run(
@@ -745,4 +802,17 @@ export class AutomationEngine {
 
     return patternParts.length === topicParts.length;
   }
+}
+
+/**
+ * How a device state change arrived (F3-E2-C3, application-events §7.3). MQTT device state is a
+ * broker claim (`mqtt`). A connector instance's own poll and the admin service-trigger route
+ * are host paths (`host`): the host attests where the state came from, though not that the
+ * outside world is as reported. Anything not positively a host path is treated as `mqtt`.
+ */
+function deviceEventOrigin(event: NormalizedEvent): TriggerOrigin {
+  if (event.meta?.source?.kind === "mqtt-device" || event.integration === "mqtt") return { provenance: "mqtt", path: "device-state" };
+  if (event.integration === "service") return { provenance: "host", path: "service-trigger" };
+  if (event.connectorInstanceId) return { provenance: "host", path: "connector" };
+  return { provenance: "mqtt", path: "device-state" };
 }

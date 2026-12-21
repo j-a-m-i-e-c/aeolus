@@ -23,10 +23,13 @@ import { activeEventContracts } from "../../event-subscriptions/re-evaluation.js
 import { createEventSubscriptionStore, EventSubscriptionError, type ExpectedRevision, type SubscriptionRow } from "../../event-subscriptions/subscription-store.js";
 import type { DeclaredSubscription } from "../../automations/event-contracts.js";
 import logger from "../../logger.js";
+import type { SubscriptionDiagnostics } from "../../automations/trusted-event-dispatcher.js";
 
 export interface EventSubscriptionRouteOptions {
   db: DatabaseType;
   publicDemo?: boolean;
+  /** Per-subscription delivery and drop counts since the process started (F3-E2-C3). */
+  diagnostics?: (subscriptionId: string) => SubscriptionDiagnostics | null;
 }
 
 const bindBody = z.object({ producerAutomationId: z.string().min(1).max(64) }).strict();
@@ -84,6 +87,7 @@ export function createEventSubscriptionRoutes(options: EventSubscriptionRouteOpt
     id: row.id, alias: row.alias, event: row.event_name, version: row.event_version,
     producerAutomationId: row.producer_automation_id, producerRef: row.producer_ref, producerName: row.producer_automation_id ? automation(row.producer_automation_id)?.name ?? null : null,
     status: row.status, reason: row.status_reason, approvedDigest: row.approved_digest, approvedAt: row.approved_at, approvedBy: row.approved_by, revision: row.revision,
+    delivery: options.diagnostics?.(row.id) ?? { delivered: 0, dropped: {}, lastDeliveryAt: null, lastDrop: null },
   };
 
   router.get("/automations/:id/event-subscriptions", ...pre, (req, res) => {

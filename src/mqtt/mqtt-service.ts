@@ -3,7 +3,7 @@
 import mqtt, { type MqttClient, type IPublishPacket } from "mqtt";
 import type { EventEmitter } from "node:events";
 import { parseTopic } from "./topic-parser.js";
-import { DEVICE_STATE_CHANGE, MQTT_RAW_MESSAGE, MQTT_CONNECTION_STATE, MQTT_MESSAGE_PROCESSED, MQTT_MESSAGE_PUBLISHED, AUTOMATION_EVENT } from "../core/event-bus.js";
+import { DEVICE_STATE_CHANGE, MQTT_RAW_MESSAGE, MQTT_CONNECTION_STATE, MQTT_MESSAGE_PROCESSED, MQTT_MESSAGE_PUBLISHED, AUTOMATION_EVENT, AUTOMATION_EVENT_INGEST_OVERSIZE } from "../core/event-bus.js";
 import type { NormalizedEvent } from "../core/types.js";
 import { newEventMetadata } from "../core/event-metadata.js";
 import { MAX_ENVELOPE_BYTES, parseAutomationEventEnvelope } from "../automations/automation-event-service.js";
@@ -313,6 +313,7 @@ export class MqttService {
     // client cannot make the backend parse an arbitrarily large message.
     if (payload.length > MAX_ENVELOPE_BYTES && this.isAutomationEventTopic(topic)) {
       this.oversizeEventsDropped += 1;
+      this.eventBus.emit(AUTOMATION_EVENT_INGEST_OVERSIZE, { bytes: payload.length });
       const now = Date.now();
       if (now - this.lastOversizeWarning >= 60_000) {
         this.lastOversizeWarning = now;

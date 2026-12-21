@@ -19,12 +19,21 @@ describe("startup order", () => {
     const installed = at(/installMachineAccess\(machineAccessService\)/);
     const reconcile = at(/reconcileEventSubscriptions\(db\)/);
     const register = at(/loadUiRules\(engine,/);
+    const dispatch = at(/trustedEventDispatcher\.enable\(\)/);
     expect(journal).toBeLessThan(installed);
     expect(installed).toBeLessThan(reconcile);
     expect(reconcile).toBeLessThan(register);
+    // F3-E2-C3 (§6a step 5): trusted dispatch is enabled last.
+    expect(register).toBeLessThan(dispatch);
+  });
+
+  it("reaches the dispatcher only through the event service (broker isolation)", () => {
+    // The dispatcher is constructed once and handed only to the AutomationEventService.
+    expect(index.match(/trustedEventDispatcher\b/g)!.length).toBe(4);
+    expect(index).toMatch(/new AutomationEventService\(\{[\s\S]*?dispatcher: trustedEventDispatcher,/);
   });
 
   it("mounts the admin event subscription API with the public-demo flag", () => {
-    expect(index).toMatch(/app\.use\("\/api", createEventSubscriptionRoutes\(\{ db, publicDemo: config\.publicDemo\.enabled \}\)\)/);
+    expect(index).toMatch(/app\.use\("\/api", createEventSubscriptionRoutes\(\{ db, publicDemo: config\.publicDemo\.enabled, diagnostics: /);
   });
 });

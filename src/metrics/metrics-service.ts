@@ -18,6 +18,9 @@ import {
   WS_BROADCAST,
   DATA_STORE_WRITE,
   DATA_STORE_QUERY,
+  DECLARED_EVENT_OUTCOME,
+  EVENT_DISPATCH_OUTCOME,
+  AUTOMATION_EVENT_INGEST_OVERSIZE,
 } from "../core/event-bus.js";
 
 /** Configuration for the MetricsService */
@@ -136,6 +139,9 @@ class MetricsService {
   private httpRequests!: Counter;
   private websocketMessagesSent!: Counter;
   private datastoreRecordsWritten!: Counter;
+  private declaredEvents!: Counter;
+  private eventDispatch!: Counter;
+  private eventIngestOversize!: Counter;
 
   // --- Gauges ---
   private mqttConnectionState!: Gauge;
@@ -164,7 +170,7 @@ class MetricsService {
   }
 
   /**
-   * Register all 19 custom metrics with the default prom-client registry.
+   * Register all 22 custom metrics with the default prom-client registry.
    * If a metric already exists (duplicate name), log a warning and skip.
    */
   private registerMetrics(): void {
@@ -221,6 +227,21 @@ class MetricsService {
         name: "aeolus_datastore_records_written_total",
         help: "Data store records written",
         labelNames: ["collection"],
+      });
+      // F3-E2-C3. Labels are fixed outcomes only, never ids or names.
+      this.declaredEvents = new Counter({
+        name: "aeolus_declared_events_total",
+        help: "Declared event emits, by outcome",
+        labelNames: ["outcome"],
+      });
+      this.eventDispatch = new Counter({
+        name: "aeolus_event_dispatch_total",
+        help: "Trusted event dispatch outcomes per subscription",
+        labelNames: ["outcome"],
+      });
+      this.eventIngestOversize = new Counter({
+        name: "aeolus_event_ingest_oversize_dropped_total",
+        help: "Messages over 64 KiB on the automation event namespace, dropped before decoding",
       });
 
       // --- Gauges ---
@@ -378,6 +399,16 @@ class MetricsService {
     this.addListener(eventBus, DATA_STORE_WRITE, (payload: unknown) => {
       const event = payload as DataStoreWritePayload;
       this.datastoreRecordsWritten.inc({ collection: event.collection });
+    });
+
+    this.addListener(eventBus, DECLARED_EVENT_OUTCOME, (payload: unknown) => {
+      this.declaredEvents.inc({ outcome: String((payload as { outcome: string }).outcome) });
+    });
+    this.addListener(eventBus, EVENT_DISPATCH_OUTCOME, (payload: unknown) => {
+      this.eventDispatch.inc({ outcome: String((payload as { outcome: string }).outcome) });
+    });
+    this.addListener(eventBus, AUTOMATION_EVENT_INGEST_OVERSIZE, () => {
+      this.eventIngestOversize.inc();
     });
 
     this.addListener(eventBus, DATA_STORE_QUERY, (payload: unknown) => {

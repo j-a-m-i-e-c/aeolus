@@ -62,6 +62,10 @@ export interface ExecutionContextProvider {
         triggerTopic?: string;
         /** The deployment generation the execution's Logic came from (F2-D2). */
         deploymentGeneration?: number;
+        /** How the execution's trigger arrived (F3-E2-C3). */
+        triggerOrigin?: { provenance: "host" | "mqtt" };
+        /** A trusted delivery's host-held record (F3-E2-C3). */
+        trustedEvent?: { subscriptionId: string; producer: { deploymentGeneration?: number }; causeProvenance: "host" | "mqtt" };
       }
     | undefined;
 }
@@ -404,6 +408,15 @@ export class CommandService {
         ...(ctx?.triggerMeta?.source?.kind ? { triggerKind: ctx.triggerMeta.source.kind } : {}),
         ...(ctx?.triggerMeta?.source?.id ? { triggerId: ctx.triggerMeta.source.id } : {}),
         ...(ctx?.triggerTopic ? { triggerTopic: ctx.triggerTopic } : {}),
+        // F3-E2-C3: whether the host attests the trigger (`host`) or only an MQTT message
+        // claims it (`mqtt`), and for a trusted delivery, the producer's generation, the
+        // subscription and how the producer's own trigger arrived.
+        ...(ctx?.triggerOrigin ? { triggerProvenance: ctx.triggerOrigin.provenance } : {}),
+        ...(ctx?.trustedEvent ? {
+          triggerSubscriptionId: ctx.trustedEvent.subscriptionId,
+          triggerCauseProvenance: ctx.trustedEvent.causeProvenance,
+          ...(ctx.trustedEvent.producer.deploymentGeneration !== undefined ? { triggerDeploymentGeneration: ctx.trustedEvent.producer.deploymentGeneration } : {}),
+        } : {}),
       };
       // The opening rung states the contract: what this command must prove, on
       // which device, and within how long. Recorded before dispatch so the

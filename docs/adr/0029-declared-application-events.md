@@ -1,6 +1,6 @@
 # ADR-0029: Declared application events with host-attested delivery
 
-- **Status:** Accepted for staged implementation. Decisions 1 to 9 were provisionally approved on 2026-12-19. Decisions 10 to 12 and amendments A and B were approved with E1. Decision 13 is approved provisionally, pending bounded-dispatch load testing on a Pi. **E1 is implemented and accepted** at `62596f9`. **The detailed E2 design is proposed for architecture review** (decision 9 below; [design §6 to §9](../architecture/application-events.md#6-subscriptions-and-approvals-e2-design-for-review)); no E2 code exists. E3 needs separate approval.
+- **Status:** Accepted for staged implementation. Decisions 1 to 9 were provisionally approved on 2026-12-19. Decisions 10 to 12 and amendments A and B were approved with E1. Decision 13 is approved provisionally, pending bounded-dispatch load testing on a Pi. **E1 is implemented and accepted** at `62596f9`. The E2 design (decision 9 below; [design §6 to §9](../architecture/application-events.md#6-subscriptions-and-approvals-e2-design-for-review)) was accepted at `39e86d6`. E2-C1 is accepted at `d85874c` and E2-C2 at `3ffa9f1`; **E2-C3 (the `events` trigger, trusted dispatch, provenance and limits) is implemented and awaiting review**. C4 and E3 need separate approval.
 - **Date:** 2026-12-19, revised for E1
 
 ## Context

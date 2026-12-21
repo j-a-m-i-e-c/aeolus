@@ -86,6 +86,15 @@ export interface CommandRecord {
   triggerId?: string;
   /** Subject the rule fired on. An operator fire reads as `ui/<ruleId>/<eventName>`. */
   triggerTopic?: string;
+  // ── Verified trigger provenance (migration 029, F3-E2-C3) ──
+  /** `host` when the host attests the trigger; `mqtt` when only an MQTT message claims it. */
+  triggerProvenance?: "host" | "mqtt";
+  /** For a trusted event: the producer's deployment generation. */
+  triggerDeploymentGeneration?: number;
+  /** For a trusted event: how the producer's own trigger arrived. */
+  triggerCauseProvenance?: "host" | "mqtt";
+  /** For a trusted event: the subscription that delivered it. */
+  triggerSubscriptionId?: string;
 }
 
 /** One immutable lifecycle transition for a command. */
@@ -195,6 +204,10 @@ interface CommandRow {
   trigger_kind: string | null;
   trigger_id: string | null;
   trigger_topic: string | null;
+  trigger_provenance?: "host" | "mqtt" | null;
+  trigger_deployment_generation?: number | null;
+  trigger_cause_provenance?: "host" | "mqtt" | null;
+  trigger_subscription_id?: string | null;
   deployment_generation?: number | null;
 }
 
@@ -252,6 +265,10 @@ function rowToRecord(row: CommandRow): CommandRecord {
     ...(row.trigger_kind !== null ? { triggerKind: row.trigger_kind } : {}),
     ...(row.trigger_id !== null ? { triggerId: row.trigger_id } : {}),
     ...(row.trigger_topic !== null ? { triggerTopic: row.trigger_topic } : {}),
+    ...(row.trigger_provenance ? { triggerProvenance: row.trigger_provenance } : {}),
+    ...(row.trigger_deployment_generation != null ? { triggerDeploymentGeneration: row.trigger_deployment_generation } : {}),
+    ...(row.trigger_cause_provenance ? { triggerCauseProvenance: row.trigger_cause_provenance } : {}),
+    ...(row.trigger_subscription_id ? { triggerSubscriptionId: row.trigger_subscription_id } : {}),
   };
 }
 
@@ -314,6 +331,13 @@ export class CommandHistoryStore {
 
   /** Whether migration 027's deployment_generation column exists. */
   private generationColumn?: boolean;
+  private provenanceColumns?: boolean;
+  /** Whether migration 029's trigger-provenance columns exist (cached). */
+  private hasProvenanceColumns(): boolean {
+    this.provenanceColumns ??= (this.db.prepare("PRAGMA table_info(command_records)").all() as Array<{ name: string }>).some((c) => c.name === "trigger_provenance");
+    return this.provenanceColumns;
+  }
+
   private hasGenerationColumn(): boolean {
     return (this.generationColumn ??= (this.db.prepare("PRAGMA table_info(command_records)").all() as Array<{ name: string }>).some((c) => c.name === "deployment_generation"));
   }
@@ -382,6 +406,11 @@ export class CommandHistoryStore {
         );
       if (record.deploymentGeneration !== undefined && this.hasGenerationColumn()) {
         this.db.prepare("UPDATE command_records SET deployment_generation = ? WHERE command_id = ?").run(record.deploymentGeneration, record.commandId);
+      }
+      if (record.triggerProvenance !== undefined && this.hasProvenanceColumns()) {
+        this.db.prepare(`UPDATE command_records SET trigger_provenance = ?, trigger_deployment_generation = ?, trigger_cause_provenance = ?, trigger_subscription_id = ?
+          WHERE command_id = ?`).run(record.triggerProvenance, record.triggerDeploymentGeneration ?? null, record.triggerCauseProvenance ?? null,
+          record.triggerSubscriptionId ?? null, record.commandId);
       }
       this.db
         .prepare(

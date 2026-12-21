@@ -43,4 +43,10 @@ export const CONFIGURATION_INVALIDATED = "configuration:invalidated" as const;
 /** Typed event bus instance used across the application */
 /** A dashboard account was deleted, demoted or had its password changed (H3b): end its live sockets. */
 export const USER_AUTHORITY_REDUCED = "auth:authority-reduced" as const;
+/** F3-E2-C3: one declared emit's outcome, `{ outcome }` (no ids: low-cardinality metrics). */
+export const DECLARED_EVENT_OUTCOME = "events:declared-outcome" as const;
+/** F3-E2-C3: one trusted dispatch outcome for one subscription, `{ outcome }`. */
+export const EVENT_DISPATCH_OUTCOME = "events:dispatch-outcome" as const;
+/** F3-E1: an oversized message on the event namespace was dropped before decoding. */
+export const AUTOMATION_EVENT_INGEST_OVERSIZE = "events:ingest-oversize" as const;
 export const eventBus = new EventEmitter();

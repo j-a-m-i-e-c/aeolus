@@ -7,7 +7,7 @@ import type { AutomationProjectSource } from "./AutomationProjectEditor";
  * than a broker topic. The two are separate namespaces: a Shared State rule is
  * never woken by MQTT and vice versa, even when the pattern would match both.
  */
-export type AutomationTriggerType = "mqtt" | "cron" | "none" | "shared-state";
+export type AutomationTriggerType = "mqtt" | "cron" | "none" | "shared-state" | "events";
 
 export interface TranspileError {
   path?: string;
@@ -72,6 +72,7 @@ export const AUTOMATION_TRIGGER_TYPES: readonly AutomationTriggerType[] = [
   "cron",
   "none",
   "shared-state",
+  "events",
 ];
 
 /**
@@ -100,7 +101,7 @@ export function triggerIsConfigured(
   cronExpression: string,
   cronIsValid: boolean,
 ): boolean {
-  if (triggerType === "none") return true;
+  if (triggerType === "none" || triggerType === "events") return true;
   if (triggerType === "cron") return cronExpression.trim().length > 0 && cronIsValid;
   // shared-state reuses the same pattern field as mqtt, but its pattern has to be
   // a valid Shared State path rather than any topic string.
@@ -117,6 +118,7 @@ export function describeAutomationTrigger(rule: {
 }): string {
   const type = rule.triggerType ?? "mqtt";
   if (type === "none") return "Manual only";
+  if (type === "events") return "Approved events";
   if (type === "cron") return `Schedule · ${rule.cronExpression?.trim() || "not configured"}`;
   // Named "Shared State" rather than "MQTT" because it is emphatically not MQTT —
   // the path never reaches the broker.

@@ -28,9 +28,10 @@ describe("TriggerSelector", () => {
     expect(screen.getByText("Shared State")).toBeInTheDocument();
     expect(screen.getByText("Schedule")).toBeInTheDocument();
     expect(screen.getByText("None")).toBeInTheDocument();
+    expect(screen.getByText("Events")).toBeInTheDocument();
     // Counted so adding a backend trigger type without a control here is a failure
     // rather than a silently unreachable feature.
-    expect(screen.getByRole("group", { name: /Trigger/i }).querySelectorAll("button")).toHaveLength(4);
+    expect(screen.getByRole("group", { name: /Trigger/i }).querySelectorAll("button")).toHaveLength(5);
   });
 
   it("emits a trigger type change when an option is clicked", () => {

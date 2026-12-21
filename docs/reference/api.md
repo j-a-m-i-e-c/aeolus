@@ -126,7 +126,7 @@ Not available in the public demo (`403`). Every mutation needs a revision precon
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/automations/:id/event-subscriptions` | The aliases the automation's active version declares, each with its subscription or `null` (`status`, `reason`, `producerAutomationId`, `approvedDigest`, `revision`), and `undeclared` subscriptions whose alias it no longer declares |
+| `GET` | `/api/automations/:id/event-subscriptions` | The aliases the automation's active version declares, each with its subscription or `null` (`status`, `reason`, `producerAutomationId`, `approvedDigest`, `revision`, and `delivery`: `delivered`, `dropped` by reason, `lastDeliveryAt` and `lastDrop` since the backend started), and `undeclared` subscriptions whose alias it no longer declares |
 | `GET` | `/api/event-producers?event=&version=` | Automations whose active version publishes that event at that version, with `digest`, `schema` and `description` |
 | `PUT` | `/api/automations/:id/event-subscriptions/:alias/binding` | `{ producerAutomationId }`: bind or rebind to a producer (`pending`). Rebinding an approved subscription ends its approval (journaled). Refusals: `alias-not-declared`, `producer-missing`, `self-subscription` |
 | `POST` | `/api/automations/:id/event-subscriptions/:alias/approve` | `{ expectedDigest }`: approve the producer's contract digest the admin reviewed. Refusals: `contract-changed` (`409`, with the current `digest`; nothing changes), `already-approved`, `needs-rebind` (a withdrawn subscription), `declaration-changed`, `producer-not-declaring`, `producer-missing`, `fan-out-limit` (32 per producer event), and `503 machine-access-suspended` |

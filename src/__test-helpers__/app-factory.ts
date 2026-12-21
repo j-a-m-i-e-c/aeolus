@@ -22,6 +22,12 @@ import { createRoleBindings } from "../project-package/role-bindings.js";
 import { createDeploymentStore, type DeploymentLimits } from "../project-deployments/deployment-store.js";
 import { createDeploymentRoutes } from "../api/routes/deployment.routes.js";
 import { createEventSubscriptionRoutes } from "../api/routes/event-subscription.routes.js";
+import type { AdmitResult } from "../automations/execution-gate.js";
+import type { Rule } from "../core/types.js";
+import { TrustedEventDispatcher } from "../automations/trusted-event-dispatcher.js";
+import { EventRateLimiter, type EventRateLimiterOptions } from "../automations/event-rate-limiter.js";
+import { reconcileEventSubscriptions } from "../event-subscriptions/re-evaluation.js";
+import { machineAccess } from "../access/service.js";
 import { createDataStoreRoutes } from "../api/routes/data-store.routes.js";
 import { createLayoutRoutes } from "../api/routes/layout.routes.js";
 import { createSystemRoutes } from "../api/routes/system.routes.js";
@@ -35,6 +41,7 @@ import { requireDevicePermission, requireAutomationPermission } from "../auth/au
 import type { PermissionLevel } from "../auth/permission-service.js";
 import { DeviceRegistry } from "../core/device-registry.js";
 import { AutomationEngine } from "../automations/automation-engine.js";
+import type { GateConfig } from "../automations/execution-gate.js";
 import { CommandService, handlePublish, handleToggle, handleDeviceAction, handleLog, handleDelay, handleWebhook, type CommandServiceDeps } from "../automations/command-service.js";
 import { CommandHistoryStore } from "../automations/command-history-store.js";
 import { currentExecutionContext } from "../automations/execution-context.js";
@@ -74,6 +81,10 @@ export function createTestApp(
   options?: {
     publicDemo?: boolean;
     deploymentLimits?: Partial<DeploymentLimits>;
+    /** Declared-event rate limits and clock (F3-E2-C3); defaults to production's. */
+    eventRateLimits?: EventRateLimiterOptions;
+    /** Execution gate limits, so a test can fill the active slots and reach the queues. */
+    gateConfig?: Partial<GateConfig>;
     /**
      * Run script Logic in a real isolated-vm sandbox wired to this app's command
      * service, state store, scope resolver and command history, as src/index.ts does,
@@ -163,18 +174,39 @@ export function createTestApp(
   // With runLogic, events.emit is wired too, as in src/index.ts: what it publishes is
   // recorded in app.locals.eventPublishes instead of reaching a broker.
   const eventPublishes: Array<{ topic: string; payload: string }> = [];
+  // The trusted path (F3-E2-C3), as in src/index.ts, enabled at once. `brokerDown` makes the
+  // recording broker throw, as a disconnected client does.
+  const broker = { down: false };
+  const trustedEventDispatcher: TrustedEventDispatcher = new TrustedEventDispatcher({
+    db,
+    engine: {
+      getRule: (id: string): Rule | undefined => engine.getRule(id),
+      submitTrustedDelivery: (...args: Parameters<AutomationEngine["submitTrustedDelivery"]>): AdmitResult => engine.submitTrustedDelivery(...args),
+    },
+    // A restore lease holds the consumer from its start, before its drain pauses it.
+    consumerState: (id) => (activation.restoring(id) ? "restoring" : activation.status(id)?.state ?? null),
+    suspended: () => machineAccess().suspended(),
+    reevaluate: () => { reconcileEventSubscriptions(db); },
+  });
+  trustedEventDispatcher.enable();
+  const eventRateLimiter = new EventRateLimiter(options?.eventRateLimits);
   const automationEventService = options?.runLogic
     ? new AutomationEventService({
-      mqttService: { publish: (topic: string, payload: string) => { eventPublishes.push({ topic, payload }); } } as never,
+      mqttService: { publish: (topic: string, payload: string) => {
+        if (broker.down) throw new Error("MQTT client is not connected");
+        eventPublishes.push({ topic, payload });
+      } } as never,
       logger: createSilentLogger() as never,
       emissionEligibility: (automationId: string, run: EmittingRun): EmissionEligibility =>
         activation.eventEmissionEligibility(automationId, run),
+      dispatcher: trustedEventDispatcher,
+      rateLimiter: eventRateLimiter,
     })
     : undefined;
   const sandbox = options?.runLogic
     ? new Sandbox({ commandService, deviceRegistry: registry, stateStore, collector, scopeResolver: automationScopeResolver, commandHistoryStore, automationEventService })
     : undefined;
-  const engine = new AutomationEngine(eventBus, { commandService: commandService, scopeResolver: automationScopeResolver, executionLog, collector, ...(sandbox ? { sandbox } : {}) });
+  const engine = new AutomationEngine(eventBus, { commandService: commandService, scopeResolver: automationScopeResolver, executionLog, collector, ...(sandbox ? { sandbox } : {}), ...(options?.gateConfig ? { gateConfig: options.gateConfig } : {}) });
 
   // Stub MQTT service for health route
   const stubMqttService = createStubMqttService();
@@ -231,7 +263,7 @@ export function createTestApp(
   if (deployments) app.use("/api/automations", createDeploymentRoutes({ db, deployments, requireAutomation, roleBindings, activation, publicDemo: options?.publicDemo }));
   // Event subscriptions (F3-E2), on databases with migration 029.
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_event_subscriptions'").get()) {
-    app.use("/api", createEventSubscriptionRoutes({ db, publicDemo: options?.publicDemo }));
+    app.use("/api", createEventSubscriptionRoutes({ db, publicDemo: options?.publicDemo, diagnostics: (id) => trustedEventDispatcher.diagnostics(id) }));
   }
   app.use("/api/project-packages", createProjectPackageRoutes({ db, devices: () => registry.getAll(), connectorKnown: (type) => type === "aeolus-remote", roleBindings, activation, publicDemo: options?.publicDemo }));
   app.use("/api/automations", createAutomationRoutes(
@@ -273,6 +305,9 @@ export function createTestApp(
   app.locals.stateStore = stateStore;
   app.locals.executionLog = executionLog;
   app.locals.eventPublishes = eventPublishes;
+  app.locals.trustedEventDispatcher = trustedEventDispatcher;
+  app.locals.eventRateLimiter = eventRateLimiter;
+  app.locals.broker = broker;
 
   return app;
 }

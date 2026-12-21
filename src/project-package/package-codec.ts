@@ -241,6 +241,7 @@ function triggerProblems(trigger: PackageTrigger): PackageProblem[] {
     problems.push({ at: "trigger.cronExpression", message: `A ${trigger.type} trigger has no cron expression` });
   }
   if (trigger.type === "none" && has("topic")) problems.push({ at: "trigger.topic", message: "A manual-only trigger has no topic" });
+  if (trigger.type === "events" && has("topic")) problems.push({ at: "trigger.topic", message: "An events trigger has no topic: it is woken only by approved event subscriptions" });
   if (trigger.type === "shared-state") {
     const rejection = validateSharedStatePattern(trigger.topic?.trim() ?? "");
     if (rejection) problems.push({ at: "trigger.topic", message: rejection });

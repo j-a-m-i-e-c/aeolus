@@ -206,6 +206,7 @@ export function describeTriggerPair(pair: { trigger: DeploymentTrigger; conditio
   const { trigger, condition } = pair;
   const base = trigger.type === "cron" ? `Schedule ${trigger.cronExpression ?? ""}`.trim()
     : trigger.type === "none" ? "No trigger"
+      : trigger.type === "events" ? "Approved events"
       : trigger.type === "shared-state" ? `Shared State ${trigger.topic ?? ""}`.trim()
         : `MQTT ${trigger.topic ?? ""}`.trim();
   return condition ? `${base}, when ${condition.type}${condition.value != null ? ` ${condition.value}` : ""}` : base;

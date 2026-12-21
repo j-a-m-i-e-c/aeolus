@@ -34,6 +34,7 @@ const TRIGGER_OPTIONS: { value: TriggerType; label: string }[] = [
   { value: "mqtt", label: "MQTT Topic" },
   { value: "shared-state", label: "Shared State" },
   { value: "cron", label: "Schedule" },
+  { value: "events", label: "Events" },
   { value: "none", label: "None" },
 ];
 
@@ -437,6 +438,12 @@ export function TriggerSelector({
         </div>
       )}
 
+      {/* Events hint (F3-E2) */}
+      {triggerType === "events" && (
+        <div className="text-[11px] text-[#6B7785] px-1">
+          Runs when an approved event subscription delivers a declared event
+        </div>
+      )}
       {/* None hint */}
       {triggerType === "none" && (
         <div className="text-[11px] text-[#6B7785] px-1">

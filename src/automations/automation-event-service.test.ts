@@ -224,3 +224,93 @@ describe("parseAutomationEventEnvelope", () => {
     expect(parseAutomationEventEnvelope(raw)).toBeUndefined();
   });
 });
+
+// F3-E2-C3: the trusted depth, the rate limits, dispatch and the outcome counters.
+describe("AutomationEventService.emit, trusted path (F3-E2-C3)", () => {
+  const C3 = parseEventContracts(JSON.stringify({ formatVersion: 1, publishes: [{ name: "tank.low", version: 1, schema: { type: "object" } }] }));
+  type Ctx = Parameters<typeof runInExecutionContext>[0];
+  function build(overrides: { take?: () => { ok: true } | { ok: false; bucket: "producer" | "installation" }; publishThrows?: boolean } = {}) {
+    const publish = vi.fn(() => { if (overrides.publishThrows) throw new Error("not connected"); });
+    const dispatch = vi.fn(() => ({ dispatched: 2, dropped: 1 }));
+    const take = vi.fn(overrides.take ?? (() => ({ ok: true as const })));
+    const counted: string[] = [];
+    const service = new AutomationEventService({
+      mqttService: { isConnected: () => true, publish } as unknown as MqttService, logger: silentLogger(),
+      dispatcher: { dispatch }, rateLimiter: { take }, count: (o) => counted.push(o),
+    });
+    const emit = (ctx: Partial<Ctx>, name = "tank.low", payload: unknown = { level: 1 }) =>
+      runInExecutionContext({ executionId: "X", automationId: "prod", eventContracts: C3, ...ctx } as Ctx, () => service.emit(name, payload));
+    return { publish, dispatch, take, counted, emit };
+  }
+  const trusted = (depth: number) => ({ subscriptionId: "s", eventId: "parent", traceId: "trace-1", depth, producer: { automationId: "up" }, causeProvenance: "host" as const });
+
+  it("starts a new trusted chain at depth 1, ignoring the legacy trigger depth whether forged low or high", () => {
+    const { emit, dispatch, publish } = build();
+    for (const forged of [0, 15, 99]) {
+      const meta = { ...newEventMetadata({ kind: "automation", id: "x" }, { depth: forged }) };
+      expect(emit({ triggerMeta: meta, triggerOrigin: { provenance: "mqtt", path: "broker-event" } })).toMatchObject({ published: true, dispatched: 2, dropped: 1 });
+    }
+    for (const call of dispatch.mock.calls as unknown as Array<[{ depth: number; causationId?: string; cause: unknown }]>) {
+      expect(call[0]).toMatchObject({ depth: 1, cause: { provenance: "mqtt", path: "broker-event" } });
+      expect(call[0].causationId).toBeUndefined();
+    }
+    for (const call of publish.mock.calls as unknown as Array<[string, string]>) expect(JSON.parse(call[1]).meta.depth).toBe(1);
+  });
+
+  it("follows a trusted delivery's chain: same trace, the parent as cause, depth + 1, refused above 16", () => {
+    const { emit, dispatch, counted } = build();
+    expect(emit({ trustedEvent: trusted(15) })).toMatchObject({ published: true });
+    expect((dispatch.mock.calls as unknown as Array<[Record<string, unknown>]>)[0]![0]).toMatchObject({ depth: 16, traceId: "trace-1", causationId: "parent" });
+    expect(emit({ trustedEvent: trusted(16) })).toMatchObject({ published: false, reason: "depth", declared: true });
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(counted).toEqual(["accepted", "depth"]);
+  });
+
+  it("an unknown trigger origin is an unverified cause", () => {
+    const { emit, dispatch } = build();
+    emit({});
+    expect((dispatch.mock.calls as unknown as Array<[Record<string, unknown>]>)[0]![0]).toMatchObject({ cause: { provenance: "mqtt", path: "unknown" } });
+  });
+
+  it("a rate-limit refusal sends nothing anywhere", () => {
+    const { emit, dispatch, publish, counted } = build({ take: () => ({ ok: false, bucket: "installation" }) });
+    expect(emit({})).toMatchObject({ published: false, reason: "rate-limited", declared: true, dispatched: 0, dropped: 0, error: expect.stringMatching(/installation/) });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(counted).toEqual(["rate_limited"]);
+  });
+
+  it("takes a token only after every check passes", () => {
+    const { emit, take, counted } = build();
+    expect(emit({}, "tank.low", "not an object")).toMatchObject({ reason: "invalid-payload" });
+    expect(emit({}, "undeclared.name")).toMatchObject({ reason: "undeclared" });
+    expect(take).not.toHaveBeenCalled();
+    expect(counted).toEqual(["invalid_payload", "undeclared"]);
+  });
+
+  it("reports local dispatch even when the broker copy fails", () => {
+    const { emit } = build({ publishThrows: true });
+    expect(emit({})).toMatchObject({ published: false, reason: "broker", declared: true, dispatched: 2, dropped: 1 });
+  });
+
+  it("counts each eligibility refusal by its outcome", () => {
+    for (const reason of ["superseded", "disabled", "paused", "not-running"] as const) {
+      const counted: string[] = [];
+      const service = new AutomationEventService({
+        mqttService: { isConnected: () => true, publish: vi.fn() } as unknown as MqttService, logger: silentLogger(),
+        emissionEligibility: () => ({ ok: false, reason }), count: (o) => counted.push(o),
+      });
+      runInExecutionContext({ executionId: "X", automationId: "prod", eventContracts: C3 }, () => service.emit("tank.low", {}));
+      expect(counted).toEqual([reason === "not-running" ? "not_running" : reason]);
+    }
+  });
+
+  it("legacy events keep the legacy depth rule and take no token", () => {
+    const { emit, take, dispatch } = build();
+    const deep = newEventMetadata({ kind: "automation", id: "x" }, { depth: 16 });
+    expect(emit({ eventContracts: undefined, triggerMeta: deep }, "legacy/name", {})).toMatchObject({ published: false, reason: "depth" });
+    expect(emit({ eventContracts: undefined }, "legacy/name", {})).toMatchObject({ published: true });
+    expect(take).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+});

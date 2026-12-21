@@ -209,6 +209,8 @@ describe("decoding untrusted text", () => {
     [{ type: "mqtt" }, null],
     [{ type: "none" }, null],
     [{ type: "none", topic: "x" }, /manual-only trigger has no topic/],
+    [{ type: "events", topic: "x" }, /events trigger has no topic/],
+    [{ type: "events", cronExpression: "* * * * *" }, /events trigger has no cron expression/],
     [{ type: "shared-state", topic: "site-summary/#" }, null],
     [{ type: "shared-state" }, /required/],
     [{ type: "webhook" }, /trigger\.type|Invalid/],
