@@ -1,7 +1,7 @@
 // scripts/h6/event-load-criteria.test.mjs — the F3-E2-C4 load-test criteria (npm run test:h5-harness).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accounting, batchFor, countLogLine, earlyStop, evaluateBroker, evaluateChurn, evaluateDequeue, evaluateLoad, evaluateRestart, heapCheck, heapTrend, passed, searchHighestPassing, verdict } from "./event-load-criteria.mjs";
+import { accounting, batchFor, countLogLine, earlyStop, evaluateBroker, evaluateChurn, evaluateDequeue, evaluateLoad, evaluateOverload, evaluateRestart, heapCheck, heapTrend, passed, practicalVerdict, searchHighestPassing, verdict } from "./event-load-criteria.mjs";
 
 const MIB = 1048576;
 /** A run that passes every primary check at 200/s with 32 subscriptions per emit. */
@@ -181,4 +181,44 @@ test("broker scenario: the failure counter must equal the emits that reported th
   assert.deepEqual(failing(evaluateBroker(result, { fanOut: 32 })), []);
   assert.ok(failing(evaluateBroker({ ...result, metrics: { ...result.metrics, brokerCopyFailures: { declared: 699 } } }, { fanOut: 32 })).some((n) => /broker_copy_failures_total/.test(n)));
   assert.ok(failing(evaluateBroker({ ...result, logs: { brokerErrors: 40 } }, { fanOut: 32 })).some((n) => /once a minute/.test(n)));
+});
+
+test("practicalVerdict: 1, 2 and 4 consumers required, 8 measured only, a soak, safe overload and the scenarios", () => {
+  const s = (fanOut, rate, status) => ({ fanOut, rate, status });
+  const screened = [s(1, 1, "pass"), s(1, 50, "pass"), s(2, 1, "pass"), s(2, 20, "pass"), s(4, 1, "pass"), s(4, 20, "pass"), s(8, 1, "fail")];
+  const ok = practicalVerdict({ screened, soaks: [s(4, 20, "pass")], overload: { passed: true }, scenariosPassed: true });
+  assert.deepEqual(ok, { result: "PASSED", reason: "realistic fan-outs pass, the soak passed and overload degrades safely", limits: { 1: 50, 2: 20, 4: 20, 8: null }, soakConfirmed: { fanOut: 4, rate: 20 } });
+  // A soak that failed at the limit but passed one rate lower confirms the lower rate.
+  assert.deepEqual(practicalVerdict({ screened, soaks: [s(4, 20, "fail"), s(4, 10, "pass")], overload: { passed: true }, scenariosPassed: true }).soakConfirmed, { fanOut: 4, rate: 10 });
+  const fails = (args) => practicalVerdict({ screened, soaks: [s(4, 20, "pass")], overload: { passed: true }, scenariosPassed: true, ...args });
+  assert.match(fails({ screened: screened.filter((e) => e.fanOut !== 2).concat(s(2, 1, "fail")) }).reason, /2 consumers failed/);
+  assert.match(fails({ soaks: [s(4, 20, "fail")] }).reason, /soak failed/);
+  assert.match(fails({ soaks: [] }).reason, /no soak/);
+  assert.match(fails({ overload: { passed: false } }).reason, /degrade safely/);
+  assert.match(fails({ overload: null }).reason, /not run/);
+  assert.match(fails({ scenariosPassed: false }).reason, /scenario failed/);
+  for (const args of [{ soaks: [] }, { overload: null }, { scenariosPassed: false }]) assert.equal(fails(args).result, "FAILED");
+});
+
+test("evaluateOverload: bounded, unauthorized work refused, and recovery", () => {
+  const base = {
+    ...good({ outcomes: { enqueued: 100, delivered: 100, queue_full: 900 } }),
+    gate: { maxActive: 10, maxPerRule: 3, maxQueued: 96 },
+    track: { foreignStarts: 0, duplicateStarts: 0 },
+    recovery: { drainMs: 900, quiesced: true, idleLoopDelayMs: { p50: 10, p99: 11, max: 20 }, healthIdleMs: [3, 4, 5], healthDuringOverloadMs: [600, 700],
+      heapAtStart: 40 * MIB, heapAfterRecovery: 41 * MIB, rssAtStart: 300 * MIB, rssAfterRecovery: 310 * MIB,
+      probe: { expected: 32, started: 32, ms: 190, quiescedAfter: true }, unapprovedExecutions: 0, forgedInjected: 3000 },
+  };
+  assert.deepEqual(failing(evaluateOverload(base, { fanOut: 32 })), []);
+  const r = (patch) => failing(evaluateOverload({ ...base, recovery: { ...base.recovery, ...patch } }, { fanOut: 32 }));
+  assert.ok(r({ unapprovedExecutions: 1 }).some((n) => /never approved/.test(n)));
+  assert.ok(r({ forgedInjected: 0 }).some((n) => /forged/.test(n)));
+  assert.ok(r({ quiesced: false }).some((n) => /drained/.test(n)));
+  assert.ok(r({ idleLoopDelayMs: { p50: 10, p99: 50, max: 60 } }).some((n) => /idle event-loop/.test(n)));
+  assert.ok(r({ healthIdleMs: [150, 200, 120] }).some((n) => /health route/.test(n)));
+  assert.ok(r({ heapAfterRecovery: 45 * MIB }).some((n) => /heap/.test(n)));
+  assert.ok(r({ probe: { expected: 32, started: 31, ms: 10000, quiescedAfter: true } }).some((n) => /every approved subscription/.test(n)));
+  assert.ok(failing(evaluateOverload({ ...base, track: { foreignStarts: 1, duplicateStarts: 0 } }, { fanOut: 32 })).some((n) => /forged/.test(n)));
+  assert.ok(failing(evaluateOverload({ ...base, gate: { maxActive: 6, maxPerRule: 0, maxQueued: 0 } }, { fanOut: 32 })).some((n) => /overloaded the gate/.test(n)));
+  assert.ok(failing(evaluateOverload({ ...base, outcomes: { enqueued: 1, delivered: 1, not_running: 1 } }, { fanOut: 32 })).some((n) => /queue_full only/.test(n)));
 });

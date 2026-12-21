@@ -47,6 +47,8 @@ import { EventRateLimiter } from "../automations/event-rate-limiter.js";
 import { ExecutionLog, type ExecutionLogEntry } from "../automations/execution-log.js";
 import { metricsService as metrics } from "../metrics/metrics-service.js";
 import { MqttService } from "../mqtt/mqtt-service.js";
+import { AUTOMATION_EVENT_SCHEMA } from "../automations/automation-event-service.js";
+import { newEventMetadata } from "../core/event-metadata.js";
 import { eventBus as globalBus, CONFIGURATION_INVALIDATED } from "../core/event-bus.js";
 import type { AutomationEngine } from "../automations/automation-engine.js";
 import type { ActivationService } from "../project-deployments/activation-service.js";
@@ -88,6 +90,12 @@ export interface LoadConfig {
   mqtt?: { url: string; container?: string };
   /** probe: iterations of each measurement. */
   probeIterations?: number;
+  /**
+   * Overload (the safe-degradation test): forged envelopes injected through MQTT ingest
+   * while the load runs, a consumer bound but never approved, then an idle recovery window
+   * and one emit that must reach every subscription.
+   */
+  overload?: { forgedPerSecond: number; recoverySeconds: number };
   out: string;
 }
 
@@ -340,6 +348,13 @@ if (config.mode === "churn") {
   producers = idsNamed("load-producer-");
   consumers = idsNamed("load-consumer-");
 }
+// Overload: one more events consumer, bound to producer 0 and never approved. It must never run.
+let unapproved: string | null = null;
+if (config.overload && config.fresh) {
+  unapproved = await create("load-unapproved", CONSUMER(config.producers), "events");
+  const bound = await request(app).put(`/api/automations/${unapproved}/event-subscriptions/${alias(0)}/binding`).set("Authorization", admin()).set("If-None-Match", "*").send({ producerAutomationId: producers[0] });
+  if (bound.status !== 200 || bound.body.subscription.status !== "pending") throw new Error(`unapproved bind: ${bound.status} ${JSON.stringify(bound.body)}`);
+}
 const approvedAtStart = db.prepare("SELECT COUNT(*) FROM project_event_subscriptions WHERE status = 'approved'").pluck().get() as number;
 const setupSeconds = (performance.now() - setupStarted) / 1000;
 
@@ -477,12 +492,18 @@ const sampleGate = () => {
   gate.samples += 1;
   limiterSizes.max = Math.max(limiterSizes.max, limiter.size);
 };
-/** A full collection, with the loop-delay monitors paused so the pause is not counted as load. */
+/**
+ * A full collection, with the loop-delay monitors paused so the pause is not counted as load.
+ * A monitor that was off stays off: re-enabling one makes its first sample span the whole
+ * time it was off, since Node keeps the previous sample's timestamp across disable().
+ */
+const monitorsOn = { loop: false };
 const collect = () => {
   if (!gc) return;
-  loop.disable(); loopWindow.disable();
+  const on = monitorsOn.loop;
+  if (on) { loop.disable(); loopWindow.disable(); }
   gc();
-  loop.enable(); loopWindow.enable();
+  if (on) { loop.enable(); loopWindow.enable(); }
 };
 
 // ─── Run ────────────────────────────────────────────────────────────────────
@@ -593,6 +614,7 @@ await sleep(config.warmupSeconds * 1000);
 collect();
 loop.reset(); loopWindow.reset();
 loop.enable(); loopWindow.enable();
+monitorsOn.loop = true;
 rec.emitNs.reset(); rec.dispatchNs.reset(); rec.startLatencyMs.reset();
 Object.assign(gate, { maxActive: 0, maxQueued: 0, maxPerRule: 0, sumQueued: 0, samples: 0 });
 limiterSizes.max = 0;
@@ -600,11 +622,37 @@ baseline.starts = rec.starts;
 baseline.emits = { ...rec.emits };
 baseline.fires = rec.fires;
 baseline.outcomes = { ...dispatcher.outcomes() };
+const heapAtStart = process.memoryUsage().heapUsed;
+const rssAtStart = process.memoryUsage().rss;
 measureStart = performance.now();
 measureStartWall.at = Date.now();
 cpuStart = process.cpuUsage();
 send({ type: "measuring", setupSeconds });
 
+// Overload: forged envelopes claiming the producers, through the real MQTT ingest boundary,
+// and the health route timed every five seconds, as a dashboard would see it.
+const forged = { injected: 0 };
+const healthMs: number[] = [];
+const timedHealth = async () => {
+  const t = performance.now();
+  const res = await request(app).get("/api/health").set("Authorization", admin());
+  return { ms: performance.now() - t, status: res.status };
+};
+let forgeTimer: NodeJS.Timeout | undefined;
+let healthTimer: NodeJS.Timeout | undefined;
+if (config.overload) {
+  const ingest = new MqttService({ brokerUrl: "mqtt://localhost:1883", topics: [], automationEventTopicFilter: "aeolus/events/#" } as never, bus);
+  const each = Math.max(1, Math.round(config.overload.forgedPerSecond / 10));
+  forgeTimer = setInterval(() => {
+    for (let i = 0; i < each; i++) {
+      const producer = producers[forged.injected % producers.length]!;
+      const envelope = { schema: AUTOMATION_EVENT_SCHEMA, name: "load.tick", payload: { seq: 0 }, meta: newEventMetadata({ kind: "automation", id: producer }, { ruleId: producer, depth: 0 }) };
+      (ingest as unknown as { handleMessage: (t: string, p: Buffer) => void }).handleMessage(`aeolus/events/${producer}/load.tick`, Buffer.from(JSON.stringify(envelope)));
+      forged.injected += 1;
+    }
+  }, 100);
+  healthTimer = setInterval(() => { void timedHealth().then((h) => healthMs.push(h.ms)); }, 5000);
+}
 const pending = [...config.actions].sort((a, b) => a.at - b.at);
 let windowCpu = process.cpuUsage();
 let windowAt = performance.now();
@@ -650,16 +698,55 @@ const measuredSeconds = (performance.now() - measureStart) / 1000;
 const cpu = process.cpuUsage(cpuStart);
 stopDriver();
 churnStop?.();
+clearInterval(forgeTimer);
+clearInterval(healthTimer);
 const driveSeconds = (performance.now() - driveStarted) / 1000;
-loop.disable();
+loop.disable(); loopWindow.disable();
+monitorsOn.loop = false;
+// Taken now, so nothing after the measurement (drain, recovery) can reach it.
+const loopDelayMs = { p50: ms(loop.percentile(50)), p99: ms(loop.percentile(99)), max: ms(loop.max), mean: ms(loop.mean) };
 const stoppedAt = performance.now();
 // Let every admitted and queued delivery finish or drop, so the counts balance.
 const idle = () => engine.gateStats.activeCount === 0 && Object.values(engine.gateStats.queueDepths).every((d) => d === 0);
 while (!idle() && performance.now() - stoppedAt < 60_000) await sleep(20);
 await sleep(200);
 const quiesced = idle();
+const drainMs = performance.now() - stoppedAt;
 clearInterval(gateTimer);
 clearInterval(prune);
+
+// Overload recovery: an idle window (event-loop delay and the health route), the heap after
+// a full collection against before the overload, then one emit that must reach every
+// approved subscription and nothing else.
+let recovery: Record<string, unknown> | null = null;
+if (config.overload) {
+  const idleLoop = monitorEventLoopDelay({ resolution: 10 });
+  idleLoop.enable();
+  const idleHealth: number[] = [];
+  const until = performance.now() + config.overload.recoverySeconds * 1000;
+  while (performance.now() < until) {
+    idleHealth.push((await timedHealth()).ms);
+    await sleep(1000);
+  }
+  idleLoop.disable();
+  collect();
+  const heapAfter = process.memoryUsage().heapUsed;
+  const before = rec.starts;
+  const t = performance.now();
+  await engine.fire(producers[0]!, { topic: "load/drive", deviceId: "recovery-probe", state: { n: 1 }, timestamp: Date.now() });
+  while (rec.starts - before < config.consumers && performance.now() - t < 10_000) await sleep(5);
+  const probeMs = performance.now() - t;
+  while (!idle() && performance.now() - t < 30_000) await sleep(20);
+  recovery = {
+    drainMs, quiesced,
+    idleLoopDelayMs: { p50: ms(idleLoop.percentile(50)), p99: ms(idleLoop.percentile(99)), max: ms(idleLoop.max) },
+    healthDuringOverloadMs: healthMs, healthIdleMs: idleHealth,
+    heapAtStart, heapAfterRecovery: heapAfter, rssAtStart, rssAfterRecovery: process.memoryUsage().rss,
+    probe: { expected: config.consumers, started: rec.starts - before, ms: probeMs, quiescedAfter: idle() },
+    unapprovedExecutions: unapproved ? db.prepare("SELECT COUNT(*) FROM execution_history WHERE rule_id = ?").pluck().get(unapproved) as number : null,
+    forgedInjected: forged.injected,
+  };
+}
 
 // After the load: a quiet refill window, then one emit, so the time-based sweep runs.
 const limiterBeforeQuiet = limiter.size;
@@ -765,7 +852,7 @@ const result = {
   starts: rec.starts - baseline.starts,
   startsTotal: rec.starts,
   // Latency and load.
-  loopDelayMs: { p50: ms(loop.percentile(50)), p99: ms(loop.percentile(99)), max: ms(loop.max), mean: ms(loop.mean) },
+  loopDelayMs,
   emitMicros: hist(rec.emitNs, 1000),
   dispatchMicros: hist(rec.dispatchNs, 1000),
   startLatencyMs: hist(rec.startLatencyMs, 1),
@@ -789,6 +876,7 @@ const result = {
     connectedAtEnd: mqttService ? mqttService.isConnected() : null },
   track: config.track ? { duplicateStarts: rec.duplicateStarts, foreignStarts: rec.foreignStarts, ownEvents: rec.ownEvents.size } : null,
   violations: config.track ? violations() : null,
+  recovery,
 };
 /** Deliveries that started after their approval was withdrawn, or on a replaced generation after the new one was registered. */
 function violations() {

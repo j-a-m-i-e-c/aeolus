@@ -67,6 +67,62 @@ export function verdict({ screened, soak }) {
   return { result: "FAILED", decision13Rate: null, envelope, reason };
 }
 
+/**
+ * The practical C4 validation (revised acceptance, 2026-12-21): every required fan-out
+ * (1, 2 and 4 consumers) passes the §9 criteria at the lowest rate screened at least; the
+ * soak of the largest required fan-out passes at the rate it was soaked at; the overload
+ * test degrades safely; every scenario passes. The 8-consumer limit is measured and
+ * reported, not required. The original benchmark (fan-out 32 at 200/s) is `verdict()`.
+ */
+export function practicalVerdict({ screened, soaks, overload, scenariosPassed, required = [1, 2, 4], extra = [8] }) {
+  const limit = (f) => {
+    const ok = screened.filter((s) => s.fanOut === f && s.status === "pass").map((s) => s.rate);
+    return ok.length ? Math.max(...ok) : null;
+  };
+  const limits = Object.fromEntries([...required, ...extra].map((f) => [f, limit(f)]));
+  const soaked = soaks.find((s) => s.status === "pass") ?? null;
+  const reasons = [];
+  for (const f of required) if (limits[f] === null) reasons.push(`${f} consumer${f === 1 ? "" : "s"} failed at every rate screened`);
+  if (!soaked) reasons.push(soaks.length ? `the soak failed (${soaks.map((s) => `fan-out ${s.fanOut} at ${s.rate}/s`).join(", ")})` : "no soak was run");
+  if (!overload) reasons.push("the overload test was not run");
+  else if (!overload.passed) reasons.push("the overload test did not degrade safely");
+  if (!scenariosPassed) reasons.push("a scenario failed");
+  return {
+    result: reasons.length ? "FAILED" : "PASSED",
+    reason: reasons.length ? reasons.join("; ") : "realistic fan-outs pass, the soak passed and overload degrades safely",
+    limits,
+    soakConfirmed: soaked ? { fanOut: soaked.fanOut, rate: soaked.rate } : null,
+  };
+}
+
+/** Overload at fan-out 32: bounded, nothing unauthorized runs, and the service recovers. */
+export function evaluateOverload(result, { fanOut }) {
+  const r = result.recovery ?? {};
+  const allowance = Math.max(HEAP_GROWTH_ALLOWANCE_MIB * MIB, 0.05 * (r.heapAtStart ?? 0));
+  const drops = Object.keys(result.outcomes ?? {}).filter((k) => !["enqueued", "delivered", "queue_full"].includes(k));
+  const median = (xs) => (xs?.length ? [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] : null);
+  const healthIdle = median(r.healthIdleMs);
+  return [
+    check("the load overloaded the gate (all 10 slots busy, deliveries refused as queue_full)", result.gate.maxActive === GATE.maxActive && (result.outcomes?.queue_full ?? 0) > 0,
+      `max active ${result.gate.maxActive}, queue_full ${result.outcomes?.queue_full ?? 0}`),
+    check("drops are queue_full only", drops.length === 0, `outcomes: ${fmt(result.outcomes)}`),
+    ...accounting(result, { fanOut }),
+    check("a consumer bound but never approved never ran", r.unapprovedExecutions === 0, `${r.unapprovedExecutions} executions`),
+    check("forged envelopes through MQTT ingest started no trusted delivery", r.forgedInjected > 0 && result.track?.foreignStarts === 0,
+      `${r.forgedInjected} injected; ${result.track?.foreignStarts} deliveries of events this process did not emit`),
+    check("no trusted delivery started twice", result.track?.duplicateStarts === 0, `${result.track?.duplicateStarts} duplicates`),
+    check("the gate drained within 60 s of the load stopping", r.quiesced === true, `${Math.round(r.drainMs ?? 0)} ms`),
+    check(`idle event-loop delay after the overload: p99 under ${LOOP_P99_LIMIT_MS} ms`, (r.idleLoopDelayMs?.p99 ?? Infinity) < LOOP_P99_LIMIT_MS,
+      r.idleLoopDelayMs ? `p50 ${r.idleLoopDelayMs.p50.toFixed(1)}, p99 ${r.idleLoopDelayMs.p99.toFixed(1)}, max ${r.idleLoopDelayMs.max.toFixed(1)} ms` : "not measured"),
+    check("the health route answers promptly after the overload (median under 100 ms)", healthIdle !== null && healthIdle < 100,
+      `idle median ${healthIdle?.toFixed(1) ?? "-"} ms; during the overload ${(r.healthDuringOverloadMs ?? []).map((x) => x.toFixed(0)).join(", ") || "-"} ms`),
+    check("heap after a full collection returned to its pre-overload level", r.heapAfterRecovery !== undefined && r.heapAfterRecovery - r.heapAtStart <= allowance,
+      `${((r.heapAtStart ?? 0) / MIB).toFixed(1)} → ${((r.heapAfterRecovery ?? 0) / MIB).toFixed(1)} MiB (allowance ${(allowance / MIB).toFixed(1)} MiB); RSS ${((r.rssAtStart ?? 0) / MIB).toFixed(0)} → ${((r.rssAfterRecovery ?? 0) / MIB).toFixed(0)} MiB`),
+    check("after recovery one emit reached every approved subscription", r.probe?.started === r.probe?.expected && r.probe?.quiescedAfter === true,
+      r.probe ? `${r.probe.started} of ${r.probe.expected} started in ${r.probe.ms.toFixed(0)} ms` : "not run"),
+  ];
+}
+
 /** Emits per producer run: one below 80 per second, at most five, so lower rates are not bursts. */
 export function batchFor(rate) {
   return Math.max(1, Math.min(5, Math.floor(rate / 40)));

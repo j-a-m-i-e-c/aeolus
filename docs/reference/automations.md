@@ -611,6 +611,24 @@ generation, the subscription and the cause's provenance; commands after an MQTT
 trigger record `"mqtt"`. See
 [Declared application events](../architecture/application-events.md#8-trusted-dispatch-and-consumer-admission-e2-design-for-review).
 
+#### Capacity
+
+Every delivery runs the consumer's Logic as an execution of its own, with its own
+isolate and its own execution-history record, so one emit to *n* approved
+subscriptions costs *n* executions. Those executions run back to back on the
+backend's event loop, which serves nothing else until they finish. Trusted
+delivery suits a handful of consumers per event, not high-rate fan-out to many.
+
+Measured limits (declared emits per second meeting a p99 event-loop delay under
+50 ms) are in
+[E2-C4 as built](../architecture/application-events.md#e2-c4-as-built), with
+the Raspberry Pi figures once they are measured. Beyond them, Aeolus degrades
+safely:
+
+- deliveries that do not fit the consumer's queue are dropped and counted as `queue_full`;
+- nothing is retried or replayed, and nothing runs without an approval;
+- the dashboard and other automations slow down while the load lasts, and recover when it stops.
+
 **Sizes.** Every envelope is limited to 64 KiB measured in UTF-8 bytes. The
 backend drops a larger message on `aeolus/events/` before decoding it, counts
 it, and logs a warning at most once a minute.

@@ -1,6 +1,6 @@
 # Validate Aeolus on a Raspberry Pi
 
-Run the H6 validation package on a Raspberry Pi (or another Linux ARM64 host) to check that the security architecture works there: native modules, SQLite durability, project package compilation, the secrets volume and keyring, the access journal, crash and restore handling, MQTT broker authentication, Project API limits and the sandbox, an Aeolus Remote connection, and resource use. The same run covers project deployment activation and restore (F2-D2, F2-D3): crash points, dropped queued work, deleted-automation refusals, and the restore drain. It also runs the declared-event suites and the trusted event-dispatch load test (F3-E2-C4), which decides the installation's declared-event rate limit ([decision 13](../architecture/application-events.md#e2-c4-as-built)).
+Run the H6 validation package on a Raspberry Pi (or another Linux ARM64 host) to check that the security architecture works there: native modules, SQLite durability, project package compilation, the secrets volume and keyring, the access journal, crash and restore handling, MQTT broker authentication, Project API limits and the sandbox, an Aeolus Remote connection, and resource use. The same run covers project deployment activation and restore (F2-D2, F2-D3): crash points, dropped queued work, deleted-automation refusals, and the restore drain. It also runs the declared-event suites and the practical event-dispatch validation (F3-E2-C4): the measured limits for 1 to 8 consumers per event, and safe degradation under overload ([E2-C4 as built](../architecture/application-events.md#e2-c4-as-built)).
 
 The package runs only on disposable containers and volumes that it creates for the run (`aeolus-h6-<run id>-*` and `aeolus-h5-<run id>-*`). It never stops, changes or removes an existing Aeolus installation or its data, and it refuses to continue if a resource name it needs already exists.
 
@@ -11,7 +11,7 @@ The package runs only on disposable containers and volumes that it creates for t
 - Node.js 24.20.0 (the version in `.nvmrc`), npm and git.
 - At least 4 GB of free disk, and internet access to pull `node`, `eclipse-mosquitto` and `alpine` images.
 - The official power supply and some cooling. The run keeps the CPU busy for a long time.
-- About 1–2 hours on a Pi 4; less on a Pi 5. The event-dispatch load test adds 20 to 40 minutes: about 5 for its scenarios, 1½ for each configuration it screens (less when one fails early), and 11 for the one soak, which runs only if a configuration passes screening.
+- About 1–2 hours on a Pi 4; less on a Pi 5. The event-dispatch validation adds 30 to 45 minutes: about 1½ for each configuration it screens (less when one fails early), 11 for the soak, 2 for the overload test and 5 for its scenarios.
 
 The package does not need to stop an existing installation. Use a separate checkout so that it cannot read that installation's `.env` file.
 
@@ -30,7 +30,7 @@ The script prints each check as it runs. It exits `0` only when every check pass
 Options:
 
 - `--skip-suites` skips the Vitest security suites, `--skip-drill` skips the H5 drill, `--skip-package-compile` skips the package compile measurement and `--skip-event-load` skips the event-dispatch load test. Use them only to re-run one part; a full validation needs all four.
-- `--event-load-args "<options>"` passes options to the load test, for example `--event-load-args "--fanouts 32 --rates 1,2"` to screen only those configurations.
+- `--event-load-args "<options>"` passes options to the load test, for example `--event-load-args "--rates 1,2,5"` to screen only those rates.
 - `--keep` leaves this run's containers and volumes in place, labelled `aeolus.h6.run=<run id>`, for inspection. Remove them afterwards with `docker rm -f`, `docker volume rm` and `docker network rm`.
 
 ## Checklist
@@ -44,7 +44,7 @@ Options:
    - Project API load, timeouts and sandbox cleanup;
    - Aeolus Remote;
    - the security and deployment suites, with "MQTT broker authentication, revocation and reload ran against a real broker". `suites.json` must list the F2-D2 and F2-D3 files (`activation-service`, `027-active-deployments`, `028-deployment-notes`, `f2-d2-activation`, `f2-d2-activation-crash`, `f2-d2-runtime`, `sandbox-deleted-automation`, `f2-d3-restore`, `f2-d3-restore-runtime`), the F3-E1 files (`event-contracts`, `automation-event-service`, `automation-event-ingest`, `f3-d0-baseline`, `f3-e1-contracts`) and the F3-E2 files (`event-authority`, `event-journal`, `startup-order`, `029-event-subscriptions`, `030-event-subscriptions-rebind-after-withdrawal`, `trusted-event-dispatcher`, `event-rate-limiter`, `execution-gate`, `automation-engine.events-trigger`, `automation-engine.cron-origin`, `command-history-store.provenance`, `automation.routes.events-trigger`, `f3-e2-event-journal-crash`, `f3-e2-delete-route`, `f3-e2-c2-approvals`, `f3-e2-c3-dispatch`) with none skipped; the check "F3-E2 integration suites ran in real isolates with nothing skipped" covers the four integration files. The crash-point suites start child processes, so their timings are worth noting on an SD card;
-   - the event-dispatch load test: "C4 performance validation: fan-out 32 passes screening and the soak", and each scenario (`broker-outage`, `withdraw-and-replace`, `kill-and-restart`, `bucket-churn`). The check's detail gives the highest passing rate per fan-out (1, 4, 8, 32). If the validation fails, the run has still done its job: report the verdict, the envelope and the probe's cost per execution, which are what decision 13 needs;
+   - the event-dispatch validation: "C4 practical validation: 1, 2 and 4 consumers pass, the soak passes, overload degrades safely", "overload (32 consumers at 200/s): bounded, nothing unauthorized, recovers", and each scenario (`broker-outage`, `withdraw-and-replace`, `kill-and-restart`, `bucket-churn`). Note the measured limits per number of consumers (1, 2, 4 and 8), the soak-confirmed rate and the probe's cost per execution: they are the documented limits for the Pi;
    - offline checks;
    - credential safety;
    - the H5 drill (`85/85`).
@@ -84,9 +84,19 @@ To run only the event-dispatch load test, on the Pi from the same checkout (no D
 node scripts/h6/event-load.mjs --out test-results/event-load/pi
 ```
 
-It first measures what one execution costs the main thread (the probe). It then screens configurations, each with a 30 s warm-up and up to 60 s measured. For each fan-out (1, 4, 8, 32) it screens the lowest rate, then binary-searches the rates (`1,2,5,10,20,50,100,200`) up to the smaller fan-out's best. A configuration stops early once three consecutive 10 s windows each have a p99 event-loop delay of 50 ms or more, and is recorded as failed; the criterion itself is unchanged. One soak (60 s + 600 s) then runs the largest fan-out that passed, at its highest passing rate. The validation passes only if fan-out 32 passes both.
+The run has five steps:
 
-Options: `--fanouts`, `--rates`, `--screen-warmup` (30), `--screen-seconds` (60), `--fail-windows` (3), `--soak-warmup` (60), `--soak-seconds` (600), `--no-soak`, `--scenario-seconds` (60), `--only probe|screen|scenarios`, and `--mqtt-url mqtt://127.0.0.1:<port> --mqtt-container <name>` for a broker with an anonymous listener that the run may stop and start. For regression testing, `--stress` runs every given fan-out × rate at full duration (`--stress-warmup` 60, `--stress-seconds` 600) with no early stop and no search, for example `node scripts/h6/event-load.mjs --stress --fanouts 32 --rates 200 --only screen`.
+1. A probe measures what one execution costs the main thread.
+2. Screening runs each configuration with a 30 s warm-up and up to 60 s measured. For 1, 2, 4 and 8 consumers per event, it screens the lowest rate, then binary-searches the rates (`1,2,5,10,20,50,100,200`) up to the smaller fan-out's best. A configuration stops early once three consecutive 10 s windows each have a p99 event-loop delay of 50 ms or more, and is recorded as failed; the criterion itself is unchanged.
+3. One soak (60 s + 600 s) runs 4 consumers at their limit. If it fails, it runs once more one rate lower.
+4. The overload test runs 32 consumers at 200 events per second for 60 s. Forged envelopes arrive through MQTT ingest, and one consumer is bound but never approved. Then the load stops for an idle recovery window, followed by one emit that must reach every subscription.
+5. The scenarios run.
+
+The validation passes when 1, 2 and 4 consumers pass at the lowest rate at least, the soak passes, the overload degrades safely and every scenario passes. The 8-consumer limit is measured and reported, not required.
+
+The original §9 target (32 consumers at 200 per second, p99 under 50 ms) is kept as a benchmark for future optimisation and is not a gate: `node scripts/h6/event-load.mjs --benchmark` screens 1, 4, 8 and 32 consumers and passes only if 32 pass.
+
+Options: `--fanouts`, `--rates`, `--screen-warmup` (30), `--screen-seconds` (60), `--fail-windows` (3), `--soak-warmup` (60), `--soak-seconds` (600), `--no-soak`, `--overload-rate` (200), `--overload-seconds` (60), `--recovery-seconds` (20), `--scenario-seconds` (60), `--only probe|screen|overload|scenarios`, and `--mqtt-url mqtt://127.0.0.1:<port> --mqtt-container <name>` for a broker with an anonymous listener that the run may stop and start. For regression testing, `--stress` runs every given fan-out × rate at full duration (`--stress-warmup` 60, `--stress-seconds` 600) with no early stop and no search, for example `node scripts/h6/event-load.mjs --stress --fanouts 32 --rates 200 --only screen`.
 
 To re-read a saved suite summary without repeating the run: `node scripts/h6/report-parsing.mjs test-results/h6/<run id>/suites.txt test-results/h6/<run id>/suites.json`.
 

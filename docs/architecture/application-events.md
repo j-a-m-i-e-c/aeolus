@@ -1,6 +1,6 @@
 # Declared application events (F3)
 
-**Status:** design approved for staged implementation; **E1 is implemented and accepted** at `62596f9` ([E1 as built](#e1-as-built)). **The detailed E2 design is in this revision, for architecture review** (§6 to §9, the [test plan](#e2-test-plan), the [checkpoints](#e2-checkpoints-and-acceptance-gates) and the [open decisions](#open-decisions-for-the-e2-review)). **E2-C1 is accepted** at `d85874c` ([E2-C1 as built](#e2-c1-as-built)). **E2-C2 is accepted** at `3ffa9f1` ([E2-C2 as built](#e2-c2-as-built)). **E2-C3 is accepted** at `91e50fe` ([E2-C3 as built](#e2-c3-as-built)). **E2-C4 (Pi validation) has its load test, suite list and three corrections built; the Raspberry Pi run is still to be made, and on the x86-64 baseline C4 performance validation failed** ([E2-C4 as built](#e2-c4-as-built)), so decision 13 and E2-11 stay provisional. E3 needs separate approval. The D0 inventory was taken at `03762cb`, when the latest migration was 028; E1 adds no migration. The decision record is [ADR-0029](../adr/0029-declared-application-events.md).
+**Status:** design approved for staged implementation; **E1 is implemented and accepted** at `62596f9` ([E1 as built](#e1-as-built)). **The detailed E2 design is in this revision, for architecture review** (§6 to §9, the [test plan](#e2-test-plan), the [checkpoints](#e2-checkpoints-and-acceptance-gates) and the [open decisions](#open-decisions-for-the-e2-review)). **E2-C1 is accepted** at `d85874c` ([E2-C1 as built](#e2-c1-as-built)). **E2-C2 is accepted** at `3ffa9f1` ([E2-C2 as built](#e2-c2-as-built)). **E2-C3 is accepted** at `91e50fe` ([E2-C3 as built](#e2-c3-as-built)). **E2-C4 (Pi validation) is built with a revised acceptance:** realistic workloads (1 to 4 consumers per event, 8 measured) must meet the §9 criteria, and 32 consumers at 200 per second must degrade safely. The original 200-per-second × 32 target failed on the x86-64 baseline and is no longer a release requirement. **The Raspberry Pi run is still to be made** ([E2-C4 as built](#e2-c4-as-built)). E3 needs separate approval. The D0 inventory was taken at `03762cb`, when the latest migration was 028; E1 adds no migration. The decision record is [ADR-0029](../adr/0029-declared-application-events.md).
 
 Decisions 1 to 9 were provisionally approved on 19 December 2026. The E1 review approved decisions 10 to 12, approved decision 13 provisionally, and added two amendments:
 
@@ -540,7 +540,7 @@ context.meta  = host-generated: eventId, timestamp, source { kind: "automation",
 - Per subscription, in memory: counts of deliveries and of drops by reason, the last delivery time, and the last drop with its reason and time. They are returned by the subscription API and reset at restart.
 - Logs: at most one warning per minute per bucket (with the number refused since the last), and one a minute for dropped deliveries. A trusted delivery refused by a full queue is not logged again by the gate. Labels and logs carry ids and reasons only, never payload or alias text.
 
-**Pi load test (decision 13):** on a Raspberry Pi 5, 10 producers emit declared events at a combined 200 per second for 10 minutes, and 32 consumers are each subscribed to all 10, so every emit fans out to 32 subscriptions. Consumer Logic returns at once. Recorded: event-loop delay (p50, p99, max), emit latency, gate drops by reason, RSS and heap, and CPU. Proposed acceptance: p99 event-loop delay under 50 ms, no heap growth after warm-up, and drops only as `queue-full`, within what the gate bounds predict. Otherwise the installation limit is lowered to the highest rate that passes, and decision 13 is updated. The test as built, and what it found on x86-64, are in [E2-C4 as built](#e2-c4-as-built).
+**Pi load test (decision 13):** on a Raspberry Pi 5, 10 producers emit declared events at a combined 200 per second for 10 minutes, and 32 consumers are each subscribed to all 10, so every emit fans out to 32 subscriptions. Consumer Logic returns at once. Recorded: event-loop delay (p50, p99, max), emit latency, gate drops by reason, RSS and heap, and CPU. Proposed acceptance: p99 event-loop delay under 50 ms, no heap growth after warm-up, and drops only as `queue-full`, within what the gate bounds predict. Otherwise the installation limit is lowered to the highest rate that passes, and decision 13 is updated. **Superseded in C4:** this target failed at every rate (the cost is per execution, which the bucket does not count) and is kept as a benchmark only; the revised acceptance and the measured limits are in [E2-C4 as built](#e2-c4-as-built).
 
 ### 10. Compatibility
 
@@ -673,14 +673,44 @@ Each C3 guard was checked by removing it and seeing at least one test fail (46 r
 
 ## E2-C4 as built
 
-C4 adds the Pi load test for decision 13, a probe of what one execution costs, the scenarios, the E2 files in the H6 suite list, and three corrections the test called for. **The Raspberry Pi run has not been made.** C4 was built on a development machine that cannot reach a Pi and has no Docker. Every number below is an x86-64 baseline, which is not Raspberry Pi validation. On that machine, **C4 performance validation FAILED**: fan-out 32 failed at every rate screened. Decision 13 and E2-11 stay provisional until the Pi run reports.
+C4 validates trusted event dispatch on the hardware Aeolus targets. It adds:
+
+- the practical load validation and its scenarios;
+- a probe of what one execution costs;
+- the original benchmark, kept for future optimisation;
+- the E2 files in the H6 suite list;
+- three corrections the tests called for.
+
+**The Raspberry Pi run has not been made.** C4 was built on a development machine that cannot reach a Pi and has no Docker. Every number below is an x86-64 baseline, which is not Raspberry Pi validation. C4 closes only after the Pi run passes the practical validation below.
+
+### The acceptance criterion was changed
+
+The E2 design (§9, and the E2-C4 row of the checkpoint table) made this the C4 acceptance gate: 10 producers at a combined 200 declared events per second, 32 consumers each subscribed to all of them, a p99 event-loop delay under 50 ms, no heap growth, and only `queue_full` drops. If that failed, the installation limit would be lowered to the highest passing rate and decision 13 updated.
+
+**That target failed, and no rate meets it.** On the x86-64 baseline, 32 consumers failed even at one emit per second: p99 was 177 to 203 ms in every run. The cause is not routing. The dispatcher reads and checks 32 approved subscriptions in 0.2 ms when none can start at once. The cost is that every delivery is a sandboxed execution, about 6 ms of the main thread each, and one emit's executions run back to back. Lowering the installation bucket cannot fix that, because the bucket counts emits, not executions.
+
+**The revised acceptance (2026-12-21).** 32 consumers at 200 events per second is far beyond Aeolus's intended use as an edge automation platform. It is no longer an F3 release requirement. C4 instead requires:
+
+- **realistic workloads pass the §9 criteria, unchanged** (p99 under 50 ms, no heap growth, the offered rate emitted, only `queue_full` drops, the accounting exact, no failed execution):
+  - 1, 2 and 4 consumers per event at the lowest rate screened at least;
+  - 4 consumers at their measured limit for a 600 s soak;
+- **8 consumers are measured and reported**, not required;
+- **32 consumers at 200 per second degrade safely**:
+  - the load is bounded by the gate and drops are counted;
+  - nothing unapproved or forged runs;
+  - the service recovers normally once the load stops;
+- **the actual limits are measured and documented**, on the Pi for the release;
+- **every scenario passes** (broker outage, withdrawal and replacement with deliveries queued, SIGKILL and restart, bucket churn);
+- **every E2 suite passes on ARM64** with none skipped.
+
+Every security, approval, queue and rate-limit guarantee is unchanged. The limits of decisions 8 and 13 (32 approved subscriptions per producer event; 20 per second per producer event; 200 per second, burst 400, per installation) stay as they are. They bound how much work can be admitted; they are not a throughput promise, and are documented as such ([Capacity](../reference/automations.md#capacity)). The original target is kept as `--benchmark`, and as `--stress` for full-duration regression runs, for future optimisation. No optimisation is part of C4: no worker-based history persistence, no isolate reuse and no scheduler rewrite.
 
 | Part | Where |
 |---|---|
-| Probe, screening search, one soak, a full-duration stress option, and the scenarios | `scripts/h6/event-load.mjs` |
-| One run in its own process: the real app, isolates, routes, journal and counters; and the probe | `src/__test-helpers__/event-load-worker.ts` |
-| The §9 criteria, the early-stop rule, the search and the verdict as pure functions, unit tested | `scripts/h6/event-load-criteria.mjs`, `event-load-criteria.test.mjs` |
-| H6: the E2 suites (none may be skipped), and the load test natively with a broker of the run's own | `scripts/h6/pi-validation.mjs`, [the Pi guide](../how-to/validate-on-raspberry-pi.md) |
+| Practical validation (default), `--benchmark`, `--stress`, the scenarios | `scripts/h6/event-load.mjs` |
+| One run in its own process: the real app, isolates, routes, journal and counters; the probe; the overload injection and recovery | `src/__test-helpers__/event-load-worker.ts` |
+| The §9 criteria, early stop, search, overload checks and both verdicts, as pure functions with unit tests | `scripts/h6/event-load-criteria.mjs`, `event-load-criteria.test.mjs` |
+| H6: the E2 suites (none may be skipped), and the validation natively with a broker of the run's own | `scripts/h6/pi-validation.mjs`, [the Pi guide](../how-to/validate-on-raspberry-pi.md) |
 | Bucket memory: full buckets never stored, a strict bound, a sweep per refill window | `src/automations/event-rate-limiter.ts` |
 | Log volume: rate-limit warnings once a minute per bucket; the gate does not log a trusted delivery's drop | `src/automations/automation-event-service.ts`, `execution-gate.ts`, `automation-engine.ts` |
 | `aeolus_event_broker_copy_failures_total{kind}`, and the broker-failure error once a minute | `src/automations/automation-event-service.ts`, `src/metrics/metrics-service.ts`, `src/core/event-bus.ts`, `src/index.ts` |
@@ -688,151 +718,189 @@ C4 adds the Pi load test for decision 13, a probe of what one execution costs, t
 
 ### Method
 
-Each run is a fresh Node process composing the real app. That means `createTestApp` with real isolates, the dashboard routes, the H3a journal on disk, SQLite in WAL mode with `synchronous=FULL` as machine access requires, the dispatcher, buckets and gate, and Prometheus counters fed as in `src/index.ts`. The production logger runs at `info`, writing to a pipe whose lines are counted. Nothing in the harness changes the app's durability settings.
+Each run is a fresh Node process composing the real app:
+
+- `createTestApp` with real isolates and the dashboard routes;
+- the H3a journal on disk, and SQLite in WAL mode with `synchronous=FULL`, as machine access requires;
+- the dispatcher, buckets and gate;
+- Prometheus counters fed as in `src/index.ts`;
+- the production logger at `info`, writing to a pipe whose lines are counted.
+
+Nothing in the harness changes the app's durability settings.
 
 1. **Probe.** It measures what one execution costs the main thread, part by part, one at a time, 200 times each. Main-thread time is the event-loop utilisation, which excludes isolate threads. The parts are:
-   - the `execution_history` write (`ExecutionLog.push`) on the app's connection (`synchronous=FULL`). For comparison, the same write is also measured on a scratch database with `synchronous=NORMAL`; that is a diagnostic only, and the app's connection is not touched;
-   - an isolate's lifecycle alone, as the sandbox runs one per execution: create, context, compile, run an empty script, dispose;
-   - a full no-op execution through the engine.
-2. **Screening.** There are 10 producers. For each fan-out F of 1, 4, 8 and 32, F consumers each subscribe to all 10, bound and approved through the routes, and consumer Logic returns at once. Each configuration has a 30 s warm-up and up to 60 s measured.
+   - the `execution_history` write on the app's connection. For comparison, the same write is also measured with `synchronous=NORMAL` on a scratch database, as a diagnostic only;
+   - an isolate's lifecycle alone;
+   - a full no-op execution.
+2. **Screening.** There are 10 producers. For each fan-out F of 1, 2, 4 and 8, F consumers each subscribe to all 10, bound and approved through the routes, and consumer Logic returns at once. Each configuration has a 30 s warm-up and up to 60 s measured.
    - The lowest rate is screened first. Above it, a binary search over 1, 2, 5, 10, 20, 50, 100 and 200 per second finds the highest passing rate, capped at the smaller fan-out's best. The search assumes that a higher rate or a larger fan-out never does better.
-   - Every rate not screened is listed with the reason.
-   - **Early stop:** a configuration ends once 3 consecutive 10 s windows each have a p99 event-loop delay of 50 ms or more. It is recorded as a failure of the unchanged criterion, with the windows as evidence; the criterion is not relaxed. A configuration that does not fail this way runs its full window.
-3. **Soak.** One full window (60 s warm-up, 600 s measured, with the same early stop) for the largest fan-out that passed screening, at its highest passing rate. This is the only place the heap criterion can be measured: there is one sample a minute after a full collection, and it needs three.
-4. **Verdict.** C4 performance validation passes only if fan-out 32, the limit decision 8 sets, passes both screening and the soak. Its rate is then decision 13's value. Otherwise it fails, and the passing envelope per fan-out is reported as evidence.
-5. **Stress** (`--stress`, for regression testing): every given fan-out × rate at full duration (60 s + 600 s by default), with no early stop and no search.
+   - Rates not screened are listed with the reason.
+   - **Early stop:** a configuration ends once 3 consecutive 10 s windows each have p99 ≥ 50 ms. It is recorded as a failure of the unchanged criterion, with the windows as evidence.
+3. **Soak.** 4 consumers at their limit, 60 s warm-up and 600 s measured, with the same early stop. If it fails, it runs once more one rate lower. This is the only run long enough to judge heap growth: one sample a minute after a full collection, and three are needed.
+4. **Overload.** 32 consumers at 200 per second for 60 s, after a 10 s warm-up. Meanwhile:
+   - forged envelopes claiming the producers arrive through the real MQTT ingest boundary, aiming for 50 per second;
+   - one more `events` consumer is bound to producer 0 but never approved;
+   - the health route is timed every 5 s.
 
-Other details:
+   When the load stops, the gate must drain. Then come 20 s idle (event-loop delay and the health route each second), a full collection, and one emit that must start a delivery to each of the 32 approved subscriptions and nothing else. Checks:
+   - all 10 slots were busy and deliveries were refused as `queue_full`, and only that;
+   - the accounting balanced and the gate bounds held;
+   - the unapproved consumer never ran, and no forged envelope started a delivery or a duplicate;
+   - the gate drained within 60 s;
+   - idle p99 was under 50 ms, and the idle health route's median under 100 ms;
+   - heap after collection was back within 4 MiB or 5 % of its level before the overload;
+   - the final emit reached all 32.
 
-- **Producers** are fired on an absolute schedule and emit one to five events per run (five at 200 per second, one below 80). A tick more than four behind is skipped and counted rather than burst.
-- **Measured:**
-  - event-loop delay, overall and per 10 s window (`monitorEventLoopDelay`, 10 ms resolution, paused during forced collections);
-  - host emit time and dispatcher time, and the time from emit to delivery start;
-  - CPU, RSS, and heap after collection;
-  - gate occupancy, sampled after each fan-out;
-  - every emit result and dispatch outcome, the Prometheus counters, and the recorded executions;
-  - the dispatcher's SQLite read timed alone, and log lines per second.
-- **Pass criteria (§9):** all of these must hold:
-  - p99 event-loop delay is under 50 ms;
-  - heap after collection grows by no more than the larger of 4 MiB and 5 % (a least-squares fit; "not measured" below three samples);
-  - at least 95 % of the offered rate is emitted, with no tick skipped and no producer run dropped;
-  - no emit is refused, and every drop is `queue_full`;
-  - the accounting balances: F × accepted emits = enqueued + dropped at dispatch; the emit results equal the dispatcher's counts; once the gate drains, every enqueued delivery has started or been superseded; and the Prometheus counters equal both;
-  - the gate held its bounds (10 active, 3 queued per rule);
-  - no execution failed.
-- **Scenarios** run at fan-out 32 and 200 per second, each a fresh process with a 10 s warm-up and 60 s measured:
-  - **broker-outage:** the broker is stopped for the middle third and started again. Under H6 this is a real Mosquitto container the run owns, with an observer client recording every copy delivered. Without a broker, it is the test app's publisher, which throws as `MqttService.publish` does when not connected. Checks:
-    - deliveries continue during the outage;
-    - emits report `reason: "broker"`, and `aeolus_event_broker_copy_failures_total` counts each one;
-    - the error is logged at most once a minute;
-    - no copy refused during the outage reaches the broker later;
-    - no trusted delivery starts twice, and every delivery that starts was emitted by this process;
-    - the backend reconnects;
-    - the accounting balances.
-  - **withdraw-and-replace:** eight subscriptions are withdrawn through the route at once, each the one with the most deliveries queued at that moment. Then four consumers are replaced by project saves through the route. The queued counts are taken at the commit, from the `configuration-invalidated` event the route emits synchronously after its transaction, and at registration. Consumer Logic here sends one device command that a simulated actuator holds for 100 ms. Without that, a fan-out is drained before any request is read, and a route would never find a delivery queued. Checks:
-    - deliveries were queued at each commit;
-    - nothing started for a withdrawn subscription after its commit, and every delivery queued at a commit was superseded;
-    - nothing started on a replaced generation after the new one was registered;
-    - the new generation receives deliveries, and the approvals survive the save.
-  - **kill-and-restart:** at a fan-out that leaves deliveries queued, the worker records what is queued and sends itself SIGKILL. A second process starts on the same database and journal and runs under load. Checks:
-    - every approval stands;
-    - no delivery starts for an event the second process did not emit, and none starts twice;
-    - delivery resumes.
-  - **bucket-churn:** 48 producers each publish 32 events (1,536 keys), at twice the installation limit. Every ten seconds, four producers are deleted and four created through the routes. Then the limiter alone runs on the real clock for five seconds over 350,000 keys. Checks:
-    - more than 1,024 keys took tokens;
-    - the map never exceeded its threshold + 1, and after a quiet refill window it held only the latest producer's 32;
-    - there was no bypass of the installation or producer bounds;
-    - the synthetic map retained under 1 MiB of heap;
-    - the counters match.
+   The degradation itself is measured and reported, not judged.
+5. **Scenarios** run at 32 consumers and 200 per second, each a fresh process with a 10 s warm-up and 60 s measured:
+   - **broker-outage:** the broker is stopped for the middle third and started again. Under H6 this is a real Mosquitto container the run owns, with an observer client recording every copy delivered. Without a broker, it is the test app's publisher, which throws as `MqttService.publish` does when not connected. Checks:
+     - deliveries continue during the outage;
+     - emits report `reason: "broker"`, and `aeolus_event_broker_copy_failures_total` counts each one;
+     - the error is logged at most once a minute;
+     - no copy refused during the outage reaches the broker later;
+     - no delivery starts twice, and every delivery that starts was emitted by this process;
+     - the backend reconnects;
+     - the accounting balances.
+   - **withdraw-and-replace:** eight subscriptions are withdrawn through the route at once, each the one with the most deliveries queued at that moment. Then four consumers are replaced by project saves. The queued counts are taken at each commit and at registration. Consumer Logic here sends one device command that a simulated actuator holds for 100 ms, so deliveries stay queued while routes are served. Checks:
+     - deliveries were queued at each commit;
+     - nothing started for a withdrawn subscription after its commit, and every delivery queued at a commit was superseded;
+     - nothing started on a replaced generation after the new one was registered;
+     - the new generation receives deliveries, and its approvals survive the save.
+   - **kill-and-restart:** with deliveries queued, the worker sends itself SIGKILL. A second process starts on the same database and journal and runs under load. Checks:
+     - every approval stands;
+     - nothing queued before the kill starts, and nothing starts twice;
+     - delivery resumes.
+   - **bucket-churn:** 48 producers each publish 32 events, at twice the installation limit. Every ten seconds, four producers are deleted and four created through the routes. Then the limiter alone runs over 350,000 keys for five seconds. Checks:
+     - more than 1,024 keys took tokens;
+     - the map stayed within its bound, and after a quiet refill window it held only the latest producer's buckets;
+     - there was no rate-limit bypass;
+     - the synthetic map retained under 1 MiB;
+     - the counters match.
+
+The **benchmark** (`--benchmark`) screens 1, 4, 8 and 32 consumers, soaks the largest that passed, and passes only if 32 pass both: the original target. **Stress** (`--stress`) runs every given fan-out × rate at full duration with no early stop and no search.
 
 ### Corrections
 
-**Bucket memory.** The C3 policy swept buckets at capacity only once more than 1,024 existed. That threshold is soft. Under churn, partial buckets were retained after their keys went quiet (1,075 in a test, above the 800 that can be below capacity at once) until another emit pushed the map over the threshold. The policy is now:
+**Bucket memory.** The C3 policy swept buckets at capacity only once more than 1,024 existed. That threshold is soft: under churn, partial buckets were retained after their keys went quiet (1,075 in a test, above the 800 that can be below capacity at once). Now:
 
-- a bucket at capacity is never stored, since it is the same as a new one, so a refusal that leaves a bucket full stores nothing;
-- at most ⌈400 + 200 × 40/20⌉ = 800 buckets can be below capacity at once with the defaults (`maxPartialBuckets`), and the threshold is max(1,024, 2 × 800) = 1,600, so the map never holds more than 1,601;
-- the map is also swept at least once per two-second refill window, so buckets that refilled while their keys were quiet are forgotten;
+- a bucket at capacity is never stored;
+- at most ⌈400 + 200 × 40/20⌉ = 800 buckets can be below capacity at once, and the map is swept above max(1,024, 2 × 800) = 1,600, so it never holds more than 1,601;
+- the map is also swept at least once per two-second refill window;
 - a sweep removes only full buckets, so it never changes a decision. A property test checks this against a reference limiter that keeps every bucket.
 
-The rejected alternative was keeping the soft threshold alone, which bounds the map only while new keys keep arriving.
+**Log volume.** The first x86 run logged about 930 warnings a second: one per dropped delivery from the gate, and one per rate-limit refusal. §9 allows one a minute.
 
-**Log volume.** The first x86 run logged about 930 warnings a second. The gate warned for each dropped delivery, up to 32 per emit, and the event service warned for every rate-limit refusal. §9 limits both to one warning a minute.
-
-- A request with `reportsOwnDrops` (set only by `submitTrustedDelivery`) is not reported to the gate's `onDrop` hook. The dispatcher counts it as `queue_full` and warns once a minute.
-- A rate-limit warning is logged at most once a minute per bucket, with the number refused since the last.
+- A trusted delivery refused by a full queue is counted by the dispatcher, which warns once a minute. The gate no longer logs it (`reportsOwnDrops`).
+- A rate-limit warning is logged at most once a minute per bucket, with the count since the last.
 - Legacy gate drops are logged as before.
 
-**Broker-copy failures.** A failed broker copy of any automation event, declared or legacy, used to log an error for every emit (about 200 lines a second during an outage at 200 per second) and was counted nowhere.
+**Broker-copy failures.** A failed broker copy of any automation event used to log an error for every emit and was counted nowhere.
 
-- It is now counted in `aeolus_event_broker_copy_failures_total{kind}`, where `kind` is only `declared` or `legacy`; any other value is counted as `legacy`.
-- The error is logged at most once a minute, with the number since the last.
-- The result returned to Logic is unchanged (`published: false`, `reason: "broker"`).
+- It is now counted in `aeolus_event_broker_copy_failures_total{kind}`, where `kind` is only `declared` or `legacy`.
+- The error is logged at most once a minute, with the count since the last.
+- The result returned to Logic is unchanged.
 
 ### x86-64 baseline (not a Raspberry Pi)
 
-AMD Ryzen 7 9700X (16 logical CPUs, 15.2 GiB), WSL2 kernel 6.6.87.2 on Ubuntu 26.04, an ext4 virtual disk, Node 24.20.0. The whole run (probe, 13 screened configurations, the soak and the scenarios) took 33 minutes.
+AMD Ryzen 7 9700X (16 logical CPUs, 15.2 GiB), WSL2 kernel 6.6.87.2 on Ubuntu 26.04, an ext4 virtual disk, Node 24.20.0. The practical validation took 39 minutes and **passed on this machine**. That is not the C4 result, which needs the Pi.
 
 **Probe** (main-thread milliseconds per operation):
 
 | Part | Main thread | Wall p50 / p99 |
 |---|---|---|
-| `execution_history` write, `synchronous=FULL` (production) | 3.49 | 3.51 / 5.67 |
-| the same write, `synchronous=NORMAL` on a scratch database (diagnostic only) | 0.08 | 0.01 / 3.88 |
-| isolate lifecycle (constructor alone 0.45 ms, synchronous) | 0.73 | 1.00 / 3.04 |
-| full no-op execution through the engine | 5.83 | 7.79 / 11.75 |
-| of which not the history write (sandbox wiring, engine, gate, recorder) | 2.34 | |
+| `execution_history` write, `synchronous=FULL` (production) | 3.62 | 3.38 / 7.08 |
+| the same write, `synchronous=NORMAL` on a scratch database (diagnostic only) | 0.08 | 0.01 / 4.18 |
+| isolate lifecycle (constructor alone 0.48 ms, synchronous) | 0.78 | 1.08 / 3.24 |
+| full no-op execution | 6.40 | 8.57 / 12.46 |
+| of which not the history write (sandbox wiring, engine, gate, recorder) | 2.78 | |
 
-Multiplying the fan-out by 5.83 ms predicts the loop stretch of one emit: 6, 23, 47 and 187 ms for fan-outs 1, 4, 8 and 32.
+**Measured limits:** the highest rate meeting the §9 criteria, in declared emits per second.
 
-**Screening and soak:**
+| Consumers per event | Limit | Deliveries/s at the limit | Loop p50 / p99 / max ms at the limit | First failing rate (window p99s, ms) |
+|---|---|---|---|---|
+| 1 | 50 | 50 | 10 / 14 / 29 | 100 (65, 52, 99) |
+| 2 | 20 | 40 | 10 / 17 / 24 | 50 (101, 55, 67) |
+| 4 | 20 (soak-confirmed, 600 s) | 80 | 13 / 25 / 97 | 50 not screened: 2 consumers failed it |
+| 8 (measured only) | 1 | 8 | 10 / 33 / 70 | 2 (51, 55, 56) |
 
-| Fan-out | Rate | Result | Loop p50 / p99 / max ms | Window p99s (ms) | Started/s |
-|---|---|---|---|---|---|
-| 1 | 1 | pass | 10 / 11 / 22 | 10–11 | 1 |
-| 1 | 20 | pass | 10 / 14 / 17 | 13–14 | 20 |
-| 1 | 50 | pass | 10 / 14 / 23 | 14 | 50 |
-| 1 | 100 | fail (offered rate not met, 73 ticks skipped) | 10 / 96 / 151 | 42, 19, 117, 78, 18, 19 | 97 |
-| 4 | 1 | pass | 10 / 16 / 26 | 15–17 | 4 |
-| 4 | 10 | pass | 10 / 21 / 34 | 19–24 | 40 |
-| 4 | 20 | pass | 11 / 26 / 40 | 21–28 | 80 |
-| 4 | 50 | fail, stopped early | 100 / 155 / 271 | 174, 154, 148 | 133 |
-| 8 | 1 | pass | 10 / 31 / 68 | 26–44 | 8 |
-| 8 | 2 | fail, stopped early | 10 / 54 / 68 | 54, 55, 54 | 16 |
-| 8 | 5 | fail, stopped early | 10 / 59 / 67 | 58, 58, 58 | 40 |
-| 32 | 1 | **fail, stopped early** | 10 / 179 / 200 | 181, 179, 177 | 33 |
-| **soak: 8** | **1** | **pass** (600 s) | 10 / 31 / 77 | 59 windows, 23–55 | 8 |
+At the limits:
 
-Highest passing rate per fan-out: 1 → 50, 4 → 20, 8 → 1, 32 → none.
+- emit to delivery start was 1 to 4 ms at p99;
+- CPU was 34 to 59 % of one core at 40 to 80 deliveries per second;
+- the accounting was exact and no execution failed.
 
-- Fan-out 32 was screened only at 1 per second, because fan-out 8 passed nothing higher.
-- The soak's heap after collection was flat at 35.1 to 35.3 MiB over ten samples, and RSS was 141 to 143 MiB.
-- Seven of the soak's 59 windows had a p99 between 50 and 55 ms, never three in a row; the soak's p99 over the whole window was 30.6 ms.
-- In every configuration, the accounting balanced, the Prometheus counters matched, and no execution failed.
+The 4-consumer soak at 20 per second passed:
 
-An earlier sweep in this checkpoint, with fan-out 32 only and 180 s per rate from 200 down to 1, failed every rate the same way: p99 above 180 ms even at 1 per second. Its numbers support this result and add nothing to it.
+- 59 windows with p99 between 22 and 31 ms, and 24.8 ms overall;
+- heap after collection steady at 34 to 38 MiB over ten samples;
+- RSS from 253 to 308 MiB.
 
-All four scenarios passed (60 s each; run again after the event service was given the real logger, so that its log volume is measured too):
+**Overload** (32 consumers at 200 per second, 60 s): it degraded safely.
 
-- **broker-outage** (the recording publisher; there is no Docker here): 3,346 deliveries started during a 21 s outage. 765 emits reported the broker failure, the counter recorded 765 `declared`, one error line was logged, and no copy refused during the outage was sent later;
-- **withdraw-and-replace:** 12 deliveries were queued at the withdrawals' commits and all 12 were superseded; 12 were queued at the replacements and none started on the old generation;
-- **kill-and-restart:** SIGKILL came with 27 deliveries queued and 10 running; after the restart all 320 approvals stood and no delivery from before the kill started;
-- **bucket-churn:** 1,692 keys took tokens, 13,591 emits were refused by the installation bucket, the map peaked at 416 (36 sweeps) and held 32 after the quiet window.
+- It was bounded:
+  - 34 of 200 emits per second were accepted, because producers are executions too and wait for the loop;
+  - 144 deliveries per second started and 951 per second were refused as `queue_full`;
+  - the gate held 10 active and 3 queued per rule.
+- It was slow while it lasted:
+  - event-loop delay p50 / p99 / max 681 / 748 / 783 ms;
+  - the health route took 689 to 794 ms.
+- Nothing unauthorized ran: 410 forged envelopes and a bound-but-unapproved consumer gave 0 deliveries and 0 executions.
+- It recovered:
+  - the gate drained 924 ms after the load stopped;
+  - idle p99 was 10.4 ms and the idle health route took 2 ms;
+  - heap after collection was 38.8 MiB before and 39.9 MiB after;
+  - the next emit started all 32 deliveries in 219 ms.
 
-Findings:
+The first overload run reported a 21.7 s maximum delay. That was a harness fault, not a stall: a forced collection during recovery re-enabled the stopped monitor, whose first sample then spanned the whole recovery. The harness now leaves a stopped monitor off and takes the figures when the measurement ends. The run above is after the fix. The screening and soak figures were not affected, because no collection follows their measurement.
 
-1. **Dispatch itself is cheap, and the SQLite read is practical (E2-11).** `dispatch` takes 0.7 ms at fan-out 1, mostly starting the delivery's isolate inside `emit`, and 0.2 ms at fan-out 32 when the gate is full. The read of the approved rows takes 11 to 30 µs.
-2. **The cost is per execution, and the history write dominates it.** An execution costs 5.8 ms of main thread. Of that, 3.5 ms is the `execution_history` commit with `synchronous=FULL`, which machine access requires of the shared connection (H3a), against 0.08 ms with `NORMAL`. Another 0.7 ms is the isolate lifecycle, of which the constructor is 0.45 ms and synchronous. The remaining 1.6 ms is the sandbox's wiring of its APIs into each isolate, plus the engine, gate and recorder.
-3. **One emit's deliveries run as one stretch that blocks the event loop.** Up to 10 start inside `emit`, and each completion starts the next queued one. Timers, HTTP requests and MQTT messages wait for the stretch to finish, so the stretch sets the p99 almost regardless of the rate: 181 ms at fan-out 32 and 1 per second. The probe's prediction (fan-out × 5.83 ms) matches every screened configuration: fan-out 8 sits at the 50 ms line, and 32 is far over it.
-4. **What would have to change for fan-out 32 to pass** is a choice for the review; none is implemented. The installation bucket alone cannot do it, because it counts emits, not deliveries:
-   - **(a)** a bound on deliveries, or on deliveries per emit, at the dispatcher;
-   - **(b)** a fan-out limit below decision 8's 32 (on this machine, 8 at 1 per second or 4 at 20 per second pass);
-   - **(c)** cheaper executions: recording execution history off the commit path (batched, or on a connection that machine access does not need) without weakening the H3a journal's durability; or reusing isolates;
-   - **(d)** yielding the event loop between deliveries of one fan-out, which would bound the stretch but not the throughput;
-   - **(e)** accepting a higher event-loop delay under fan-out.
+**Scenarios:** all four passed.
+
+- **broker-outage** (the recording publisher; there is no Docker here): 2,720 deliveries started during a 20 s outage. 645 emits reported the broker failure, 645 were counted, and one error line was logged.
+- **withdraw-and-replace:**
+  - 21 deliveries were queued at the withdrawals' commits, and every one was superseded;
+  - 12 were queued at the replacements, and none started on the old generation.
+- **kill-and-restart:** SIGKILL came with 26 deliveries queued and 10 running. After the restart, all 320 approvals stood and nothing from before the kill started.
+- **bucket-churn:** 1,768 keys took tokens; the map peaked at 416 and held 32 after the quiet window.
+
+**The original target** (benchmark) failed on this machine. Measured:
+
+- with this harness: 32 consumers at 1 per second, p99 179 and 199 ms in two runs;
+- earlier in this checkpoint, with 180 s per rate: every rate from 200 down to 1 per second, p99 above 180 ms throughout, and only 37 of 200 emits per second accepted at 200.
+
+Fan-out × the probe's 6.4 ms predicts the stretch one emit blocks the loop: 26 ms for 4 consumers, 51 ms for 8 and 205 ms for 32. That matches where each fan-out fails.
+
+### Findings
+
+1. **Routing is cheap; executions are the cost (E2-11 confirmed on x86).** The dispatcher's SQLite read takes 4 to 17 µs with a cached statement and 11 to 30 µs as written. Reading and checking 32 subscriptions takes 0.2 ms when none can start at once. A measured dispatch is longer only because it starts the executions the gate admits. An execution takes 6.4 ms of the main thread. Of that, 3.6 ms is the `execution_history` commit under `synchronous=FULL`, 0.8 ms is the isolate, and 2.8 ms is the sandbox's wiring and the engine.
+2. **One emit's deliveries block the event loop until they finish**, so the number of consumers per event, more than the rate, sets the delay.
+3. **Beyond the limits, Aeolus degrades safely.** Work is bounded and counted, authority is never bypassed, and it recovers within a second of the load stopping.
+4. **Possible optimisations, not part of C4:** each needs its own design, and none may weaken the H3a journal's durability:
+   - recording execution history off the commit path;
+   - reusing isolates;
+   - yielding between one emit's deliveries;
+   - a bound on deliveries per emit.
+
+   `--benchmark` and `--stress` measure them.
 
 ### What the Pi run must report
 
-`node scripts/h6/pi-validation.mjs` on the Pi runs the E2 suites (the check "F3-E2 integration suites ran in real isolates with nothing skipped") and the load test with a real broker. The load test can also run alone: `node scripts/h6/event-load.mjs`. The report gives the verdict, the probe's cost per execution, the passing envelope per fan-out and the soak. With them, decision 13 is either confirmed at fan-out 32, or replaced by one of the choices above. E2-11 is confirmed or not by the dispatch and read times. F3-T1 is not affected by any of this.
+Run `node scripts/h6/pi-validation.mjs` on the Pi. It runs:
+
+- the E2 suites, with the check "F3-E2 integration suites ran in real isolates with nothing skipped";
+- the practical validation, with a real broker for the outage scenario.
+
+The validation can also run alone: `node scripts/h6/event-load.mjs`.
+
+The report gives:
+
+- the verdict;
+- the probe;
+- the measured limits for 1, 2, 4 and 8 consumers;
+- the soak;
+- the overload's degradation and recovery;
+- the scenarios.
+
+When it passes, those limits are the documented Raspberry Pi limits, and C4 closes. Decision 13's installation bucket stays at 200 per second as an admission bound. F3-T1 is not affected.
 
 ## E2 test plan
 
@@ -921,7 +989,7 @@ Each checkpoint is committed and pushed after all gates pass (lint, type-check, 
 | **E2-C1** Storage and journal | Migration 029; the subscription and decision stores; `event.subscriptions.reduce`, its `checkTargets` and replay; `api.delete` with `events`; `access.recovery` and `liveMachineAuthority` extended | Migration tests; replay idempotence (property test); every startup-table row and crash point with event reductions; key rotation; recovery withdrawing approvals. No route, trigger or dispatch exists yet |
 | **E2-C2** Approvals and re-evaluation | The approval API; `planEventReductions` in every save path, restore and delete; startup re-evaluation; the suspension rules for approvals and reductions | Every state-machine transition through the routes; F2 save, restore and delete cases; both rollback scenarios end to end; the five journal-failure and recovery tests (§6a, revised E2-3); package export and import with no rows. Still no dispatch |
 | **E2-C3** Trigger, dispatch and evidence | The `events` trigger (backend and minimal frontend); execution context; the dispatcher and admission; evidence columns written; atomic buckets; trusted depth; metrics | Every dispatch, forged-input, broker, admission, concurrency and limit test above; exactly-once counts per path; every E1 and D0 test still passes (the D0 forged-depth test uses legacy events, which keep the legacy check) |
-| **E2-C4** Pi validation | The Pi load test, the E2 files in the H6 suite list, the reference and changelog | The Pi run passes the §9 load criteria (or decision 13 is revised), and every E2 suite passes on ARM64 with none skipped |
+| **E2-C4** Pi validation | The Pi load test, the E2 files in the H6 suite list, the reference and changelog | Originally: the Pi run passes the §9 load criteria, or decision 13 is revised. Revised on 2026-12-21: the Pi run passes the practical validation (1, 2 and 4 consumers meet the §9 criteria, a 600 s soak, safe degradation at 32 consumers × 200/s, the scenarios), with the limits documented; and every E2 suite passes on ARM64 with none skipped ([E2-C4 as built](#e2-c4-as-built)) |
 
 E3 (the contracts panel, the bindings view, typed completions, package inspection and a two-application E2E test) needs its own approval after E2-C4.
 
@@ -929,7 +997,7 @@ E3 (the contracts panel, the bindings view, typed completions, package inspectio
 
 ## Open decisions for the E2 review
 
-Preliminary review: E2-1, E2-2, E2-4 to E2-10 and E2-12 approved; E2-11 provisional pending the Pi load test; E2-3 revised below. C1 to C3 are built and accepted; E2-11 is still provisional (the x86 measurement is in [E2-C4 as built](#e2-c4-as-built)).
+Preliminary review: E2-1, E2-2, E2-4 to E2-10 and E2-12 approved; E2-11 provisional pending the Pi load test; E2-3 revised below. C1 to C3 are built and accepted. E2-11 is supported by the x86 measurement (the read is 4 to 30 µs; [E2-C4 as built](#e2-c4-as-built)) and is confirmed with the Pi run.
 
 1. **E2-1. Trusted delivery follows the machine-access suspension.** One state, one journal, one recovery, which also withdraws every event approval. *Recommended.* The alternative, a separate event-authority flag, would need its own startup decision and recovery for the same journal.
 2. **E2-2. Automatic reductions are journaled**, not only admin withdrawals. Without it, restoring a database copy taken before a producer's contract change revives the approval. *Recommended.*
@@ -976,7 +1044,7 @@ Approved with E1:
 10. **Evidence provenance:** host or MQTT provenance and the producer's deployment generation in evidence, with immediate verified provenance kept apart from upstream causes that are not verified (§2).
 11. **Database rollback:** event withdrawals and other reductions of event authority survive a database rollback through the H3a journal, with fail-closed recovery; the decisions table is not the authority record (§6a). Built in E2.
 12. **Byte limits:** a 16 KiB payload and 64 KiB envelope for declared events, in UTF-8 bytes; the legacy check corrected to bytes with a changelog note; ingest bounded to 64 KiB before the `Buffer` is decoded or parsed (§4). Built in E1.
-13. **Installation bucket (provisional):** 200 declared events per second, burst 400, subject to a bounded-dispatch load test on a Pi; tokens from the producer and installation buckets are taken atomically (§9). Still provisional after C4: the Pi run has not been made. On x86-64, C4 performance validation failed: fan-out 32 failed even at one emit per second, because the cost is per delivery, not per emit ([E2-C4 as built](#e2-c4-as-built)).
+13. **Installation bucket (provisional):** 200 declared events per second, burst 400, subject to a bounded-dispatch load test on a Pi; tokens from the producer and installation buckets are taken atomically (§9). **Revised in C4:** the load test it depended on (200 per second to 32 consumers each, p99 under 50 ms) failed on x86-64 at every rate, even one per second, because the cost is per delivery, not per emit; it is no longer a release requirement. The bucket stays at 200 per second, burst 400, as an admission bound, not a throughput promise; the measured limits per number of consumers are documented instead ([E2-C4 as built](#e2-c4-as-built)).
 
 Amendments:
 

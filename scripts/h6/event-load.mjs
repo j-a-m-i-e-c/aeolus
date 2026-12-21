@@ -3,41 +3,51 @@
 // scenarios (docs/architecture/application-events.md §9, decision 13). Each run is a fresh
 // process: src/__test-helpers__/event-load-worker.ts, the real app with real isolates.
 //
-//   node scripts/h6/event-load.mjs          probe, screening, one soak, then the scenarios
+//   node scripts/h6/event-load.mjs              the practical C4 validation (default)
+//   node scripts/h6/event-load.mjs --benchmark  the original §9 benchmark (fan-out 32), kept for
+//                                               future optimisation; not a C4 gate
 //
+// Practical validation (the revised C4 acceptance, application-events.md "E2-C4 as built"):
 // 1. Probe: what one execution costs the main thread, part by part (the execution-history
 //    write, an isolate's lifecycle, a full no-op execution), a minute or less.
-// 2. Screening: 10 producers, and per fan-out F (1, 4, 8, 32) F consumers each subscribed
+// 2. Screening: 10 producers, and per fan-out F (1, 2, 4 and 8) F consumers each subscribed
 //    to all 10 producers, bound and approved through the routes; consumer Logic returns at
 //    once. Each configuration runs a short window (30 s warm-up, 60 s measured) and stops
 //    early once 3 consecutive 10 s windows each have p99 event-loop delay ≥ 50 ms; that is
-//    recorded as a failure of the unchanged criterion. Per fan-out, the lowest rate is
+//    recorded as a failure of the unchanged §9 criteria. Per fan-out, the lowest rate is
 //    screened, then a binary search finds the highest passing rate, bounded by the smaller
 //    fan-out's (a higher rate or fan-out is assumed never to do better). Rates not screened
-//    are listed as not run.
-// 3. Soak: one full window (60 s warm-up, 600 s measured) of the largest fan-out that passed,
-//    at its highest passing rate, with the same early stop.
-// 4. Scenarios at fan-out 32 and --scenario-rate: a broker outage, withdrawal and consumer
+//    are listed as not run. The result is each fan-out's measured limit.
+// 3. Soak: one full window (60 s warm-up, 600 s measured, same early stop) of the largest
+//    required fan-out (4) at its limit; if it fails, once more at the next lower rate.
+// 4. Overload: fan-out 32 at --overload-rate (200/s) for 60 s, far beyond the limits, with
+//    forged envelopes through MQTT ingest and a consumer bound but never approved; then an
+//    idle recovery window and one emit that must reach every subscription. Pass means safe
+//    degradation (bounded, nothing unauthorized, recovery), not throughput.
+// 5. Scenarios at fan-out 32 and --scenario-rate: a broker outage, withdrawal and consumer
 //    replacement with deliveries queued, SIGKILL and restart, bucket-map churn.
+// It PASSES when fan-outs 1, 2 and 4 pass at the lowest rate at least, the soak passes, the
+// overload degrades safely and every scenario passes. Fan-out 8 is measured, not required.
 //
-// C4 performance validation PASSES only if fan-out 32 passes screening and the soak; its
-// rate is decision 13's value. Otherwise it FAILS, with the passing envelope as evidence.
+// --benchmark screens fan-outs 1, 4, 8 and 32, soaks the largest that passed and PASSES only
+// if fan-out 32 passes screening and the soak (the original decision-13 target).
 //
 // Options:
-//   --fanouts 1,4,8,32  --rates 1,2,5,10,20,50,100,200
+//   --fanouts <list>  --rates 1,2,5,10,20,50,100,200
 //   --screen-warmup 30 --screen-seconds 60 --fail-windows 3
 //   --soak-warmup 60 --soak-seconds 600 --no-soak
+//   --overload-rate 200 --overload-seconds 60 --recovery-seconds 20
 //   --stress            regression: every fan-out × rate given, full duration (--stress-warmup
 //                       60, --stress-seconds 600), no early stop and no search
 //   --scenario-seconds 60 --scenario-rate 200
-//   --only probe|screen|scenarios
+//   --only probe|screen|overload|scenarios
 //   --mqtt-url <url> --mqtt-container <name>
 //                       a real broker for the outage: an anonymous listener this run may stop
 //                       and start (H6 starts one)
 //   --out <dir> --keep  results directory; keep the databases
 //
-// Results: <out>/event-load.json and event-load.md. Exit 0 only when performance validation
-// passed (or, with --stress, every configuration passed) and every scenario passed.
+// Results: <out>/event-load.json and event-load.md. Exit 0 only when the validation (or the
+// benchmark, or with --stress every configuration) passed and every scenario passed.
 import { fork } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -46,7 +56,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
   LOOP_P99_LIMIT_MS, accounting, batchFor, countLogLine, earlyStop, evaluateBroker, evaluateChurn, evaluateDequeue, evaluateLoad, evaluateRestart, passed,
-  searchHighestPassing, verdict,
+  evaluateOverload, practicalVerdict, searchHighestPassing, verdict,
 } from "./event-load-criteria.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -55,7 +65,11 @@ const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(name);
 const option = (name, fallback) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : fallback; };
 const list = (name, fallback) => option(name, fallback).split(",").map(Number).filter((n) => n > 0).sort((a, b) => a - b);
-const FANOUTS = list("--fanouts", "1,4,8,32");
+const BENCHMARK = flag("--benchmark");
+const FANOUTS = list("--fanouts", BENCHMARK ? "1,4,8,32" : "1,2,4,8");
+/** Practical validation: these must pass; the others in FANOUTS are measured only. */
+const REQUIRED = [1, 2, 4].filter((f) => FANOUTS.includes(f));
+const OVERLOAD = { rate: Number(option("--overload-rate", "200")), seconds: Number(option("--overload-seconds", "60")), recoverySeconds: Number(option("--recovery-seconds", "20")) };
 const RATES = list("--rates", "1,2,5,10,20,50,100,200");
 const SCREEN = { warmupSeconds: Number(option("--screen-warmup", "30")), seconds: Number(option("--screen-seconds", "60")) };
 const SOAK = { warmupSeconds: Number(option("--soak-warmup", "60")), seconds: Number(option("--soak-seconds", "600")) };
@@ -156,8 +170,9 @@ function summary(r) {
 const report = {
   started: new Date().toISOString(),
   host: { arch: process.arch, platform: process.platform, release: os.release(), cpus: os.cpus().length, cpuModel: os.cpus()[0]?.model ?? null, totalMemMiB: Math.round(os.totalmem() / 1048576), node: process.version },
-  plan: { fanouts: FANOUTS, rates: RATES, screen: SCREEN, soak: flag("--no-soak") ? null : SOAK, stress: STRESS, failWindows: FAIL_WINDOWS, limitMs: LOOP_P99_LIMIT_MS },
-  probe: null, screened: [], soak: null, stress: [], verdict: null, scenarios: {},
+  plan: { kind: STRESS ? "stress" : BENCHMARK ? "benchmark" : "practical", fanouts: FANOUTS, required: BENCHMARK ? [] : REQUIRED, rates: RATES, screen: SCREEN,
+    soak: flag("--no-soak") ? null : SOAK, overload: BENCHMARK ? null : OVERLOAD, stress: STRESS, failWindows: FAIL_WINDOWS, limitMs: LOOP_P99_LIMIT_MS },
+  probe: null, screened: [], soaks: [], overload: null, stress: [], verdict: null, benchmark: null, scenarios: {},
 };
 const save = () => {
   fs.writeFileSync(path.join(OUT, "event-load.json"), JSON.stringify(report, null, 1));
@@ -170,7 +185,13 @@ function markdown() {
   const lines = ["# F3-E2-C4 event-dispatch load test", "", `${report.started}; ${h.cpuModel ?? "?"} (${h.cpus} CPUs, ${h.totalMemMiB} MiB), ${h.platform} ${h.release} ${h.arch}, Node ${h.node}.`];
   if (report.verdict) {
     const v = report.verdict;
-    lines.push("", `## C4 performance validation: **${v.result}**`, "", `${v.reason}.${v.decision13Rate ? ` Decision 13: ${v.decision13Rate} declared events per second.` : ""}`, "",
+    lines.push("", `## C4 practical validation: **${v.result}**`, "", `${v.reason}.`, "",
+      `Measured limits (highest rate passing the §9 criteria in screening, declared emits per second): ${Object.entries(v.limits).map(([f, r]) => `${f} consumer${f === "1" ? "" : "s"} → ${r ?? "none"}`).join("; ")}.`,
+      v.soakConfirmed ? `Soak-confirmed: ${v.soakConfirmed.fanOut} consumers at ${v.soakConfirmed.rate}/s for ${SOAK.seconds} s.` : "No soak passed.");
+  }
+  if (report.benchmark) {
+    const v = report.benchmark;
+    lines.push("", `## Benchmark (original §9 target, fan-out 32): **${v.result}**`, "", `${v.reason}.${v.decision13Rate ? ` Rate: ${v.decision13Rate} declared events per second.` : ""}`, "",
       `Highest passing rate per fan-out (screening): ${Object.entries(v.envelope).map(([f, r]) => `${f} → ${r ?? "none"}`).join("; ")}.`);
   }
   if (report.probe) {
@@ -196,7 +217,13 @@ function markdown() {
   if (report.screened.length) {
     lines.push("", `## Screening (${SCREEN.warmupSeconds} s warm-up + up to ${SCREEN.seconds} s; early stop after ${FAIL_WINDOWS} consecutive 10 s windows with p99 ≥ ${LOOP_P99_LIMIT_MS} ms)`, "", ...rows(report.screened));
   }
-  if (report.soak) lines.push("", `## Soak (${SOAK.warmupSeconds} s warm-up + ${SOAK.seconds} s)`, "", ...rows([report.soak]), ...details(report.soak));
+  if (report.soaks.length) lines.push("", `## Soak (${SOAK.warmupSeconds} s warm-up + ${SOAK.seconds} s)`, "", ...rows(report.soaks), ...report.soaks.flatMap(details));
+  if (report.overload) {
+    const o = report.overload;
+    lines.push("", `## Overload: fan-out 32 at ${OVERLOAD.rate}/s for ${OVERLOAD.seconds} s, then ${OVERLOAD.recoverySeconds} s idle (safe degradation, not throughput)${o.error ? " (**did not complete**)" : ""}`, "");
+    if (o.error) lines.push(o.error);
+    else lines.push(...rows([o.entry]), "", ...(o.notes ?? []).map((n) => `- ${n}`), "", ...checkTable(o.checks));
+  }
   if (report.stress.length) lines.push("", `## Stress (${STRESS.warmupSeconds} s warm-up + ${STRESS.seconds} s, no early stop)`, "", ...rows(report.stress), ...report.stress.flatMap(details));
   if (report.screened.length) lines.push("", "## Screening details", ...report.screened.flatMap(details));
   for (const [name, s] of Object.entries(report.scenarios)) {
@@ -250,12 +277,52 @@ async function screen() {
     hi = Math.max(0, best);
     save();
   }
-  // One soak: the largest fan-out that passed, at its highest passing rate.
-  const passing = report.screened.filter((e) => e.status === "pass").sort((a, b) => b.fanOut - a.fanOut || b.rate - a.rate);
-  if (!flag("--no-soak") && passing.length) {
-    report.soak = await measure("soak", passing[0].fanOut, passing[0].rate, SOAK, true);
+  if (flag("--no-soak")) return;
+  if (BENCHMARK) {
+    // The benchmark: one soak of the largest fan-out that passed, at its highest passing rate.
+    const passing = report.screened.filter((e) => e.status === "pass").sort((a, b) => b.fanOut - a.fanOut || b.rate - a.rate);
+    if (passing.length) report.soaks.push(await measure("soak", passing[0].fanOut, passing[0].rate, SOAK, true));
+    save();
+    return;
   }
-  report.verdict = verdict({ screened: report.screened, soak: report.soak });
+  // Practical: soak the largest required fan-out at its limit; if that fails, once more one rate lower.
+  const target = [...REQUIRED].reverse().find((f) => report.screened.some((e) => e.fanOut === f && e.status === "pass"));
+  if (target === undefined) return;
+  const best = Math.max(...report.screened.filter((e) => e.fanOut === target && e.status === "pass").map((e) => e.rate));
+  const first = await measure("soak", target, best, SOAK, true);
+  report.soaks.push(first);
+  save();
+  const lower = RATES.filter((r) => r < best).pop();
+  if (first.status !== "pass" && lower !== undefined) {
+    report.soaks.push(await measure("soak", target, lower, SOAK, true));
+    save();
+  }
+}
+
+async function overload() {
+  const name = "overload-f32";
+  try {
+    const result = await work(name, { fresh: true, consumers: 32, rate: OVERLOAD.rate, batch: batchFor(OVERLOAD.rate), warmupSeconds: 10, seconds: OVERLOAD.seconds, track: true,
+      overload: { forgedPerSecond: 50, recoverySeconds: OVERLOAD.recoverySeconds } });
+    const checks = evaluateOverload(result, { fanOut: 32 });
+    const r = result.recovery;
+    const health = r.healthDuringOverloadMs.length ? `${Math.min(...r.healthDuringOverloadMs).toFixed(0)}–${Math.max(...r.healthDuringOverloadMs).toFixed(0)} ms` : "-";
+    report.overload = {
+      passed: passed(checks), checks,
+      entry: { fanOut: 32, rate: OVERLOAD.rate, batch: batchFor(OVERLOAD.rate), status: passed(checks) ? "pass" : "fail", checks, summary: summary(result) },
+      notes: [
+        `Degradation, measured not required: event-loop delay p50 / p99 / max ${summary(result).loopDelayMs} ms; ${summary(result).acceptedPerSecond} of ${OVERLOAD.rate} emits/s accepted (producers are executions too, and wait for the loop); ${summary(result).deliveriesStartedPerSecond} deliveries/s started; ${summary(result).queueFullPerSecond}/s refused as queue_full; the health route took ${health} during the overload.`,
+        `Recovery: the gate drained ${Math.round(r.drainMs)} ms after the load stopped; idle p99 ${r.idleLoopDelayMs.p99.toFixed(1)} ms; one emit then started all ${r.probe.started} deliveries in ${r.probe.ms.toFixed(0)} ms.`,
+        `Authority: ${r.forgedInjected} forged envelopes through MQTT ingest and a bound-but-unapproved consumer; ${result.track.foreignStarts} foreign deliveries, ${r.unapprovedExecutions} unapproved executions.`,
+      ],
+    };
+    console.log(`   ${report.overload.passed ? "pass" : "FAIL"}`);
+    for (const c of checks.filter((c) => c.ok === false)) console.log(`   FAIL ${c.name}: ${c.detail}`);
+  } catch (error) {
+    report.overload = { passed: false, error: error instanceof Error ? error.message : String(error), checks: [{ name: "completed", ok: false, detail: String(error) }] };
+    console.log(`   did not complete: ${report.overload.error}`);
+  }
+  cleanSite(name);
   save();
 }
 
@@ -333,13 +400,20 @@ try {
   if (!ONLY || ONLY === "probe") await probe();
   if (STRESS) await stress();
   else if (!ONLY || ONLY === "screen") await screen();
+  if (!STRESS && !BENCHMARK && (!ONLY || ONLY === "overload")) await overload();
   if (!ONLY || ONLY === "scenarios") await scenarios();
+  if (!STRESS && report.screened.length) {
+    if (BENCHMARK) report.benchmark = verdict({ screened: report.screened, soak: report.soaks[0] ?? null });
+    else if (!ONLY) report.verdict = practicalVerdict({ screened: report.screened, soaks: report.soaks, overload: report.overload, scenariosPassed: Object.values(report.scenarios).every((x) => passed(x.checks)), required: REQUIRED, extra: FANOUTS.filter((f) => !REQUIRED.includes(f)) });
+  }
 } finally {
   save();
   if (!KEEP) fs.rmSync(path.join(OUT, "sites"), { recursive: true, force: true });
 }
 const scenariosOk = Object.values(report.scenarios).every((s) => passed(s.checks));
-const performanceOk = STRESS ? report.stress.every((e) => e.status === "pass") : report.verdict ? report.verdict.result === "PASSED" : true;
+const performanceOk = STRESS ? report.stress.every((e) => e.status === "pass")
+  : BENCHMARK ? report.benchmark?.result === "PASSED"
+    : report.verdict ? report.verdict.result === "PASSED" : report.overload ? report.overload.passed : true;
 const ok = performanceOk && scenariosOk;
-console.log(`\n${report.verdict ? `C4 performance validation: ${report.verdict.result} (${report.verdict.reason}). ` : ""}Scenarios: ${scenariosOk ? "pass" : "FAIL"}. Report: ${path.relative(ROOT, path.join(OUT, "event-load.md"))}`);
+console.log(`\n${report.verdict ? `C4 practical validation: ${report.verdict.result} (${report.verdict.reason}). ` : ""}${report.benchmark ? `Benchmark: ${report.benchmark.result} (${report.benchmark.reason}). ` : ""}Scenarios: ${Object.keys(report.scenarios).length === 0 ? "not run" : scenariosOk ? "pass" : "FAIL"}. Report: ${path.relative(ROOT, path.join(OUT, "event-load.md"))}`);
 process.exit(ok ? 0 : 1);
