@@ -523,7 +523,9 @@ A project can declare the events it publishes in an optional
   aliases. Unknown keys are refused, so a declaration cannot name a producer
   automation, package or device.
 - **Saving** checks the file. Errors are reported on `contracts/events.json`
-  and nothing is saved. The file is deployed content: changing it creates a new
+  at their line and column, and nothing is saved. The editor's
+  [Events view](dashboard.md#automations) runs the same check while the file is
+  written. The file is deployed content: changing it creates a new
   deployment generation, and restoring a generation restores its contracts.
 - **Subscriptions** can be bound to a producer and approved by an admin through
   the [event subscription API](api.md#event-subscriptions-admin-only). An

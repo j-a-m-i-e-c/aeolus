@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AutomationProjectCompileError, type ProjectCompileError } from "./project-compile-error.js";
 import { declaredSchemaSchema, schemaLimitProblem, schemaValidator, withoutDocumentation, type DeclaredSchema } from "./json-schema-subset.js";
+import { jsonValueOffsets, locateJsonPath, syntaxErrorPosition, type JsonPath, type JsonPosition } from "./json-position.js";
 
 export const EVENT_CONTRACTS_PATH = "contracts/events.json";
 export const MAX_EVENT_CONTRACTS_BYTES = 32 * 1024;
@@ -94,8 +95,8 @@ export function eventContractDigest(event: { name: string; version: number; sche
   return createHash("sha256").update(material, "utf8").digest("hex");
 }
 
-function fail(message: string): never {
-  throw new AutomationProjectCompileError([{ path: EVENT_CONTRACTS_PATH, line: 1, column: 0, message }]);
+function fail(message: string, at: JsonPosition = { line: 1, column: 0 }): never {
+  throw new AutomationProjectCompileError([{ path: EVENT_CONTRACTS_PATH, line: at.line, column: at.column, message }]);
 }
 
 /** Parse and validate `contracts/events.json`. Throws the project compile error shape. */
@@ -105,16 +106,22 @@ export function parseEventContracts(source: string): EventContracts {
   try {
     json = JSON.parse(source);
   } catch (error) {
-    fail(`is not valid JSON: ${(error as Error).message}`);
+    const message = (error as Error).message;
+    fail(`is not valid JSON: ${message}`, syntaxErrorPosition(source, message) ?? undefined);
   }
+  // Where each value is, so every error names its line and column (F3-E3).
+  const offsets = jsonValueOffsets(source);
+  const at = (path: JsonPath) => locateJsonPath(source, path, offsets);
   const parsed = fileSchema.safeParse(json);
   if (!parsed.success) {
-    const details: ProjectCompileError[] = parsed.error.issues.slice(0, 20).map((issue) => ({
-      path: EVENT_CONTRACTS_PATH,
-      line: 1,
-      column: 0,
-      message: `${issue.path.length ? issue.path.join(".") + ": " : ""}${issue.message}`,
-    }));
+    const details: ProjectCompileError[] = parsed.error.issues.slice(0, 20).map((issue) => {
+      const path = issue.path.filter((p): p is string | number => typeof p === "string" || typeof p === "number");
+      return {
+        path: EVENT_CONTRACTS_PATH,
+        ...at(path),
+        message: `${issue.path.length ? issue.path.join(".") + ": " : ""}${issue.message}`,
+      };
+    });
     throw new AutomationProjectCompileError(details);
   }
 
@@ -122,9 +129,9 @@ export function parseEventContracts(source: string): EventContracts {
   for (const [index, entry] of (parsed.data.publishes ?? []).entries()) {
     const where = `publishes.${index} (${entry.name})`;
     // One version per name: `events.emit(name, …)` names no version.
-    if (publishes.has(entry.name)) fail(`${where}: the event is declared more than once`);
+    if (publishes.has(entry.name)) fail(`${where}: the event is declared more than once`, at(["publishes", index, "name"]));
     const problem = schemaLimitProblem(entry.schema);
-    if (problem) fail(`${where}: schema ${problem}`);
+    if (problem) fail(`${where}: schema ${problem}`, at(["publishes", index, "schema"]));
     publishes.set(entry.name, {
       name: entry.name,
       version: entry.version,
@@ -138,7 +145,7 @@ export function parseEventContracts(source: string): EventContracts {
   const aliases = new Set<string>();
   const subscribes: DeclaredSubscription[] = [];
   for (const [index, entry] of (parsed.data.subscribes ?? []).entries()) {
-    if (aliases.has(entry.alias)) fail(`subscribes.${index} (${entry.alias}): the alias is declared more than once`);
+    if (aliases.has(entry.alias)) fail(`subscribes.${index} (${entry.alias}): the alias is declared more than once`, at(["subscribes", index, "alias"]));
     aliases.add(entry.alias);
     subscribes.push({ alias: entry.alias, event: entry.event, version: entry.version, ...(entry.description !== undefined ? { description: entry.description } : {}) });
   }

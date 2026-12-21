@@ -115,6 +115,57 @@ describe("parseEventContracts", () => {
   });
 });
 
+describe("parseEventContracts error positions (F3-E3)", () => {
+  /** The first error's line and column, and its message. */
+  function first(source: string): { line: number; column: number; message: string } {
+    try {
+      parseEventContracts(source);
+    } catch (error) {
+      const d = (error as AutomationProjectCompileError).details[0]!;
+      return { line: d.line, column: d.column, message: d.message };
+    }
+    throw new Error("expected the file to be refused");
+  }
+  const pretty = (body: Record<string, unknown>) => JSON.stringify({ formatVersion: 1, ...body }, null, 2);
+  it("points a schema error at the offending value", () => {
+    const source = pretty({ publishes: [TANK_LOW, { ...TANK_LOW, name: "tank.high", version: 0 }] });
+    const at = first(source);
+    expect(at.message).toMatch(/^publishes\.1\.version: /);
+    const line = source.split("\n")[at.line - 1]!;
+    expect(line.slice(at.column)).toMatch(/^0/);
+    expect(line).toContain('"version": 0');
+  });
+  it("points an unknown key at its object and a missing one at the enclosing object", () => {
+    const unknown = pretty({ subscribes: [{ alias: "tank", event: "tank.low", version: 1, producer: "x" }] });
+    const u = first(unknown);
+    expect(unknown.split("\n")[u.line - 1]!.slice(u.column)).toMatch(/^\{/);
+    expect(u.line).toBeGreaterThan(1);
+    const missing = JSON.stringify({ publishes: [] }, null, 2);
+    expect(first(missing)).toMatchObject({ line: 1, column: 0, message: expect.stringMatching(/^formatVersion: /) });
+  });
+  it("points a duplicate event or alias at the second declaration, and a schema limit at its schema", () => {
+    const events = pretty({ publishes: [TANK_LOW, TANK_LOW] });
+    const e = first(events);
+    expect(e.message).toMatch(/declared more than once/);
+    expect(e.line).toBeGreaterThan(events.split("\n").findIndex((l) => l.includes('"name": "tank.low"')) + 1);
+    expect(events.split("\n")[e.line - 1]).toContain('"name": "tank.low"');
+    const aliases = pretty({ subscribes: [{ alias: "a", event: "x", version: 1 }, { alias: "a", event: "y", version: 1 }] });
+    const a = first(aliases);
+    expect(aliases.split("\n")[a.line - 1]).toContain('"alias": "a"');
+    expect(a.line).toBeGreaterThan(aliases.split("\n").findIndex((l) => l.includes('"alias": "a"')) + 1);
+    let deep: Record<string, unknown> = { type: "number" };
+    for (let i = 0; i < 9; i++) deep = { type: "object", properties: { n: deep } };
+    const nested = pretty({ publishes: [TANK_LOW, { name: "deep.one", version: 1, schema: deep }] });
+    const n = first(nested);
+    expect(n.message).toMatch(/schema is nested deeper/);
+    expect(nested.split("\n")[n.line - 1]).toMatch(/"schema": \{/);
+  });
+  it("points a JSON syntax error at its character", () => {
+    expect(first('{\n  "formatVersion": 1,\n}')).toMatchObject({ line: 3, column: 0, message: expect.stringMatching(/^is not valid JSON/) });
+    expect(first('{"formatVersion": ')).toMatchObject({ line: 1, column: 18 });
+  });
+});
+
 describe("eventContractDigest", () => {
   it("covers the name, version and schema, and ignores documentation", () => {
     const base = eventContractDigest(TANK_LOW as never);

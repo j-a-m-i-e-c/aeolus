@@ -1,0 +1,97 @@
+// src/api/routes/event-contracts.routes.test.ts — POST /api/event-contracts/inspect (F3-E3):
+// the parser's own result for a draft, with no state read or written, for any signed-in
+// user, and refused to public-demo sessions by the fail-closed allowlist.
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import type { Database as DatabaseType } from "better-sqlite3";
+import { EventEmitter } from "node:events";
+import request from "supertest";
+import { createTestDatabase, createTestApp, createAuthToken, cleanup } from "../../__test-helpers__/index.js";
+import { parseEventContracts } from "../../automations/event-contracts.js";
+import { MAX_INSPECT_SOURCE_CHARS } from "./event-contracts.routes.js";
+vi.mock("../../db/database.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../db/database.js")>();
+  return { ...original, getDatabase: () => testDb };
+});
+let testDb: DatabaseType;
+vi.mock("../../logger.js", () => ({
+  default: {
+    info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), trace: vi.fn(), fatal: vi.fn(),
+    child: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), trace: vi.fn(), fatal: vi.fn() }),
+  },
+}));
+const TANK_LOW = { name: "tank.low", version: 1, description: "Low", schema: { type: "object", properties: { level: { type: "number", description: "Percent" } } } };
+const contracts = (body: Record<string, unknown>) => JSON.stringify({ formatVersion: 1, ...body }, null, 2);
+const user = () => `Bearer ${createAuthToken({ userId: "u-user", username: "author", role: "user" })}`;
+const inspect = (app: ReturnType<typeof createTestApp>, source: unknown, auth: string | null = user()) => {
+  const req = request(app).post("/api/event-contracts/inspect");
+  return (auth ? req.set("Authorization", auth) : req).send({ source });
+};
+const tables = (db: DatabaseType) => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").pluck().all() as string[];
+const rowCounts = (db: DatabaseType) => Object.fromEntries(tables(db).map((t) => [t, db.prepare(`SELECT COUNT(*) FROM "${t}"`).pluck().get()]));
+
+describe("POST /api/event-contracts/inspect", () => {
+  let db: DatabaseType;
+  let app: ReturnType<typeof createTestApp>;
+  beforeEach(() => {
+    db = createTestDatabase();
+    testDb = db;
+    app = createTestApp(db, new EventEmitter());
+  });
+  afterEach(() => cleanup({ databases: [db] }));
+
+  it("returns the parser's contracts, with the digests approval uses, to any signed-in user", async () => {
+    const source = contracts({ publishes: [TANK_LOW], subscribes: [{ alias: "tank", event: "tank.low", version: 1, description: "Upstream" }] });
+    const res = await inspect(app, source);
+    expect(res.status).toBe(200);
+    expect(res.headers["cache-control"]).toBe("no-store");
+    const parsed = parseEventContracts(source);
+    expect(res.body).toEqual({
+      ok: true,
+      contracts: {
+        strict: true,
+        publishes: [{ name: "tank.low", version: 1, description: "Low", digest: parsed.publishes.get("tank.low")!.digest, schema: TANK_LOW.schema }],
+        subscribes: [{ alias: "tank", event: "tank.low", version: 1, description: "Upstream" }],
+      },
+    });
+    const empty = await inspect(app, contracts({}));
+    expect(empty.body).toEqual({ ok: true, contracts: { strict: false, publishes: [], subscribes: [] } });
+  });
+
+  it("returns the parser's errors with their positions, as data, not as a failed request", async () => {
+    const source = contracts({ publishes: [TANK_LOW, { ...TANK_LOW, name: "tank.high", version: 0 }] });
+    const res = await inspect(app, source);
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(false);
+    const [error] = res.body.errors as Array<{ path: string; line: number; column: number; message: string }>;
+    expect(error).toMatchObject({ path: "contracts/events.json", message: expect.stringMatching(/^publishes\.1\.version: /) });
+    expect(source.split("\n")[error!.line - 1]).toContain('"version": 0');
+    const syntax = await inspect(app, "{\n  \"formatVersion\": 1,\n}");
+    expect(syntax.body).toMatchObject({ ok: false, errors: [{ line: 3, column: 0, message: expect.stringMatching(/not valid JSON/) }] });
+    const oversized = await inspect(app, contracts({ publishes: [{ ...TANK_LOW, description: "x".repeat(400) }] }).padEnd(40_000, " "));
+    expect(oversized.body).toMatchObject({ ok: false, errors: [{ message: expect.stringMatching(/exceeds 32768 bytes/) }] });
+  });
+
+  it("refuses a missing token, a malformed body and a source beyond the character bound", async () => {
+    expect((await inspect(app, contracts({}), null)).status).toBe(401);
+    expect((await request(app).post("/api/event-contracts/inspect").set("Authorization", user()).send({})).status).toBe(400);
+    expect((await request(app).post("/api/event-contracts/inspect").set("Authorization", user()).send({ source: 1 })).status).toBe(400);
+    expect((await request(app).post("/api/event-contracts/inspect").set("Authorization", user()).send({ source: "{}", automationId: "x" })).status).toBe(400);
+    expect((await inspect(app, "x".repeat(MAX_INSPECT_SOURCE_CHARS + 1))).status).toBe(400);
+  });
+
+  it("reads and writes nothing", async () => {
+    // The test app creates the token's account on its first request; count after that.
+    await inspect(app, contracts({}));
+    const before = rowCounts(db);
+    await inspect(app, contracts({ publishes: [TANK_LOW] }));
+    await inspect(app, "not json");
+    expect(rowCounts(db)).toEqual(before);
+  });
+
+  it("is refused to public-demo sessions, as every route outside the allowlist is", async () => {
+    const demoApp = createTestApp(db, new EventEmitter(), { publicDemo: true });
+    const demo = `Bearer ${createAuthToken({ userId: "u-demo", username: "demo", role: "user", sessionType: "public-demo" })}`;
+    expect((await inspect(demoApp, contracts({}), demo)).status).toBe(403);
+    expect((await inspect(demoApp, contracts({}))).status).toBe(200);
+  });
+});

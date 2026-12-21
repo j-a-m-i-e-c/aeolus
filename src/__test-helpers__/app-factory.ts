@@ -22,6 +22,7 @@ import { createRoleBindings } from "../project-package/role-bindings.js";
 import { createDeploymentStore, type DeploymentLimits } from "../project-deployments/deployment-store.js";
 import { createDeploymentRoutes } from "../api/routes/deployment.routes.js";
 import { createEventSubscriptionRoutes } from "../api/routes/event-subscription.routes.js";
+import { createEventContractsRoutes } from "../api/routes/event-contracts.routes.js";
 import type { AdmitResult } from "../automations/execution-gate.js";
 import type { Rule } from "../core/types.js";
 import { TrustedEventDispatcher } from "../automations/trusted-event-dispatcher.js";
@@ -276,6 +277,7 @@ export function createTestApp(
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_event_subscriptions'").get()) {
     app.use("/api", createEventSubscriptionRoutes({ db, publicDemo: options?.publicDemo, diagnostics: (id) => trustedEventDispatcher.diagnostics(id) }));
   }
+  app.use("/api/event-contracts", createEventContractsRoutes());
   app.use("/api/project-packages", createProjectPackageRoutes({ db, devices: () => registry.getAll(), connectorKnown: (type) => type === "aeolus-remote", roleBindings, activation, publicDemo: options?.publicDemo }));
   app.use("/api/automations", createAutomationRoutes(
     engine,

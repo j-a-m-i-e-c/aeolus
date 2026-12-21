@@ -10,14 +10,18 @@ import {
   FolderTree,
   Network,
   Plus,
+  Radio,
   Trash2,
   WandSparkles,
   X,
 } from "lucide-react";
 import { EndpointsPanel, type EndpointsPanelProps } from "./endpoints/EndpointsPanel";
+import { EventsPanel } from "./events/EventsPanel";
+import { CONTRACTS_TEMPLATE, EVENT_CONTRACTS_PATH } from "../lib/event-contracts-api";
 import { authFetch } from "../lib/auth-fetch";
 import { API_URL } from "../lib/env";
 import { automationProjectModelUri } from "../lib/automation-project-model";
+import { revealReportedPosition } from "../lib/monaco-reveal";
 import "../lib/monaco-setup";
 import type { TranspileError } from "./automation-authoring";
 import { SnippetPicker } from "./SnippetPicker";
@@ -231,10 +235,14 @@ export function AutomationProjectEditor({
   const firstPath = project.logicEntry || project.files[0]?.path || "logic/index.ts";
   const [activePath, setActivePath] = useState(firstPath);
   const [toolPanel, setToolPanel] = useState<ToolPanel>(null);
-  // "endpoints" replaces the code area with the Endpoints view. Monaco stays mounted
-  // underneath so its models, cursor and undo history survive the switch.
-  const [view, setView] = useState<"code" | "endpoints">("code");
+  // "endpoints" and "events" replace the code area with a view of their own. Monaco stays
+  // mounted underneath so its models, cursor and undo history survive the switch.
+  const [view, setView] = useState<"code" | "endpoints" | "events">("code");
   const showingEndpoints = view === "endpoints" && endpoints !== undefined;
+  const showingEvents = view === "events";
+  const showingView = showingEndpoints || showingEvents;
+  // A position in contracts/events.json to reveal once the code view shows that file.
+  const [pendingReveal, setPendingReveal] = useState<{ line: number; column: number } | null>(null);
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<Monaco | null>(null);
 
@@ -246,6 +254,7 @@ export function AutomationProjectEditor({
     setActivePath(project.logicEntry || project.files[0]?.path || "logic/index.ts");
     setToolPanel(null);
     setView("code");
+    setPendingReveal(null);
     // Deliberately keyed on automation identity alone. `project` is a new object on
     // every keystroke, so depending on it would reset the open tab while typing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -324,6 +333,34 @@ export function AutomationProjectEditor({
     setActivePath(project.logicEntry || next[0]?.path || "logic/index.ts");
   }, [activeFile, onChange, project]);
 
+  const contractsSource = project.files.find((file) => file.path === EVENT_CONTRACTS_PATH)?.content ?? null;
+
+  const showContracts = useCallback((line: number, column: number) => {
+    setToolPanel(null);
+    setView("code");
+    setActivePath(EVENT_CONTRACTS_PATH);
+    setPendingReveal({ line, column });
+  }, []);
+
+  const createContracts = useCallback(() => {
+    if (readOnly) return;
+    if (!project.files.some((file) => file.path === EVENT_CONTRACTS_PATH)) {
+      onChange({ ...project, files: [...project.files, { path: EVENT_CONTRACTS_PATH, content: CONTRACTS_TEMPLATE }] });
+    }
+    showContracts(1, 0);
+  }, [onChange, project, readOnly, showContracts]);
+
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!pendingReveal || view !== "code" || activePath !== EVENT_CONTRACTS_PATH || !ed) return undefined;
+    // Wait a frame: the code area was hidden, and Monaco switches its model in its own effect.
+    const frame = requestAnimationFrame(() => {
+      setPendingReveal(null);
+      revealReportedPosition(ed, automationProjectModelUri(projectKey, EVENT_CONTRACTS_PATH), pendingReveal.line, pendingReveal.column);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activePath, pendingReveal, projectKey, view]);
+
   const insertText = useCallback((text: string) => {
     const ed = editorRef.current;
     if (!ed) return;
@@ -386,7 +423,7 @@ export function AutomationProjectEditor({
     setView("code");
     setToolPanel((current) => current === panel ? null : panel);
   };
-  const codeTabActive = !showingEndpoints && toolPanel !== "files";
+  const codeTabActive = !showingView && toolPanel !== "files";
 
   return (
     <div className="h-full min-h-[300px] flex flex-col overflow-hidden rounded-xl border border-[#2A3441] bg-[#0B0F14] shadow-[0_10px_30px_rgba(0,0,0,0.12)]">
@@ -425,6 +462,15 @@ export function AutomationProjectEditor({
               {showingEndpoints && <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[#5CE1E6]" />}
             </button>
           )}
+          <button
+            onClick={() => { setToolPanel(null); setView("events"); }}
+            aria-pressed={showingEvents}
+            className={`relative min-w-24 px-4 text-xs font-semibold transition-colors flex items-center gap-1.5 justify-center ${showingEvents ? "text-[#5CE1E6]" : "text-[#7E8A98] hover:text-[#C3CDD7]"}`}
+            title="The events this project publishes and subscribes to"
+          >
+            <Radio size={12} /> Events
+            {showingEvents && <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[#5CE1E6]" />}
+          </button>
         </div>
 
         <div className="flex-1" />
@@ -488,7 +534,12 @@ export function AutomationProjectEditor({
             <EndpointsPanel {...endpoints} />
           </div>
         )}
-        <section className={`flex-1 min-w-0 flex flex-col ${showingEndpoints ? "hidden" : ""}`}>
+        {showingEvents && (
+          <div className="flex-1 min-w-0 bg-[#10161F]">
+            <EventsPanel source={contractsSource} readOnly={readOnly} onCreate={createContracts} onShow={showContracts} />
+          </div>
+        )}
+        <section className={`flex-1 min-w-0 flex flex-col ${showingView ? "hidden" : ""}`}>
           <div className="flex-1 min-h-0">
             <Editor
               path={automationProjectModelUri(projectKey, activeFile.path)}
@@ -543,7 +594,7 @@ export function AutomationProjectEditor({
           )}
         </section>
 
-        {toolPanel && !showingEndpoints && (
+        {toolPanel && !showingView && (
           <aside className="w-[280px] max-w-[42%] shrink-0 border-l border-[#2A3441] bg-[#10161F] overflow-hidden">
             {toolPanel === "insert" && (
               <SnippetPicker
