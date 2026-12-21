@@ -76,6 +76,7 @@ import { createRoleBindings } from "./project-package/role-bindings.js";
 import { createDeploymentStore } from "./project-deployments/deployment-store.js";
 import { createDeploymentRoutes } from "./api/routes/deployment.routes.js";
 import { createEventSubscriptionRoutes } from "./api/routes/event-subscription.routes.js";
+import { createEventContractsRoutes } from "./api/routes/event-contracts.routes.js";
 import type { AdmitResult } from "./automations/execution-gate.js";
 import type { Rule } from "./core/types.js";
 import { TrustedEventDispatcher } from "./automations/trusted-event-dispatcher.js";
@@ -667,6 +668,8 @@ async function main(): Promise<void> {
   app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), devices: () => registry.getAll(), activation, publicDemo: config.publicDemo.enabled }));
   app.use("/api/automations", createDeploymentRoutes({ db, deployments, requireAutomation, roleBindings, activation, publicDemo: config.publicDemo.enabled }));
   app.use("/api", createEventSubscriptionRoutes({ db, publicDemo: config.publicDemo.enabled, diagnostics: (id) => trustedEventDispatcher.diagnostics(id) }));
+  // F3-E3: check a draft contracts/events.json in the editor. Pure: nothing read or written.
+  app.use("/api/event-contracts", createEventContractsRoutes());
   app.use("/api/project-packages", createProjectPackageRoutes({
     db,
     devices: () => registry.getAll(),

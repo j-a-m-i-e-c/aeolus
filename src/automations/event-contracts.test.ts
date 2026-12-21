@@ -5,6 +5,8 @@ import { AutomationProjectCompileError } from "./project-compile-error.js";
 import {
   EVENT_CONTRACTS_PATH,
   MAX_EVENT_CONTRACTS_BYTES,
+  MAX_EVENT_CONTRACTS_DEPTH,
+  MAX_CONTRACT_ERROR_CHARS,
   eventContractDigest,
   eventContractsFromFiles,
   parseEventContracts,
@@ -112,6 +114,146 @@ describe("parseEventContracts", () => {
     expect(problems(file({ publishes: [{ ...TANK_LOW, schema: deep }] }))[0]).toMatch(/nested deeper than 8/);
     const wide = { type: "object", properties: Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`field${i}`, { type: "number", description: "x".repeat(30) }])) };
     expect(problems(file({ publishes: [{ ...TANK_LOW, schema: wide }] }))[0]).toMatch(/exceeds 8192 bytes/);
+  });
+});
+
+describe("parseEventContracts error positions (F3-E3)", () => {
+  /** The first error's line and column, and its message. */
+  function first(source: string): { line: number; column: number; message: string } {
+    try {
+      parseEventContracts(source);
+    } catch (error) {
+      const d = (error as AutomationProjectCompileError).details[0]!;
+      return { line: d.line, column: d.column, message: d.message };
+    }
+    throw new Error("expected the file to be refused");
+  }
+  const pretty = (body: Record<string, unknown>) => JSON.stringify({ formatVersion: 1, ...body }, null, 2);
+  it("points a schema error at the offending value", () => {
+    const source = pretty({ publishes: [TANK_LOW, { ...TANK_LOW, name: "tank.high", version: 0 }] });
+    const at = first(source);
+    expect(at.message).toMatch(/^publishes\.1\.version: /);
+    const line = source.split("\n")[at.line - 1]!;
+    expect(line.slice(at.column)).toMatch(/^0/);
+    expect(line).toContain('"version": 0');
+  });
+  it("points an unknown key at its object and a missing one at the enclosing object", () => {
+    const unknown = pretty({ subscribes: [{ alias: "tank", event: "tank.low", version: 1, producer: "x" }] });
+    const u = first(unknown);
+    expect(unknown.split("\n")[u.line - 1]!.slice(u.column)).toMatch(/^\{/);
+    expect(u.line).toBeGreaterThan(1);
+    const missing = JSON.stringify({ publishes: [] }, null, 2);
+    expect(first(missing)).toMatchObject({ line: 1, column: 0, message: expect.stringMatching(/^formatVersion: /) });
+  });
+  it("points a duplicate event or alias at the second declaration, and a schema limit at its schema", () => {
+    const events = pretty({ publishes: [TANK_LOW, TANK_LOW] });
+    const e = first(events);
+    expect(e.message).toMatch(/declared more than once/);
+    expect(e.line).toBeGreaterThan(events.split("\n").findIndex((l) => l.includes('"name": "tank.low"')) + 1);
+    expect(events.split("\n")[e.line - 1]).toContain('"name": "tank.low"');
+    const aliases = pretty({ subscribes: [{ alias: "a", event: "x", version: 1 }, { alias: "a", event: "y", version: 1 }] });
+    const a = first(aliases);
+    expect(aliases.split("\n")[a.line - 1]).toContain('"alias": "a"');
+    expect(a.line).toBeGreaterThan(aliases.split("\n").findIndex((l) => l.includes('"alias": "a"')) + 1);
+    let deep: Record<string, unknown> = { type: "number" };
+    for (let i = 0; i < 9; i++) deep = { type: "object", properties: { n: deep } };
+    const nested = pretty({ publishes: [TANK_LOW, { name: "deep.one", version: 1, schema: deep }] });
+    const n = first(nested);
+    expect(n.message).toMatch(/schema is nested deeper/);
+    expect(nested.split("\n")[n.line - 1]).toMatch(/"schema": \{/);
+  });
+  it("points a JSON syntax error at its character", () => {
+    expect(first('{\n  "formatVersion": 1,\n}')).toMatchObject({ line: 3, column: 0, message: expect.stringMatching(/^is not valid JSON/) });
+    expect(first('{"formatVersion": ')).toMatchObject({ line: 1, column: 18 });
+  });
+});
+
+describe("parseEventContracts nesting bound (F3-E3)", () => {
+  /** The deepest nesting of objects and arrays in a value. */
+  const depthOf = (value: unknown): number =>
+    value !== null && typeof value === "object" ? 1 + Math.max(0, ...Object.values(value as object).map(depthOf)) : 0;
+  function refusal(source: string) {
+    try {
+      parseEventContracts(source);
+    } catch (error) {
+      expect(error).toBeInstanceOf(AutomationProjectCompileError);
+      return (error as AutomationProjectCompileError).details;
+    }
+    throw new Error("expected the file to be refused");
+  }
+  // Within the 32 KiB file limit: 16,000 levels used to overflow the stack (RangeError).
+  const deep = (levels: number) => "[".repeat(levels) + "]".repeat(levels);
+  const pretty = (body: Record<string, unknown>) => JSON.stringify({ formatVersion: 1, ...body }, null, 2);
+  /** The offset of the nth `{` or `[`, counting nesting from the root. */
+  const openingBracket = (source: string, nth: number) => {
+    let depth = 0;
+    for (let i = 0; i < source.length; i++) {
+      if (source[i] === "{" || source[i] === "[") depth++;
+      else if (source[i] === "}" || source[i] === "]") depth--;
+      if (depth === nth) return i;
+    }
+    return -1;
+  };
+
+  it("refuses deep nesting anywhere with one positioned compile error, before any recursive check", () => {
+    const cases = [
+      `{"formatVersion":1,"unknownField":${deep(16_000)}}`,
+      `{"formatVersion":1,"publishes":[{"name":"a","version":1,"schema":{"type":"object","enum":${deep(16_000)}}}]}`,
+      `{"formatVersion":1,"subscribes":[{"alias":"a","event":"b","version":1,"note":${deep(5_000)}}]}`,
+    ];
+    for (const source of cases) {
+      expect(Buffer.byteLength(source)).toBeLessThanOrEqual(MAX_EVENT_CONTRACTS_BYTES);
+      const details = refusal(source);
+      expect(details).toHaveLength(1);
+      expect(details[0]).toMatchObject({ path: "contracts/events.json", line: 1, message: `is nested deeper than ${MAX_EVENT_CONTRACTS_DEPTH} levels of objects and arrays` });
+      // The column is the first bracket past the bound (no string here holds a bracket).
+      expect(details[0]!.column).toBe(openingBracket(source, MAX_EVENT_CONTRACTS_DEPTH + 1));
+    }
+  });
+
+  it("refuses a schema nested past the file bound through properties", () => {
+    let schema: Record<string, unknown> = { type: "number" };
+    for (let i = 0; i < 20; i++) schema = { type: "object", properties: { n: schema } };
+    const source = pretty({ publishes: [{ name: "deep.one", version: 1, schema }] });
+    const [detail] = refusal(source);
+    expect(detail!.message).toMatch(/nested deeper than 32 levels/);
+    expect(source.split("\n")[detail!.line - 1]!.slice(detail!.column)).toMatch(/^\{/);
+  });
+
+  it("still accepts the deepest valid schema, and keeps the schema depth message just past it", () => {
+    // A schema 8 levels deep through properties, with every array keyword in the deepest.
+    let schema: Record<string, unknown> = { type: ["string", "null"], enum: ["a", null], required: [], properties: {} };
+    for (let i = 1; i < 8; i++) schema = { type: "object", required: ["n"], properties: { n: schema } };
+    const file = { formatVersion: 1, publishes: [{ name: "deep.ok", version: 1, schema }] };
+    expect(depthOf(file)).toBe(19);
+    expect(parseEventContracts(JSON.stringify(file, null, 2)).publishes.get("deep.ok")?.digest).toMatch(/^[0-9a-f]{64}$/);
+    const nine = { formatVersion: 1, publishes: [{ name: "deep.no", version: 1, schema: { type: "object", properties: { n: schema } } }] };
+    expect(refusal(JSON.stringify(nine))[0]!.message).toMatch(/schema is nested deeper than 8$/);
+  });
+
+  it("positions errors normally in a shallow, wide file with a long key", () => {
+    // A 16,000-character property name over a 7,000-item enum: within 32 KiB, and the shape
+    // that made a path-keyed index store the long key once per item.
+    const longKey = "k".repeat(16_000);
+    const source = `{"formatVersion":1,"publishes":[{"name":"wide.one","version":1,"schema":{"type":"object","properties":{"${longKey}":{"type":"number","enum":[${Array(7_000).fill(0).join(",")}]}}}}]}`;
+    expect(Buffer.byteLength(source)).toBeLessThanOrEqual(MAX_EVENT_CONTRACTS_BYTES);
+    // Zod reports the over-long property name, at the value it names.
+    expect(refusal(source)).toEqual([{
+      path: "contracts/events.json",
+      line: 1,
+      column: source.indexOf(`"${longKey}":`) + longKey.length + 3,
+      message: `publishes.0.schema.properties.${"k".repeat(63)}…: Invalid key in record`,
+    }]);
+    // The same long key as an unknown top-level field: one ordinary error at the root.
+    const unknown = `{"formatVersion":1,"${longKey}":[${Array(7_000).fill(0).join(",")}]}`;
+    const [rootError] = refusal(unknown);
+    expect(rootError).toMatchObject({ line: 1, column: 0, message: expect.stringMatching(/^Unrecognized key: "k+…$/) });
+    expect(rootError!.message).toHaveLength(MAX_CONTRACT_ERROR_CHARS);
+  });
+
+  it("ignores brackets inside strings", () => {
+    const source = pretty({ publishes: [{ ...TANK_LOW, description: "[".repeat(200) + "{".repeat(200) }] });
+    expect(parseEventContracts(source).publishes.has("tank.low")).toBe(true);
   });
 });
 

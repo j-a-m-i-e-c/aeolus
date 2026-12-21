@@ -13,9 +13,16 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AutomationProjectCompileError, type ProjectCompileError } from "./project-compile-error.js";
 import { declaredSchemaSchema, schemaLimitProblem, schemaValidator, withoutDocumentation, type DeclaredSchema } from "./json-schema-subset.js";
+import { excessNestingOffset, indexJsonValues, locateJsonPath, positionOfOffset, syntaxErrorPosition, type JsonPath, type JsonPosition, type JsonValueIndex } from "./json-position.js";
 
 export const EVENT_CONTRACTS_PATH = "contracts/events.json";
 export const MAX_EVENT_CONTRACTS_BYTES = 32 * 1024;
+/**
+ * The deepest nesting of objects and arrays the file may have. A valid file needs at most
+ * 19: the root, `publishes`, one entry and a schema 8 levels deep (two per `properties`
+ * level), with an array of `type`, `enum` or `required` inside the deepest.
+ */
+export const MAX_EVENT_CONTRACTS_DEPTH = 32;
 export const MAX_PUBLISHED_EVENTS = 32;
 export const MAX_EVENT_SUBSCRIPTIONS = 32;
 /** The largest declared payload, in UTF-8 bytes of its JSON. */
@@ -94,8 +101,13 @@ export function eventContractDigest(event: { name: string; version: number; sche
   return createHash("sha256").update(material, "utf8").digest("hex");
 }
 
-function fail(message: string): never {
-  throw new AutomationProjectCompileError([{ path: EVENT_CONTRACTS_PATH, line: 1, column: 0, message }]);
+/** Longest message an error carries, and longest key or index it quotes from a path. */
+export const MAX_CONTRACT_ERROR_CHARS = 300;
+const MAX_QUOTED_SEGMENT_CHARS = 64;
+const shorten = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
+
+function fail(message: string, at: JsonPosition = { line: 1, column: 0 }): never {
+  throw new AutomationProjectCompileError([{ path: EVENT_CONTRACTS_PATH, line: at.line, column: at.column, message }]);
 }
 
 /** Parse and validate `contracts/events.json`. Throws the project compile error shape. */
@@ -105,16 +117,28 @@ export function parseEventContracts(source: string): EventContracts {
   try {
     json = JSON.parse(source);
   } catch (error) {
-    fail(`is not valid JSON: ${(error as Error).message}`);
+    const message = (error as Error).message;
+    fail(`is not valid JSON: ${message}`, syntaxErrorPosition(source, message) ?? undefined);
   }
+  // Bound the nesting before anything recursive (the position scanner, Zod and the schema
+  // checks) walks the value. JSON.parse itself does not recurse.
+  const tooDeep = excessNestingOffset(source, MAX_EVENT_CONTRACTS_DEPTH);
+  if (tooDeep !== null) fail(`is nested deeper than ${MAX_EVENT_CONTRACTS_DEPTH} levels of objects and arrays`, positionOfOffset(source, tooDeep));
+  // Where each value is, so every error names its line and column (F3-E3). Built only for
+  // an error, once; its size is linear in the source (one node per value, each key once).
+  let index: JsonValueIndex | null | undefined;
+  const at = (path: JsonPath) => locateJsonPath(source, path, index === undefined ? (index = indexJsonValues(source)) : index);
   const parsed = fileSchema.safeParse(json);
   if (!parsed.success) {
-    const details: ProjectCompileError[] = parsed.error.issues.slice(0, 20).map((issue) => ({
-      path: EVENT_CONTRACTS_PATH,
-      line: 1,
-      column: 0,
-      message: `${issue.path.length ? issue.path.join(".") + ": " : ""}${issue.message}`,
-    }));
+    const details: ProjectCompileError[] = parsed.error.issues.slice(0, 20).map((issue) => {
+      const path = issue.path.filter((p): p is string | number => typeof p === "string" || typeof p === "number");
+      return {
+        path: EVENT_CONTRACTS_PATH,
+        ...at(path),
+        // Shortened: a key may be thousands of characters long, and up to 20 errors quote it.
+        message: shorten(`${path.length ? path.map((p) => shorten(String(p), MAX_QUOTED_SEGMENT_CHARS)).join(".") + ": " : ""}${issue.message}`, MAX_CONTRACT_ERROR_CHARS),
+      };
+    });
     throw new AutomationProjectCompileError(details);
   }
 
@@ -122,9 +146,9 @@ export function parseEventContracts(source: string): EventContracts {
   for (const [index, entry] of (parsed.data.publishes ?? []).entries()) {
     const where = `publishes.${index} (${entry.name})`;
     // One version per name: `events.emit(name, …)` names no version.
-    if (publishes.has(entry.name)) fail(`${where}: the event is declared more than once`);
+    if (publishes.has(entry.name)) fail(`${where}: the event is declared more than once`, at(["publishes", index, "name"]));
     const problem = schemaLimitProblem(entry.schema);
-    if (problem) fail(`${where}: schema ${problem}`);
+    if (problem) fail(`${where}: schema ${problem}`, at(["publishes", index, "schema"]));
     publishes.set(entry.name, {
       name: entry.name,
       version: entry.version,
@@ -138,7 +162,7 @@ export function parseEventContracts(source: string): EventContracts {
   const aliases = new Set<string>();
   const subscribes: DeclaredSubscription[] = [];
   for (const [index, entry] of (parsed.data.subscribes ?? []).entries()) {
-    if (aliases.has(entry.alias)) fail(`subscribes.${index} (${entry.alias}): the alias is declared more than once`);
+    if (aliases.has(entry.alias)) fail(`subscribes.${index} (${entry.alias}): the alias is declared more than once`, at(["subscribes", index, "alias"]));
     aliases.add(entry.alias);
     subscribes.push({ alias: entry.alias, event: entry.event, version: entry.version, ...(entry.description !== undefined ? { description: entry.description } : {}) });
   }

@@ -18,7 +18,6 @@ vi.mock("./endpoints/EndpointsPanel", () => ({
   EndpointsPanel: (props: { automationId: string; savedRevision: number | null; unsavedChanges: boolean }) =>
     createElement("div", { "data-testid": "endpoints-panel" }, `${props.automationId}:${props.savedRevision}:${props.unsavedChanges}`),
 }));
-
 import { AutomationProjectEditor, type AutomationProjectSource } from "./AutomationProjectEditor";
 
 const PROJECT: AutomationProjectSource = {
@@ -132,3 +131,4 @@ describe("AutomationProjectEditor Endpoints view", () => {
     expect(screen.getByTestId("monaco-editor").closest("section")).not.toHaveClass("hidden");
   });
 });
+

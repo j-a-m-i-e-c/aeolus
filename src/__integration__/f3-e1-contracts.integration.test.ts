@@ -195,6 +195,25 @@ describe("F3-E1 declared event contracts, behind the real routes", () => {
     expect(activation.status(id)).toMatchObject({ state: "running", generation: 1 });
   });
 
+  realIt("refuses deeply nested and wide contracts on save with an ordinary 400, changing nothing (F3-E3)", async () => {
+    boot();
+    const id = await create([emits(`"tank.low", { level: 1 }`), contracts()]);
+    const revision = revisionOf(id);
+    const longKey = "k".repeat(16_000);
+    for (const [content, message] of [
+      [`{"formatVersion":1,"unknownField":${"[".repeat(16_000)}${"]".repeat(16_000)}}`, "is nested deeper than 32 levels of objects and arrays"],
+      [`{"formatVersion":1,"publishes":[{"name":"wide.one","version":1,"schema":{"type":"object","properties":{"${longKey}":{"type":"number","enum":[${Array(7_000).fill(0).join(",")}]}}}}]}`, "Invalid key in record"],
+    ] as const) {
+      const res = await putProject(id, [emits(`"tank.low", { level: 1 }`), { path: "contracts/events.json", content }]);
+      expect(res.status).toBe(400);
+      const body = JSON.stringify(res.body);
+      expect(body).toContain("contracts/events.json");
+      expect(body).toContain(message);
+    }
+    expect(revisionOf(id)).toBe(revision);
+    expect(generations(id)).toEqual([1]);
+  });
+
   realIt("makes the contracts part of the deployment: a contract change is a new generation, a description change is too", async () => {
     boot();
     const logic = emits(`"tank.low", { level: 1 }`);
