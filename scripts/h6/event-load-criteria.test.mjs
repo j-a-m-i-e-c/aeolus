@@ -227,6 +227,11 @@ test("practicalVerdict: a soak counts only for the largest required fan-out over
   assert.equal(practicalVerdict({ ...base, soaks: [soak({ stoppedEarly: true })] }).result, "FAILED");
   assert.equal(practicalVerdict({ ...base, soaks: [soak({ measuredSeconds: undefined })] }).result, "FAILED");
   assert.match(practicalVerdict({ ...base, soaks: [soak({ measuredSeconds: 120 })] }).reason, /passed its full 600 s.*120 s/);
+  // The window boundary is exact: 599.999 s of a 600 s soak does not count, 600 s does.
+  assert.equal(practicalVerdict({ ...base, soaks: [soak({ measuredSeconds: 594 })] }).result, "FAILED");
+  assert.equal(practicalVerdict({ ...base, soaks: [soak({ measuredSeconds: 599.999 })] }).result, "FAILED");
+  assert.equal(practicalVerdict({ ...base, soaks: [soak({ measuredSeconds: 600 })] }).result, "PASSED");
+  assert.equal(practicalVerdict({ ...base, soaks: [soak({ measuredSeconds: 600 })] }).acceptance, "PASSED");
   // Missing soak samples: a soak whose heap trend could not be measured does not count, nor one whose heap grew.
   assert.equal(practicalVerdict({ ...base, soaks: [soak({ heapOk: null })] }).result, "FAILED");
   assert.match(practicalVerdict({ ...base, soaks: [soak({ heapOk: null })] }).reason, /heap not measured/);

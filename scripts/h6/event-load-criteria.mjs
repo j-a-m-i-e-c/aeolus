@@ -133,10 +133,11 @@ export function practicalVerdict({ screened, soaks, overload, scenarios = {}, re
     return ok.length ? Math.max(...ok) : null;
   };
   const limits = Object.fromEntries([...required, ...extra].map((f) => [f, limit(f)]));
-  // The soak counts only for the largest required fan-out, over its whole window, not stopped
-  // early, with the heap trend measured and passing (a soak too short to measure it does not count).
+  // The soak counts only for the largest required fan-out, over its whole window (the raw
+  // measured seconds, no tolerance: the worker measures until the window has passed), not
+  // stopped early, with the heap trend measured and passing (a soak too short to measure it does not count).
   const soakFanOut = required.length ? Math.max(...required) : null;
-  const full = (s) => s.fanOut === soakFanOut && !s.stoppedEarly && (s.measuredSeconds ?? 0) >= soakSeconds * 0.99 && s.heapOk === true;
+  const full = (s) => s.fanOut === soakFanOut && !s.stoppedEarly && (s.measuredSeconds ?? 0) >= soakSeconds && s.heapOk === true;
   const soaked = soaks.find((s) => s.status === "pass" && full(s)) ?? null;
   const reasons = [];
   for (const f of required) if (limits[f] === null) reasons.push(`${f} consumer${f === 1 ? "" : "s"} failed at every rate screened`);
