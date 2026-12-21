@@ -38,6 +38,11 @@ export interface ExecutionRequest {
   isCurrent?: () => boolean;
   /** Called once if the request is dropped as superseded, so a waiting caller settles. */
   onSuperseded?: () => void;
+  /**
+   * The caller counts and reports a queue-full drop itself (the trusted event dispatcher,
+   * whose warnings are limited to one a minute), so `onDrop` is not called for it.
+   */
+  reportsOwnDrops?: boolean;
 }
 
 /** Whether a rule's running executions finished within a drain's time limit. */
@@ -139,7 +144,7 @@ export class ExecutionGate {
       );
       if (sameKeyActive) {
         if (queue.length >= this.config.maxQueuePerRule) {
-          this.deps.onDrop?.(request.ruleId, request.deviceId, request.topic);
+          if (!request.reportsOwnDrops) this.deps.onDrop?.(request.ruleId, request.deviceId, request.topic);
           return { status: "dropped", reason: "queue_full" };
         }
         this.dedupKeys.add(dedupKey);
@@ -160,7 +165,7 @@ export class ExecutionGate {
 
     // At capacity — attempt to queue under the rule's limit.
     if (queue.length >= this.config.maxQueuePerRule) {
-      this.deps.onDrop?.(request.ruleId, request.deviceId, request.topic);
+      if (!request.reportsOwnDrops) this.deps.onDrop?.(request.ruleId, request.deviceId, request.topic);
       return { status: "dropped", reason: "queue_full" };
     }
 

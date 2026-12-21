@@ -21,6 +21,7 @@ import {
   DECLARED_EVENT_OUTCOME,
   EVENT_DISPATCH_OUTCOME,
   AUTOMATION_EVENT_INGEST_OVERSIZE,
+  EVENT_BROKER_COPY_FAILED,
 } from "../core/event-bus.js";
 
 /** Configuration for the MetricsService */
@@ -142,6 +143,7 @@ class MetricsService {
   private declaredEvents!: Counter;
   private eventDispatch!: Counter;
   private eventIngestOversize!: Counter;
+  private eventBrokerCopyFailures!: Counter;
 
   // --- Gauges ---
   private mqttConnectionState!: Gauge;
@@ -242,6 +244,11 @@ class MetricsService {
       this.eventIngestOversize = new Counter({
         name: "aeolus_event_ingest_oversize_dropped_total",
         help: "Messages over 64 KiB on the automation event namespace, dropped before decoding",
+      });
+      this.eventBrokerCopyFailures = new Counter({
+        name: "aeolus_event_broker_copy_failures_total",
+        help: "Automation event emits whose broker copy could not be published, by kind (declared or legacy)",
+        labelNames: ["kind"],
       });
 
       // --- Gauges ---
@@ -409,6 +416,10 @@ class MetricsService {
     });
     this.addListener(eventBus, AUTOMATION_EVENT_INGEST_OVERSIZE, () => {
       this.eventIngestOversize.inc();
+    });
+    this.addListener(eventBus, EVENT_BROKER_COPY_FAILED, (payload: unknown) => {
+      const kind = (payload as { kind?: unknown }).kind === "declared" ? "declared" : "legacy";
+      this.eventBrokerCopyFailures.inc({ kind });
     });
 
     this.addListener(eventBus, DATA_STORE_QUERY, (payload: unknown) => {

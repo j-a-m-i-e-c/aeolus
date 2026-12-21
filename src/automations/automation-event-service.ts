@@ -122,6 +122,8 @@ export interface AutomationEventServiceDeps {
   rateLimiter?: Pick<EventRateLimiter, "take">;
   /** Counters (Prometheus): one call per declared emit outcome. */
   count?: (outcome: DeclaredEmitOutcome) => void;
+  /** Counter (Prometheus): one call per emit whose broker copy could not be published (F3-E2-C4). */
+  countBrokerFailure?: (kind: "declared" | "legacy") => void;
 }
 
 /**
@@ -138,11 +140,17 @@ export class AutomationEventService {
   private readonly dispatcher?: Pick<TrustedEventDispatcher, "dispatch">;
   private readonly rateLimiter?: Pick<EventRateLimiter, "take">;
   private readonly count?: (outcome: DeclaredEmitOutcome) => void;
+  /** Rate-limit refusals since each bucket's last warning, and when that was (§9: one a minute). */
+  private readonly rateWarnings = { producer: { at: -Infinity, refused: 0 }, installation: { at: -Infinity, refused: 0 } };
+  private readonly countBrokerFailure?: (kind: "declared" | "legacy") => void;
+  /** Broker-copy failures since the last error log, and when that was (one a minute). */
+  private readonly brokerWarning = { at: -Infinity, failed: 0 };
 
   constructor(deps: AutomationEventServiceDeps) {
     this.dispatcher = deps.dispatcher;
     this.rateLimiter = deps.rateLimiter;
     this.count = deps.count;
+    this.countBrokerFailure = deps.countBrokerFailure;
     this.mqttService = deps.mqttService;
     this.logger = deps.logger;
     this.namespace = deps.namespace ?? RESERVED_EVENT_NAMESPACE;
@@ -272,7 +280,16 @@ export class AutomationEventService {
     if (declaredEvent) {
       const rate = this.rateLimiter?.take(ruleId, eventName) ?? { ok: true as const };
       if (!rate.ok) {
-        this.logger.warn({ ruleId, name: eventName, bucket: rate.bucket }, "events.emit refused: rate limited");
+        // Counted every time (rate_limited); logged at most once a minute per bucket, since
+        // a refusal is cheap to provoke and each line would cost more than the emit.
+        const warning = this.rateWarnings[rate.bucket];
+        warning.refused += 1;
+        const now = Date.now();
+        if (now - warning.at >= 60_000) {
+          this.logger.warn({ ruleId, name: eventName, bucket: rate.bucket, refused: warning.refused }, "events.emit refused: rate limited");
+          warning.at = now;
+          warning.refused = 0;
+        }
         return refuse("rate-limited", `Too many declared events (${rate.bucket} limit); nothing was sent`, "rate_limited", { dispatched: 0, dropped: 0 });
       }
       this.count?.("accepted");
@@ -299,10 +316,19 @@ export class AutomationEventService {
       this.mqttService.publish(topic, serialized);
       return { published: true, eventId: meta.eventId, topic, ...declared, ...(local ?? {}) };
     } catch (err) {
-      this.logger.error(
-        { ruleId, topic, error: (err as Error).message },
-        "events.emit failed to publish to the broker",
-      );
+      // Counted every time; logged at most once a minute with the number since the last,
+      // since a broker outage fails every emit (F3-E2-C4).
+      this.countBrokerFailure?.(declaredEvent ? "declared" : "legacy");
+      this.brokerWarning.failed += 1;
+      const now = Date.now();
+      if (now - this.brokerWarning.at >= 60_000) {
+        this.logger.error(
+          { ruleId, topic, error: (err as Error).message, failed: this.brokerWarning.failed },
+          "events.emit failed to publish to the broker",
+        );
+        this.brokerWarning.at = now;
+        this.brokerWarning.failed = 0;
+      }
       return { published: false, reason: "broker", eventId: meta.eventId, topic, error: (err as Error).message, ...declared, ...(local ?? {}) };
     }
   }

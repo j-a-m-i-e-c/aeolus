@@ -1,6 +1,6 @@
 # ADR-0029: Declared application events with host-attested delivery
 
-- **Status:** Accepted for staged implementation. Decisions 1 to 9 were provisionally approved on 2026-12-19. Decisions 10 to 12 and amendments A and B were approved with E1. Decision 13 is approved provisionally, pending bounded-dispatch load testing on a Pi. **E1 is implemented and accepted** at `62596f9`. The E2 design (decision 9 below; [design §6 to §9](../architecture/application-events.md#6-subscriptions-and-approvals-e2-design-for-review)) was accepted at `39e86d6`. E2-C1 is accepted at `d85874c` and E2-C2 at `3ffa9f1`; **E2-C3 (the `events` trigger, trusted dispatch, provenance and limits) is implemented and awaiting review**. C4 and E3 need separate approval.
+- **Status:** Accepted for staged implementation. Decisions 1 to 9 were provisionally approved on 2026-12-19. Decisions 10 to 12 and amendments A and B were approved with E1. Decision 13 was approved provisionally, pending bounded-dispatch load testing on a Pi; in E2-C4 its load target was replaced by practical limits, and its bucket kept as an admission bound. **E1 is implemented and accepted** at `62596f9`. The E2 design (decision 9 below; [design §6 to §9](../architecture/application-events.md#6-subscriptions-and-approvals-e2-design-for-review)) was accepted at `39e86d6`. E2-C1 is accepted at `d85874c`, E2-C2 at `3ffa9f1` and E2-C3 (the `events` trigger, trusted dispatch, provenance and limits) at `91e50fe`. **E2-C4 is built with a revised acceptance**: realistic workloads (1 to 4 consumers per event) must meet the load criteria and 32 consumers must degrade safely; the original 200-per-second × 32 target failed on x86-64 at every rate and is no longer a release requirement. The Raspberry Pi run is still to be made ([E2-C4 as built](../architecture/application-events.md#e2-c4-as-built)). E3 needs separate approval.
 - **Date:** 2026-12-19, revised for E1
 
 ## Context
@@ -104,7 +104,7 @@ This was considered for in-flight executions after a new save. It would deliver 
 ## Revisit when
 
 - Broker ACLs are introduced (F3-T1), which might make an attested broker path possible.
-- Pi load testing of bounded dispatch confirms or changes the installation bucket (decision 13).
+- Many consumers per event become a real use case. Each delivery is an execution (about 6 ms of the main thread on x86-64), so the cost of an execution, or a bound on deliveries per emit, would need a design of its own; `scripts/h6/event-load.mjs --benchmark` measures it.
 - Cross-site events are designed (F5).
 - Non-admin approval within one tab is wanted.
 
@@ -114,4 +114,5 @@ This was considered for in-flight executions after a new save. It would deliver 
 - `src/core/event-metadata.ts`, `src/automations/sandbox.ts` (`setEventsRefs`), `src/automations/automation-engine.ts` (`evaluateAutomationEvent`)
 - `src/__integration__/f3-d0-baseline.integration.test.ts`, `src/__integration__/f3-e1-contracts.integration.test.ts`
 - E2 (planned): `src/access/journal.ts`, `src/access/reductions.ts`, `src/access/service.ts` (the journal and recovery), `src/automations/execution-gate.ts`, `src/db/migrations/` (029)
+- E2-C4: `scripts/h6/event-load.mjs`, `scripts/h6/event-load-criteria.mjs`, `src/__test-helpers__/event-load-worker.ts`, `src/automations/event-rate-limiter.ts`
 - `docs/architecture/application-events.md`

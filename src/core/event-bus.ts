@@ -49,4 +49,6 @@ export const DECLARED_EVENT_OUTCOME = "events:declared-outcome" as const;
 export const EVENT_DISPATCH_OUTCOME = "events:dispatch-outcome" as const;
 /** F3-E1: an oversized message on the event namespace was dropped before decoding. */
 export const AUTOMATION_EVENT_INGEST_OVERSIZE = "events:ingest-oversize" as const;
+/** F3-E2-C4: an emit's broker copy could not be published, `{ kind: "declared" | "legacy" }`. */
+export const EVENT_BROKER_COPY_FAILED = "events:broker-copy-failed" as const;
 export const eventBus = new EventEmitter();

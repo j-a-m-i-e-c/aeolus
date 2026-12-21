@@ -595,6 +595,9 @@ export class AutomationEngine {
       },
       isCurrent: () => this.isCurrent(rule) && hooks.isCurrent(),
       onSuperseded: hooks.onSuperseded,
+      // The dispatcher counts a full queue as `queue_full` and warns once a minute; a line
+      // per dropped delivery would be up to 32 per emit (F3-E2-C4).
+      reportsOwnDrops: true,
     });
   }
 

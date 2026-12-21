@@ -7,7 +7,7 @@ import path from "node:path";
 import { config } from "./config.js";
 import logger from "./logger.js";
 import { getDatabase, closeDatabase } from "./db/database.js";
-import { eventBus, DECLARED_EVENT_OUTCOME, EVENT_DISPATCH_OUTCOME, DEVICE_STATE_CHANGE, AUTOMATION_STATE_CHANGE, WS_STATE_CHANGE, MQTT_RAW_MESSAGE, AUTOMATION_FIRED, AUTOMATION_COMPLETED, DATA_STORE_WRITE, DATA_STORE_COLLECTION_DELETED, COMMAND_LIFECYCLE_TRANSITION, AUTOMATION_EVENT, SHARED_STATE_CHANGE, CONFIGURATION_INVALIDATED } from "./core/event-bus.js";
+import { eventBus, DECLARED_EVENT_OUTCOME, EVENT_DISPATCH_OUTCOME, EVENT_BROKER_COPY_FAILED, DEVICE_STATE_CHANGE, AUTOMATION_STATE_CHANGE, WS_STATE_CHANGE, MQTT_RAW_MESSAGE, AUTOMATION_FIRED, AUTOMATION_COMPLETED, DATA_STORE_WRITE, DATA_STORE_COLLECTION_DELETED, COMMAND_LIFECYCLE_TRANSITION, AUTOMATION_EVENT, SHARED_STATE_CHANGE, CONFIGURATION_INVALIDATED } from "./core/event-bus.js";
 import { DeviceRegistry } from "./core/device-registry.js";
 import { MqttService } from "./mqtt/mqtt-service.js";
 import { createPrivateTopicStore } from "./mqtt/private-topic-store.js";
@@ -450,6 +450,7 @@ async function main(): Promise<void> {
     dispatcher: trustedEventDispatcher,
     rateLimiter: new EventRateLimiter(),
     count: (outcome) => eventBus.emit(DECLARED_EVENT_OUTCOME, { outcome }),
+    countBrokerFailure: (kind) => eventBus.emit(EVENT_BROKER_COPY_FAILED, { kind }),
   });
 
   // Package device-role bindings (F1): read by roles.device() and the enable guard.

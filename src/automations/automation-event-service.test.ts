@@ -279,6 +279,35 @@ describe("AutomationEventService.emit, trusted path (F3-E2-C3)", () => {
     expect(publish).not.toHaveBeenCalled();
     expect(counted).toEqual(["rate_limited"]);
   });
+  it("warns about rate-limit refusals at most once a minute per bucket, with the count since the last (F3-E2-C4)", () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    try {
+      let bucket: "producer" | "installation" = "producer";
+      const warn = vi.fn();
+      const service = new AutomationEventService({
+        mqttService: { isConnected: () => true, publish: vi.fn() } as unknown as MqttService,
+        logger: { info: vi.fn(), warn, error: vi.fn(), debug: vi.fn() } as never,
+        rateLimiter: { take: () => ({ ok: false, bucket }) },
+      });
+      const emit = () => runInExecutionContext({ executionId: "X", automationId: "prod", eventContracts: C3 } as Ctx, () => service.emit("tank.low", { level: 1 }));
+      const warnings = () => warn.mock.calls.filter((c) => c[1] === "events.emit refused: rate limited").map((c) => c[0] as { bucket: string; refused: number });
+      for (let i = 0; i < 50; i++) expect(emit()).toMatchObject({ reason: "rate-limited" });
+      expect(warnings()).toEqual([expect.objectContaining({ bucket: "producer", refused: 1 })]);
+      bucket = "installation";
+      emit();
+      expect(warnings()).toHaveLength(2);
+      expect(warnings()[1]).toMatchObject({ bucket: "installation", refused: 1 });
+      vi.advanceTimersByTime(59_999);
+      bucket = "producer";
+      emit();
+      expect(warnings()).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      emit();
+      expect(warnings()[2]).toMatchObject({ bucket: "producer", refused: 51 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("takes a token only after every check passes", () => {
     const { emit, take, counted } = build();
@@ -291,6 +320,35 @@ describe("AutomationEventService.emit, trusted path (F3-E2-C3)", () => {
   it("reports local dispatch even when the broker copy fails", () => {
     const { emit } = build({ publishThrows: true });
     expect(emit({})).toMatchObject({ published: false, reason: "broker", declared: true, dispatched: 2, dropped: 1 });
+  });
+  it("counts every broker-copy failure by kind and logs it at most once a minute (F3-E2-C4)", () => {
+    vi.useFakeTimers({ now: 5_000_000 });
+    try {
+      const error = vi.fn();
+      const failures: string[] = [];
+      let up = false;
+      const service = new AutomationEventService({
+        mqttService: { isConnected: () => up, publish: () => { if (!up) throw new Error("MQTT client not connected"); } } as unknown as MqttService,
+        logger: { info: vi.fn(), warn: vi.fn(), error, debug: vi.fn() } as never,
+        countBrokerFailure: (kind) => failures.push(kind),
+      });
+      // A project without contracts emits legacy events.
+      const emit = (name: string) => runInExecutionContext({ executionId: "X", automationId: "prod", ...(name === "tank.low" ? { eventContracts: C3 } : {}) } as Ctx, () => service.emit(name, { level: 1 }));
+      const logged = () => error.mock.calls.filter((c) => c[1] === "events.emit failed to publish to the broker").map((c) => (c[0] as { failed: number }).failed);
+      for (let i = 0; i < 30; i++) expect(emit("tank.low")).toMatchObject({ reason: "broker", declared: true });
+      expect(emit("legacy-thing")).toMatchObject({ reason: "broker" });
+      expect(failures).toEqual([...Array(30).fill("declared"), "legacy"]);
+      expect(logged()).toEqual([1]);
+      vi.advanceTimersByTime(60_000);
+      emit("tank.low");
+      expect(logged()).toEqual([1, 31]);
+      // A published copy counts nothing.
+      up = true;
+      expect(emit("tank.low")).toMatchObject({ published: true });
+      expect(failures).toHaveLength(32);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("counts each eligibility refusal by its outcome", () => {
