@@ -52,6 +52,34 @@ The specs are destructive: they replace the whole dashboard layout, delete test 
 
 To run against dev servers instead of Docker, start the backend with `AEOLUS_E2E=true` and a throwaway `DB_PATH`, and set `E2E_BASE_URL` and `E2E_API_URL`.
 
+#### Declared events on a Raspberry Pi
+
+For F3 E3, use a clean checkout on a 64-bit Pi with Docker Compose, Node from
+`.nvmrc`, and Playwright Chromium dependencies. Use an isolated test network.
+The test replaces the disposable dashboard layout and restarts its backend.
+Check that the `aeolus-e2e` project, its volumes and ports 3100, 3011 and 3012
+are unused. Use the default endpoints with no E2E overrides or production .env.
+
+```bash
+git rev-parse HEAD
+npm ci
+npx playwright install chromium
+make e2e-up
+CI=true npx playwright test e2e/declared-events.spec.ts --retries=0 --reporter=list
+```
+
+Record the Pi model, commit and test result. Require a pass for the event test
+itself, not just the sign-in setup. A skip is inconclusive. The Gauge pane
+must show the approved reading. Disabling and withdrawing stop delivery.
+A legacy observer sees forged live and retained Mosquitto messages, including
+the retained copy after restart, while Gauge counts only approved local emits.
+Changing the producer schema makes the binding stale.
+
+Afterwards, run `make e2e-down` to remove the disposable stack and its volumes
+only if you created it for this test. The daily hosted run checks the same
+scenario on GitHub's runner. It does not establish Pi behaviour. This focused
+test does not run the H6 load suite.
+
 #### API keys in E2E artifacts
 
 `e2e/project-endpoints.spec.ts` issues a real Project API key, so its artifacts must not carry one:
