@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import ts from "typescript";
-import { eventLibFor, eventTypes, runtimeAliases } from "./event-types";
+import { eventLibFor, eventTypes, projectSnapshot, runtimeAliases } from "./event-types";
 import type { InspectedContracts } from "./event-contracts-api";
 
 const declarations: InspectedContracts = {
@@ -46,6 +46,31 @@ describe("event declarations", () => {
       "strict.ts": program + '\n// @ts-expect-error undeclared\nevents.emit("legacy");' + eventTypes(declarations, true),
       "loose.ts": program + '\nevents.emit("legacy");' + eventTypes({ ...declarations, strict: false }, true),
     };
+    const nullable = { ...declarations, publishes: [
+      { ...declarations.publishes[0], name: "empty", schema: { type: "null" } },
+      { ...declarations.publishes[0], name: "maybe", schema: { type: ["number", "null"] } },
+      { ...declarations.publishes[0], name: "one", schema: { type: ["number", "null"], enum: [1] } },
+    ] };
+    const extra = eventTypes(nullable, true);
+    files["nullable.ts"] = projectSnapshot(ts, "nullable.ts", `
+      events.emit("empty");
+      events.emit("maybe");
+      events.emit("maybe", 1);
+      // @ts-expect-error enum excludes null
+      events.emit("one");
+      function shadow() { const events = 0; return events; }
+    `, extra);
+    files["local.ts"] = projectSnapshot(ts, "local.ts", `
+      const events = ["a"];
+      events.push("b");
+      // @ts-expect-error preserve unrelated alias narrowing
+      const impossible: "unknown" = context.event!.alias;
+    `, extra);
+    files["bindings.ts"] = projectSnapshot(ts, "bindings.ts", `
+      const { events } = { events: 42 };
+      type EventContext = string;
+      const context: EventContext = events.toString();
+    `, extra);
     const options = { noEmit: true, strict: true, types: [], skipLibCheck: true };
     const host = ts.createCompilerHost(options);
     const read = host.readFile;

@@ -34,12 +34,16 @@ export function eventTypes(contracts: InspectedContracts, eventTrigger: boolean)
   const lines: string[] = [];
   const names = contracts.publishes.map(p => JSON.stringify(p.name));
   if (names.length || contracts.strict) {
-    const emit = contracts.publishes.map((p, i) =>
-      "emit(name: " + names[i] + ", payload: " + schemaType(p.schema) + "): AeolusEmitResult;");
+    const emit = contracts.publishes.map(({ schema }, i) => {
+      // The host normalises an omitted payload to null before validation.
+      const nullable = (Array.isArray(schema.type) ? schema.type.includes("null") : schema.type === "null")
+        && (!schema.enum || schema.enum.includes(null));
+      return "emit(name: " + names[i] + ", payload" + (nullable ? "?" : "") + ": " + schemaType(schema) + "): AeolusEmitResult;";
+    });
     if (!contracts.strict) {
       emit.push("emit<N extends string>(name: N extends " + names.join(" | ") + " ? never : N, payload?: unknown): AeolusEmitResult;");
     }
-    lines.push("declare const events: { " + (emit.join("\n") || "emit(name: never): never;") + " };");
+    lines.push("declare const events: { " + (emit.join(" ") || "emit(name: never): never;") + " };");
   }
   if (eventTrigger && contracts.subscribes.length) {
     const variants = contracts.subscribes.map(s =>
@@ -56,4 +60,36 @@ export function eventTypes(contracts: InspectedContracts, eventTrigger: boolean)
 export function eventLibFor(file: string): string | undefined {
   const root = /^file:\/\/\/aeolus-project\/([^/]+)\/(?!ui\/).+\.tsx?$/.exec(file);
   return root && !file.endsWith(".d.ts") ? "file:///aeolus-event-types/" + root[1] + "/events.d.ts" : undefined;
+}
+
+// Each generated binding occupies one line. Preserve author-defined module
+// bindings without losing unrelated hints or mistaking nested variables for them.
+export function projectSnapshot(ts: typeof import("typescript"), file: string, source: string, extra: string) {
+  if (!/\b(?:events|context|EventContext)\b/.test(source)) return source + extra;
+  const locals = new Set<string>();
+  function collect(name: import("typescript").BindingName) {
+    if (ts.isIdentifier(name)) locals.add(name.text);
+    else for (const element of name.elements) if (ts.isBindingElement(element)) collect(element.name);
+  }
+  for (const statement of ts.createSourceFile(file, source, ts.ScriptTarget.Latest).statements) {
+    if (ts.isVariableStatement(statement)) {
+      for (const decl of statement.declarationList.declarations) collect(decl.name);
+    } else if (ts.isImportDeclaration(statement)) {
+      const clause = statement.importClause;
+      if (clause?.name) collect(clause.name);
+      const bindings = clause?.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) collect(bindings.name);
+      else if (bindings) for (const element of bindings.elements) collect(element.name);
+    } else if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) ||
+      ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) ||
+      ts.isEnumDeclaration(statement) || ts.isModuleDeclaration(statement) || ts.isImportEqualsDeclaration(statement)) {
+      if (statement.name && ts.isIdentifier(statement.name)) collect(statement.name);
+    }
+  }
+  return source + extra.split("\n").filter(line => {
+    if (line.startsWith("declare const events:")) return !locals.has("events");
+    if (line.startsWith("type EventContext =")) return !locals.has("EventContext");
+    if (line.startsWith("declare const context:")) return !locals.has("context") && !locals.has("EventContext");
+    return true;
+  }).join("\n");
 }
