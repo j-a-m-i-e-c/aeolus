@@ -16,12 +16,12 @@ vi.mock("../store/data-store-store", () => ({
   useDataStoreStore: { getState: () => dsMocks },
 }));
 
-const configMocks = vi.hoisted(() => ({ handleRemoteLayoutRevision: vi.fn(), noteAutomation: vi.fn() }));
+const configMocks = vi.hoisted(() => ({ handleRemoteLayoutRevision: vi.fn(), noteAutomation: vi.fn(), noteEventSubscription: vi.fn() }));
 vi.mock("../store/dashboard-store", () => ({
   useDashboardStore: { getState: () => ({ handleRemoteLayoutRevision: configMocks.handleRemoteLayoutRevision }) },
 }));
 vi.mock("../store/configuration-invalidation-store", () => ({
-  useConfigurationInvalidationStore: { getState: () => ({ noteAutomation: configMocks.noteAutomation }) },
+  useConfigurationInvalidationStore: { getState: () => ({ noteAutomation: configMocks.noteAutomation, noteEventSubscription: configMocks.noteEventSubscription }) },
 }));
 
 import { connectWebSocket, disconnectWebSocket } from "./ws-client";
@@ -68,6 +68,7 @@ describe("ws-client", () => {
     dsMocks.removeCollection.mockReset();
     configMocks.handleRemoteLayoutRevision.mockReset();
     configMocks.noteAutomation.mockReset();
+    configMocks.noteEventSubscription.mockReset();
     clearRememberedMutations();
     (globalThis as unknown as { WebSocket: unknown }).WebSocket = MockWebSocket;
     useDeviceStore.setState({ devices: {}, wsConnected: false, mqttMessages: [], automationEvents: [], deviceHistory: {} });
@@ -167,6 +168,20 @@ describe("ws-client", () => {
     // later must not make a genuinely remote change disappear.
     latest().message({ type: "configuration-invalidated", data: { resource: "layout", revision: 6, mutationId: "mine" } });
     expect(configMocks.handleRemoteLayoutRevision).toHaveBeenLastCalledWith(6);
+  });
+
+  it("routes another browser's event subscription change, and ignores this browser's own", () => {
+    connectWebSocket();
+    latest().message({ type: "configuration-invalidated", data: { resource: "event-subscription", id: "s1", automationId: "consumer", revision: 3, mutationId: "remote" } });
+    expect(configMocks.noteEventSubscription).toHaveBeenCalledWith({ automationId: "consumer", subscriptionId: "s1", revision: 3 });
+    rememberLocalMutation("mine");
+    latest().message({ type: "configuration-invalidated", data: { resource: "event-subscription", id: "s1", automationId: "consumer", revision: 4, mutationId: "mine" } });
+    expect(configMocks.noteEventSubscription).toHaveBeenCalledTimes(1);
+    // Without an automation id there is nothing to refresh.
+    latest().message({ type: "configuration-invalidated", data: { resource: "event-subscription", id: "s1", revision: 5 } });
+    latest().message({ type: "configuration-invalidated", data: { resource: "event-subscription", automationId: "consumer", revision: "x" } });
+    expect(configMocks.noteEventSubscription).toHaveBeenLastCalledWith({ automationId: "consumer", subscriptionId: null, revision: null });
+    expect(configMocks.noteEventSubscription).toHaveBeenCalledTimes(2);
   });
 
   it("ignores malformed messages without throwing", () => {

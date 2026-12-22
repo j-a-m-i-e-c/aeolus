@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 const AutomationProjectEditor = lazy(() => import("./AutomationProjectEditor").then(m => ({ default: m.AutomationProjectEditor })));
 import type { AutomationProjectSource } from "./AutomationProjectEditor";
+import { bindingsFor } from "./events/bindings-access";
 import { AutomationAuthoringFields } from "./AutomationAuthoringFields";
 import { ActivationDialog } from "./packages/ActivationDialog";
 import { ExportPackageDialog } from "./packages/ExportPackageDialog";
@@ -487,6 +488,11 @@ export function AutomationsPage() {
                       savedRevision: serverRevisionAtOpen.current,
                       unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
                     } : undefined}
+                    bindings={bindingsFor(editingRuleId, {
+                      isAdmin,
+                      publicDemo: PUBLIC_DEMO,
+                      unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
+                    })}
                   />
                 </div>
               </Suspense>

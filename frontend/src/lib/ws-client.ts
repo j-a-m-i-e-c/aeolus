@@ -85,6 +85,15 @@ export function connectWebSocket(): void {
             deleted: data.deleted === true,
             mutationId: typeof data.mutationId === "string" ? data.mutationId : null,
           });
+        } else if (data.resource === "event-subscription" && typeof data.automationId === "string") {
+          // Sent to admins only. This browser's own change is already applied from its response.
+          if (!consumeLocalMutation(data.mutationId)) {
+            useConfigurationInvalidationStore.getState().noteEventSubscription({
+              automationId: data.automationId,
+              subscriptionId: typeof data.id === "string" ? data.id : null,
+              revision: Number.isInteger(data.revision) ? data.revision : null,
+            });
+          }
         }
       }
     } catch {

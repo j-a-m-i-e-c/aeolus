@@ -16,6 +16,7 @@ import {
 import { authFetch } from "../../lib/auth-fetch";
 const AutomationProjectEditor = lazy(() => import("../AutomationProjectEditor").then(m => ({ default: m.AutomationProjectEditor })));
 import type { AutomationProjectSource } from "../AutomationProjectEditor";
+import { bindingsFor } from "../events/bindings-access";
 import { FlowDiagram } from "../FlowDiagram";
 import { ActivityFeed } from "../ActivityFeed";
 import { AutomationAuthoringFields } from "../AutomationAuthoringFields";
@@ -785,6 +786,12 @@ export function AutomationPane({ config, paneId }: Props) {
                 savedRevision: serverRevisionAtOpen.current,
                 unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
               } : undefined}
+              // The same boundary: a saved automation, a real admin, never the public demo.
+              bindings={bindingsFor(mode === "editing" ? rule?.id : null, {
+                isAdmin,
+                publicDemo: PUBLIC_DEMO,
+                unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
+              })}
             />
           </Suspense>
         </div>
