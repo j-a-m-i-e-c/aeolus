@@ -77,7 +77,7 @@ export function describeAliasChange(change: AliasChange): string {
     case "removed":
       return `${change.alias} is not in the draft. Saving ends its subscription${bound ? " (unavailable)" : ""}; nothing more is delivered for it.`;
     case "changed":
-      return `${change.alias} changes from ${change.from.event} v${change.from.version} to ${change.to.event} v${change.to.version}. Saving makes its subscription stale${bound ? "" : " if it is bound"}; bind it again after saving.`;
+      return `${change.alias} changes from ${change.from.event} v${change.from.version} to ${change.to.event} v${change.to.version}. ${change.status === "approved" ? "Saving makes its subscription stale. Bind it again after saving." : bound ? "Rebind after saving to approve the new declaration." : "Bind the new declaration after saving."}`;
   }
 }
 

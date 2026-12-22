@@ -52,8 +52,9 @@ describe("diffContracts", () => {
     expect(describeAliasChange({ kind: "removed", alias: "a", event: "e", version: 1, status: "approved" })).toMatch(/ends its subscription \(unavailable\)/);
     expect(describeAliasChange({ kind: "removed", alias: "a", event: "e", version: 1, status: null })).not.toMatch(/unavailable/);
     expect(describeAliasChange({ kind: "removed", alias: "a", event: "e", version: 1, status: "withdrawn" })).not.toMatch(/unavailable/);
-    expect(describeAliasChange({ kind: "changed", alias: "a", from: { event: "e", version: 1 }, to: { event: "e", version: 2 }, status: "approved" })).toMatch(/makes its subscription stale; bind it again/);
-    expect(describeAliasChange({ kind: "changed", alias: "a", from: { event: "e", version: 1 }, to: { event: "e", version: 2 }, status: null })).toMatch(/stale if it is bound/);
+    expect(describeAliasChange({ kind: "changed", alias: "a", from: { event: "e", version: 1 }, to: { event: "e", version: 2 }, status: "approved" })).toMatch(/makes its subscription stale\. Bind it again/);
+    expect(describeAliasChange({ kind: "changed", alias: "a", from: { event: "e", version: 1 }, to: { event: "e", version: 2 }, status: null })).toMatch(/Bind the new declaration/);
+    expect(describeAliasChange({ kind: "changed", alias: "a", from: { event: "e", version: 1 }, to: { event: "e", version: 2 }, status: "pending" })).toMatch(/Rebind after saving/);
     expect(describePublishChange({ kind: "added", name: "n", version: 1 })).toMatch(/Other automations can bind it/);
     expect(describePublishChange({ kind: "removed", name: "n", version: 1 })).toMatch(/ends every approval of it/);
     expect(describePublishChange({ kind: "changed", name: "n", from: { version: 1, digest: D1 }, to: { version: 1, digest: D2 } })).toMatch(/aaaaaaaaaaaa… to v1, digest bbbbbbbbbbbb…\). Saving makes every approval of it stale/);

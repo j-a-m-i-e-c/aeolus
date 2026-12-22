@@ -67,8 +67,8 @@ export function BindingsSection({ automationId, unsavedChanges, draft, draftInva
   const [picker, setPicker] = useState<Picker | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
-  // The alias and revision an open dialog was opened on, to close it if the row changes.
-  const openOn = useRef<{ alias: string; revision: number | null } | null>(null);
+  // An alias can change event or version without a subscription revision change.
+  const openOn = useRef<{ alias: string; revision: number | null; declaration?: { event: string; version: number } } | null>(null);
   const latest = useRef(0);
 
   const load = useCallback(async () => {
@@ -81,7 +81,9 @@ export function BindingsSection({ automationId, unsavedChanges, draft, draftInva
       const open = openOn.current;
       if (open) {
         const now = rowOf(next, open.alias);
-        if ((now?.revision ?? null) !== open.revision) {
+        const active = next.aliases.find((a) => a.alias === open.alias);
+        const changed = open.declaration && (active?.event !== open.declaration.event || active.version !== open.declaration.version);
+        if (changed || (now?.revision ?? null) !== open.revision) {
           openOn.current = null;
           setPicker(null);
           setReview(null);
@@ -163,12 +165,12 @@ export function BindingsSection({ automationId, unsavedChanges, draft, draftInva
 
   const openPicker = (alias: string, event: string, version: number, current: SubscriptionView | null) => {
     setNotice(null);
-    openOn.current = { alias, revision: current?.revision ?? null };
+    openOn.current = { alias, revision: current?.revision ?? null, declaration: { event, version } };
     const next: Picker = { alias, event, version, revision: current?.revision ?? null, current, producers: null, error: null };
     setPicker(next);
     fetchEventProducers(event, version).then(
-      (result) => setPicker((p) => (p && p.alias === alias ? { ...p, producers: result.producers } : p)),
-      (error: unknown) => setPicker((p) => (p && p.alias === alias ? { ...p, error: describeSubscriptionRefusal(error) } : p)),
+      (result) => setPicker((p) => (p === next ? { ...p, producers: result.producers } : p)),
+      (error: unknown) => setPicker((p) => (p === next ? { ...p, error: describeSubscriptionRefusal(error) } : p)),
     );
   };
 
@@ -198,11 +200,12 @@ export function BindingsSection({ automationId, unsavedChanges, draft, draftInva
   const openReview = (alias: string, s: SubscriptionView, changedFrom: string | null = null) => {
     if (!s.producerAutomationId) return;
     const producerId = s.producerAutomationId;
-    openOn.current = { alias, revision: s.revision };
-    setReview({ alias, event: s.event, version: s.version, revision: s.revision, producerId, producerName: s.producerName, producer: null, loading: true, error: null, changedFrom });
+    openOn.current = { alias, revision: s.revision, declaration: { event: s.event, version: s.version } };
+    const next: Review = { alias, event: s.event, version: s.version, revision: s.revision, producerId, producerName: s.producerName, producer: null, loading: true, error: null, changedFrom };
+    setReview(next);
     fetchEventProducers(s.event, s.version).then(
-      (result) => setReview((r) => (r && r.alias === alias ? { ...r, loading: false, producer: result.producers.find((p) => p.automationId === producerId) ?? null } : r)),
-      (error: unknown) => setReview((r) => (r && r.alias === alias ? { ...r, loading: false, error: describeSubscriptionRefusal(error) } : r)),
+      (result) => setReview((r) => (r === next ? { ...r, loading: false, producer: result.producers.find((p) => p.automationId === producerId) ?? null } : r)),
+      (error: unknown) => setReview((r) => (r === next ? { ...r, loading: false, error: describeSubscriptionRefusal(error) } : r)),
     );
   };
 
@@ -349,7 +352,8 @@ function BindingRow({ alias, event, version, subscription: s, busy, undeclared =
 }) {
   const state = describeSubscription(s);
   const drops = s ? Object.entries(s.delivery.dropped).filter(([, n]) => n > 0) : [];
-  const canApprove = !undeclared && s !== null && s.producerAutomationId !== null && (s.status === "pending" || s.status === "stale" || s.status === "unavailable");
+  const mismatch = !undeclared && s && (s.event !== event || s.version !== version);
+  const canApprove = !mismatch && !undeclared && s !== null && s.producerAutomationId !== null && (s.status === "pending" || s.status === "stale" || s.status === "unavailable");
   return (
     <li className="rounded-md border border-[#202A36] bg-[#0B0F14] p-3" aria-label={`Binding ${alias}`}>
       <div className="flex flex-wrap items-center gap-2">
@@ -358,7 +362,9 @@ function BindingRow({ alias, event, version, subscription: s, busy, undeclared =
         <Pill tone={state.tone}>{state.label}</Pill>
         {s && <span className="ml-auto text-[10px] text-[#9AA6B2]">from {s.producerName ?? (s.producerAutomationId ? s.producerAutomationId : `${s.producerRef} (deleted)`)}</span>}
       </div>
-      <div className="mt-1 text-[10px] text-[#7E8A98]">{state.detail}</div>
+      <div className="mt-1 text-[10px] text-[#7E8A98]">{mismatch && s.status !== "withdrawn"
+        ? `This binding is for ${s.event} v${s.version}. Rebind to the current declaration before approving.`
+        : state.detail}</div>
       {s?.status === "approved" && s.approvedDigest && (
         <div className="mt-1 font-mono text-[9px] text-[#6B7785]" title={`Approved digest ${s.approvedDigest}`}>
           approved digest {s.approvedDigest.slice(0, 12)}… by {s.approvedBy ?? "?"}, {formatWhen(s.approvedAt)}

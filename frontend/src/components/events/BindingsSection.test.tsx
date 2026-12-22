@@ -219,6 +219,33 @@ describe("BindingsSection", () => {
     expect(await screen.findByText(/changed on the server since it was shown. It has been reloaded/)).toBeInTheDocument();
   });
 
+  it.each([false, true])("closes a picker on version change even with unchanged revision (pending %s)", async (pending) => {
+    const subscription = pending ? row({ alias: "fresh", event: "valve.open", version: 1 }) : null;
+    const declaration = { alias: "fresh", event: "valve.open", version: 1, subscription };
+    api.fetchEventSubscriptions.mockResolvedValue(subs({ aliases: [declaration] }));
+    let finish!: () => void;
+    api.fetchEventProducers.mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve({ producers: [producer("old", "Old producer", D1)] });
+    }));
+    setup();
+    const button = { name: pending ? "Rebind" : "Bind" };
+    fireEvent.click(within(await screen.findByRole("listitem", { name: "Binding fresh" })).getByRole("button", button));
+    await screen.findByRole("dialog");
+    api.fetchEventSubscriptions.mockResolvedValue(subs({ aliases: [{ ...declaration, version: 2 }] }));
+    act(() => useConfigurationInvalidationStore.getState().noteReconcile());
+    await screen.findByText(/fresh changed while it was open/);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const current = within(rowNamed("fresh"));
+    expect(current.queryByRole("button", { name: "Review and approve" })).toBeNull();
+    if (pending) expect(current.getByText(/Rebind to the current declaration/)).toBeInTheDocument();
+    fireEvent.click(current.getByRole("button", button));
+    await screen.findByRole("radio", { name: /Pump house/ });
+    await act(async () => finish());
+    expect(screen.queryByText(/Old producer/)).toBeNull();
+    expect(screen.getByRole("radio", { name: /Pump house/ })).toBeInTheDocument();
+    expect(api.bindSubscription).not.toHaveBeenCalled();
+  });
+
   it("reloads on another browser's change and closes a dialog whose row moved on", async () => {
     setup();
     fireEvent.click(within(await screen.findByRole("listitem", { name: "Binding fresh" })).getByRole("button", { name: "Bind" }));
