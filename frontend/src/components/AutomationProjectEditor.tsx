@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { EndpointsPanel, type EndpointsPanelProps } from "./endpoints/EndpointsPanel";
 import { EventsPanel } from "./events/EventsPanel";
+import type { BindingsProps } from "./events/BindingsSection";
 import { useEventContractsCheck } from "./events/use-contracts-check";
 import { CONTRACTS_TEMPLATE, EVENT_CONTRACTS_PATH } from "../lib/event-contracts-api";
 import { authFetch } from "../lib/auth-fetch";
@@ -54,6 +55,11 @@ interface Props {
    * and a real admin outside the public demo; the server enforces the same regardless.
    */
   endpoints?: EndpointsPanelProps;
+  /**
+   * The admin bindings inside the Events view. Hosts pass it only for a saved automation and
+   * a real admin outside the public demo; the server enforces the same regardless.
+   */
+  bindings?: BindingsProps;
 }
 
 const CODE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".json"];
@@ -232,6 +238,7 @@ export function AutomationProjectEditor({
   projectKey = "project",
   liveState = {},
   endpoints,
+  bindings,
 }: Props) {
   const firstPath = project.logicEntry || project.files[0]?.path || "logic/index.ts";
   const [activePath, setActivePath] = useState(firstPath);
@@ -548,6 +555,7 @@ export function AutomationProjectEditor({
               lastGood={contractsCheck.lastGood}
               onCreate={createContracts}
               onShow={showContracts}
+              bindings={bindings}
             />
           </div>
         )}

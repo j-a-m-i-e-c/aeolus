@@ -10,13 +10,14 @@ import { render, screen, fireEvent, waitFor, act } from "@testing-library/react"
 
 const { mockAuthFetch } = vi.hoisted(() => ({ mockAuthFetch: vi.fn() }));
 vi.mock("../lib/auth-fetch", () => ({ authFetch: mockAuthFetch }));
-vi.mock("../lib/env", () => ({ API_URL: "http://test.local:3001", PUBLIC_DEMO: false }));
+const env = vi.hoisted(() => ({ API_URL: "http://test.local:3001", PUBLIC_DEMO: false }));
+vi.mock("../lib/env", () => env);
 
 // New and existing script automations author through the multi-file Project editor.
 // Stub it so this test focuses on page behaviour rather than Monaco.
 vi.mock("./AutomationProjectEditor", () => ({
-  AutomationProjectEditor: ({ onSave }: { onSave: () => void }) => (
-    <div data-testid="project-editor">
+  AutomationProjectEditor: ({ bindings, onSave }: { bindings?: { automationId: string }; onSave: () => void }) => (
+    <div data-testid="project-editor" data-bindings={bindings?.automationId}>
       <button onClick={() => onSave()}>project-editor-save</button>
     </div>
   ),
@@ -118,6 +119,27 @@ describe("AutomationsPage", () => {
     useConfigurationInvalidationStore.setState({
       automationById: {}, automationSequence: 0, reconcileSequence: 0,
     });
+  });
+
+  it.each([
+    ["admin", false, true],
+    ["user", false, false],
+    ["admin", true, false],
+  ] as const)("gates saved bindings for %s with public demo %s", async (role, demo, allowed) => {
+    const previous = useAuthStore.getState().user;
+    env.PUBLIC_DEMO = demo;
+    try {
+      useAuthStore.setState({ user: { id: "u1", username: "alice", role, groupId: null } });
+      usePermissionsStore.setState({ accessibleTabs: [{ tabId: "tab-x", permission: "write" }] });
+      render(<AutomationsPage />);
+      fireEvent.click(await screen.findByText("Script Rule"));
+      const editor = await screen.findByTestId("project-editor");
+      if (allowed) expect(editor).toHaveAttribute("data-bindings", "r2");
+      else expect(editor).not.toHaveAttribute("data-bindings");
+    } finally {
+      env.PUBLIC_DEMO = false;
+      act(() => useAuthStore.setState({ user: previous }));
+    }
   });
 
   it("fetches and renders existing rules on mount", async () => {

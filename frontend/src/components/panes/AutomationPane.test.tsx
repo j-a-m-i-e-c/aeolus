@@ -12,12 +12,13 @@ import type { PaneConfig } from "../../types/dashboard";
 
 const { mockAuthFetch } = vi.hoisted(() => ({ mockAuthFetch: vi.fn() }));
 vi.mock("../../lib/auth-fetch", () => ({ authFetch: mockAuthFetch }));
-vi.mock("../../lib/env", () => ({ API_URL: "http://test.local:3001", PUBLIC_DEMO: false }));
+const env = vi.hoisted(() => ({ API_URL: "http://test.local:3001", PUBLIC_DEMO: false }));
+vi.mock("../../lib/env", () => env);
 
 // Heavy child stubs
 vi.mock("../AutomationProjectEditor", () => ({
-  AutomationProjectEditor: ({ onSave, errors = [] }: { onSave?: () => void; errors?: Array<{ message: string }> }) => (
-    <div data-testid="project-editor">
+  AutomationProjectEditor: ({ bindings, onSave, errors = [] }: { bindings?: { automationId: string }; onSave?: () => void; errors?: Array<{ message: string }> }) => (
+    <div data-testid="project-editor" data-bindings={bindings?.automationId}>
       <button onClick={() => onSave?.()}>project-save</button>
       {errors.map((error, index) => <span key={index}>{error.message}</span>)}
     </div>
@@ -86,6 +87,7 @@ vi.mock("../../store/automation-state-store", () => {
   return { useAutomationStateStore: store, sendStateUpdate: vi.fn(), sendStateUpdateAndFire: vi.fn() };
 });
 
+import { useAuthStore } from "../../store/auth-store";
 import { AutomationPane } from "./AutomationPane";
 import { useConfigurationInvalidationStore } from "../../store/configuration-invalidation-store";
 
@@ -290,6 +292,27 @@ describe("AutomationPane — status mode", () => {
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Command evidence for My Rule" })).not.toBeInTheDocument(),
     );
+  });
+
+  it.each([
+    ["admin", false, true],
+    ["user", false, false],
+    ["admin", true, false],
+  ] as const)("gates saved bindings for %s with public demo %s", async (role, demo, allowed) => {
+    const previous = useAuthStore.getState().user;
+    env.PUBLIC_DEMO = demo;
+    try {
+      useAuthStore.setState({ user: { id: "u1", username: "alice", role, groupId: null } });
+      routeStatus();
+      render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} paneId="p1" />);
+      fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+      const editor = await screen.findByTestId("project-editor");
+      if (allowed) expect(editor).toHaveAttribute("data-bindings", "r1");
+      else expect(editor).not.toHaveAttribute("data-bindings");
+    } finally {
+      env.PUBLIC_DEMO = false;
+      act(() => useAuthStore.setState({ user: previous }));
+    }
   });
 
   it("enters editing mode and updates via PUT", async () => {

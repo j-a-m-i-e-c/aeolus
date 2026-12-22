@@ -5,6 +5,7 @@ beforeEach(() => {
   useConfigurationInvalidationStore.setState({
     automationById: {},
     automationSequence: 0,
+    eventSubscriptionsByAutomation: {},
     reconcileSequence: 0,
   });
 });
@@ -40,5 +41,16 @@ describe("configuration invalidation store", () => {
     const state = useConfigurationInvalidationStore.getState();
     expect(state.reconcileSequence).toBeGreaterThan(before);
     expect(state.automationById.a1.revision).toBe(3);
+  });
+  it("keeps the latest event subscription change per subscribing automation, apart from automation changes", () => {
+    const store = useConfigurationInvalidationStore.getState();
+    store.noteEventSubscription({ automationId: "c1", subscriptionId: "s1", revision: 2 });
+    store.noteEventSubscription({ automationId: "c1", subscriptionId: "s2", revision: 1 });
+    store.noteEventSubscription({ automationId: "c2", subscriptionId: "s3", revision: 5 });
+    const state = useConfigurationInvalidationStore.getState();
+    expect(state.eventSubscriptionsByAutomation.c1).toMatchObject({ subscriptionId: "s2", revision: 1 });
+    expect(state.eventSubscriptionsByAutomation.c2.sequence).toBeGreaterThan(state.eventSubscriptionsByAutomation.c1.sequence);
+    expect(state.automationSequence).toBe(0);
+    expect(state.automationById).toEqual({});
   });
 });

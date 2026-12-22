@@ -11,6 +11,7 @@ import { CONTRACTS_EXAMPLE, EVENT_CONTRACTS_PATH, type InspectedContracts } from
 import { Button, CodeBlock, Notice, Pill, Section } from "../endpoints/ui";
 import { schemaFields, shortDigest, typeLabel } from "./contract-format";
 import type { ContractsCheck } from "./use-contracts-check";
+import { BindingsSection, type BindingsProps } from "./BindingsSection";
 
 export interface EventsPanelProps {
   /** The draft text of contracts/events.json, or null when the project has none. */
@@ -24,9 +25,19 @@ export interface EventsPanelProps {
   onCreate: () => void;
   /** Opens contracts/events.json in the code view at a position (line 1-based, column 0-based). */
   onShow: (line: number, column: number) => void;
+  /** The admin bindings of the saved automation. Hosts pass it only for admins outside the public demo. */
+  bindings?: BindingsProps;
 }
 
-export function EventsPanel({ source, readOnly, check, lastGood, onCreate, onShow }: EventsPanelProps) {
+export function EventsPanel({ source, readOnly, check, lastGood, onCreate, onShow, bindings }: EventsPanelProps) {
+  const bindingsSection = bindings && (
+    <BindingsSection
+      {...bindings}
+      // No file declares nothing; otherwise the current valid draft, or its last valid version.
+      draft={source === null ? null : check.state === "ok" ? check.contracts : lastGood ?? undefined}
+      draftInvalid={source !== null && check.state === "invalid"}
+    />
+  );
   if (source === null) {
     return (
       <div className="h-full overflow-auto">
@@ -41,6 +52,7 @@ export function EventsPanel({ source, readOnly, check, lastGood, onCreate, onSho
             <CodeBlock code={CONTRACTS_EXAMPLE} copyLabel="Copy the example event" />
           </div>
         </Section>
+        {bindingsSection}
       </div>
     );
   }
@@ -77,7 +89,8 @@ export function EventsPanel({ source, readOnly, check, lastGood, onCreate, onSho
         {shown && <ModeLine contracts={shown} />}
       </Section>
       {shown && <Publishes contracts={shown} />}
-      {shown && <Subscribes contracts={shown} />}
+      {shown && <Subscribes contracts={shown} admin={bindings !== undefined} />}
+      {bindingsSection}
     </div>
   );
 }
@@ -148,7 +161,7 @@ function Publishes({ contracts }: { contracts: InspectedContracts }) {
   );
 }
 
-function Subscribes({ contracts }: { contracts: InspectedContracts }) {
+function Subscribes({ contracts, admin }: { contracts: InspectedContracts; admin: boolean }) {
   return (
     <Section title={`Subscribes (${contracts.subscribes.length})`} hint={<>Events this project wants to receive, each under an alias. With the <code>events</code> trigger, a delivery arrives as <code>context.event</code> with its alias.</>}>
       {contracts.subscribes.length === 0 ? (
@@ -167,7 +180,7 @@ function Subscribes({ contracts }: { contracts: InspectedContracts }) {
               ))}
             </tbody>
           </table>
-          <div className="mt-3"><Notice tone="info"><Radio size={11} className="mr-1 inline" />A declaration names no producer. After the project is saved, an admin binds each alias to a producer and approves its contract; nothing is delivered before that.</Notice></div>
+          <div className="mt-3"><Notice tone="info"><Radio size={11} className="mr-1 inline" />A declaration names no producer. After the project is saved, an admin binds each alias to a producer and approves its contract; nothing is delivered before that.{admin ? " Bindings are below." : " Only admins can bind and approve."}</Notice></div>
         </>
       )}
     </Section>
