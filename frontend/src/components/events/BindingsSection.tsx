@@ -95,12 +95,11 @@ export function BindingsSection({ automationId, unsavedChanges, draft, draftInva
     }
   }, [automationId]);
 
+  const latestPublishes = useRef(0);
   const loadPublishes = useCallback(async () => {
-    try {
-      setActivePublishes(await loadActivePublishes(automationId));
-    } catch {
-      setActivePublishes(null);
-    }
+    const request = ++latestPublishes.current;
+    const publishes = await loadActivePublishes(automationId).catch(() => null);
+    if (request === latestPublishes.current) setActivePublishes(publishes);
   }, [automationId]);
 
   useEffect(() => {
@@ -119,11 +118,13 @@ export function BindingsSection({ automationId, unsavedChanges, draft, draftInva
   const seen = useRef({ subscriptionsChanged, anyAutomationChanged, thisAutomationChanged, reconnected });
   useEffect(() => {
     const before = seen.current;
-    seen.current = { subscriptionsChanged, anyAutomationChanged, thisAutomationChanged, reconnected };
     const reloadList = before.subscriptionsChanged !== subscriptionsChanged || before.anyAutomationChanged !== anyAutomationChanged || before.reconnected !== reconnected;
     const reloadActive = before.thisAutomationChanged !== thisAutomationChanged || before.reconnected !== reconnected;
     if (!reloadList && !reloadActive) return undefined;
     const timer = setTimeout(() => {
+      // Only consume invalidations when the timer runs. A later list change can
+      // cancel this timer while a deployment refresh is still due.
+      seen.current = { subscriptionsChanged, anyAutomationChanged, thisAutomationChanged, reconnected };
       if (reloadList) void load();
       if (reloadActive) void loadPublishes();
     }, REFRESH_DELAY_MS);
@@ -131,10 +132,10 @@ export function BindingsSection({ automationId, unsavedChanges, draft, draftInva
   }, [subscriptionsChanged, anyAutomationChanged, thisAutomationChanged, reconnected, load, loadPublishes]);
 
   useEffect(() => {
-    const onChange = () => void load();
+    const onChange = () => { void load(); void loadPublishes(); };
     window.addEventListener(MACHINE_ACCESS_CHANGED, onChange);
     return () => window.removeEventListener(MACHINE_ACCESS_CHANGED, onChange);
-  }, [load]);
+  }, [load, loadPublishes]);
 
   const closeDialogs = () => {
     openOn.current = null;
@@ -266,9 +267,9 @@ export function BindingsSection({ automationId, unsavedChanges, draft, draftInva
             <div className="font-semibold">{unsavedChanges ? "This draft has unsaved changes." : "The draft's contracts differ from the active version."} The bindings below are the active version's.</div>
             {draftInvalid && <div>The draft has errors, so it is compared as of its last valid version.</div>}
             {changes.length > 0 && <ul className="mt-1 list-disc space-y-0.5 pl-4">{changes.map((text) => <li key={text}>{text}</li>)}</ul>}
-            {diff && diff.publishes === null && <div>The active version's published events could not be read, so their changes are not shown.</div>}
           </Notice>
         )}
+        {activePublishes === null && <Notice tone="warn">The active version's published events could not be read, so their changes are not shown.</Notice>}
         {loadError && <Notice tone="error">{data ? "Could not reload the bindings: " : "The bindings could not be loaded: "}{loadError}</Notice>}
         {!data && !loadError && <div className="flex items-center gap-2 text-[10px] text-[#7E8A98]"><Loader2 size={12} className="animate-spin" /> Loading bindings…</div>}
         {data && !data.contractsReadable && <Notice tone="error">The active version's event contracts cannot be read, so its aliases cannot be shown.</Notice>}

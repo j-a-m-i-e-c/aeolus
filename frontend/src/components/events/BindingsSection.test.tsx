@@ -114,6 +114,14 @@ describe("BindingsSection", () => {
     expect(screen.getByText(/level changes contract .* Saving makes every approval of it stale/)).toBeInTheDocument();
   });
 
+  it("reports unavailable published events even without known draft differences", async () => {
+    api.fetchDeployment.mockRejectedValue(new Error("offline"));
+    api.fetchEventSubscriptions.mockResolvedValue(subs({ aliases: [], undeclared: [] }));
+    setup({ draft: null });
+    expect(await screen.findByText(/published events could not be read/)).toBeInTheDocument();
+    expect(screen.queryByText(/contracts differ/)).toBeNull();
+  });
+
   it("says when the active version's publishes or contracts cannot be read", async () => {
     api.inspectEventContracts.mockResolvedValue({ ok: false, errors: [] });
     api.fetchEventSubscriptions.mockResolvedValue(subs({ contractsReadable: false, aliases: [], undeclared: [] }));
@@ -224,6 +232,28 @@ describe("BindingsSection", () => {
     expect(within(rowNamed("fresh")).getByText("Pending")).toBeInTheDocument();
   });
 
+  it("keeps a deployment refresh pending across a burst of subscription changes", async () => {
+    setup();
+    await screen.findByRole("listitem", { name: "Binding fresh" });
+    const store = useConfigurationInvalidationStore.getState();
+    act(() => store.noteAutomation({ id: "c1", revision: 5, deleted: false }));
+    act(() => store.noteEventSubscription({ automationId: "c1", subscriptionId: "s-fresh", revision: 2 }));
+    await waitFor(() => expect(api.fetchDeploymentHistory).toHaveBeenCalledTimes(2));
+    expect(api.fetchEventSubscriptions).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores a late deployment failure after a successful reload", async () => {
+    let fail!: (error: Error) => void;
+    const slow = new Promise<never>((_, reject) => { fail = reject; });
+    api.fetchDeploymentHistory.mockReturnValueOnce(slow);
+    setup({ draft: null });
+    await screen.findByRole("listitem", { name: "Binding fresh" });
+    fireEvent.click(screen.getByRole("button", { name: "Reload bindings" }));
+    await waitFor(() => expect(api.inspectEventContracts).toHaveBeenCalled());
+    await act(async () => { fail(new Error("timeout")); });
+    expect(screen.queryByText(/published events could not be read/)).toBeNull();
+  });
+
   it("reloads when any automation changes, after a reconnect and after a machine-access recovery", async () => {
     setup();
     await screen.findByRole("listitem", { name: "Binding fresh" });
@@ -236,6 +266,7 @@ describe("BindingsSection", () => {
     await waitFor(() => expect(api.fetchEventSubscriptions.mock.calls.length).toBe(before + 3));
     act(() => { window.dispatchEvent(new Event(MACHINE_ACCESS_CHANGED)); });
     await waitFor(() => expect(api.fetchEventSubscriptions.mock.calls.length).toBe(before + 4));
+    expect(api.fetchDeploymentHistory).toHaveBeenCalledTimes(4);
   });
 
   it("explains a refused load, and loads again on request", async () => {

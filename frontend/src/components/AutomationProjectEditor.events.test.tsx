@@ -31,6 +31,10 @@ vi.mock("../lib/env", () => ({ API_URL: "http://aeolus.local:3001" }));
 vi.mock("../lib/clipboard", () => ({ copyTextToClipboard: vi.fn() }));
 vi.mock("../lib/auth-fetch", () => ({
   authFetch: vi.fn(async (_url: string, init: RequestInit) => {
+    if (_url.endsWith("/farm-water/event-subscriptions")) {
+      return Response.json({ automationId: "farm-water", contractsReadable: true, aliases: [], undeclared: [] });
+    }
+    if (_url.includes("/farm-water/deployments?")) return Response.json({ activeGeneration: null, deployments: [] });
     const { source } = JSON.parse(String(init.body)) as { source: string };
     transport.sources.push(source);
     await transport.held.get(source);
@@ -93,6 +97,16 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); });
 
 describe("AutomationProjectEditor Events view", () => {
+  it("shows the saved automation's bindings inside Events even without a contracts file", async () => {
+    render(<AutomationProjectEditor project={project(null)} projectKey="farm-water"
+      bindings={{ automationId: "farm-water", unsavedChanges: false }} onChange={vi.fn()} />);
+    expect(screen.queryByText("Bindings (admin)")).toBeNull();
+    fireEvent.click(eventsTab());
+    await advance();
+    expect(screen.getByText("Bindings (admin)")).toBeInTheDocument();
+    expect(screen.getByText("The active version declares no subscriptions.")).toBeInTheDocument();
+  });
+
   it("is offered to every author, and replaces the code area without unmounting Monaco", async () => {
     render(<Host initial={project(contracts("tank.low"))} />);
     const tab = eventsTab();
