@@ -4,6 +4,26 @@ import { create } from "zustand";
 import { authFetch } from "../lib/auth-fetch";
 import { API_URL } from "../lib/env";
 
+// Only the latest snapshot per rule may commit. Track keys received over
+// the socket during its request, including writes equal to the cached value.
+const pending = new Map<string, Map<string, unknown>>();
+
+export async function refreshRuleState(ruleId: string): Promise<void> {
+  const updates = new Map<string, unknown>();
+  pending.set(ruleId, updates);
+  try {
+    const response = await authFetch(`${API_URL}/api/automations/${ruleId}/state`);
+    if (!response.ok) return;
+    const snapshot: Record<string, unknown> = await response.json();
+    if (pending.get(ruleId) !== updates) return;
+    useAutomationStateStore.getState().initRuleState(ruleId, { ...snapshot, ...Object.fromEntries(updates) });
+  } catch {
+    // Keep the last known values until a live update or reconnect.
+  } finally {
+    if (pending.get(ruleId) === updates) pending.delete(ruleId);
+  }
+}
+
 interface AutomationStateState {
   /** Per-rule state stored as plain objects for Zustand compatibility */
   stateByRule: Record<string, Record<string, unknown>>;
@@ -17,22 +37,26 @@ interface AutomationStateState {
 
 export const useAutomationStateStore = create<AutomationStateState>((set) => ({
   stateByRule: {},
-  setRuleState: (ruleId, key, value) =>
+  setRuleState: (ruleId, key, value) => {
+    pending.get(ruleId)?.set(key, value);
     set((prev) => ({
       stateByRule: {
         ...prev.stateByRule,
         [ruleId]: { ...(prev.stateByRule[ruleId] || {}), [key]: value },
       },
-    })),
+    }));
+  },
   initRuleState: (ruleId, state) =>
     set((prev) => ({
       stateByRule: { ...prev.stateByRule, [ruleId]: state },
     })),
-  clearRuleState: (ruleId) =>
+  clearRuleState: (ruleId) => {
+    pending.delete(ruleId);
     set((prev) => {
       const { [ruleId]: _removed, ...rest } = prev.stateByRule;
       return { stateByRule: rest };
-    }),
+    });
+  },
 }));
 
 /** Send a state update to the backend (used as aeolus.save in custom components) */

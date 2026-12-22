@@ -32,7 +32,7 @@ import { useDashboardStore } from "../../store/dashboard-store";
 import { useAuthStore } from "../../store/auth-store";
 import { usePermissionsStore } from "../../store/permissions-store";
 import { useDeviceStore, type Device } from "../../store/device-store";
-import { useAutomationStateStore } from "../../store/automation-state-store";
+import { refreshRuleState, useAutomationStateStore } from "../../store/automation-state-store";
 import { useCommandActivityStore } from "../../store/command-activity-store";
 import { useConfigurationInvalidationStore } from "../../store/configuration-invalidation-store";
 import { createMutationId } from "../../lib/mutation-id";
@@ -272,27 +272,19 @@ export function AutomationPane({ config, paneId }: Props) {
     }
   }, [ruleId]);
 
-  // Fetch initial state snapshot for status mode (15.6)
-  const fetchInitialState = useCallback(async () => {
-    if (!ruleId) return;
-    try {
-      const res = await authFetch(`${API_URL}/api/automations/${ruleId}/state`);
-      if (!res.ok) return;
-      const state: Record<string, unknown> = await res.json();
-      useAutomationStateStore.getState().initRuleState(ruleId, state);
-    } catch {
-      // Non-critical
-    }
-  }, [ruleId]);
+  // The authenticated socket snapshot contains devices only. Recover rule
+  // updates missed before authentication or while the socket was down.
+  useEffect(() => {
+    if (mode === "status" && ruleId) void refreshRuleState(ruleId);
+  }, [mode, ruleId, reconcileSequence]);
 
   useEffect(() => {
     if (mode === "status" && ruleId) {
       fetchRule();
       fetchLastFired();
       fetchExecutionHistory();
-      fetchInitialState();
     }
-  }, [mode, ruleId, fetchRule, fetchLastFired, fetchExecutionHistory, fetchInitialState]);
+  }, [mode, ruleId, fetchRule, fetchLastFired, fetchExecutionHistory]);
 
   // Poll for last fired updates every 10s in status mode
   useEffect(() => {

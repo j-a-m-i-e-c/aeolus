@@ -81,12 +81,7 @@ vi.mock("../../store/device-store", () => ({
     sel: (s: { devices: Record<string, unknown>; automationEvents: unknown[] }) => unknown,
   ) => sel({ devices: {}, automationEvents: [] }),
 }));
-vi.mock("../../store/automation-state-store", () => {
-  const store = (sel: (s: { stateByRule: Record<string, unknown> }) => unknown) => sel({ stateByRule: {} });
-  (store as unknown as { getState: () => unknown }).getState = () => ({ initRuleState: vi.fn() });
-  return { useAutomationStateStore: store, sendStateUpdate: vi.fn(), sendStateUpdateAndFire: vi.fn() };
-});
-
+import { useAutomationStateStore } from "../../store/automation-state-store";
 import { useAuthStore } from "../../store/auth-store";
 import { AutomationPane } from "./AutomationPane";
 import { useConfigurationInvalidationStore } from "../../store/configuration-invalidation-store";
@@ -179,6 +174,7 @@ describe("AutomationPane — setup mode", () => {
 
 describe("AutomationPane — status mode", () => {
   beforeEach(() => {
+    useAutomationStateStore.setState({ stateByRule: {} });
     mockAuthFetch.mockReset();
     updatePaneConfig.mockClear();
     useConfigurationInvalidationStore.setState({
@@ -195,6 +191,42 @@ describe("AutomationPane — status mode", () => {
     expect(screen.getByTestId("activity-feed")).toBeInTheDocument();
   });
 
+
+  it("keeps live state that arrives while the initial snapshot is in flight", async () => {
+    const store = useAutomationStateStore.getState();
+    store.initRuleState("r1", { value: "tank:18", removed: true });
+    let resolveSnapshot!: (value: Response) => void;
+    const pending = new Promise<Response>(resolve => { resolveSnapshot = resolve; });
+    mockAuthFetch.mockImplementation((url: string) => {
+      if (url.endsWith("/state")) return pending;
+      return Promise.resolve(jsonResponse(url.endsWith("/api/automations") ? [RULE] : []));
+    });
+    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    await screen.findByText("MQTT · a/b");
+    act(() => {
+      store.setRuleState("r1", "count", 1);
+      // Even an update equal to the cached value supersedes a stale response.
+      store.setRuleState("r1", "value", "tank:18");
+    });
+    await act(async () => resolveSnapshot(jsonResponse({ value: "old", label: "Gauge" })));
+    expect(useAutomationStateStore.getState().stateByRule.r1).toEqual({ count: 1, value: "tank:18", label: "Gauge" });
+  });
+
+  it("recovers a missed event on authenticated reconnect and ignores an older snapshot", async () => {
+    let resolveSnapshot!: (value: Response) => void;
+    const pending = new Promise<Response>(resolve => { resolveSnapshot = resolve; });
+    let reads = 0;
+    mockAuthFetch.mockImplementation((url: string) => {
+      if (url.endsWith("/state")) return ++reads === 1 ? pending : Promise.resolve(jsonResponse({ value: "tank:18" }));
+      return Promise.resolve(jsonResponse(url.endsWith("/api/automations") ? [RULE] : []));
+    });
+    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    await screen.findByText("MQTT · a/b");
+    act(() => useConfigurationInvalidationStore.getState().noteReconcile());
+    await act(async () => resolveSnapshot(jsonResponse({})));
+    expect(reads).toBe(2);
+    expect(useAutomationStateStore.getState().stateByRule.r1).toEqual({ value: "tank:18" });
+  });
 
   it("refetches a passive status pane at a reconnect reconciliation boundary", async () => {
     let currentRule = RULE;

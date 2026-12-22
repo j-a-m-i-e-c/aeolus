@@ -106,6 +106,7 @@ test("approved local events reach a pane, broker copies never replay as trusted 
     await page.goto("/tab/tank-events");
     await approve();
     await fire(1, 1);
+    await expect.poll(async () => (await state(consumer)).value).toBe("tank:18");
     await expect(page.frameLocator('iframe[src*="sandbox.html"]').getByText("tank:18")).toBeVisible({ timeout: 20_000 });
     await checked(await request.patch(base + "/toggle", { headers: auth, data: { enabled: false } }));
     await fire(0, 1);
