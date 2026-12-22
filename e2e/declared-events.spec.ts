@@ -113,11 +113,14 @@ test("approved local events reach a pane, broker copies never replay as trusted 
     await checked(await request.post(alias + "/withdraw", { headers: withIfMatch(auth, (await current()).revision) }));
     await fire(0, 1);
     await approve();
-    for (const payload of [98, 99]) {
+    function sendBrokerCopy(payload: number) {
       publish(...(payload === 99 ? ["-r"] : []), "-m", JSON.stringify({
         schema: "aeolus.automation-event.v1", name: "tank.low", payload,
         meta: { eventId: randomUUID(), timestamp: Date.now(), depth: 0 },
       }));
+    }
+    for (const payload of [98, 99]) {
+      sendBrokerCopy(payload);
       await expect.poll(async () => (await state(witness)).seen).toBe(payload);
       expect((await state(consumer)).count).toBe(1);
     }
@@ -128,6 +131,12 @@ test("approved local events reach a pane, broker copies never replay as trusted 
     await expect.poll(async () => {
       try { return (await read(API_URL + "/api/health")).e2e; } catch { return false; }
     }, { timeout: 45_000 }).toBe(true);
+    // Health can recover before MQTT subscribes. Wait for a new live message
+    // on the same topic, distinct from the persisted pre-restart value (99).
+    await expect.poll(async () => {
+      sendBrokerCopy(100);
+      return (await state(witness)).seen;
+    }, { timeout: 20_000, intervals: [500, 1000] }).toBe(100);
     expect((await current()).status).toBe("approved");
     expect((await state(consumer)).count).toBe(1);
     await fire(1, 2);
