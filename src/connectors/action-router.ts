@@ -112,6 +112,13 @@ export class ActionRouter {
       {
         const instance = owner;
         try {
+          if (instance.connector.observationOnlyUpdates) {
+            if (action.deviceId !== deviceId) {
+              return { success: false, error: "Mismatched device target", failureKind: "invalid_params" };
+            }
+            await instance.connector.execute(action);
+            return { success: true };
+          }
           const connectorResult = await instance.connector.execute(action);
 
           // Handle special action types that modify the device list
