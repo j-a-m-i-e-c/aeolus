@@ -4,6 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSyn
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkPollingFixture } from "../connector-sdk/testing.js";
 import type { Definition, Reading, SwitchAction } from "../connector-sdk/index.js";
@@ -25,10 +26,14 @@ let example: (send: (id: string, action: SwitchAction) => Promise<void>) => Defi
 // is borrowed from the checkout. The consumer gets the SDK through npm.
 beforeAll(() => {
   const root = resolve(import.meta.dirname, "../..");
+  const load = createRequire(import.meta.url);
+  const cli = load(join(root, "scripts/connector-sdk/npm-cli.mjs")).resolveNpmCli();
+  function npm(cwd: string, ...args: string[]) {
+    execFileSync(process.execPath, [cli, ...args], { cwd, stdio: "inherit" });
+  }
   const workspace = mkdtempSync(join(tmpdir(), "aeolus-consumer-"));
   const consumer = join(workspace, "author");
   const host = join(workspace, "host");
-  const load = createRequire(import.meta.url);
   const install = ["install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
     "--no-save", "--package-lock=false"];
   try {
@@ -40,21 +45,21 @@ beforeAll(() => {
     const options = { cwd: consumer, stdio: "inherit" as const };
     execFileSync(process.execPath, [join(root, "scripts/connector-sdk/pack.mjs"), consumer], options);
     const compiler = dirname(load.resolve("typescript/package.json"));
-    execFileSync("npm", [...install, "--include=dev", "file:" + compiler], options);
+    npm(consumer, ...install, "--include=dev", pathToFileURL(compiler).href);
     const sdk = join(consumer, "node_modules/@aeolus/connector-sdk");
     expect(readdirSync(sdk).sort()).toEqual(["dist", "package.json"]);
     expect(readdirSync(join(sdk, "dist")).sort()).toEqual([
       "index.d.ts", "index.js", "testing.d.ts", "testing.js",
     ]);
-    execFileSync("npm", ["run", "build"], options);
-    execFileSync("npm", ["test"], options);
-    execFileSync("npm", ["pack", "--offline", "--ignore-scripts", "--pack-destination", host], options);
+    npm(consumer, "run", "build");
+    npm(consumer, "test");
+    npm(consumer, "pack", "--offline", "--ignore-scripts", "--pack-destination", host);
     rmSync(consumer, { recursive: true });
 
     // Load the installed connector by package name after deleting the author project.
     const manifest = join(host, "package.json");
     writeFileSync(manifest, JSON.stringify({ private: true, type: "module" }));
-    execFileSync("npm", [...install, "./aeolus-example-polling-0.0.0.tgz"], { ...options, cwd: host });
+    npm(host, ...install, "./aeolus-example-polling-0.0.0.tgz");
     const hostLoad = createRequire(manifest);
     expect(readdirSync(join(host, "node_modules")).filter(name => !name.startsWith(".")))
       .toEqual(["aeolus-example-polling"]);

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { resolveNpmCli } from "./npm-cli.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const tsc = createRequire(import.meta.url).resolve("typescript/bin/tsc");
@@ -24,7 +25,7 @@ export function packSdk(destination) {
       files: ["index.ts", "testing.ts"],
     }));
     execFileSync(process.execPath, [tsc, "--project", "."], { cwd: stage, stdio: "inherit" });
-    const output = execFileSync("npm", [
+    const output = execFileSync(process.execPath, [resolveNpmCli(),
       "pack", "--offline", "--ignore-scripts", "--json", "--pack-destination", resolve(destination),
     ], { cwd: stage, encoding: "utf8" });
     const [archive] = JSON.parse(output);
