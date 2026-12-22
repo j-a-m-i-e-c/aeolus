@@ -303,6 +303,8 @@ export interface AcknowledgementCapability {
  * Steps 2–3 repeat on a polling interval while the connector is enabled.
  */
 export interface Connector {
+  /** Skip optimistic state events for connectors that only publish observations. */
+  readonly observationOnlyUpdates?: boolean;
   /**
    * Connect to the external device system.
    *
