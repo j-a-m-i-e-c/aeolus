@@ -191,6 +191,31 @@ describe("Portable Automation Projects: export, inspect and the inert Library", 
     });
   });
 
+  it("shows portable declarations across export, inspection and the library", async () => {
+    const publishes = [{ name: "tank.low", version: 1 }];
+    const subscribes = [{ alias: "pump", event: "pump.on", version: 2 }];
+    const events = { publishes, subscribes };
+    const content = JSON.stringify({ formatVersion: 1, publishes: [{ ...publishes[0], schema: { type: "number" } }], subscribes });
+    const project = { ...PROJECT, files: [...PROJECT.files, { path: "contracts/events.json", content }] };
+    const { id, revision } = await createProject(admin(), { project });
+    expect((await putMetadata(id, revision, { ...METADATA, requirements: { roles: [], connectors: [] } })).body.events).toEqual(events);
+    const read = await request(app).get(`/api/automations/${id}/package-metadata`).set("Authorization", admin());
+    expect(read.body.events).toEqual(events);
+    const exported = await request(app).get(`/api/automations/${id}/package`).set("Authorization", admin());
+    expect(JSON.parse(exported.text)).not.toHaveProperty("events");
+    const inspected = await upload(app, "/api/project-packages/inspect", exported.text);
+    expect(inspected.body.summary.events).toEqual(events);
+    const imported = await upload(app, "/api/project-packages/library", exported.text);
+    const detail = await request(app).get(`/api/project-packages/library/${imported.body.entry.id}`).set("Authorization", admin());
+    expect(detail.body.summary.events).toEqual(events);
+    const installed = await request(app).post(`/api/project-packages/library/${imported.body.entry.id}/install`)
+      .set("Authorization", admin()).send({ trigger: { type: "events" } });
+    expect(installed.status).toBe(201);
+    expect(installed.body.enabled).toBe(false);
+    expect(db.prepare("SELECT alias FROM project_event_subscriptions WHERE subscriber_automation_id = ?")
+      .all(installed.body.automationId)).toEqual([]);
+  });
+
   describe("export", () => {
     it("exports source, trigger and declarations only, tagged with the revision they came from", async () => {
       const { id, revision } = await createProject();

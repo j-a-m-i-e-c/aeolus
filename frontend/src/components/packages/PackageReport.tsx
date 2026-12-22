@@ -1,11 +1,23 @@
 // frontend/src/components/packages/PackageReport.tsx — what a package is and what it
 // needs here, as the server reported it on inspection or for a Library entry.
-import { describePackageTrigger, type ConnectorRequirement, type PackageSummary, type RoleRequirement } from "../../lib/package-api";
+import { describePackageTrigger, type ConnectorRequirement, type PackageEvents, type PackageSummary, type RoleRequirement } from "../../lib/package-api";
 import { Notice } from "../endpoints/ui";
 import { Fact } from "./PackageDialog";
 
 
 const kib = (bytes: number) => (bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KiB`);
+
+export function EventDeclarations({ events }: { events?: PackageEvents | null }) {
+  if (events === null) return <Fact label="Events">The event declarations could not be read.</Fact>;
+  if (!events || (!events.publishes.length && !events.subscribes.length)) return null;
+  return (
+    <Fact label="Events">
+      {events.publishes.map(p => <div key={p.name}>Publishes {p.name} v{p.version}</div>)}
+      {events.subscribes.map(s => <div key={"alias:" + s.alias}>Subscribes to {s.event} v{s.version} as {s.alias}</div>)}
+      <div>Subscription bindings and approvals stay on the source installation.</div>
+    </Fact>
+  );
+}
 
 export function PackageReport({ summary, roles, connectors, notices }: {
   summary: PackageSummary;
@@ -24,6 +36,7 @@ export function PackageReport({ summary, roles, connectors, notices }: {
             ? <>Declares {summary.apiRoutes.map((route) => <span key={route} className="mr-1 font-mono">{route}</span>)}. It stays unpublished here.</>
             : "None"}
         </Fact>
+        <EventDeclarations events={summary.events} />
         <Fact label="Connectors">
           {connectors.length === 0 ? "None" : (
             <ul>

@@ -32,6 +32,7 @@ const DIGEST = "cd".repeat(32);
 const ENTRY: LibraryEntry = { id: "lib-1", packageId: "com.example.water", version: "1.0.0", name: "Water management", digest: DIGEST, documentBytes: 900, importedBy: "admin", importedAt: 1_700_000_000_000 };
 const SUMMARY = {
   id: "com.example.water", name: "Water management", version: "1.0.0", fileCount: 2, sourceBytes: 2048, hasUi: false,
+  events: { publishes: [{ name: "pump.on", version: 2 }], subscribes: [{ alias: "tank", event: "tank.low", version: 1 }] },
   declaresApi: true, apiRoutes: ["level"], trigger: { type: "cron" as const, cronExpression: "*/5 * * * *" },
   roles: [], connectors: ["aeolus-remote", "mystery"],
 };
@@ -203,12 +204,15 @@ describe("LibraryPage", () => {
     render(<LibraryPage />);
     fireEvent.click(await screen.findByRole("button", { name: "Open Water management 1.0.0" }));
     await screen.findByText("export default 1;");
+    expect(screen.getByText("Publishes pump.on v2")).toBeInTheDocument();
+    expect(screen.getByText("Subscribes to tank.low v1 as tank")).toBeInTheDocument();
     expect(screen.getByText(/Required role left unbound: pump/)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("level"), { target: { value: "tank" } });
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "  Tank A  " } });
     fireEvent.click(screen.getByRole("button", { name: "Install as disabled automation" }));
     expect(await screen.findByText(/Installed “Tank A” as a disabled automation/)).toBeInTheDocument();
     expect(api.installLibraryEntry).toHaveBeenCalledWith("lib-1", { name: "Tank A", trigger: { type: "cron", cronExpression: "*/5 * * * *" }, bindings: { level: "tank" } });
+    expect(screen.getByText(/Installed with unbound aliases: tank/)).toBeInTheDocument();
     expect(screen.getByText("The package declares a Project API. It stays unpublished here.")).toBeInTheDocument();
     expect(screen.queryByText("TRUST")).toBeNull();
     expect(screen.getByText(/Not ready to enable yet: pump/)).toBeInTheDocument();

@@ -34,6 +34,16 @@ beforeEach(() => {
 });
 
 describe("ExportPackageDialog", () => {
+  it("previews event declarations without transferring approvals", async () => {
+    api.fetchPackageMetadata.mockResolvedValue({ ...METADATA, events: {
+      publishes: [{ name: "tank.low", version: 1 }], subscribes: [{ alias: "pump", event: "pump.on", version: 2 }],
+    } });
+    open();
+    expect(await screen.findByText("Publishes tank.low v1")).toBeInTheDocument();
+    expect(screen.getByText("Subscribes to pump.on v2 as pump")).toBeInTheDocument();
+    expect(screen.getByText(/approvals stay on the source installation/)).toBeInTheDocument();
+  });
+
   it("asks for package metadata when there is none, saves it against the revision, then exports that revision", async () => {
     api.fetchPackageMetadata.mockResolvedValue(null);
     api.savePackageMetadata.mockResolvedValue({ ...METADATA, revision: 6 });

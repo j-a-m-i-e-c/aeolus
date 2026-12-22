@@ -129,9 +129,9 @@ describe("AutomationProjectEditor Events view", () => {
 
   it("keeps checking while the file is edited in the code view, and keeps the last good result", async () => {
     render(<Host initial={project(contracts("tank.low"))} />);
-    // Nothing is sent for a project whose Events view has not been opened.
+    // Logic completions need the checked declarations before Events opens.
     await advance(1000);
-    expect(transport.sources).toEqual([]);
+    expect(transport.sources).toEqual([contracts("tank.low")]);
 
     fireEvent.click(eventsTab());
     await advance();
@@ -188,9 +188,9 @@ describe("AutomationProjectEditor Events view", () => {
     act(() => switchProject("farm-energy", project(BROKEN)));
     release();
     await advance(1000);
-    // The new project opens on the code view, and sends nothing until its Events view is opened.
+    // The new project starts its own check while showing code.
     expect(eventsView()).not.toBeInTheDocument();
-    expect(transport.sources).toHaveLength(2);
+    expect(transport.sources).toHaveLength(3);
 
     fireEvent.click(eventsTab());
     await advance();

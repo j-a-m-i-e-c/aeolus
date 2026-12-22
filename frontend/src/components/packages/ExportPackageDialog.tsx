@@ -17,6 +17,7 @@ import {
   type PackageProblem,
 } from "../../lib/package-api";
 import { Button, Notice } from "../endpoints/ui";
+import { EventDeclarations } from "./PackageReport";
 import { Fact, INPUT_CLASS, PackageDialog } from "./PackageDialog";
 
 export const EXPORT_CONTENTS_NOTE =
@@ -220,6 +221,7 @@ export function ExportPackageDialog({ automationId, automationName, revision: in
         {!editing && metadata && (
           <div className="space-y-3">
             <dl className="space-y-1">
+              <EventDeclarations events={metadata.events} />
               <Fact label="Package id"><span className="font-mono">{metadata.package.id}</span></Fact>
               <Fact label="Name">{metadata.package.name}</Fact>
               <Fact label="Version">{metadata.package.version}</Fact>

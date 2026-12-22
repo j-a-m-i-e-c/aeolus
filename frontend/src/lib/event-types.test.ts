@@ -1,0 +1,67 @@
+import { describe, expect, it } from "vitest";
+import ts from "typescript";
+import { eventLibFor, eventTypes, runtimeAliases } from "./event-types";
+import type { InspectedContracts } from "./event-contracts-api";
+
+const declarations: InspectedContracts = {
+  strict: true,
+  publishes: [{ name: "tank.low", version: 1, description: null, digest: "d",
+    schema: { type: "object", additionalProperties: false, required: ["level"], properties: {
+      level: { type: "integer" }, flags: { type: "array", items: { type: ["string", "null"], enum: ["ok", null] } },
+      '"; declare const injected: string; //': { type: "boolean" },
+    } } }],
+  subscribes: [{ alias: "tank", event: "tank.low", version: 1, description: null },
+    { alias: "door", event: "door.open", version: 2, description: null }],
+};
+
+describe("event declarations", () => {
+  it("scopes virtual declarations to the project's Logic sources", () => {
+    const root = "file:///aeolus-project/a/";
+    expect(eventLibFor(root + "logic/nested/send.ts")).toBe("file:///aeolus-event-types/a/events.d.ts");
+    expect(eventLibFor(root + "custom.ts")).toBe(eventLibFor(root + "logic/index.ts"));
+    for (const path of ["ui/a.tsx", "logic/x.d.ts", "logic/x.js"]) expect(eventLibFor(root + path)).toBeUndefined();
+    expect(eventLibFor("file:///aeolus-project/b/logic/a.ts")).not.toBe("file:///aeolus-event-types/a/events.d.ts");
+  });
+
+  it("type checks payloads and narrows context by alias without trusting payloads", () => {
+    const program = `
+      events.emit("tank.low", { level: 1, flags: ["ok", null] });
+      // @ts-expect-error missing required level
+      events.emit("tank.low", {});
+      // @ts-expect-error enum
+      events.emit("tank.low", {level: 2, flags: ["bad"]});
+      // @ts-expect-error unknown property
+      events.emit("tank.low", {level: 2, extra: 1});
+      // @ts-expect-error quoted schema keys cannot inject code
+      injected;
+      if (context.event?.alias === "door") {
+        const v: 2 = context.event.version;
+        const n: "door.open" = context.event.name;
+        // @ts-expect-error no producer schema in this declaration
+        context.event.payload.x;
+      }
+    `;
+    const files: Record<string, string> = {
+      "runtime.d.ts": "declare const events: { emit(name: string, payload?: unknown): void }; interface EventContext { event?: { alias:string; payload: unknown } }" + runtimeAliases,
+      "strict.ts": program + '\n// @ts-expect-error undeclared\nevents.emit("legacy");' + eventTypes(declarations, true),
+      "loose.ts": program + '\nevents.emit("legacy");' + eventTypes({ ...declarations, strict: false }, true),
+    };
+    const options = { noEmit: true, strict: true, types: [], skipLibCheck: true };
+    const host = ts.createCompilerHost(options);
+    const read = host.readFile;
+    host.readFile = path => files[path] ?? read(path);
+    const result = ts.createProgram(Object.keys(files), options, host);
+    expect(ts.getPreEmitDiagnostics(result).map(d => [d.file?.fileName, d.messageText])).toEqual([]);
+  });
+
+  it("handles absent declarations, strict empty sets and open objects", () => {
+    expect(eventTypes({ ...declarations, strict: false, publishes: [] }, false)).toBe("");
+    expect(eventTypes({ ...declarations, publishes: [] }, false)).toContain("name: never");
+    const schema = { type: "object", required: ["extra"], properties: { items: { type: "array" } } };
+    const output = eventTypes({ ...declarations, publishes: [{ ...declarations.publishes[0], schema }] }, false);
+    expect(output).toContain('"extra": unknown');
+    expect(output).toContain("Array<unknown>");
+    expect(output).toContain("[key: string]: unknown");
+    expect(output).not.toContain("EventContext");
+  });
+});
