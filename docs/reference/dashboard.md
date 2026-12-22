@@ -54,7 +54,9 @@ The **Events** view, beside Logic and UI, is there for every author. It shows wh
 - whether the project is strict;
 - each subscription alias and the event it names.
 
-Errors are listed with their line and column, and **Show** opens the file at that position. Once the view has been opened, the check carries on while the file is edited in the code view, so the result is current on return. While the draft has errors, the view keeps showing the last version that had none. Results belong to one project and are cleared when the file is removed. A project without the file is offered one that publishes and subscribes to nothing, so saving it changes no behaviour. In the public demo the check is refused, and the view says it is not checked.
+Errors are listed with their line and column, and **Show** opens the file at that position. The check starts when the editor loads a project with this file. Its last valid result supplies TypeScript completions for `events.emit` in Logic and alias hints on `context.event` for events triggers. While the draft has errors, the view keeps showing the last version that had none. Results belong to one project and are cleared when the file is removed. A project without the file is offered one that publishes and subscribes to nothing, so saving it changes no behaviour. In the public demo the check is refused, and the view says it is not checked.
+
+Package inspection, Library details and export show published names, versions and subscription aliases from saved source. Installation lists the aliases as unbound. Each installation needs its own approvals. See [Connect two automations](../how-to/connect-automation-events.md).
 
 **Bindings (admin)** appears inside **Events** for saved automations outside the public demo. Open the automation that receives the event. The list shows each alias on the active deployment, its status and reason, the approved digest and delivery and drop counts since the backend started.
 

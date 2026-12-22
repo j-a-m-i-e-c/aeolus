@@ -529,7 +529,15 @@ A project can declare the events it publishes in an optional
   [Events view](dashboard.md#automations) runs the same check while the file is
   written. The file is deployed content: changing it creates a new
   deployment generation, and restoring a generation restores its contracts.
-- **Subscriptions** can be bound to a producer and approved by an admin through
+- **TypeScript hints** in Logic use the last valid declarations. The editor
+  suggests published names and payload shapes, including required fields,
+  arrays and enum values. In strict mode only declared names are offered.
+  With the events trigger, checking `context.event?.alias` narrows the name
+  and version. Check the payload before use because the alias alone gives
+  no schema. The host still enforces bounds, size and runtime validation.
+- **Subscriptions** can be bound to a producer and approved by an admin in
+  the receiving project's **Events** view. See
+  [Connect two automations](../how-to/connect-automation-events.md) or use
   the [event subscription API](api.md#event-subscriptions-admin-only). An
   approval binds the producer's contract digest. A save or restore of either
   automation that no longer matches it ends it (`stale` or `unavailable`),

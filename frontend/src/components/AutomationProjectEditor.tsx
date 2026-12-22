@@ -22,6 +22,7 @@ import { useEventContractsCheck } from "./events/use-contracts-check";
 import { CONTRACTS_TEMPLATE, EVENT_CONTRACTS_PATH } from "../lib/event-contracts-api";
 import { authFetch } from "../lib/auth-fetch";
 import { API_URL } from "../lib/env";
+import { eventLibFor, eventTypes, runtimeAliases } from "../lib/event-types";
 import { automationProjectModelUri } from "../lib/automation-project-model";
 import { revealReportedPosition } from "../lib/monaco-reveal";
 import "../lib/monaco-setup";
@@ -55,6 +56,7 @@ interface Props {
    * and a real admin outside the public demo; the server enforces the same regardless.
    */
   endpoints?: EndpointsPanelProps;
+  eventTrigger?: boolean;
   /**
    * The admin bindings inside the Events view. Hosts pass it only for a saved automation and
    * a real admin outside the public demo; the server enforces the same regardless.
@@ -162,7 +164,7 @@ async function loadAeolusTypes(monaco: Parameters<OnMount>[1]) {
     ]);
     if (logicResponse.ok) {
       monaco.languages.typescript.typescriptDefaults.addExtraLib(
-        await logicResponse.text(),
+        await logicResponse.text() + runtimeAliases,
         "file:///aeolus-project/aeolus-runtime.d.ts",
       );
     }
@@ -239,6 +241,7 @@ export function AutomationProjectEditor({
   liveState = {},
   endpoints,
   bindings,
+  eventTrigger = false,
 }: Props) {
   const firstPath = project.logicEntry || project.files[0]?.path || "logic/index.ts";
   const [activePath, setActivePath] = useState(firstPath);
@@ -251,10 +254,8 @@ export function AutomationProjectEditor({
   const showingView = showingEndpoints || showingEvents;
   // A position in contracts/events.json to reveal once the code view shows that file.
   const [pendingReveal, setPendingReveal] = useState<{ line: number; column: number } | null>(null);
-  // The project whose Events view has been opened: its contracts are checked live from then
-  // on, in every view, so a project nobody looks at sends no checks.
-  const [eventsSeenFor, setEventsSeenFor] = useState<string | null>(null);
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
+  const [engine, setEngine] = useState<Monaco | null>(null);
   const monacoRef = useRef<Monaco | null>(null);
 
   const activeFile = project.files.find((file) => file.path === activePath) ?? project.files[0];
@@ -345,7 +346,19 @@ export function AutomationProjectEditor({
   }, [activeFile, onChange, project]);
 
   const contractsSource = project.files.find((file) => file.path === EVENT_CONTRACTS_PATH)?.content ?? null;
-  const contractsCheck = useEventContractsCheck({ source: contractsSource, scope: projectKey, enabled: eventsSeenFor === projectKey });
+  const contractsCheck = useEventContractsCheck({ source: contractsSource, scope: projectKey, enabled: true });
+
+  const declarations = useMemo(() => contractsSource !== null && contractsCheck.lastGood
+    ? eventTypes(contractsCheck.lastGood, eventTrigger) : "", [contractsSource, contractsCheck.lastGood, eventTrigger]);
+  useEffect(() => {
+    if (!engine || !declarations) return;
+    const model = (path: string) => engine.Uri.parse(automationProjectModelUri(projectKey, path)).toString();
+    const uri = eventLibFor(model("logic/index.ts"));
+    if (!uri) return;
+    const ui = project.uiEntry ? model(project.uiEntry) : "";
+    const lib = engine.languages.typescript.typescriptDefaults.addExtraLib("// " + ui + "\n" + declarations, uri);
+    return () => lib.dispose();
+  }, [engine, projectKey, project.uiEntry, declarations]);
 
   const showContracts = useCallback((line: number, column: number) => {
     setToolPanel(null);
@@ -385,6 +398,7 @@ export function AutomationProjectEditor({
   const handleMount: OnMount = useCallback((ed, monaco) => {
     editorRef.current = ed;
     monacoRef.current = monaco;
+    setEngine(monaco);
     syncProjectModels(monaco, projectKey, project);
     monaco.editor.defineTheme("aeolus-project-dark", {
       base: "vs-dark",
@@ -475,7 +489,7 @@ export function AutomationProjectEditor({
             </button>
           )}
           <button
-            onClick={() => { setToolPanel(null); setView("events"); setEventsSeenFor(projectKey); }}
+            onClick={() => { setToolPanel(null); setView("events"); }}
             aria-pressed={showingEvents}
             className={`relative min-w-24 px-4 text-xs font-semibold transition-colors flex items-center gap-1.5 justify-center ${showingEvents ? "text-[#5CE1E6]" : "text-[#7E8A98] hover:text-[#C3CDD7]"}`}
             title="The events this project publishes and subscribes to"

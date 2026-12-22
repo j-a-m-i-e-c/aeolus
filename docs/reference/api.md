@@ -101,6 +101,8 @@ Package routes are refused in the public demo.
 
 ### Deployment history
 
+Package metadata responses and the inspect, import and Library detail summaries can include `events` with `publishes` (name and version) and `subscribes` (alias, event and version). The field is absent without a contracts file and may be null for unreadable historical declarations. The exported document still carries declarations only as source. Bindings and approvals stay local.
+
 Every save of a script automation that changes its deployable content (source, trigger and condition, or package declarations) records an immutable deployment in the same transaction: creating, installing, `PUT /:id/project`, `PUT /:id` and `PUT /:id/package-metadata`. Renames, bindings and enable or disable do not, nor does a save whose content equals the newest deployment. If retention cannot make room because only the current and pinned versions remain, the save is refused with `409` (`details.reason: "history-full"`, `limit`) and nothing changes. History is source and is never cached; reading it needs the same permission as reading the automation's source. Refused in the public demo.
 
 The saved deployment is active at once. Create, `PUT /:id/project`, `PUT /:id`, `PUT /:id/package-metadata`, install and toggle check what is stored against the active deployment before registering it, and the automation routes return the resulting `runtime`. It is one of:

@@ -22,7 +22,8 @@ import { mutationIdFromRequest, requireIfMatchRevision } from "../middleware/rev
 import { eventBus, CONFIGURATION_INVALIDATED } from "../../core/event-bus.js";
 import type { PermissionLevel } from "../../auth/permission-service.js";
 import { AUTOMATION_TRIGGER_TYPES, type Device } from "../../core/types.js";
-import { AutomationProjectCompileError, compileAutomationProject, type AutomationProject, type CompiledAutomationProject } from "../../automations/automation-project.js";
+import { eventContractsFromFiles, type EventContracts } from "../../automations/event-contracts.js";
+import { readAutomationProject, AutomationProjectCompileError, compileAutomationProject, type AutomationProject, type CompiledAutomationProject } from "../../automations/automation-project.js";
 import type { AuthorizationScope } from "../../automations/automation-scope-resolver.js";
 import { insertScriptAutomation, resolveTriggerConfig } from "./automation.routes.js";
 import { deviceProblem, type RoleBindings } from "../../project-package/role-bindings.js";
@@ -106,6 +107,25 @@ const projectOf = (document: PackageDocument): AutomationProject => ({
   uiEntry: document.project.uiEntry,
 });
 
+// Response fields only. The portable document and its checksum are unchanged.
+// Never look up installation-specific bindings, approvals or producer ids.
+function eventSummary(events: EventContracts | null) {
+  return events ? {
+    publishes: Array.from(events.publishes.values(), ({ name, version }) => ({ name, version })),
+    subscribes: events.subscribes.map(({ alias, event, version }) => ({ alias, event, version })),
+  } : undefined;
+}
+
+function savedEvents(files: readonly { path: string; content: string }[]) {
+  try {
+    return eventSummary(eventContractsFromFiles(files));
+  } catch (error) {
+    // Older library entries can predate contract validation. Keep their source readable.
+    if (error instanceof AutomationProjectCompileError) return null;
+    throw error;
+  }
+}
+
 /**
  * Compiling packages, at most two at a time across inspect, import and install. Bundling
  * resolves and transforms source; it never evaluates it. Throws a 422 with the problems.
@@ -134,11 +154,11 @@ function createPackageCompiler() {
     }
   }
   /** Decode, then compile-check. */
-  async function check(text: unknown): Promise<{ document: PackageDocument; summary: PackageSummary }> {
+  async function check(text: unknown): Promise<{ document: PackageDocument; summary: PackageSummary & { events: ReturnType<typeof eventSummary> } }> {
     const decoded = decodeProjectPackage(text);
     if (!decoded.ok) throw refused("validation", decoded.problems);
-    await compile(projectOf(decoded.document));
-    return { document: decoded.document, summary: decoded.summary };
+    const compiled = await compile(projectOf(decoded.document));
+    return { document: decoded.document, summary: { ...decoded.summary, events: eventSummary(compiled.events) } };
   }
   return { compile, check };
 }
@@ -194,7 +214,7 @@ export function createAutomationPackageRoutes(options: AutomationPackageRouteOpt
   router.get("/:id/package-metadata", guard, noStore, options.requireAutomation("read"), (req, res) => {
     const metadata = store.getMetadata(String(req.params.id));
     if (!metadata) throw new NotFoundError("This automation has no package metadata");
-    res.json(metadata);
+    res.json({ ...metadata, events: savedEvents(readAutomationProject(options.db, metadata.automationId)?.files ?? []) });
   });
 
   /**
@@ -227,7 +247,7 @@ export function createAutomationPackageRoutes(options: AutomationPackageRouteOpt
     options.activation?.reconcile(automationId);
     eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "automation", id: automationId, revision, mutationId: mutationIdFromRequest(req) });
     res.setHeader("ETag", `"${revision}"`);
-    res.json({ ...store.getMetadata(automationId)!, revision });
+    res.json({ ...store.getMetadata(automationId)!, revision, events: savedEvents(readAutomationProject(options.db, automationId)?.files ?? []) });
   });
 
   /**
@@ -452,7 +472,7 @@ export function createProjectPackageRoutes(options: ProjectPackageRouteOptions):
     const { entry, document, summary } = found;
     res.json({
       entry,
-      summary,
+      summary: { ...summary, events: savedEvents(document.project.files) },
       project: {
         logicEntry: document.project.logicEntry,
         uiEntry: document.project.uiEntry,

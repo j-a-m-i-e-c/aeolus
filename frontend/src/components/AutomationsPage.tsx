@@ -478,6 +478,7 @@ export function AutomationsPage() {
               <Suspense fallback={<div className="flex items-center justify-center h-64 text-neutral-500">Loading editor...</div>}>
                 <div className="h-[420px]">
                   <AutomationProjectEditor
+                    eventTrigger={triggerType === "events"}
                     project={projectSource}
                     projectKey={editingRuleId || `new-automation-${newProjectSession}`}
                     onChange={setProjectSource}

@@ -66,6 +66,12 @@ export function InstallForm({ detail, onInstalled, onActivate }: {
         <Notice tone="ok">
           Installed “{name.trim()}” as a disabled automation. Nothing runs until it is enabled on the activation screen.
         </Notice>
+        {!!detail.summary.events?.subscribes.length && (
+          <Notice tone="info">
+            Installed with unbound aliases: {detail.summary.events.subscribes.map(s => s.alias).join(", ")}.
+            An admin can bind and approve each subscription in Events.
+          </Notice>
+        )}
         {result.notices.slice(1).map((notice) => <Notice key={notice} tone="info">{notice}</Notice>)}
         {!result.activation.ready && (
           <Notice tone="warn">

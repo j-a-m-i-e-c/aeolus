@@ -772,6 +772,7 @@ export function AutomationPane({ config, paneId }: Props) {
         <div className="flex-1 min-h-0">
           <Suspense fallback={<div className="h-full flex items-center justify-center text-xs text-[#6B7785]">Loading project editor…</div>}>
             <AutomationProjectEditor
+              eventTrigger={triggerType === "events"}
               project={projectSource}
               projectKey={rule?.id || ruleId || paneId || "new-automation"}
               onChange={setProjectSource}

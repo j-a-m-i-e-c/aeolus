@@ -44,7 +44,13 @@ export interface PackageDeclarations {
   requirements: { roles: PackageRole[]; connectors: string[] };
 }
 
+export interface PackageEvents {
+  publishes: { name: string; version: number }[];
+  subscribes: { alias: string; event: string; version: number }[];
+}
+
 export interface PackageMetadataRecord extends PackageDeclarations {
+  events?: PackageEvents | null;
   automationId: string;
   updatedBy: string;
   updatedAt: number;
@@ -58,6 +64,7 @@ export interface PackageProblem {
 }
 
 export interface PackageSummary {
+  events?: PackageEvents | null;
   id: string;
   name: string;
   version: string;
