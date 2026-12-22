@@ -80,7 +80,7 @@ Delivered as Portable Automation Projects (F1): export, an inert Library, instal
 
 Delivered as deployment history and rollback as a new deployment (F2): immutable history, one active deployment that fails closed, and restore with preview, diff and drain, validated on a Raspberry Pi 5, in [project-deployments.md](architecture/project-deployments.md).
 
-Next, declared application events (F3): design and code-path inventory (D0) for review, in [application-events.md](architecture/application-events.md).
+Declared application events (F3) now support local delivery between explicitly approved projects. The editor shows contracts, bindings and typed event hints. [Connect two automations](how-to/connect-automation-events.md) walks through the flow. The [E3 hardware check](TESTING.md#declared-events-on-a-raspberry-pi) is still outstanding.
 
 ### Published APIs
 

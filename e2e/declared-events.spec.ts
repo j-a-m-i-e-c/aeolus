@@ -114,12 +114,18 @@ test("approved local events reach a pane, broker copies never replay as trusted 
     await fire(0, 1);
     await approve();
     function sendBrokerCopy(payload: number) {
+      const eventId = randomUUID();
       publish(...(payload === 99 ? ["-r"] : []), "-m", JSON.stringify({
         schema: "aeolus.automation-event.v1", name: "tank.low", payload,
-        meta: { eventId: randomUUID(), timestamp: Date.now(), depth: 0 },
+        meta: {
+          eventId, traceId: eventId, timestamp: Date.now(), depth: 1,
+          source: { kind: "automation", id: producer }, ruleId: producer, executionId: randomUUID(),
+        },
       }));
     }
-    for (const payload of [98, 99]) {
+    // Leave a different live value in the observer so persisted state cannot
+    // stand in for receiving the retained copy on resubscription.
+    for (const payload of [99, 98]) {
       sendBrokerCopy(payload);
       await expect.poll(async () => (await state(witness)).seen).toBe(payload);
       expect((await state(consumer)).count).toBe(1);
@@ -131,8 +137,9 @@ test("approved local events reach a pane, broker copies never replay as trusted 
     await expect.poll(async () => {
       try { return (await read(API_URL + "/api/health")).e2e; } catch { return false; }
     }, { timeout: 45_000 }).toBe(true);
-    // Health can recover before MQTT subscribes. Wait for a new live message
-    // on the same topic, distinct from the persisted pre-restart value (99).
+    // Only the legacy observer should receive the retained message.
+    await expect.poll(async () => (await state(witness)).seen, { timeout: 20_000 }).toBe(99);
+    expect((await state(consumer)).count).toBe(1);
     await expect.poll(async () => {
       sendBrokerCopy(100);
       return (await state(witness)).seen;

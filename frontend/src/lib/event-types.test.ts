@@ -19,7 +19,7 @@ describe("event declarations", () => {
     const root = "file:///aeolus-project/a/";
     expect(eventLibFor(root + "logic/nested/send.ts")).toBe("file:///aeolus-event-types/a/events.d.ts");
     expect(eventLibFor(root + "custom.ts")).toBe(eventLibFor(root + "logic/index.ts"));
-    for (const path of ["ui/a.tsx", "logic/x.d.ts", "logic/x.js"]) expect(eventLibFor(root + path)).toBeUndefined();
+    for (const path of ["api/handlers.ts", "api/nested/helper.ts", "ui/a.tsx", "logic/x.d.ts", "logic/x.js"]) expect(eventLibFor(root + path)).toBeUndefined();
     expect(eventLibFor("file:///aeolus-project/b/logic/a.ts")).not.toBe("file:///aeolus-event-types/a/events.d.ts");
   });
 

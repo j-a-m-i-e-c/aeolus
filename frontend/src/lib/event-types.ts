@@ -58,7 +58,7 @@ export function eventTypes(contracts: InspectedContracts, eventTrigger: boolean)
 // Keep the virtual library outside the source tree, including when a project
 // itself contains an events.d.ts. Custom UI entries are excluded by the worker.
 export function eventLibFor(file: string): string | undefined {
-  const root = /^file:\/\/\/aeolus-project\/([^/]+)\/(?!ui\/).+\.tsx?$/.exec(file);
+  const root = /^file:\/\/\/aeolus-project\/([^/]+)\/(?!(?:ui|api)\/).+\.tsx?$/.exec(file);
   return root && !file.endsWith(".d.ts") ? "file:///aeolus-event-types/" + root[1] + "/events.d.ts" : undefined;
 }
 
