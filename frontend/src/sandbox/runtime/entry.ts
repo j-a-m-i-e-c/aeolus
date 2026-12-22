@@ -79,6 +79,7 @@ async function handleInit(init: RpcInit): Promise<void> {
     return;
   }
 
+  let sdk: ReturnType<typeof createSdkClient> | undefined;
   try {
     // Showcase projects explicitly mark controls that exist only to inject simulated
     // world conditions. Capture mode hides those blocks inside the opaque-origin
@@ -88,11 +89,14 @@ async function handleInit(init: RpcInit): Promise<void> {
       init.presentation?.captureMode === true,
     );
 
+    // The host starts sending updates immediately after init. Mirror them
+    // before yielding to the import, even if no component is mounted yet.
+    sdk = createSdkClient(port!, init.props);
     const Component = await loadModule(init.moduleSource);
-    const sdk = createSdkClient(port!, init.props);
     const root = createRoot(rootElement);
     root.render(React.createElement(ShimHost, { sdk, entityType: init.entityType, Component }));
   } catch (error) {
+    sdk?.dispose();
     const message = error instanceof Error ? error.message : "Failed to load custom UI module";
     reportFatal(message);
   }
