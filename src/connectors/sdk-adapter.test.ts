@@ -1,8 +1,12 @@
+import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { example } from "../../examples/polling-connector/index.js";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkPollingFixture } from "../connector-sdk/testing.js";
-import type { Reading } from "../connector-sdk/index.js";
+import type { Definition, Reading, SwitchAction } from "../connector-sdk/index.js";
 import { DEVICE_STATE_CHANGE } from "../core/event-bus.js";
 import type { Device, NormalizedEvent } from "../core/types.js";
 import type { ConnectorRecord } from "./connector.interface.js";
@@ -15,6 +19,51 @@ vi.mock("../logger.js", () => ({
 }));
 
 const config = { name: "Lamp", token: "simulated" };
+let example: (send: (id: string, action: SwitchAction) => Promise<void>) => Definition;
+
+// Exercise the compiled external project in every host test. Only the compiler
+// is borrowed from the checkout. The consumer gets the SDK through npm.
+beforeAll(() => {
+  const root = resolve(import.meta.dirname, "../..");
+  const workspace = mkdtempSync(join(tmpdir(), "aeolus-consumer-"));
+  const consumer = join(workspace, "author");
+  const host = join(workspace, "host");
+  const load = createRequire(import.meta.url);
+  const install = ["install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
+    "--no-save", "--package-lock=false"];
+  try {
+    mkdirSync(consumer);
+    mkdirSync(host);
+    for (const file of ["package.json", "tsconfig.json", "index.ts", "check.ts", "README.md"]) {
+      copyFileSync(join(root, "examples/polling-connector", file), join(consumer, file));
+    }
+    const options = { cwd: consumer, stdio: "inherit" as const };
+    execFileSync(process.execPath, [join(root, "scripts/connector-sdk/pack.mjs"), consumer], options);
+    const compiler = dirname(load.resolve("typescript/package.json"));
+    execFileSync("npm", [...install, "--include=dev", "file:" + compiler], options);
+    const sdk = join(consumer, "node_modules/@aeolus/connector-sdk");
+    expect(readdirSync(sdk).sort()).toEqual(["dist", "package.json"]);
+    expect(readdirSync(join(sdk, "dist")).sort()).toEqual([
+      "index.d.ts", "index.js", "testing.d.ts", "testing.js",
+    ]);
+    execFileSync("npm", ["run", "build"], options);
+    execFileSync("npm", ["test"], options);
+    execFileSync("npm", ["pack", "--offline", "--ignore-scripts", "--pack-destination", host], options);
+    rmSync(consumer, { recursive: true });
+
+    // Load the installed connector by package name after deleting the author project.
+    const manifest = join(host, "package.json");
+    writeFileSync(manifest, JSON.stringify({ private: true, type: "module" }));
+    execFileSync("npm", [...install, "./aeolus-example-polling-0.0.0.tgz"], { ...options, cwd: host });
+    const hostLoad = createRequire(manifest);
+    expect(readdirSync(join(host, "node_modules")).filter(name => !name.startsWith(".")))
+      .toEqual(["aeolus-example-polling"]);
+    example = hostLoad("aeolus-example-polling").example;
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+}, 60_000);
+
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
