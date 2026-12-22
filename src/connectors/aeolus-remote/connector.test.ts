@@ -27,6 +27,24 @@ function make(results: TransportResult[], raw: Record<string, unknown> = RAW, in
 
 beforeEach(() => vi.mocked(logger.warn).mockClear());
 
+it("distinguishes a failed first fetch, an old source sample and a fresh recovery", async () => {
+  const { connector } = make([status(503), ok({ observedAt: NOW - 61_000 }), ok({ observedAt: NOW })],
+    { ...RAW, pollIntervalSeconds: 10, staleAfterSeconds: 60 });
+  await connector.connect();
+  expect(await connector.discoverDevices()).toMatchObject([{
+    lastSeen: 0, state: { data: null, stale: true, lastSuccessAt: null },
+  }]);
+  expect(await connector.discoverDevices()).toMatchObject([{
+    lastSeen: NOW, state: { stale: true, staleReason: "source-age", lastSuccessAt: NOW },
+  }]);
+  expect(connector.getHealthStatus().status).toBe("degraded");
+  expect(await connector.discoverDevices()).toMatchObject([{
+    lastSeen: NOW, state: { stale: false, staleReason: null },
+  }]);
+  expect(connector.getHealthStatus().status).toBe("connected");
+  await connector.dispose();
+});
+
 describe("module", () => {
   it("declares a read-only, multi-instance connector with a password key field", () => {
     expect(metadata).toMatchObject({ id: "aeolus-remote", multiInstance: true, requiresSetup: false });

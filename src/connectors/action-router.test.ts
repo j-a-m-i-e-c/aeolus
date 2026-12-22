@@ -2,6 +2,7 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { ActionRouter } from "./action-router.js";
+import { TemplateConnector } from "./_template/connector.js";
 import type { DeviceRegistry } from "../core/device-registry.js";
 import type { Device } from "../core/types.js";
 import type { ConnectorRegistry } from "./connector-registry.js";
@@ -569,6 +570,29 @@ describe("ActionRouter", () => {
   });
 
   describe("getActionCatalog", () => {
+    it("infers toggle for a template device and emits optimistic state even with a no-op executor", async () => {
+      const device = createMockDevice({ connectorInstanceId: "inst-1" });
+      deviceRegistry.getById.mockReturnValue(device);
+      addInstance("inst-1", device.integration, new TemplateConnector({}));
+      expect(router.getActionCatalog(device.id)).toContainEqual(expect.objectContaining({ type: "toggle" }));
+      const result = await router.executeAction(device.id, { type: "toggle", deviceId: device.id, params: {} });
+      expect(result).toEqual({ success: true });
+      expect(emitDeviceEvent).toHaveBeenCalledWith(expect.objectContaining({ state: { on: true } }));
+      expect(device.state.on).toBe(false);
+    });
+
+    it("an explicit empty catalogue blocks inferred actions before execution", async () => {
+      const device = createMockDevice({ connectorInstanceId: "inst-1" });
+      deviceRegistry.getById.mockReturnValue(device);
+      const connector = createMockConnector({ getActionCatalog: () => [] });
+      addInstance("inst-1", device.integration, connector);
+      expect(router.getActionCatalog(device.id)).toEqual([]);
+      const result = await router.executeAction(device.id, { type: "toggle", deviceId: device.id, params: {} });
+      expect(result).toMatchObject({ success: false, failureKind: "unsupported" });
+      expect(connector.execute).not.toHaveBeenCalled();
+      expect(emitDeviceEvent).not.toHaveBeenCalled();
+    });
+
     it("returns empty array for unknown device", () => {
       deviceRegistry.getById.mockReturnValue(undefined);
       expect(router.getActionCatalog("nonexistent")).toEqual([]);

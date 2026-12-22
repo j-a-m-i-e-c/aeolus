@@ -50,6 +50,54 @@ describe("pollDelayMs", () => {
   });
 });
 
+// F4-S1a describes today's host. Revisit these expectations when changing the SDK boundary.
+describe("connector host behaviour", () => {
+  it("timestamps a never-fetched device at emission while its reading stays unavailable", async () => {
+    vi.setSystemTime(1_800_000_000_000);
+    const state = { data: null, stale: true, lastSuccessAt: null };
+    const { manager, bus } = setup(connector({
+      discoverDevices: async () => [{ ...device, type: "sensor", state, lastSeen: 0 }],
+    }));
+    const emit = vi.fn();
+    bus.on(DEVICE_STATE_CHANGE, emit);
+    const id = await manager.enable("mock", {});
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({
+      deviceId: device.id, connectorInstanceId: id, timestamp: Date.now(), state,
+    }));
+    expect(manager.getStatus(id)?.health.lastSeen).toBe(0);
+    await manager.disposeAll();
+  });
+
+  it("retains membership without refreshing the reading on an empty poll", async () => {
+    const c = connector();
+    const { manager, bus } = setup(c);
+    const emit = vi.fn();
+    bus.on(DEVICE_STATE_CHANGE, emit);
+    const id = await manager.enable("mock", {});
+    expect(emit).toHaveBeenCalledTimes(1);
+    c.discoverDevices.mockResolvedValueOnce([]);
+    await vi.advanceTimersByTimeAsync(CONNECTOR_POLL_DEFAULT_MS);
+    expect(c.discoverDevices).toHaveBeenCalledTimes(2);
+    expect(manager.getStatus(id)?.deviceCount).toBe(1);
+    expect(emit).toHaveBeenCalledTimes(1);
+    await manager.disposeAll();
+  });
+
+  it("leaves live config ahead of the saved snapshot when storage rejects the update", async () => {
+    const c = connector();
+    const { manager, store } = setup(c);
+    let savedHost: unknown;
+    store.save.mockImplementation(({ config }) => { savedHost = config.host; });
+    const id = await manager.enable("mock", { host: "before" });
+    store.save.mockImplementationOnce(() => { throw new Error("storage unavailable"); });
+    await expect(manager.updateConfig(id, { host: "after" })).rejects.toThrow("storage unavailable");
+    expect(c.onConfigUpdate).toHaveBeenCalledWith({ host: "after" });
+    expect(manager.getStatus(id)?.config.host).toBe("after");
+    expect(savedHost).toBe("before");
+    await manager.disposeAll();
+  });
+});
+
 describe("polling", () => {
   it("passes the instance id to the factory and polls at the connector's interval", async () => {
     const c = connector({ getPollIntervalMs: () => 10_000 });
