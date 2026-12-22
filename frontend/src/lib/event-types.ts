@@ -67,24 +67,37 @@ export function eventLibFor(file: string): string | undefined {
 export function projectSnapshot(ts: typeof import("typescript"), file: string, source: string, extra: string) {
   if (!/\b(?:events|context|EventContext)\b/.test(source)) return source + extra;
   const locals = new Set<string>();
-  function collect(name: import("typescript").BindingName) {
-    if (ts.isIdentifier(name)) locals.add(name.text);
-    else for (const element of name.elements) if (ts.isBindingElement(element)) collect(element.name);
+  function collect(name: import("typescript").BindingName, value = true, type = false) {
+    if (ts.isIdentifier(name)) {
+      if (name.text === "EventContext" ? type : value) locals.add(name.text);
+    } else for (const element of name.elements) if (ts.isBindingElement(element)) collect(element.name);
   }
+  // var escapes blocks and loop headers, but never the enclosing function or module.
+  function findHoisted(node: import("typescript").Node) {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node) || ts.isModuleDeclaration(node)) return;
+    if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped)) {
+      for (const decl of node.declarations) collect(decl.name);
+    }
+    ts.forEachChild(node, findHoisted);
+  }
+  const hasVar = /\bvar\b/.test(source);
   for (const statement of ts.createSourceFile(file, source, ts.ScriptTarget.Latest).statements) {
     if (ts.isVariableStatement(statement)) {
       for (const decl of statement.declarationList.declarations) collect(decl.name);
     } else if (ts.isImportDeclaration(statement)) {
       const clause = statement.importClause;
-      if (clause?.name) collect(clause.name);
+      if (clause?.name) collect(clause.name, !clause.isTypeOnly, true);
       const bindings = clause?.namedBindings;
-      if (bindings && ts.isNamespaceImport(bindings)) collect(bindings.name);
-      else if (bindings) for (const element of bindings.elements) collect(element.name);
-    } else if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) ||
-      ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) ||
-      ts.isEnumDeclaration(statement) || ts.isModuleDeclaration(statement) || ts.isImportEqualsDeclaration(statement)) {
-      if (statement.name && ts.isIdentifier(statement.name)) collect(statement.name);
-    }
+      if (bindings && ts.isNamespaceImport(bindings)) collect(bindings.name, !clause?.isTypeOnly, true);
+      else if (bindings) for (const element of bindings.elements) collect(element.name, !clause?.isTypeOnly && !element.isTypeOnly, true);
+    } else if (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) {
+      collect(statement.name, false, true);
+    } else if (ts.isFunctionDeclaration(statement)) {
+      if (statement.name) collect(statement.name);
+    } else if (ts.isClassDeclaration(statement) || ts.isEnumDeclaration(statement) ||
+      ts.isModuleDeclaration(statement) || ts.isImportEqualsDeclaration(statement)) {
+      if (statement.name && ts.isIdentifier(statement.name)) collect(statement.name, true, true);
+    } else if (hasVar) findHoisted(statement);
   }
   return source + extra.split("\n").filter(line => {
     if (line.startsWith("declare const events:")) return !locals.has("events");

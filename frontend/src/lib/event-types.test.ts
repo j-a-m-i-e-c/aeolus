@@ -66,6 +66,15 @@ describe("event declarations", () => {
       // @ts-expect-error preserve unrelated alias narrowing
       const impossible: "unknown" = context.event!.alias;
     `, extra);
+    files["loop.ts"] = projectSnapshot(ts, "loop.ts", `
+      for (var events of [1]) { events.toFixed(); }
+    `, extra);
+    files["type.ts"] = projectSnapshot(ts, "type.ts", `
+      type events = string;
+      function nested() { var events = 2; return events; }
+      // @ts-expect-error a type alias does not shadow the events value
+      events.emit("bad");
+    `, extra);
     files["bindings.ts"] = projectSnapshot(ts, "bindings.ts", `
       const { events } = { events: 42 };
       type EventContext = string;
