@@ -13,7 +13,7 @@
 // omitted so each device resolves to the strongest level it can actually prove.
 
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   Plus,
   Trash2,
@@ -106,6 +106,7 @@ export function AutomationsPage() {
   const [triggerValid, setTriggerValid] = useState(true);
   const [projectSource, setProjectSource] = useState<AutomationProjectSource>(() => createDefaultAutomationProject());
   const [newProjectSession, setNewProjectSession] = useState(0);
+  const currentSession = useRef(0);
   const [transpileErrors, setTranspileErrors] = useState<TranspileError[]>([]);
   // A synchronous guard also covers two saves before React can render
   // the disabled button. Only the current read may commit a new draft.
@@ -238,7 +239,8 @@ export function AutomationsPage() {
     setCronExpression("");
     setTriggerValid(true);
     setProjectSource(createDefaultAutomationProject());
-    setNewProjectSession((session) => session + 1);
+    // Invalidate the old save closure before React unmounts the editor.
+    setNewProjectSession(++currentSession.current);
     setTranspileErrors([]);
     setProjectLoadError(null);
     setEditingRuleId(null);
@@ -247,7 +249,7 @@ export function AutomationsPage() {
   };
 
   const saveScript = async () => {
-    if (pending.current || !showForm) return;
+    if (pending.current || !showForm || currentSession.current !== newProjectSession) return;
     if (!scriptName.trim() || !triggerIsConfigured(triggerType, scriptTriggerTopic, cronExpression, triggerValid)) return;
     setTranspileErrors([]);
 
@@ -447,117 +449,115 @@ export function AutomationsPage() {
 
       {/* Authoring panel — create and edit share one surface, so a setting is
           defined in exactly one place for both. */}
-      <AnimatePresence>
-        {showForm && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            className="bg-surface border border-[#2A3441] rounded-xl p-5 space-y-4"
-          >
-            {/* Owning-tab selector — non-admin authors bind scope to a tab they
-                can write. The automation may then act only on that tab's devices
-                and collections. Admins author unrestricted, so no selector. */}
-            {!editingRuleId && !isAdmin && (
-              <div className="rounded-lg border border-[#2A3441] bg-background p-3 space-y-1.5">
-                <label className="block text-[10px] text-[#6B7785] uppercase">Owning tab</label>
-                <select
-                  aria-label="Owning tab"
-                  value={ownerTabId}
-                  onChange={(e) => setOwnerTabId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm bg-surface border border-[#2A3441] rounded-lg text-[#E6EDF3] focus:outline-none focus:border-primary transition-colors"
-                >
-                  {writableTabs.map((t) => (
-                    <option key={t.id} value={t.id}>{t.name}</option>
-                  ))}
-                </select>
-                <p className="text-[10px] text-[#6B7785]">
-                  This automation can act only on the devices and collections this tab exposes.
-                </p>
+      {/* Animate entry only. Closing must detach every interactive control immediately. */}
+      {showForm && (
+        <motion.div
+          initial={{ opacity: 0, height: 0 }}
+          animate={{ opacity: 1, height: "auto" }}
+          className="bg-surface border border-[#2A3441] rounded-xl p-5 space-y-4"
+        >
+          {/* Owning-tab selector — non-admin authors bind scope to a tab they
+              can write. The automation may then act only on that tab's devices
+              and collections. Admins author unrestricted, so no selector. */}
+          {!editingRuleId && !isAdmin && (
+            <div className="rounded-lg border border-[#2A3441] bg-background p-3 space-y-1.5">
+              <label className="block text-[10px] text-[#6B7785] uppercase">Owning tab</label>
+              <select
+                aria-label="Owning tab"
+                value={ownerTabId}
+                onChange={(e) => setOwnerTabId(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-surface border border-[#2A3441] rounded-lg text-[#E6EDF3] focus:outline-none focus:border-primary transition-colors"
+              >
+                {writableTabs.map((t) => (
+                  <option key={t.id} value={t.id}>{t.name}</option>
+                ))}
+              </select>
+              <p className="text-[10px] text-[#6B7785]">
+                This automation can act only on the devices and collections this tab exposes.
+              </p>
+            </div>
+          )}
+
+          <h2 className="text-sm font-semibold text-[#E6EDF3]">
+            {editingRuleId ? "Edit Automation" : "Create Automation"}
+          </h2>
+
+          <div className="space-y-4">
+            {draft.recovery && <AutomationDraftBanner savedAt={draft.recovery.savedAt}
+              conflict={draft.recovery.baseline !== draft.serverBaseline}
+              onRestore={draft.recover} onDiscard={draft.discardRecovery} />}
+            {draft.savedAt && !draft.recovery && <p role="status" className="text-[10px] text-[#73D99A]">Local recovery draft saved {new Date(draft.savedAt).toLocaleTimeString()}</p>}
+            {draft.storageError && <p role="alert" className="text-xs text-amber-400">Local draft storage is unavailable. Save or copy your work before leaving.</p>}
+            <div className="rounded-lg border border-[#2A3441] bg-background p-3">
+              <AutomationAuthoringFields
+                name={scriptName}
+                triggerType={triggerType}
+                mqttTopic={scriptTriggerTopic}
+                cronExpression={cronExpression}
+                onNameChange={setScriptName}
+                onTriggerTypeChange={setTriggerType}
+                onMqttTopicChange={setScriptTriggerTopic}
+                onCronExpressionChange={setCronExpression}
+                onTriggerValidityChange={setTriggerValid}
+                namePlaceholder="e.g. Smart heating logic"
+              />
+            </div>
+
+            <Suspense fallback={<div className="flex items-center justify-center h-64 text-neutral-500">Loading editor...</div>}>
+              <div className="h-[420px]">
+                <AutomationProjectEditor
+                  eventTrigger={triggerType === "events"}
+                  project={projectSource}
+                  projectKey={editingRuleId || `new-automation-${newProjectSession}`}
+                  onChange={setProjectSource}
+                  onSave={saveScript}
+                  errors={transpileErrors}
+                  endpoints={editingRuleId && isAdmin && !PUBLIC_DEMO ? {
+                    automationId: editingRuleId,
+                    savedRevision: serverRevisionAtOpen.current,
+                    unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
+                  } : undefined}
+                  bindings={bindingsFor(editingRuleId, {
+                    isAdmin,
+                    publicDemo: PUBLIC_DEMO,
+                    unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
+                  })}
+                />
+              </div>
+            </Suspense>
+
+            {transpileErrors.length > 0 && (
+              <div className="bg-[#EF4444]/10 border border-[#EF4444]/30 rounded-lg p-3 space-y-1">
+                {transpileErrors.map((err, i) => (
+                  <div key={i} className="text-xs text-[#EF4444] font-mono">
+                    Line {err.line}:{err.column} — {err.message}
+                  </div>
+                ))}
               </div>
             )}
 
-            <h2 className="text-sm font-semibold text-[#E6EDF3]">
-              {editingRuleId ? "Edit Automation" : "Create Automation"}
-            </h2>
-
-            <div className="space-y-4">
-              {draft.recovery && <AutomationDraftBanner savedAt={draft.recovery.savedAt}
-                conflict={draft.recovery.baseline !== draft.serverBaseline}
-                onRestore={draft.recover} onDiscard={draft.discardRecovery} />}
-              {draft.savedAt && !draft.recovery && <p role="status" className="text-[10px] text-[#73D99A]">Local recovery draft saved {new Date(draft.savedAt).toLocaleTimeString()}</p>}
-              {draft.storageError && <p role="alert" className="text-xs text-amber-400">Local draft storage is unavailable. Save or copy your work before leaving.</p>}
-              <div className="rounded-lg border border-[#2A3441] bg-background p-3">
-                <AutomationAuthoringFields
-                  name={scriptName}
-                  triggerType={triggerType}
-                  mqttTopic={scriptTriggerTopic}
-                  cronExpression={cronExpression}
-                  onNameChange={setScriptName}
-                  onTriggerTypeChange={setTriggerType}
-                  onMqttTopicChange={setScriptTriggerTopic}
-                  onCronExpressionChange={setCronExpression}
-                  onTriggerValidityChange={setTriggerValid}
-                  namePlaceholder="e.g. Smart heating logic"
-                />
-              </div>
-
-              <Suspense fallback={<div className="flex items-center justify-center h-64 text-neutral-500">Loading editor...</div>}>
-                <div className="h-[420px]">
-                  <AutomationProjectEditor
-                    eventTrigger={triggerType === "events"}
-                    project={projectSource}
-                    projectKey={editingRuleId || `new-automation-${newProjectSession}`}
-                    onChange={setProjectSource}
-                    onSave={saveScript}
-                    errors={transpileErrors}
-                    endpoints={editingRuleId && isAdmin && !PUBLIC_DEMO ? {
-                      automationId: editingRuleId,
-                      savedRevision: serverRevisionAtOpen.current,
-                      unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
-                    } : undefined}
-                    bindings={bindingsFor(editingRuleId, {
-                      isAdmin,
-                      publicDemo: PUBLIC_DEMO,
-                      unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
-                    })}
-                  />
-                </div>
-              </Suspense>
-
-              {transpileErrors.length > 0 && (
-                <div className="bg-[#EF4444]/10 border border-[#EF4444]/30 rounded-lg p-3 space-y-1">
-                  {transpileErrors.map((err, i) => (
-                    <div key={i} className="text-xs text-[#EF4444] font-mono">
-                      Line {err.line}:{err.column} — {err.message}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="flex gap-2">
-                <button
-                  disabled={busy === "saving"}
-                  onClick={() => {
-                    setShowForm(false);
-                    resetAuthoring();
-                  }}
-                  className="flex-1 py-2 text-xs font-medium rounded-lg bg-elevated text-[#6B7785] border border-[#2A3441] hover:text-[#9AA6B2] transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={saveScript}
-                  disabled={busy !== null || !scriptName.trim() || !triggerIsConfigured(triggerType, scriptTriggerTopic, cronExpression, triggerValid)}
-                  className="flex-1 py-2 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-40"
-                >
-                  {editingRuleId ? "Update Automation" : "Create Automation"}
-                </button>
-              </div>
+            <div className="flex gap-2">
+              <button
+                disabled={busy === "saving"}
+                onClick={() => {
+                  setShowForm(false);
+                  resetAuthoring();
+                }}
+                className="flex-1 py-2 text-xs font-medium rounded-lg bg-elevated text-[#6B7785] border border-[#2A3441] hover:text-[#9AA6B2] transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={saveScript}
+                disabled={busy !== null || !scriptName.trim() || !triggerIsConfigured(triggerType, scriptTriggerTopic, cronExpression, triggerValid)}
+                className="flex-1 py-2 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-40"
+              >
+                {editingRuleId ? "Update Automation" : "Create Automation"}
+              </button>
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </div>
+        </motion.div>
+      )}
 
       {/* Rules list */}
       <div className="space-y-2">

@@ -2,10 +2,10 @@
 //
 // Authoring is code-only, so these cover the single authoring panel (create + edit)
 // and the list actions (toggle/delete/edit). Legacy form rules still appear in the
-// list and are asserted as read-only there. The embedded Monaco editor and
-// framer-motion are mocked so the logic runs in jsdom.
+// list and are asserted as read-only there. Use the real motion lifecycle. The project editor is
+// stubbed so the tests can invoke its save shortcut without Monaco.
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 
 const { mockAuthFetch } = vi.hoisted(() => ({ mockAuthFetch: vi.fn() }));
@@ -35,39 +35,16 @@ vi.mock("./packages/ExportPackageDialog", () => ({
   ),
 }));
 
-// framer-motion: render children synchronously, strip animation-only props.
-// The component type per key MUST be stable (cached) — returning a fresh
-// function each access would remount the subtree on every render.
-vi.mock("framer-motion", () => {
-  const cache = new Map<string, React.FC<Record<string, unknown> & { children?: React.ReactNode }>>();
-  return {
-    AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-    motion: new Proxy(
-      {},
-      {
-        get: (_t, key: string) => {
-          if (!cache.has(key)) {
-            cache.set(key, ({ children, ...rest }) => {
-              const {
-                initial: _i, animate: _a, exit: _e, transition: _t2,
-                whileHover: _wh, whileTap: _wt, ...dom
-              } = rest;
-              return <div {...(dom as Record<string, unknown>)}>{children}</div>;
-            });
-          }
-          return cache.get(key);
-        },
-      },
-    ),
-  };
-});
-
 import * as draftStorage from "../lib/automation-drafts";
 import { AutomationsPage } from "./AutomationsPage";
 import { useAuthStore } from "../store/auth-store";
 import { usePermissionsStore } from "../store/permissions-store";
 import { useDashboardStore } from "../store/dashboard-store";
 import { useConfigurationInvalidationStore } from "../store/configuration-invalidation-store";
+
+// Framer Motion measures layout with scrollTo, which jsdom does not implement.
+beforeEach(() => { vi.stubGlobal("scrollTo", vi.fn()); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 const RULES = [
   // Legacy form rule with a non-device action: no acknowledgement level applies.
@@ -429,7 +406,27 @@ describe("AutomationsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Create Automation" }));
     fireEvent.click(screen.getByText("project-editor-save"));
     expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    const shortcut = screen.getByText("project-editor-save");
     await act(async () => finish(jsonResponse({ id: "new", revision: 1 })));
+    fireEvent.click(shortcut);
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    expect(shortcut).not.toBeInTheDocument();
+  });
+
+  it("immediately disconnects both save paths on cancellation", async () => {
+    render(<AutomationsPage />);
+    await screen.findByText("Script Rule");
+    await openPanel();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Cancelled" } });
+    fireEvent.change(screen.getByLabelText("Trigger Topic"), { target: { value: "x/y" } });
+    const submit = screen.getByRole("button", { name: "Create Automation" });
+    const shortcut = await screen.findByText("project-editor-save");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(submit);
+    fireEvent.click(shortcut);
+    expect(lastCallWithMethod("POST")).toBeUndefined();
+    expect(submit).not.toBeInTheDocument();
+    expect(shortcut).not.toBeInTheDocument();
   });
 
   it("does not open editing with stale source when the Project read fails", async () => {
