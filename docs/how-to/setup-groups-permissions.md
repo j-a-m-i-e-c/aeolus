@@ -27,6 +27,8 @@ write > interact > read
 7. Set a permission for each selected tab.
 8. Save the group.
 
+**Before sharing a Sensor Panel**, check who should see every local and remote sensor, including sites connected later. Even `read` access to a tab containing the panel lets group members retrieve full sensor state through the API. Putting panels on separate tabs does not separate sites. See [Sensor Panel access](../security/permissions.md#sensor-panel-access).
+
 ## Example
 
 | Group | Workshop | House | System |

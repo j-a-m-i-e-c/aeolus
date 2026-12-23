@@ -70,6 +70,8 @@ When a native identifier is missing, the connector falls back to a less stable i
 
 `src/connectors/aeolus-remote/` reads one published, granted Project API route of another Aeolus installation ([ADR-0027](../adr/0027-project-apis.md), Phase 5) and exposes it as one read-only `sensor` device, `aeolus-remote-<instance id>`, with no actions. It is not federation: there are no remote commands, events, peer discovery or shared users.
 
+**Who can read the response?** Every group with read access to a standard Sensor Panel on the consumer can read this sensor. This includes the full payload, fields omitted from the preview and any retained `lastKnown` reading after a refusal. Review [Sensor Panel access](../security/permissions.md#sensor-panel-access) before connecting a new publisher. Limit the response at the published route.
+
 ### Connect a read-only site
 
 1. On the publisher, publish a GET route and grant it to a dedicated client. Copy its URL and obtain the client key separately.
