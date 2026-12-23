@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import ts from "typescript";
 
 const source = readFileSync(
   fileURLToPath(new URL("./sandbox-types.d.ts", import.meta.url)),
@@ -8,6 +9,26 @@ const source = readFileSync(
 );
 
 describe("automation sandbox authoring types", () => {
+  it("accepts existing expression-bodied writes and typed results in the Logic editor", () => {
+    const filename = fileURLToPath(new URL("./write-example.ts", import.meta.url));
+    const declarations = fileURLToPath(new URL("./sandbox-types.d.ts", import.meta.url));
+    const example = `
+      automation({ actions: () => db.write("tank", {}) });
+      automation({ actions: async () => db.write("tank", {}) });
+      automation({ actions: [() => db.write("tank", {}), async () => db.write("tank", {})] });
+      const saved: boolean = db.write("tank", {}, { required: true });
+    `;
+    const options: ts.CompilerOptions = {
+      target: ts.ScriptTarget.ES2022, strict: false, types: [], lib: ["lib.es2022.d.ts"], skipLibCheck: true, noEmit: true,
+    };
+    const host = ts.createCompilerHost(options);
+    const read = host.readFile;
+    host.readFile = file => file === filename ? example : read(file);
+    const program = ts.createProgram([filename, declarations], options, host);
+    const diagnostics = ts.getPreEmitDiagnostics(program);
+    expect(diagnostics.map(d => ts.flattenDiagnosticMessageText(d.messageText, " "))).toEqual([]);
+  });
+
   it("exposes EventContext for Automation Project entry functions", () => {
     expect(source).toContain("interface EventContext");
     expect(source).toContain("declare const context: EventContext;");

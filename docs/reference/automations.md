@@ -158,7 +158,7 @@ state.set("activeBatch", 42);
 
 If the second example cannot save the record, it throws and skips the state update. An uncaught error fails the run. The author can catch the error to handle it explicitly. Earlier writes and device actions stay in effect. Aeolus never replays them to repair a missed sample.
 
-Both modes flag the run with `dataWriteFailed: true` in the completion event and manual fire response. The flag survives a caught error or a later successful write. Viewers connected to that automation see a dismissible warning. The server logs one warning per affected run. This live warning is separate from `historyRecorded: false`, which means the engine could not save its own execution history. No warning is replayed when a dashboard reconnects.
+Both modes flag the run with `dataWriteFailed: true` in the completion event and manual fire response. The flag survives a caught error or a later successful write. Viewers connected to that automation see a dismissible warning. The sandbox logs one write warning per affected run. Storage diagnostics can also log individual refusals, including the collection name when the collection limit is reached. This live warning is separate from `historyRecorded: false`, which means the engine could not save its own execution history. No warning is replayed when a dashboard reconnects.
 
 If the Data Store is disabled at startup, `db` is absent. A script that can run without storage should check `typeof db !== "undefined"` first.
 

@@ -575,6 +575,9 @@ interface EventContext {
 /** The event that triggered this automation. */
 declare const context: EventContext;
 
+/** Action return values are ignored. A concise db.write expression returns a boolean. */
+type AutomationAction = (ctx: typeof context) => void | boolean | Promise<void | boolean>;
+
 /**
  * Declare a structured automation with optional conditions and required actions.
  *
@@ -589,7 +592,7 @@ declare const context: EventContext;
  */
 declare function automation(config: {
   conditions?: Array<(ctx: typeof context) => boolean> | ((ctx: typeof context) => boolean);
-  actions: Array<(ctx: typeof context) => void | Promise<void>> | ((ctx: typeof context) => void | Promise<void>);
+  actions: AutomationAction[] | AutomationAction;
   /** Continue invoking later actions after a logical device-command failure. */
   continueOnFailure?: boolean;
 }): Promise<void>;
