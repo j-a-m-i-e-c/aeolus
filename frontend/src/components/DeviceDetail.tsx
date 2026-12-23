@@ -1,5 +1,6 @@
 // frontend/src/components/DeviceDetail.tsx — Expanded device detail view
 
+import { RemoteReading } from "./RemoteReading";
 import { motion } from "framer-motion";
 import { X, Lightbulb, Thermometer, ToggleLeft, Wind, Clock } from "lucide-react";
 import { sendAction } from "../lib/api-client";
@@ -56,7 +57,7 @@ export function DeviceDetail({ deviceId, onClose }: DeviceDetailProps) {
         animate={{ scale: 1, opacity: 1 }}
         exit={{ scale: 0.95, opacity: 0 }}
         transition={{ duration: 0.2 }}
-        className="bg-surface border border-[#2A3441] rounded-2xl p-6 w-full max-w-md shadow-2xl"
+        className="max-h-[90vh] overflow-y-auto bg-surface border border-[#2A3441] rounded-2xl p-6 w-full max-w-md shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -75,6 +76,7 @@ export function DeviceDetail({ deviceId, onClose }: DeviceDetailProps) {
           </button>
         </div>
 
+        {device.integration === "aeolus-remote" ? <RemoteReading device={device} /> : <>
         {/* State */}
         <div className="bg-background rounded-xl p-4 mb-4">
           <h3 className="text-xs font-semibold text-[#6B7785] uppercase tracking-wider mb-3">Current State</h3>
@@ -139,6 +141,7 @@ export function DeviceDetail({ deviceId, onClose }: DeviceDetailProps) {
           <Clock size={12} />
           Last seen: {new Date(device.lastSeen).toLocaleString()}
         </div>
+        </>}
       </motion.div>
     </motion.div>
   );

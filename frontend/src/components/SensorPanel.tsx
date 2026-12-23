@@ -1,5 +1,6 @@
 // frontend/src/components/SensorPanel.tsx — Live sensor data display
 
+import { RemoteReading } from "./RemoteReading";
 import { useDeviceStore } from "../store/device-store";
 import { Sparkline } from "./Sparkline";
 
@@ -13,10 +14,15 @@ export function SensorPanel() {
   return (
     <div className="bg-surface border border-[#2A3441] rounded-xl p-4">
       <h2 className="text-sm font-semibold text-[#9AA6B2] uppercase tracking-wider mb-3">
-        Live Sensors
+        {sensors.some(sensor => sensor.integration === "aeolus-remote") ? "Sensors" : "Live Sensors"}
       </h2>
       <div className="space-y-2">
-        {sensors.map((sensor) => (
+        {sensors.map((sensor) => sensor.integration === "aeolus-remote" ? (
+          <div key={sensor.id} className="space-y-1.5 border-b border-[#2A3441] py-2 last:border-0">
+            <h3 className="truncate text-sm font-medium text-[#E6EDF3]">{sensor.name}</h3>
+            <RemoteReading device={sensor} />
+          </div>
+        ) : (
           <div key={sensor.id} className="flex items-center justify-between py-1.5 border-b border-[#2A3441] last:border-0">
             <span className="text-sm text-[#E6EDF3]">{sensor.name}</span>
             <div className="flex items-center gap-3">

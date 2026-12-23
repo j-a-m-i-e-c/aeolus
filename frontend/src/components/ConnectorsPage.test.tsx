@@ -169,8 +169,8 @@ describe("ConnectorsPage — enable flow + ConfigForm", () => {
 
     // ConfigForm renders all field types.
     fireEvent.change(screen.getByPlaceholderText("1.2.3.4"), { target: { value: "broker.local" } });
-    fireEvent.click(screen.getByRole("button", { name: "Disabled" })); // boolean toggle → Enabled
-    expect(screen.getByRole("button", { name: "Enabled" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "TLS" })); // boolean toggle → Enabled
+    expect(screen.getByRole("button", { name: "TLS", pressed: true })).toBeInTheDocument();
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "b" } }); // select
     // A multiline text field is a text area that keeps line breaks (a pasted PEM).
     const area = screen.getByLabelText("Trusted certificate");
@@ -332,5 +332,91 @@ describe("ConnectorsPage — editing, warnings and multiple instances", () => {
     fireEvent.click(enableButtons[enableButtons.length - 1]!);
     fireEvent.click(screen.getByRole("button", { name: "Enable Connector" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("baseUrl must use https or http");
+  });
+});
+describe("guided remote connection", () => {
+  const path = "/api/exposed/v1/farm/tank";
+  const config = { baseUrl: "https://north.lan", endpointPath: path, apiKey: "********", displayName: "North tank" };
+  const remote = {
+    metadata: { id: "aeolus-remote", displayName: "Aeolus Remote", icon: "network", description: "Remote", supportedDeviceTypes: ["sensor"], requiresSetup: false, multiInstance: true },
+    configSchema: [
+      { id: "baseUrl", label: "Site", type: "text", required: true },
+      { id: "endpointPath", label: "Route", type: "text", required: true },
+      { id: "displayName", label: "Name", type: "text" },
+      { id: "apiKey", label: "API key", type: "password", required: true },
+      { id: "requireSourceTime", label: "Require sample time", type: "boolean", default: false },
+      { id: "maxResponseKiB", label: "Response limit", type: "number", default: 64 },
+    ],
+  };
+
+  beforeEach(() => {
+    api.fetchAvailableConnectors.mockResolvedValue([remote]);
+    api.fetchEnabledConnectors.mockResolvedValue([{
+      ...ENABLED[0], id: "north", connectorType: "aeolus-remote", displayName: "Aeolus Remote", config,
+    }]);
+  });
+
+  it("splits a published URL locally, warns about duplicates and submits only schema fields", async () => {
+    render(<ConnectorsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Enable" }));
+    const input = screen.getByLabelText("Published GET URL");
+    const apply = screen.getByRole("button", { name: "Use URL" });
+    for (const url of ["https://user:pass@north.lan" + path, "https://north.lan" + path + "?secret=abc",
+      "https://north.lan" + path + "#bad", "https://north.lan" + path + "/../bad", "https://north.lan/other"]) {
+      fireEvent.change(input, { target: { value: url } });
+      expect(apply).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Enable Connector" })).toBeDisabled();
+    }
+    fireEvent.change(input, { target: { value: "https://NORTH.lan:443" + path } });
+    fireEvent.click(apply);
+    expect(screen.getByText(/already connected/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Site/)).toHaveValue(config.baseUrl);
+    expect(screen.getByLabelText(/Route/)).toHaveValue(path);
+    expect(api.enableConnector).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Mirror" } });
+    fireEvent.change(screen.getByLabelText(/API key/), { target: { value: "fixture-key" } });
+    expect(screen.queryByText(/fixture-key/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Enable Connector" }));
+    await waitFor(() => expect(api.enableConnector).toHaveBeenCalledWith("aeolus-remote", {
+      ...config, displayName: "Mirror", apiKey: "fixture-key", requireSourceTime: false, maxResponseKiB: 64,
+    }));
+  });
+
+  it("shows the plaintext warning and transport options before enabling HTTP", async () => {
+    render(<ConnectorsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Enable" }));
+    const options = screen.getByText(/Certificates, HTTP/).closest("details");
+    expect(options).not.toHaveAttribute("open");
+    fireEvent.change(screen.getByLabelText(/Site/), { target: { value: "http://north.lan" } });
+    expect(options).toHaveAttribute("open");
+    expect(screen.getByText(/key and readings unencrypted/)).toBeInTheDocument();
+  });
+
+  it("binds confirmation to the edited target and keeps the masked key", async () => {
+    render(<ConnectorsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit configuration" }));
+    const save = screen.getByRole("button", { name: "Save configuration" });
+    expect(save).toBeEnabled();
+    fireEvent.change(screen.getByLabelText(/Site/), { target: { value: "https://south.lan" } });
+    expect(save).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(save).toBeEnabled();
+    fireEvent.change(screen.getByLabelText(/Route/), { target: { value: path + "/new" } });
+    expect(save).toBeDisabled();
+    expect(api.patchConnectorConfig).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(save);
+    await waitFor(() => expect(api.patchConnectorConfig).toHaveBeenCalledWith("north", {
+      ...config, baseUrl: "https://south.lan", endpointPath: path + "/new",
+    }));
+  });
+
+  it("keeps the preview local and hides active origins in the read-only demo", async () => {
+    demoState.readOnly = true;
+    render(<ConnectorsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Explore config" }));
+    expect(screen.queryByText(/north.lan/)).toBeNull();
+    expect(screen.getByRole("button", { name: /Demo preview/ })).toBeDisabled();
+    expect(api.enableConnector).not.toHaveBeenCalled();
   });
 });
