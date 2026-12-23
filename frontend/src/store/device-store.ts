@@ -44,10 +44,12 @@ interface DeviceState {
   devices: Record<string, Device>;
   health: HealthStatus | null;
   wsConnected: boolean;
+  snapshotReady: boolean;
+  snapshotVersion: number;
   mqttMessages: MqttMessage[];
   automationEvents: AutomationEvent[];
   deviceHistory: Record<string, number[]>; // deviceId → last N values
-  setDevices: (devices: Record<string, Device>) => void;
+  setDevices: (devices: Record<string, Device>, source?: { initialVersion: number } | "snapshot") => void;
   updateDevice: (deviceId: string, state: Record<string, unknown>) => void;
   removeDevice: (deviceId: string) => void;
   setHealth: (health: HealthStatus) => void;
@@ -63,10 +65,18 @@ export const useDeviceStore = create<DeviceState>((set) => ({
   devices: {},
   health: null,
   wsConnected: false,
+  snapshotReady: false,
+  snapshotVersion: 0,
   mqttMessages: [],
   automationEvents: [],
   deviceHistory: {},
-  setDevices: (devices) => set({ devices }),
+  setDevices: (devices, source) => set(state => {
+    // The initial HTTP request can finish after the authenticated socket snapshot.
+    // Disconnect clears readiness, but cannot make a superseded response valid again.
+    if (source === "snapshot") return { devices, snapshotReady: true, snapshotVersion: state.snapshotVersion + 1 };
+    if (source && source.initialVersion !== state.snapshotVersion) return state;
+    return { devices };
+  }),
   updateDevice: (deviceId, state) =>
     set((prev) => {
       const existing = prev.devices[deviceId];
@@ -84,7 +94,7 @@ export const useDeviceStore = create<DeviceState>((set) => ({
       return { devices: rest };
     }),
   setHealth: (health) => set({ health }),
-  setWsConnected: (wsConnected) => set({ wsConnected }),
+  setWsConnected: (wsConnected) => set({ wsConnected, snapshotReady: false }),
   addMqttMessage: (msg) =>
     set((prev) => ({
       mqttMessages: [msg, ...prev.mqttMessages].slice(0, 30), // Keep last 30 (reduced from 50)

@@ -106,6 +106,35 @@ describe("ws-client", () => {
     expect(useDeviceStore.getState().wsConnected).toBe(true);
   });
 
+  it("waits for the current snapshot and ignores late HTTP and old socket results", () => {
+    connectWebSocket();
+    const old = latest();
+    old.open();
+    const cached = { north: device("north") };
+    const store = useDeviceStore.getState;
+    const initialVersion = store().snapshotVersion;
+    store().setDevices(cached, { initialVersion });
+    expect(store().devices).toEqual(cached);
+    old.message({ type: "snapshot", data: cached });
+    expect(store().snapshotReady).toBe(true);
+    old.fireClose();
+    vi.advanceTimersByTime(3000);
+    latest().open();
+    expect(store().wsConnected).toBe(true);
+    expect(store().snapshotReady).toBe(false);
+    old.message({ type: "snapshot", data: cached });
+    expect(store().snapshotReady).toBe(false);
+    latest().message({ type: "snapshot", data: {} });
+    store().setDevices(cached, { initialVersion });
+    expect(store().devices).toEqual({});
+    expect(store().snapshotReady).toBe(true);
+    latest().fireClose();
+    expect(store().snapshotReady).toBe(false);
+    store().setDevices(cached, { initialVersion });
+    expect(store().devices).toEqual({});
+    disconnectWebSocket();
+  });
+
   it("applies a snapshot message to the device store", () => {
     connectWebSocket();
     latest().message({ type: "snapshot", data: { "d-1": device("d-1") } });

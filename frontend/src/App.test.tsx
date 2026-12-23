@@ -60,8 +60,11 @@ vi.mock("./components/SystemPage", () => ({ SystemPage: () => <div>system</div> 
 
 const setDevices = vi.fn();
 vi.mock("./store/device-store", () => ({
-  useDeviceStore: (selector: (s: { devices: Record<string, unknown>; setDevices: typeof setDevices }) => unknown) =>
-    selector({ devices: {}, setDevices }),
+  useDeviceStore: Object.assign(
+    (selector: (s: { devices: Record<string, unknown>; setDevices: typeof setDevices }) => unknown) =>
+      selector({ devices: {}, setDevices }),
+    { getState: () => ({ snapshotVersion: 0 }) },
+  ),
 }));
 
 const initialize = vi.fn();

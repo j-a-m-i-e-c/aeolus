@@ -130,7 +130,7 @@ export function describe(reason: StaleReason): string {
 }
 
 /** Read a dotted path from a JSON value. */
-function readPath(data: unknown, path: string): unknown {
+export function readPath(data: unknown, path: string): unknown {
   let value: unknown = data;
   for (const part of path.split(".")) {
     if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;

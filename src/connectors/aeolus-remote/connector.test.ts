@@ -188,3 +188,37 @@ describe("plain HTTP", () => {
     expect((await connector.discoverDevices())[0]!.state.transport).toBe("http-plaintext");
   });
 });
+
+describe("dashboard fields", () => {
+  it("maps only selected scalar values, preserves data and clears the preview on refusal", async () => {
+    const data = { tank: { level: 0, running: false }, notes: "x".repeat(140), hidden: 42 };
+    const displayFields = " tank.level | Level | % \r\ntank.running | Pump | W\n\nnotes\ntank\nmissing\ntoString";
+    const { connector } = make([ok(data), status(503), status(404)], { ...RAW, displayFields });
+    const fields = [
+      { label: "Level", value: "0", unit: "%" },
+      { label: "Pump", value: "false", unit: "" },
+      { label: "notes", value: "x".repeat(120), unit: "" },
+      ...["tank", "missing", "toString"].map(label => ({ label, value: null, unit: "" })),
+    ];
+    expect(await connector.discoverDevices()).toMatchObject([{ state: { data, displayFields: fields } }]);
+    expect(await connector.discoverDevices()).toMatchObject([{ state: { stale: true, displayFields: fields } }]);
+    const [refused] = await connector.discoverDevices();
+    expect(refused!.state.data).toBeNull();
+    expect(refused!.state.displayFields).toEqual([]);
+  });
+
+  it("replaces the mapping on edit, including returning to automatic preview", async () => {
+    const { connector } = make([ok({ kW: 2 }), ok({ kW: 3 })], { ...RAW, displayFields: "kW || kW" });
+    expect((await connector.discoverDevices())[0]!.state.displayFields).toEqual([{ label: "kW", value: "2", unit: "kW" }]);
+    connector.onConfigUpdate({ ...RAW, displayFields: "" });
+    expect((await connector.discoverDevices())[0]!.state.displayFields).toEqual([]);
+  });
+
+  it("rejects ambiguous, excessive or malformed mappings without echoing input", () => {
+    for (const displayFields of ["a\na", "a.b.c.d.e", "a|b|c|d", "a\nb\nc\nd\ne\nf\ng", "a|" + KEY.repeat(2), {}, "a||" + KEY]) {
+      const problems = validateConfig({ ...RAW, displayFields });
+      expect(problems.join()).toMatch(/Display field/);
+      expect(problems.join()).not.toContain(KEY);
+    }
+  });
+});

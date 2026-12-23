@@ -84,7 +84,10 @@ export function RemoteSetup({ values, onChange, previous, others, fields, childr
         <h3 className="text-sm font-medium text-[#E6EDF3]">3. Set freshness limits</h3>
         <p className="text-xs text-[#9AA6B2]">To judge sample age, choose the measurement timestamp in the response. Without it, only fetch time is available.</p>
         {fields(time)}
-        {fields([...route, "apiKey", ...transport, ...time], true)}
+      </section>
+      <section className="space-y-3">
+        {fields(["displayFields"])}
+        {fields([...route, "apiKey", ...transport, ...time, "displayFields"], true)}
       </section>
       {url && (
         <div className="rounded-lg border border-[#31506A] bg-[#0D1822] p-3 space-y-2">
