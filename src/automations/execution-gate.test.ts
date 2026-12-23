@@ -74,6 +74,51 @@ describe("ExecutionGate", () => {
       expect(executed).toEqual(["A", "D"]);
     });
 
+    it("keeps one source serial when another slot opens and the only queued key is active", async () => {
+      const gate = new ExecutionGate({ maxActive: 2 });
+      let finishA!: () => void;
+      let finishB!: () => void;
+      const a = new Promise<void>((resolve) => { finishA = resolve; });
+      const b = new Promise<void>((resolve) => { finishB = resolve; });
+      const stale = vi.fn(async () => {});
+      const latest = vi.fn(async () => {});
+
+      gate.submit(makeRequest({ coalesceKey: "A", execute: () => a }));
+      gate.submit(makeRequest({ deviceId: "b", coalesceKey: "B", execute: () => b }));
+      expect(gate.submit(makeRequest({ coalesceKey: "A", execute: stale })).status).toBe("queued");
+      finishB();
+      await b;
+      expect(stale).not.toHaveBeenCalled();
+      expect(gate.stats()).toEqual({ activeCount: 1, queueDepths: { "rule-1": 1 } });
+      expect(gate.submit(makeRequest({ coalesceKey: "A", execute: latest })).status).toBe("coalesced");
+
+      finishA();
+      await a;
+      expect(stale).not.toHaveBeenCalled();
+      expect(latest).toHaveBeenCalledTimes(1);
+      await gate.waitForIdle("rule-1", 100);
+      expect(gate.stats()).toEqual({ activeCount: 0, queueDepths: {} });
+    });
+
+    it("promotes the oldest runnable request past a blocked key without losing queue order", () => {
+      const gate = new ExecutionGate({ maxActive: 2 });
+      const ran: string[] = [];
+      const request = (id: string, key?: string) => makeRequest({
+        deviceId: id, coalesceKey: key, execute: () => new Promise<void>(() => { ran.push(id); }),
+      });
+      const a = gate.submit(request("a", "A"));
+      const b = gate.submit(request("b", "B"));
+      if (a.status !== "admitted" || b.status !== "admitted") throw new Error("Expected two slots");
+      gate.submit(request("a", "A"));
+      gate.submit(request("c", "C"));
+      gate.submit(request("d"));
+      gate.complete(b.handle);
+      expect(ran).toEqual(["a", "b", "c"]);
+      gate.complete(a.handle);
+      expect(ran).toEqual(["a", "b", "c", "a"]);
+      expect(gate.stats().queueDepths).toEqual({ "rule-1": 1 });
+    });
+
     it("does not coalesce discrete requests that have no coalesce key", () => {
       const gate = new ExecutionGate({ maxActive: 1, maxQueuePerRule: 3 });
       gate.submit(makeRequest({ ruleId: "events", deviceId: "event-a", topic: "event/a" }));

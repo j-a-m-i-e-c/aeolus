@@ -2,7 +2,9 @@
 // This is intentionally separate from the pure sandbox tests: it must actually
 // instantiate isolated-vm, run the bootstrap, and cross a host callback.
 
+import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
+import { AutomationEngine } from "../automations/automation-engine.js";
 import { Sandbox } from "../automations/sandbox.js";
 import type { ActionResult, Device } from "../core/types.js";
 import { CommandResultCollector } from "../automations/command-result-collector.js";
@@ -102,6 +104,40 @@ describe("real isolated-vm automation boundary", () => {
     expect(collector.close(executionId)).toEqual([
       expect.objectContaining({ success: false, failureKind: "execution", error: "predicate exploded" }),
     ]);
+  });
+
+  realIt("fails the run when Logic throws after a delayed successful command, preserving the receipt", async () => {
+    const collector = new CommandResultCollector();
+    const receipt = { success: true, lifecycleState: "DISPATCHED", commandId: "cmd-delay" };
+    let dispatches = 0;
+    const sandbox = new Sandbox({
+      commandService: {
+        execute: async () => {
+          dispatches++;
+          // Let the synchronous script finish before resuming the action in V8.
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          return receipt;
+        },
+      } as never,
+      deviceRegistry: { getAll: () => devices } as never,
+      collector,
+    });
+    const engine = new AutomationEngine(new EventEmitter(), { sandbox, collector });
+    const context = { topic: "manual/test", deviceId: "", state: {}, timestamp: 1 };
+    engine.register({
+      id: "late-error", topic: context.topic, action: () => {},
+      compiled_js: `automation({ actions: [async function run() {
+        await devices.action("light-1", "on");
+        throw new Error("post-dispatch failure");
+      }] });`,
+    });
+
+    const result = await engine.fire("late-error", context);
+    expect(result.success).toBe(false);
+    expect(result.failureReason).toContain("post-dispatch failure");
+    expect(result.commandResults).toEqual([receipt]);
+    expect(dispatches).toBe(1);
+    engine.dispose();
   });
 
   realIt("classifies real isolate runtime errors and CPU timeouts", async () => {

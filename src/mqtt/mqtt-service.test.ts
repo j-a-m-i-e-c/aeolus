@@ -4,6 +4,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { DEVICE_STATE_CHANGE, MQTT_RAW_MESSAGE, MQTT_CONNECTION_STATE } from "../core/event-bus.js";
+import { PendingCommandTracker } from "../automations/pending-command-tracker.js";
 import type { NormalizedEvent } from "../core/types.js";
 
 // Mock logger
@@ -845,6 +846,48 @@ describe("MqttService ack-topic routing", () => {
         { properties: {} },
       );
     }).not.toThrow();
+  });
+
+  it("hydrates the dashboard from retained state but waits for matching live telemetry", async () => {
+    const tracker = new PendingCommandTracker();
+    ackService.setAckRouter(tracker);
+    const connection = ackService.connect();
+    mockClient.emit("connect");
+    await connection;
+
+    const state = vi.fn();
+    eventBus.on(DEVICE_STATE_CHANGE, state);
+    const pending = tracker.register({
+      correlationId: "c1", targetDeviceId: "pump", observedDeviceId: "sensor-flow",
+      requiredTier: "observed", timeoutMs: 1000, condition: (s) => s.flow === 12,
+    });
+    mockClient.emit("message", "sensor/flow", Buffer.from('{"flow":12}'), { retain: true });
+    expect(state).toHaveBeenCalledWith(expect.objectContaining({ deviceId: "sensor-flow", state: { flow: 12 } }));
+    mockClient.emit("message", "sensor/flow", Buffer.from('{"flow":0}'), { retain: false });
+    expect(tracker.has("c1")).toBe(true);
+    mockClient.emit("message", "sensor/flow", Buffer.from('{"flow":12}'), { retain: false });
+    await expect(pending).resolves.toEqual({ lifecycleState: "OBSERVED", success: true });
+  });
+
+  it("keeps the ACK but excludes retained reply state from a same-device observation", async () => {
+    const onTransition = vi.fn();
+    const tracker = new PendingCommandTracker({ onTransition });
+    ackService.setAckRouter(tracker);
+    const connection = ackService.connect();
+    mockClient.emit("connect");
+    await connection;
+
+    const pending = tracker.register({
+      correlationId: "c1", targetDeviceId: "pump", observedDeviceId: "pump",
+      requiredTier: "observed", timeoutMs: 1000, condition: (s) => s.running === true,
+    });
+    const body = Buffer.from('{"correlationId":"c1","success":true,"state":{"running":true}}');
+    mockClient.emit("message", "aeolus/acks/pump", body, { retain: true });
+    expect(onTransition).toHaveBeenCalledWith(expect.objectContaining({ toState: "ACKNOWLEDGED" }));
+    expect(tracker.has("c1")).toBe(true);
+    mockClient.emit("message", "aeolus/acks/pump", body, { retain: false });
+    await expect(pending).resolves.toEqual({ lifecycleState: "OBSERVED", success: true });
+    expect(onTransition).toHaveBeenCalledOnce();
   });
 
   it("feeds observeState on normal (non-ack) topic messages", async () => {

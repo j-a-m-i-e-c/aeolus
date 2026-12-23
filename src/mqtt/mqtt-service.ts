@@ -396,8 +396,8 @@ export class MqttService {
 
     this.eventBus.emit(DEVICE_STATE_CHANGE, event);
 
-    // Feed observation-only confirmation off ambient device state (Req 5.8).
-    this.ackRouter?.observeState(event.deviceId, state);
+    // Retained state can hydrate the dashboard, but may predate the command.
+    if (!packet?.retain) this.ackRouter?.observeState(event.deviceId, state);
 
     // Emit processing complete event for MetricsService histogram
     const durationMs = Date.now() - start;
@@ -475,7 +475,10 @@ export class MqttService {
     // a dedicated `state` object on the ack channel. A plain `{ success: true }`
     // ack carries NO observation: treating the whole ack body as observed state
     // would mismatch an observed-tier predicate before the real sensor reports.
+    // Keep acknowledgement and failure handling independent of the freshness
+    // of any state attached to the reply.
     const explicitObservation =
+      !packet?.retain &&
       typeof payloadObject.state === "object" &&
       payloadObject.state !== null &&
       !Array.isArray(payloadObject.state)

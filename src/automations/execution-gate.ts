@@ -92,7 +92,7 @@ interface QueuedEntry {
 /**
  * Pure concurrency-control gate that sits between rule-match evaluation and
  * execution dispatch. Enforces a global active-execution cap, per-rule bounded
- * FIFO queues, drop-on-overflow, and duplicate suppression.
+ * FIFO queues among runnable requests, drop-on-overflow, and duplicate suppression.
  *
  * The gate is in-memory only — queued/active state is lost on process restart.
  */
@@ -179,8 +179,8 @@ export class ExecutionGate {
    * Signal that an active execution has completed. Idempotent — a second call
    * with the same handle is a no-op.
    *
-   * After freeing the slot, drains the oldest queued entry (if any) until the
-   * active cap is reached or all queues are empty.
+   * After freeing the slot, drains the oldest runnable entry until the active
+   * cap is reached or every remaining key is already active.
    */
   complete(handle: string): void {
     const entry = this.activeSet.get(handle);
@@ -189,7 +189,7 @@ export class ExecutionGate {
     this.activeSet.delete(handle);
     this.dedupKeys.delete(entry.dedupKey);
 
-    // Drain queued executions until at capacity or queues exhausted.
+    // Drain queued executions whose keys are free.
     this.drain();
 
     if (this.activeCount(entry.ruleId) === 0) {
@@ -280,12 +280,12 @@ export class ExecutionGate {
   }
 
   /**
-   * Promote the oldest queued entry across all rules to active. Repeats until
-   * the cap is hit or queues are empty.
+   * Promote the oldest runnable entry across all rules. Recheck the active
+   * keys after each promotion, including when the thunk submits more work.
    */
   private drain(): void {
     while (this.activeSet.size < this.config.maxActive) {
-      const oldest = this.findOldestQueued();
+      const oldest = this.findOldestRunnable();
       if (!oldest) break;
 
       const { entry, ruleId, index } = oldest;
@@ -326,13 +326,18 @@ export class ExecutionGate {
   }
 
   /**
-   * Find the queued entry with the earliest `enqueuedAt` across all rule queues.
+   * A slot freed by B does not make another A runnable while A is active.
+   * Skip blocked entries in place so they retain their age and can coalesce.
    */
-  private findOldestQueued(): { entry: QueuedEntry; ruleId: string; index: number } | undefined {
+  private findOldestRunnable(): { entry: QueuedEntry; ruleId: string; index: number } | undefined {
+    if (!this.queues.size) return undefined;
+    const activeKeys = new Set(Array.from(this.activeSet.values(), (entry) => entry.coalesceKey));
     let oldest: { entry: QueuedEntry; ruleId: string; index: number } | undefined;
 
     for (const [ruleId, queue] of this.queues) {
       for (let i = 0; i < queue.length; i++) {
+        const key = queue[i].request.coalesceKey;
+        if (key && activeKeys.has(key)) continue;
         if (!oldest || queue[i].enqueuedAt < oldest.entry.enqueuedAt) {
           oldest = { entry: queue[i], ruleId, index: i };
         }
