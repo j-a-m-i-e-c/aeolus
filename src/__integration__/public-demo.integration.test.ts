@@ -9,6 +9,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { Database as DatabaseType } from "better-sqlite3";
 import { EventEmitter } from "node:events";
+import os from "node:os";
 import request from "supertest";
 import type { Express } from "express";
 import { createTestDatabase, createTestApp, createAuthToken, cleanup } from "../__test-helpers__/index.js";
@@ -226,14 +227,20 @@ describe("Public demo mode (integration)", () => {
       expect(records.body.total).toBe(1);
     });
 
-    it("read /api/system with host/network identifiers masked", async () => {
+    it("read /api/system with host/network identifiers masked", async ({ onTestFinished }) => {
+      // Keep the masking assertion meaningful even on hosts without visible interfaces.
+      const interfaces = vi.spyOn(os, "networkInterfaces").mockReturnValue({
+        eth0: [{
+          family: "IPv4", address: "192.0.2.1", internal: false,
+          netmask: "255.255.255.0", mac: "00:00:00:00:00:00", cidr: "192.0.2.1/24",
+        }],
+      });
+      onTestFinished(() => interfaces.mockRestore());
       const res = await request(app).get("/api/system").set("Authorization", `Bearer ${demoToken()}`);
       expect(res.status).toBe(200);
       // hostname is a sensitive key → masked; numeric metrics survive.
       expect(res.body.hostname).toBe("•••");
-      for (const iface of res.body.network ?? []) {
-        expect(iface.address).toBe("•••");
-      }
+      expect(res.body.network).toEqual([expect.objectContaining({ address: "•••" })]);
     });
 
     it("does NOT relax admin reads for a normal (non-demo) non-admin session", async () => {

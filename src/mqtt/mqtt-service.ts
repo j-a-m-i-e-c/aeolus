@@ -193,7 +193,8 @@ export class MqttService {
         connectOptions.password = this.credentials.password;
       }
 
-      this.client = mqtt.connect(this.config.brokerUrl, connectOptions);
+      const client = mqtt.connect(this.config.brokerUrl, connectOptions);
+      this.client = client;
 
       const onConnect = () => {
         cleanup();
@@ -211,19 +212,26 @@ export class MqttService {
 
       const onError = (err: Error) => {
         cleanup();
-        this.client?.end(true);
-        this.client = null;
-        this.setConnectionState("disconnected");
+        client.end(true);
+        if (this.client === client) {
+          this.client = null;
+          this.setConnectionState("disconnected");
+        }
         reject(err);
       };
 
+      // A broker can close before CONNACK without emitting an error.
+      // Until connect succeeds the normal disconnect listener is absent.
+      const onClose = () => onError(new Error("MQTT connection closed before acknowledgement"));
       const cleanup = () => {
-        this.client?.removeListener("connect", onConnect);
-        this.client?.removeListener("error", onError);
+        client.removeListener("connect", onConnect);
+        client.removeListener("error", onError);
+        client.removeListener("close", onClose);
       };
 
-      this.client.on("connect", onConnect);
-      this.client.on("error", onError);
+      client.on("connect", onConnect);
+      client.on("error", onError);
+      client.on("close", onClose);
     });
   }
 

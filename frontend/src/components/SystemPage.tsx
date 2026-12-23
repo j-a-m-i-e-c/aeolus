@@ -252,6 +252,11 @@ export function SystemPage() {
       {/* Host diagnostics (admin only) */}
       {info && (
       <>
+      {error && (
+        <p role="status" className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-4 py-2 text-sm text-amber-300">
+          Host readings may be stale. The last refresh failed.
+        </p>
+      )}
       {/* Host info */}
       <div className="bg-surface border border-[#2A3441] rounded-xl p-4">
         <div className="flex items-center gap-2 mb-3">
