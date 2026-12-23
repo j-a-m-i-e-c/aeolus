@@ -331,6 +331,8 @@ export interface ActionResult {
    * results that exist below the command boundary.
    */
   commandId?: string;
+  /** A lifecycle transition could not be recorded. The command outcome is independent. */
+  commandHistoryRecorded?: false;
   /** Coarse cause when success is false; drives the REST action route's HTTP status. */
   failureKind?: CommandFailureKind;
 }

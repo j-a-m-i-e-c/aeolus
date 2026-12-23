@@ -34,6 +34,8 @@ interface ActionResult {
   lifecycleState?: CommandLifecycleState;
   /** Stable Aeolus id for a verified physical command. */
   commandId?: string;
+  /** A lifecycle transition could not be recorded. The command outcome is independent. */
+  commandHistoryRecorded?: false;
   /** Confirmation-exchange id when an MQTT acknowledgement/observation is correlated. */
   correlationId?: string;
   /** Coarse failure classification when success is false. */

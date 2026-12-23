@@ -3,6 +3,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, act } from "@testing-library/react";
 
+vi.mock("../lib/auth-fetch", () => ({ authFetch: vi.fn() }));
+
 const { deviceState } = vi.hoisted(() => ({ deviceState: {} as any }));
 
 vi.mock("../store/device-store", () => ({
@@ -59,6 +61,54 @@ describe("ToastContainer", () => {
     const ToastContainer = await loadContainer();
     const { container } = render(<ToastContainer />);
     expect(container.querySelectorAll("button").length).toBe(0);
+  });
+
+  it("keeps one dismissible warning for incomplete command history without changing the HTTP outcome", async () => {
+    const ToastContainer = await loadContainer();
+    const { authFetch } = await import("../lib/auth-fetch");
+    const { sendAction } = await import("../lib/api-client");
+    const body = { success: true, commandHistoryRecorded: false, commandId: "private-id" };
+    const failure = { success: false, commandHistoryRecorded: false, error: "private-details" };
+    vi.mocked(authFetch).mockReset()
+      .mockResolvedValueOnce(Response.json(body))
+      .mockResolvedValueOnce(Response.json(body))
+      .mockResolvedValueOnce(Response.json(failure, { status: 504 }));
+    vi.useFakeTimers();
+    render(<ToastContainer />);
+
+    await act(async () => {
+      await expect(sendAction("pump", "on")).resolves.toEqual(body);
+      await sendAction("pump", "on");
+    });
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByRole("alert")).toHaveTextContent(/check device state before retrying/i);
+    expect(screen.getByRole("alert")).not.toHaveTextContent("private-id");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss history warning" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await act(async () => {
+      await expect(sendAction("pump", "on")).rejects.toMatchObject({ status: 504, message: "private-details" });
+    });
+    expect(screen.getByRole("alert")).not.toHaveTextContent("private-details");
+    expect(authFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("ignores ordinary actions, non-boolean values and unrelated responses", async () => {
+    const ToastContainer = await loadContainer();
+    const { authFetch } = await import("../lib/auth-fetch");
+    const { sendAction, fetchDevice } = await import("../lib/api-client");
+    vi.mocked(authFetch).mockReset()
+      .mockResolvedValueOnce(Response.json({ success: true }))
+      .mockResolvedValueOnce(Response.json({ success: true, commandHistoryRecorded: "false" }))
+      .mockResolvedValueOnce(Response.json({ commandHistoryRecorded: false }));
+    render(<ToastContainer />);
+    await act(async () => {
+      await sendAction("pump", "on");
+      await sendAction("pump", "off");
+      await fetchDevice("pump");
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("shows one brief toast for a direct UI action", async () => {

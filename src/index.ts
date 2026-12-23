@@ -24,7 +24,6 @@ import { ExecutionRecorder } from "./automations/execution-recorder.js";
 import { CommandResultCollector } from "./automations/command-result-collector.js";
 import { PendingCommandTracker } from "./automations/pending-command-tracker.js";
 import { CommandHistoryStore } from "./automations/command-history-store.js";
-import { buildCommandEvidence, describeRung } from "./automations/command-lifecycle.js";
 import { currentExecutionContext } from "./automations/execution-context.js";
 import { AutomationEventService } from "./automations/automation-event-service.js";
 import { Sandbox } from "./automations/sandbox.js";
@@ -230,39 +229,7 @@ async function main(): Promise<void> {
   // ingestion path (route/observeState). Its intermediate ACKNOWLEDGED milestone
   // is persisted via this composition adapter (the tracker never touches SQLite).
   const pendingCommandTracker = new PendingCommandTracker({
-    onTransition: (ev) => {
-      if (!ev.commandId) return;
-      try {
-        // An ack proves the device received the command, so if the durable
-        // record is still at REQUESTED (the ack raced ahead of the CommandService
-        // DISPATCHED write), record the implied DISPATCHED first so ACKNOWLEDGED
-        // is a valid transition regardless of ordering (Req 3.5). The store's
-        // idempotency guard drops any duplicate DISPATCHED written later.
-        if (commandHistoryStore.currentState(ev.commandId) === "REQUESTED") {
-          commandHistoryStore.transition({
-            commandId: ev.commandId,
-            toState: "DISPATCHED",
-            timestamp: ev.timestamp,
-            terminal: false,
-            details: buildCommandEvidence({
-              reason: "Inferred from the device's reply, which arrived before the dispatch was recorded",
-            }),
-          });
-        }
-        commandHistoryStore.transition({
-          commandId: ev.commandId,
-          toState: ev.toState,
-          timestamp: ev.timestamp,
-          terminal: false,
-          details: buildCommandEvidence({ reason: describeRung(ev.toState) }),
-        });
-      } catch (err) {
-        logger.error(
-          { commandId: ev.commandId, error: (err as Error).message },
-          "Failed to persist intermediate command transition",
-        );
-      }
-    },
+    onTransition: (ev) => commandHistoryStore.recordIntermediate(ev),
   });
 
   const mqttService = new MqttService(

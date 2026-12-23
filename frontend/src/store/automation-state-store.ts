@@ -1,6 +1,7 @@
 // frontend/src/store/automation-state-store.ts — Zustand store for per-rule automation state
 
 import { create } from "zustand";
+import { checkExecutionHistory } from "../lib/history-warning";
 import { authFetch } from "../lib/auth-fetch";
 import { API_URL } from "../lib/env";
 
@@ -81,7 +82,7 @@ export function sendStateUpdateAndFire(ruleId: string, key: string, value: unkno
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ stateSet: { key, value } }),
-  }).catch(() => {
+  }).then(checkExecutionHistory).catch(() => {
     // Silently degrade — WebSocket state sync remains authoritative.
   });
 }

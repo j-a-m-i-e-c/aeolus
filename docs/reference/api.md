@@ -51,6 +51,12 @@ non-MQTT device returns `400`.
 expressive HTTP status. The body is authoritative; the status lets clients that
 only read status codes react correctly.
 
+When a lifecycle transition could not be saved, the command result also carries
+`commandHistoryRecorded: false`. This warning leaves the outcome and HTTP status
+unchanged. A command row may still exist with an earlier state or a gap in its
+timeline. Check the device before retrying. A missing history entry does not
+mean the action failed to reach the device.
+
 | Outcome | Status |
 |---|---|
 | Success (`DISPATCHED` / `ACKNOWLEDGED` / `OBSERVED`) | `200` |
