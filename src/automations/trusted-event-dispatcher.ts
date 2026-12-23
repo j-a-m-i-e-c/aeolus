@@ -166,6 +166,7 @@ export class TrustedEventDispatcher {
       onStart: () => this.delivered(row.id),
       onSuperseded: () => this.drop(row.id, "superseded"),
     });
+    if (admitted.status === "dropped" && admitted.reason === "stopped") return "not_running";
     if (admitted.status === "dropped" || admitted.status === "suppressed") return "queue_full";
     this.bump("enqueued");
     return null;

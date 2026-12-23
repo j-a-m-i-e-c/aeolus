@@ -13,6 +13,8 @@ import { parseEventContracts, type EventContracts } from "./event-contracts.js";
 import { createEventSubscriptionStore } from "../event-subscriptions/subscription-store.js";
 import { TrustedEventDispatcher, type DispatchInput, type TrustedEventDispatcherDeps } from "./trusted-event-dispatcher.js";
 import type { Rule } from "../core/types.js";
+import { EventEmitter } from "node:events";
+import { AutomationEngine } from "./automation-engine.js";
 
 vi.mock("../logger.js", () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
@@ -80,6 +82,30 @@ describe("TrustedEventDispatcher", () => {
     expect(d.diagnostics(subscriptionId)).toMatchObject({ delivered: 1, dropped: {}, lastDeliveryAt: expect.any(Number) });
     expect(counted).toEqual(["enqueued", "delivered"]);
     expect(d.outcomes()).toMatchObject({ enqueued: 1, delivered: 1 });
+  });
+
+  it("drops queued deliveries exactly once on shutdown and classifies late arrivals as not running", async () => {
+    const engine = new AutomationEngine(new EventEmitter(), { gateConfig: { maxActive: 1 } });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const action = vi.fn();
+    engine.register({ id: "busy", topic: "test", action: () => held });
+    engine.register({ ...rule, action });
+    const active = engine.fire("busy", { topic: "test", deviceId: "test", state: {}, timestamp: 1 });
+    const d = dispatcher({ engine });
+    try {
+      expect(d.dispatch(input())).toEqual({ dispatched: 1, dropped: 0 });
+      expect(engine.gateStats.queueDepths).toEqual({ cons: 1 });
+      engine.dispose();
+      engine.dispose();
+      expect(d.dispatch(input({ eventId: "e2" }))).toEqual({ dispatched: 0, dropped: 1 });
+      expect(counted).toEqual(["enqueued", "superseded", "not_running"]);
+    } finally {
+      release();
+    }
+    await active;
+    await engine.waitForIdle("busy", 100);
+    expect(action).not.toHaveBeenCalled();
   });
 
   it("dispatches nothing for an event with no approved subscription", () => {
