@@ -383,6 +383,17 @@ the target device — a tachometer, a brightness reading, a measured position. R
 back the device's own echoed command flag is not an observation; it proves the device
 stored the request.
 
+When a pump command names a separate flow meter, the pump's reply can acknowledge
+or reject the command. Its attached state cannot satisfy or contradict the meter
+condition. For a same-device check, a live reply can supply measured `state`.
+MQTT packets marked as retained can populate the dashboard, but their state cannot
+confirm an observation. A missing, null or blank reading never counts as zero.
+
+The confirmation window starts when Aeolus registers the wait before dispatch.
+Aeolus checks elapsed time when the tracker receives a reply or reading, even if
+the timeout callback is delayed. This bounds receipt time. It cannot establish
+when the sensor sampled the value or which command caused a change.
+
 Failure states say where proof stopped: `FAILED`, `TIMED_OUT` and `STATE_MISMATCH`.
 
 Prefer naming the tier over a bare "verified" — *dispatch proven*, *acknowledgement
