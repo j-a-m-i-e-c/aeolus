@@ -8,7 +8,7 @@ Only use code you would trust in the backend **and the offline secrets CLI**. Bo
 
 The prototype accepts one or more local npm archives up to 8 MiB each. Each must export a default SDK definition from a single self-contained `./dist/index.js` with no runtime packages or relative imports. Use a numeric three-part package version. Declare `aeolus.id` and `aeolus.sdk` in package.json as in the example. The SDK constraint is an exact version while the interface is private. Native and MQTT IDs are reserved. The archive and its extracted entry must each fit the size limit.
 
-The lock command reads package metadata and records the package name, version, type, SDK, entry point, filename and SHA-512 integrity. It refuses to overwrite an existing lock. The private build checks every pin before evaluating any connector. It reads two archive members with tar and runs no npm installation or lifecycle scripts for the connector. The build stage runs the export check as a non-root user without networking. Runtime code remains privileged.
+The lock command reads package metadata and records the package name, version, type, SDK, entry point, filename and SHA-512 integrity. It refuses to overwrite an existing lock. The private build checks every pin before evaluating any connector. It reads two archive members with tar and runs no npm installation or lifecycle scripts for the connector. The export check rejects missing or malformed device type lists. The build stage runs the check as a non-root user without networking. Runtime code remains privileged.
 
 ## Build the example
 
@@ -62,4 +62,4 @@ done
 
 Keep the last working image by digest. Build upgrades with a new input directory and tag. Reject any failed build and retain the previous image, lock and archives. Do not remove a connector or change a password field while stored instances still depend on it. Reverting an image alone does not roll back data.
 
-These artifact checks do not validate a deployed instance. The fixture uses only the two tables needed for secret storage. Before adoption, verify the built images against a disposable full-schema installation through offline rotation, failed upgrade and recovery. Measure build time, size, RSS, CPU and event-loop delay on ARM64 against the same baseline. No hardware or deployment is required for the local registry tests.
+These artifact checks do not validate a deployed instance. The fixture runs the full schema migrations alongside synthetic native connector and MQTT credentials. Before adoption, verify the built images against a disposable full-schema installation through offline rotation, failed upgrade and recovery. Measure build time, size, RSS, CPU and event-loop delay on ARM64 against the same baseline. No hardware or deployment is required for the local registry tests.

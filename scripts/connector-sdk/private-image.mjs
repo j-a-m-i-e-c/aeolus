@@ -75,11 +75,14 @@ export function stage(dir, output) {
   for (const [i, { pin }] of modules.entries()) {
     execFileSync(process.execPath, ["--input-type=module", "-e", `
       import definition from "./private-${i}.mjs";
-      if (definition?.metadata?.id !== ${JSON.stringify(pin.id)} || !Array.isArray(definition.fields) ||
+      if (definition?.metadata?.id !== ${JSON.stringify(pin.id)} ||
+          !Array.isArray(definition.metadata.supportedDeviceTypes) ||
+          !definition.metadata.supportedDeviceTypes.every(type => typeof type === "string") ||
+          !Array.isArray(definition.fields) ||
           typeof definition.validate !== "function" || typeof definition.create !== "function") {
         throw new Error("Invalid connector export or type ID mismatch");
       }
-    `], { cwd: output, timeout: 10_000 });
+    `], { cwd: output, timeout: 10_000, stdio: "pipe" });
   }
   writeFileSync(join(output, "bundled.ts"), [
     'import { BUNDLED_CONNECTOR_MODULES as native } from "./native-bundled.js";',

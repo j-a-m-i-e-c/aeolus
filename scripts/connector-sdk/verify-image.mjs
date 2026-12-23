@@ -1,6 +1,6 @@
 // Invoked by sdk-adapter.test.ts with the freshly packed example on stdin.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -44,6 +44,25 @@ async function bundle(entry, name) {
   return import(pathToFileURL(await compile(entry, name)).href);
 }
 
+function checkMissingDeviceTypes(pin) {
+  const cwd = join(dir, "invalid-export");
+  mkdirSync(join(cwd, "package/dist"), { recursive: true });
+  writeFileSync(join(cwd, "package/package.json"), JSON.stringify({
+    name: pin.name, version: pin.version, type: "module", exports: pin.entry,
+    aeolus: { id: pin.id, sdk: pin.sdk },
+  }));
+  writeFileSync(join(cwd, "package/dist/index.js"), `
+    export default {
+      metadata: { id: "example", displayName: "Example", icon: "plug", description: "Fixture" },
+      fields: [], validate() { return []; }, create() {}
+    };
+  `);
+  execFileSync("tar", ["-czf", file, "package"], { cwd });
+  lock(cwd, [file]);
+  assert.throws(() => stage(cwd, join(cwd, "out")), error =>
+    error.status === 1 && /Error: Invalid connector export/.test(String(error.stderr)));
+}
+
 async function checkRotation(backend, secrets, keys, config) {
   const entry = join(src, "cli/aeolus-secrets.ts");
   const native = await compile(entry, "native-cli");
@@ -51,13 +70,11 @@ async function checkRotation(backend, secrets, keys, config) {
   mkdirSync(join(dir, "data"));
   const file = join(dir, "data", "disposable.db");
   const ring = join(dir, "secrets", "keyring.json");
-  const db = new Database(file);
+  const fixtures = await bundle(join(src, "__test-helpers__/secrets-fixtures.ts"), "fixtures");
+  const { db } = fixtures.buildSyntheticDatabase(file);
   try {
-    db.exec(`
-      CREATE TABLE system_settings (key TEXT PRIMARY KEY, value TEXT);
-      CREATE TABLE connectors (id TEXT PRIMARY KEY, connector_type TEXT, config TEXT);
-    `);
-    db.prepare("INSERT INTO connectors VALUES (?, ?, ?)").run("a", "example", JSON.stringify(config));
+    db.prepare(`INSERT INTO connectors (id, connector_type, enabled, config, created_at, updated_at)
+      VALUES ('a', 'example', 1, ?, 1, 1)`).run(JSON.stringify(config));
   } finally {
     db.close();
   }
@@ -83,6 +100,7 @@ async function checkRotation(backend, secrets, keys, config) {
     try {
       return {
         config: JSON.parse(db.prepare("SELECT config FROM connectors WHERE id = 'a'").get().config),
+        connectors: db.prepare("SELECT * FROM connectors ORDER BY id").all(),
         settings: db.prepare("SELECT * FROM system_settings ORDER BY key").all(),
         keyringDigest: createHash("sha256").update(readFileSync(ring)).digest("hex"),
       };
@@ -128,6 +146,7 @@ try {
   const [pin] = JSON.parse(readFileSync(manifest));
   assert.throws(() => lock(dir, [file]), /EEXIST/);
   stage(dir, output);
+  checkMissingDeviceTypes(pin);
   const original = await bundle(join(src, "connectors/bundled.ts"), "default");
   const backend = await bundle(join(output, "bundled.ts"), "backend");
   const ids = m => m.BUNDLED_CONNECTOR_MODULES.map(mod => mod.metadata.id);
