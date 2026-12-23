@@ -16,7 +16,7 @@ export interface GateConfig {
  * A request to execute an automation rule's action.
  *
  * The `execute` thunk is called when the gate admits the request. The gate does
- * not inspect the thunk's result — it only cares about slot lifecycle.
+ * not inspect successful results. Escaped failures are reported without retry.
  */
 export interface ExecutionRequest {
   ruleId: string;
@@ -30,6 +30,8 @@ export interface ExecutionRequest {
   coalesceKey?: string;
   /** Thunk called when the request is admitted. */
   execute: () => Promise<unknown>;
+  /** Settle a waiting caller if the admitted thunk throws or rejects. */
+  onError?: (error: unknown) => void;
   /**
    * Checked when a queued request is about to start: false means the source it was
    * submitted for has been replaced, disabled or deleted (F2-D2), and it is dropped
@@ -59,7 +61,7 @@ export type AdmitResult =
   | { status: "admitted"; handle: string }
   | { status: "queued" }
   | { status: "coalesced" }
-  | { status: "dropped"; reason: "queue_full" }
+  | { status: "dropped"; reason: "queue_full" | "stopped" }
   | { status: "suppressed"; reason: "duplicate" };
 
 /**
@@ -76,6 +78,8 @@ export interface GateStats {
  * `PendingCommandTrackerDeps` — no direct logger import.
  */
 export interface ExecutionGateDeps {
+  /** Observe failed queue eligibility checks and failures that escape execution. */
+  onError?: (ruleId: string, error: unknown) => void;
   onDrop?: (ruleId: string, deviceId: string, topic: string) => void;
   onSuppress?: (ruleId: string, deviceId: string, topic: string) => void;
   /** A queued request was dropped because its source is no longer current. */
@@ -97,6 +101,7 @@ interface QueuedEntry {
  * The gate is in-memory only — queued/active state is lost on process restart.
  */
 export class ExecutionGate {
+  private closed = false;
   private readonly config: GateConfig;
   private readonly deps: ExecutionGateDeps;
 
@@ -120,11 +125,11 @@ export class ExecutionGate {
   /**
    * Synchronous decision: admit, queue, drop, or suppress an execution request.
    *
-   * If admitted, the thunk is started immediately (fire-and-forget). The
-   * returned promise is wrapped with a `finally` that calls `complete` to
-   * guarantee the slot is freed even on rejection.
+   * Admitted thunks start immediately. The gate releases their slot on
+   * success, synchronous throw or rejection.
    */
   submit(request: ExecutionRequest): AdmitResult {
+    if (this.closed) return { status: "dropped", reason: "stopped" };
     const dedupKey = `${request.ruleId}:${request.deviceId}:${request.topic}`;
     const queue = this.queues.get(request.ruleId) ?? [];
 
@@ -206,6 +211,17 @@ export class ExecutionGate {
     return count;
   }
 
+  get stopped(): boolean {
+    return this.closed;
+  }
+
+  /** Close admission before any cancellation hook runs. Already active actions finish normally. */
+  stop(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const ruleId of this.queues.keys()) this.purge(ruleId);
+  }
+
   /**
    * Drop every queued request for `ruleId` (F2-D2: its source was replaced, disabled or
    * deleted). Running executions are not touched. Returns how many were dropped.
@@ -273,10 +289,30 @@ export class ExecutionGate {
     this.activeSet.set(handle, { ruleId: request.ruleId, dedupKey, coalesceKey: request.coalesceKey });
     this.dedupKeys.add(dedupKey);
 
-    // Fire-and-forget — wrap with finally to guarantee slot release.
-    void request.execute().finally(() => this.complete(handle));
+    void this.run(handle, request);
 
     return { status: "admitted", handle };
+  }
+
+  private async run(handle: string, request: ExecutionRequest): Promise<void> {
+    try {
+      await request.execute();
+    } catch (error) {
+      // A synchronous throw during promotion must unwind before we drain again.
+      await Promise.resolve();
+      void this.notifySafely(() => request.onError?.(error));
+      void this.notifySafely(() => this.deps.onError?.(request.ruleId, error));
+    } finally {
+      this.complete(handle);
+    }
+  }
+
+  private async notifySafely(notify: () => void): Promise<void> {
+    try {
+      await notify();
+    } catch {
+      // A failing hook must not block the other hook or the next execution.
+    }
   }
 
   /**
@@ -284,7 +320,7 @@ export class ExecutionGate {
    * keys after each promotion, including when the thunk submits more work.
    */
   private drain(): void {
-    while (this.activeSet.size < this.config.maxActive) {
+    while (!this.closed && this.activeSet.size < this.config.maxActive) {
       const oldest = this.findOldestRunnable();
       if (!oldest) break;
 
@@ -297,9 +333,16 @@ export class ExecutionGate {
         this.queues.delete(ruleId);
       }
 
-      // A request whose source was replaced, disabled or deleted after it queued is
-      // dropped rather than run on superseded code.
-      if (entry.request.isCurrent && !entry.request.isCurrent()) {
+      // Never start a queued action without a successful recheck. A recheck
+      // can itself initiate shutdown after we removed this entry from the queue.
+      let current = true;
+      try {
+        if (entry.request.isCurrent) current = entry.request.isCurrent() === true;
+      } catch (error) {
+        current = false;
+        void this.notifySafely(() => this.deps.onError?.(ruleId, error));
+      }
+      if (!current || this.closed) {
         this.supersede(entry);
         continue;
       }
@@ -313,16 +356,17 @@ export class ExecutionGate {
         coalesceKey: entry.request.coalesceKey,
       });
 
-      // Fire the thunk.
-      void entry.request.execute().finally(() => this.complete(handle));
+      void this.run(handle, entry.request);
     }
   }
 
   /** Drop a queued entry as superseded: free its dedup key and settle its caller. */
   private supersede(entry: QueuedEntry): void {
     this.dedupKeys.delete(entry.dedupKey);
-    this.deps.onSupersede?.(entry.request.ruleId, entry.request.deviceId, entry.request.topic);
-    entry.request.onSuperseded?.();
+    const { ruleId, deviceId, topic } = entry.request;
+    // A failing observer must not strand a waiting caller or interrupt a purge.
+    void this.notifySafely(() => this.deps.onSupersede?.(ruleId, deviceId, topic));
+    void this.notifySafely(() => entry.request.onSuperseded?.());
   }
 
   /**

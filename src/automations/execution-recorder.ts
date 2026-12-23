@@ -73,8 +73,9 @@ export class ExecutionRecorder {
    * the engine emits AUTOMATION_FIRED before calling this, so AUTOMATION_COMPLETED
    * is always emitted after AUTOMATION_FIRED for the same execution (Req 6.6).
    */
-  record(input: ExecutionRecordInput): void {
-    const { rule, result } = input;
+  record(input: ExecutionRecordInput): AutomationExecutionResult {
+    const { rule } = input;
+    let { result } = input;
     const ruleName = rule.name || "Unnamed Rule";
     const duration = toNonNegativeIntMs(input.durationMs);
     const { success } = result;
@@ -99,10 +100,14 @@ export class ExecutionRecorder {
       ...(success ? {} : { failureReason: result.failureReason }),
       ...(rule.deploymentGeneration !== undefined ? { deploymentGeneration: rule.deploymentGeneration } : {}),
     };
-    this.executionLog.push(entry);
+    // A command may already have reached a device. Never retry it or change its
+    // outcome because the separate history write failed.
+    if (!this.writeHistory(entry, result.executionId)) {
+      result = { ...result, historyRecorded: false };
+    }
 
     // (2) Metrics — status derived from the same success value.
-    this.eventBus.emit(AUTOMATION_EXECUTION_COMPLETE, {
+    this.emitResultEvent(AUTOMATION_EXECUTION_COMPLETE, result.executionId, {
       ruleId: rule.id,
       ruleName,
       status: success ? "success" : "error",
@@ -129,12 +134,32 @@ export class ExecutionRecorder {
     }
 
     // (4) Completion event — carries the single result (emitted after FIRED).
-    this.eventBus.emit(AUTOMATION_COMPLETED, {
+    this.emitResultEvent(AUTOMATION_COMPLETED, result.executionId, {
       result,
       ruleId: rule.id,
       ruleName,
       timestamp: Date.now(),
     });
+    return result;
+  }
+
+  // Do not retry an emission. Some listeners may already have seen it.
+  private emitResultEvent(event: string, executionId: string, payload: object): void {
+    try {
+      this.eventBus.emit(event, payload);
+    } catch {
+      this.logger.error({ executionId, event }, "Automation result listener failed");
+    }
+  }
+
+  private writeHistory(entry: ExecutionLogEntry, executionId: string): boolean {
+    try {
+      this.executionLog.push(entry);
+      return true;
+    } catch {
+      this.logger.error({ executionId, ruleId: entry.ruleId }, "Automation execution history write failed");
+      return false;
+    }
   }
 
   /**
@@ -165,7 +190,7 @@ export class ExecutionRecorder {
       failureReason: reason,
       ...(rule.deploymentGeneration !== undefined ? { deploymentGeneration: rule.deploymentGeneration } : {}),
     };
-    this.executionLog.push(entry);
+    this.writeHistory(entry, executionId);
 
     this.logger.error(
       { executionId, ruleId: rule.id, ruleName, durationMs: duration, reason },

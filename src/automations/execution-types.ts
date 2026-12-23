@@ -29,4 +29,6 @@ export interface AutomationExecutionResult {
   commandResults: CommandResult[];
   /** Present iff success === false; identifies the failure cause (Req 4.5, 4.6, 4.8). */
   failureReason?: string;
+  /** Present only if the attempt to save execution history failed. Independent of action success. */
+  historyRecorded?: false;
 }

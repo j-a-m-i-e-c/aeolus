@@ -57,7 +57,7 @@ export class ExecutionLog {
   private readonly maxEntries: number;
   private readonly db?: DatabaseType;
 
-  private insertStmt?: ReturnType<DatabaseType["prepare"]>;
+  private readonly persist?: (entry: ExecutionLogEntry) => void;
   private hasGeneration = false;
 
   constructor(maxEntries = 200, db?: DatabaseType) {
@@ -67,7 +67,7 @@ export class ExecutionLog {
     if (this.db) {
       // Migration 027 adds deployment_generation; an older schema is written without it.
       this.hasGeneration = (this.db.prepare("PRAGMA table_info(execution_history)").all() as Array<{ name: string }>).some((c) => c.name === "deployment_generation");
-      this.insertStmt = this.db.prepare(this.hasGeneration
+      const insert = this.db.prepare(this.hasGeneration
         ? `INSERT OR REPLACE INTO execution_history
             (id, rule_id, rule_name, rule_type, trigger_topic, success, failure_reason, duration_ms, actions, timestamp, deployment_generation)
           VALUES
@@ -76,32 +76,33 @@ export class ExecutionLog {
             (id, rule_id, rule_name, rule_type, trigger_topic, success, failure_reason, duration_ms, actions, timestamp)
           VALUES
             (@id, @ruleId, @ruleName, @ruleType, @triggerTopic, @success, @failureReason, @durationMs, @actions, @timestamp)`);
+      this.persist = this.db.transaction((entry: ExecutionLogEntry) => {
+        const result = insert.run({
+          id: entry.id,
+          ruleId: entry.ruleId,
+          ruleName: entry.ruleName,
+          ruleType: entry.ruleType,
+          triggerTopic: entry.triggerTopic,
+          success: entry.success === undefined ? 1 : entry.success ? 1 : 0,
+          failureReason: entry.failureReason ?? null,
+          durationMs: entry.duration,
+          actions: JSON.stringify(entry.actions),
+          timestamp: entry.timestamp,
+          ...(this.hasGeneration ? { deploymentGeneration: entry.deploymentGeneration ?? null } : {}),
+        });
+        if (result.changes !== 1) throw new Error("Execution history insert did not take effect");
+      });
       this.loadFromDb();
     }
   }
 
-  /** Append an entry, evicting the oldest if the buffer is full. Also persists to SQLite when available. */
+  /** Only evict an older entry after the database accepted the new one. */
   push(entry: ExecutionLogEntry): void {
+    this.persist?.(entry);
     if (this.entries.length >= this.maxEntries) {
       this.entries.shift();
     }
     this.entries.push(entry);
-
-    if (this.insertStmt) {
-      this.insertStmt.run({
-        id: entry.id,
-        ruleId: entry.ruleId,
-        ruleName: entry.ruleName,
-        ruleType: entry.ruleType,
-        triggerTopic: entry.triggerTopic,
-        success: entry.success === undefined ? 1 : entry.success ? 1 : 0,
-        failureReason: entry.failureReason ?? null,
-        durationMs: entry.duration,
-        actions: JSON.stringify(entry.actions),
-        timestamp: entry.timestamp,
-        ...(this.hasGeneration ? { deploymentGeneration: entry.deploymentGeneration ?? null } : {}),
-      });
-    }
   }
 
   /** Return the most recent entries (newest first) from the in-memory buffer. */

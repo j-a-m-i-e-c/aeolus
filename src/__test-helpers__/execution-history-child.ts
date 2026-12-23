@@ -1,0 +1,30 @@
+// Synthetic action in a separate Node process with normal rejection handling.
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import Database from "better-sqlite3";
+import { AutomationEngine } from "../automations/automation-engine.js";
+import { ExecutionLog } from "../automations/execution-log.js";
+import { AUTOMATION_COMPLETED } from "../core/event-bus.js";
+import { runMigrations } from "../db/migration-runner.js";
+import { migrations } from "../db/migrations/index.js";
+
+const db = new Database(process.argv[2]);
+runMigrations(db, migrations);
+const bus = new EventEmitter();
+const history = new ExecutionLog(1, db);
+const engine = new AutomationEngine(bus, { executionLog: history });
+let actions = 0;
+let completions = 0;
+bus.on(AUTOMATION_COMPLETED, () => { completions++; });
+engine.register({ id: "r", topic: "t", action: () => { actions++; } });
+db.pragma("query_only = ON");
+const result = await engine.fire("r", { topic: "t", deviceId: "d", state: {}, timestamp: 1 });
+await new Promise<void>(resolve => setImmediate(resolve));
+assert.equal(result.success, true);
+assert.equal(result.historyRecorded, false);
+assert.equal(actions, 1);
+assert.equal(completions, 1);
+assert.equal(engine.gateStats.activeCount, 0);
+assert.equal(history.list().length, 0);
+engine.dispose();
+db.close();
