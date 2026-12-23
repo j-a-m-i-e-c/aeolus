@@ -99,6 +99,23 @@ describe("SystemPage", () => {
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 
+  it.each([true, false])("applies slow refreshes that outlast the interval (success %s)", async (ok) => {
+    vi.useFakeTimers();
+    try {
+      const slow = () => new Promise<Awaited<ReturnType<typeof jsonResponse>>>(resolve => {
+        setTimeout(() => resolve(jsonResponse(SYSTEM_INFO, ok, ok ? 200 : 503)), 35_000);
+      });
+      routeAuthFetch(ok ? slow : undefined);
+      await act(async () => { render(<SystemPage />); });
+      routeAuthFetch(slow);
+      await act(async () => { await vi.advanceTimersByTimeAsync(66_000); });
+      expect(screen.getByText("45°C")).toBeInTheDocument();
+      if (!ok) expect(screen.getByRole("status")).toHaveTextContent(/stale/i);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("ignores a failed refresh that arrived after a newer success", async () => {
     vi.useFakeTimers();
     try {

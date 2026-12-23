@@ -79,20 +79,27 @@ export function SystemPage() {
   const health = useDeviceStore((s) => s.health);
   const setHealth = useDeviceStore((s) => s.setHealth);
 
+  // A refresh may outlast the interval. Only a newer *completed* request
+  // supersedes its result, otherwise a slow host never displays anything.
   const latestRequest = useRef(0);
+  const lastApplied = useRef(0);
   const fetchInfo = useCallback(async () => {
     const request = ++latestRequest.current;
     // Normal non-admins are not permitted to read host diagnostics; skip the
     // request so their dashboard shows health + version without an error.
     // Public-demo sessions are permitted (masked), so they proceed.
     if (!canViewDiagnostics) {
+      lastApplied.current = request;
+      setInfo(null);
+      setError(null);
       setLoading(false);
       return;
     }
     try {
       const res = await authFetch(`${API_URL}/api/system`);
       const reading = res.ok ? await res.json() : null;
-      if (request !== latestRequest.current) return;
+      if (request <= lastApplied.current) return;
+      lastApplied.current = request;
       if (res.ok) {
         setInfo(reading);
         setError(null);
@@ -100,7 +107,8 @@ export function SystemPage() {
         setError("Failed to load system information");
       }
     } catch {
-      if (request !== latestRequest.current) return;
+      if (request <= lastApplied.current) return;
+      lastApplied.current = request;
       setError("Failed to load system information");
     }
     setLoading(false);
