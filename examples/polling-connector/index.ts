@@ -1,7 +1,7 @@
 // Simulated transport only. The sole import is the SDK contract.
 import type { Definition, SwitchAction } from "@aeolus/connector-sdk";
 
-export function example(send: (instanceId: string, action: SwitchAction) => Promise<void>): Definition {
+export function example(send?: (instanceId: string, action: SwitchAction) => Promise<void>): Definition {
   return {
     metadata: {
       id: "example", displayName: "Example", icon: "plug",
@@ -34,8 +34,11 @@ export function example(send: (instanceId: string, action: SwitchAction) => Prom
             },
             {
               key: "plug:1", name, type: "plug", state: { on: false },
-              observedAt: lastSeen, access: "control", actions: ["on", "off"],
-              execute: action => send(instanceId, action),
+              observedAt: lastSeen,
+              ...(send ? {
+                access: "control" as const, actions: ["on", "off"] as const,
+                execute: (action: SwitchAction) => send(instanceId, action),
+              } : { access: "read" as const }),
             },
           ];
         },
@@ -45,3 +48,6 @@ export function example(send: (instanceId: string, action: SwitchAction) => Prom
     },
   };
 }
+
+// The private image has no transport, so both simulated devices are read-only.
+export default example();

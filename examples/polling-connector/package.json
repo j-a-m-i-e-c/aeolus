@@ -2,6 +2,7 @@
   "name": "aeolus-example-polling",
   "version": "0.0.0",
   "private": true,
+  "aeolus": { "id": "example", "sdk": "0.0.0-prototype.1" },
   "type": "module",
   "exports": "./dist/index.js",
   "files": ["dist/index.js"],
