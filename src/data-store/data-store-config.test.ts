@@ -200,6 +200,33 @@ describe("DataStore — Schema and Config", () => {
     });
   });
 
+  describe("failed configuration writes", () => {
+    it.each(["enable", "updateConfig"] as const)("keeps the whole previous config after %s fails", (method) => {
+      const store = new DataStore(db, eventBus);
+      store.updateConfig({ enabled: method === "updateConfig", maxStorageMb: 500 });
+      const before = store.getConfig();
+      // Abort after writing enabled and the reduced budget, before the other limits.
+      db.exec(`CREATE TEMP TRIGGER fail_config BEFORE INSERT ON ds_config
+        WHEN NEW.key = 'maxRecordsPerCollection'
+        BEGIN SELECT RAISE(ABORT, 'injected config failure'); END`);
+      expect(() => store[method]({
+        enabled: true, maxStorageMb: 50, maxRecordsPerCollection: 80_000, maxCollections: 5,
+      })).toThrow(/injected config failure/);
+      expect(new DataStore(db, eventBus).getConfig()).toEqual(before);
+      expect(store.getConfig()).toEqual(before);
+    });
+
+    it("stays enabled if disabling cannot be persisted", () => {
+      const store = new DataStore(db, eventBus);
+      store.updateConfig({ enabled: true });
+      db.exec(`CREATE TEMP TRIGGER fail_disable BEFORE INSERT ON ds_config
+        BEGIN SELECT RAISE(ABORT, 'injected disable failure'); END`);
+      expect(() => store.disable()).toThrow(/injected disable failure/);
+      expect(store.isEnabled()).toBe(true);
+      expect(new DataStore(db, eventBus).isEnabled()).toBe(true);
+    });
+  });
+
   describe("getConfig()", () => {
     it("returns a copy (not a reference)", () => {
       const store = new DataStore(db, eventBus);
@@ -313,6 +340,24 @@ describe("DataStore — Schema and Config", () => {
       const store = new DataStore(db, eventBus);
       expect(() => store.enforceRetention()).not.toThrow();
     });
+  });
+
+  it("keeps records if collection deletion fails and signals only a committed deletion", () => {
+    const store = new DataStore(db, eventBus, { enabled: true });
+    store.write("tank", { level: 42 });
+    const listener = vi.fn(() => {
+      expect(db.inTransaction).toBe(false);
+      expect(store.getStats()).toMatchObject({ totalCollections: 0, totalRecords: 0 });
+    });
+    eventBus.on("data-store:collection-deleted", listener);
+    db.exec(`CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON ds_collections
+      BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END`);
+    expect(() => store.deleteCollection("tank")).toThrow(/injected delete failure/);
+    expect(store.query("tank")).toMatchObject({ total: 1, records: [{ payload: { level: 42 } }] });
+    expect(listener).not.toHaveBeenCalled();
+    db.exec("DROP TRIGGER fail_delete");
+    store.deleteCollection("tank");
+    expect(listener).toHaveBeenCalledExactlyOnceWith({ collection: "tank" });
   });
 
   describe("maxCollections enforcement on the auto-create write path", () => {

@@ -225,17 +225,21 @@ export class DataStore {
 
   /** Persist a single config key to the ds_config table. */
   private saveConfigKey(key: string, value: string): void {
-    this.db.prepare(
+    const result = this.db.prepare(
       "INSERT OR REPLACE INTO ds_config (key, value) VALUES (?, ?)"
     ).run(key, value);
+    if (result.changes !== 1) throw new Error(`Data Store setting was not saved: ${key}`);
   }
 
-  /** Persist the full in-memory config to the database. */
-  private persistConfig(): void {
-    this.saveConfigKey("enabled", String(this.config.enabled));
-    this.saveConfigKey("maxStorageMb", String(this.config.maxStorageMb));
-    this.saveConfigKey("maxRecordsPerCollection", String(this.config.maxRecordsPerCollection));
-    this.saveConfigKey("maxCollections", String(this.config.maxCollections));
+  /** Publish new limits only when all their keys have committed together. */
+  private persistConfig(next: DataStoreConfig): void {
+    this.db.transaction(() => {
+      this.saveConfigKey("enabled", String(next.enabled));
+      this.saveConfigKey("maxStorageMb", String(next.maxStorageMb));
+      this.saveConfigKey("maxRecordsPerCollection", String(next.maxRecordsPerCollection));
+      this.saveConfigKey("maxCollections", String(next.maxCollections));
+    })();
+    this.config = next;
   }
 
   /** Returns whether the Data Store is currently enabled. */
@@ -245,15 +249,14 @@ export class DataStore {
 
   /** Enable the Data Store with the provided configuration. */
   enable(config: DataStoreConfig): void {
-    this.config = { ...config, enabled: true };
-    this.persistConfig();
+    this.persistConfig({ ...config, enabled: true });
     logger.info("Data Store enabled");
   }
 
   /** Disable the Data Store. Existing data is preserved. */
   disable(): void {
-    this.config.enabled = false;
     this.saveConfigKey("enabled", "false");
+    this.config.enabled = false;
     logger.info("Data Store disabled");
   }
 
@@ -264,8 +267,7 @@ export class DataStore {
 
   /** Update one or more config fields and persist. */
   updateConfig(partial: Partial<DataStoreConfig>): void {
-    this.config = { ...this.config, ...partial };
-    this.persistConfig();
+    this.persistConfig({ ...this.config, ...partial });
     logger.info({ config: this.config }, "Data Store config updated");
   }
 
@@ -287,81 +289,65 @@ export class DataStore {
       );
     }
 
-    // Global storage budget (rough heuristic: ~200 bytes per record). When the
-    // bounded store is full, evict the oldest time-series records globally to
-    // make room rather than turning a long-running edge deployment into a
-    // permanent write failure. A zero/too-small budget still fails closed.
-    const countRow = this.db.prepare("SELECT COUNT(*) as cnt FROM ds_records").get() as { cnt: number };
-    const totalRecords = countRow.cnt;
-    const maxRecordsByStorage = Math.floor((this.config.maxStorageMb * 1024 * 1024) / 200);
-    if (maxRecordsByStorage < 1) {
-      throw new Error(`Data Store storage limit exceeded: ${this.config.maxStorageMb} MB budget cannot hold a record`);
-    }
-    if (totalRecords >= maxRecordsByStorage) {
-      const evictCount = totalRecords - maxRecordsByStorage + 1;
-      this.db.prepare(
-        `DELETE FROM ds_records WHERE id IN (
-          SELECT id FROM ds_records ORDER BY timestamp ASC, id ASC LIMIT ?
-        )`,
-      ).run(evictCount);
-      logger.info(
-        { evicted: evictCount, maxStorageMb: this.config.maxStorageMb },
-        "Global FIFO eviction: deleted oldest records to remain inside Data Store storage budget",
-      );
-    }
-
-    // Auto-create collection if it doesn't exist. The auto-create path enforces
-    // maxCollections too, so a write to a brand-new collection cannot bypass the
-    // limit that explicit createCollection() enforces.
-    const existsRow = this.db.prepare(
-      "SELECT 1 as exists_flag FROM ds_collections WHERE name = ?"
-    ).get(collection) as { exists_flag: number } | undefined;
-    if (!existsRow) {
-      const collCountRow = this.db.prepare("SELECT COUNT(*) as cnt FROM ds_collections").get() as { cnt: number };
-      if (collCountRow.cnt >= this.config.maxCollections) {
-        logger.warn(
-          { collection, maxCollections: this.config.maxCollections },
-          "Data Store collection limit reached — rejecting auto-create write",
-        );
-        throw new Error(
-          `Maximum collections limit reached: ${collCountRow.cnt} >= ${this.config.maxCollections}`,
-        );
-      }
-      const now = Date.now();
-      this.db.prepare(
-        "INSERT INTO ds_collections (name, description, retention_days, created_at, updated_at) VALUES (?, NULL, NULL, ?, ?)"
-      ).run(collection, now, now);
-    }
-
-    // FIFO eviction: if collection exceeds maxRecordsPerCollection, delete oldest
-    const collCountRow = this.db.prepare(
-      "SELECT COUNT(*) as cnt FROM ds_records WHERE collection = ?"
-    ).get(collection) as { cnt: number };
-    const currentCount = collCountRow.cnt;
-
-    if (currentCount >= this.config.maxRecordsPerCollection) {
-      const excess = currentCount - this.config.maxRecordsPerCollection + 1; // +1 to make room for the new record
-      this.db.prepare(
-        `DELETE FROM ds_records WHERE id IN (
-          SELECT id FROM ds_records WHERE collection = ? ORDER BY timestamp ASC LIMIT ?
-        )`
-      ).run(collection, excess);
-      logger.info(
-        { collection, evicted: excess },
-        "FIFO eviction: deleted oldest records to maintain collection size limit",
-      );
-    }
-
-    // Prepare record fields
     const tags = options?.tags ?? {};
     const tagsJson = JSON.stringify(tags);
     const timestamp = options?.timestamp ?? Date.now();
 
-    // Insert the record and get the id
-    const result = this.db.prepare(
-      "INSERT INTO ds_records (collection, payload, tags, timestamp) VALUES (?, ?, ?, ?)"
-    ).run(collection, payloadJson, tagsJson, timestamp);
-    const id = Number(result.lastInsertRowid);
+    // Keep the existing estimate of 200 bytes per record.
+    const maxRecordsByStorage = Math.floor((this.config.maxStorageMb * 1024 * 1024) / 200);
+    if (maxRecordsByStorage < 1) {
+      throw new Error(`Data Store storage limit exceeded: ${this.config.maxStorageMb} MB budget cannot hold a record`);
+    }
+
+    // Admission and both FIFO limits are part of the same write. A rejected
+    // insert must leave existing records and the collection list intact.
+    const { id, globalEvicted, collectionEvicted } = this.db.transaction(() => {
+      if (!this.db.prepare("SELECT 1 FROM ds_collections WHERE name = ?").get(collection)) {
+        this.createCollection(collection);
+      }
+
+      const total = this.db.prepare("SELECT COUNT(*) as cnt FROM ds_records").get() as { cnt: number };
+      const globalEvicted = Math.max(0, total.cnt - maxRecordsByStorage + 1);
+      if (globalEvicted > 0) {
+        this.db.prepare(
+          `DELETE FROM ds_records WHERE id IN (
+            SELECT id FROM ds_records ORDER BY timestamp ASC, id ASC LIMIT ?
+          )`,
+        ).run(globalEvicted);
+      }
+
+      // The global eviction may already have made room in this collection.
+      const current = this.db.prepare(
+        "SELECT COUNT(*) as cnt FROM ds_records WHERE collection = ?"
+      ).get(collection) as { cnt: number };
+      const collectionEvicted = Math.max(0, current.cnt - this.config.maxRecordsPerCollection + 1);
+      if (collectionEvicted > 0) {
+        this.db.prepare(
+          `DELETE FROM ds_records WHERE id IN (
+            SELECT id FROM ds_records WHERE collection = ? ORDER BY timestamp ASC, id ASC LIMIT ?
+          )`
+        ).run(collection, collectionEvicted);
+      }
+
+      const result = this.db.prepare(
+        "INSERT INTO ds_records (collection, payload, tags, timestamp) VALUES (?, ?, ?, ?)"
+      ).run(collection, payloadJson, tagsJson, timestamp);
+      if (result.changes !== 1) throw new Error("Data Store record was not inserted");
+      return { id: Number(result.lastInsertRowid), globalEvicted, collectionEvicted };
+    })();
+
+    if (globalEvicted > 0) {
+      logger.info(
+        { evicted: globalEvicted, maxStorageMb: this.config.maxStorageMb },
+        "Global FIFO eviction: deleted oldest records to remain inside Data Store storage budget",
+      );
+    }
+    if (collectionEvicted > 0) {
+      logger.info(
+        { collection, evicted: collectionEvicted },
+        "FIFO eviction: deleted oldest records to maintain collection size limit",
+      );
+    }
 
     // Build the record object for the event
     const record: DataRecord = {
@@ -655,6 +641,10 @@ export class DataStore {
     const currentCount = countRow.cnt;
 
     if (currentCount >= this.config.maxCollections) {
+      logger.warn(
+        { collection: name, maxCollections: this.config.maxCollections },
+        "Data Store collection limit reached",
+      );
       throw new Error(
         `Maximum collections limit reached: ${currentCount} >= ${this.config.maxCollections}`,
       );
@@ -695,19 +685,13 @@ export class DataStore {
   }
 
   deleteCollection(name: string): void {
-    // Check collection exists
-    const existsRow = this.db.prepare(
-      "SELECT 1 as exists_flag FROM ds_collections WHERE name = ?"
-    ).get(name) as { exists_flag: number } | undefined;
-    if (!existsRow) {
-      throw new Error(`Collection not found: ${name}`);
-    }
+    this.db.transaction(() => {
+      // Some callers use connections with foreign key cascades disabled.
+      this.db.prepare("DELETE FROM ds_records WHERE collection = ?").run(name);
+      const result = this.db.prepare("DELETE FROM ds_collections WHERE name = ?").run(name);
+      if (result.changes !== 1) throw new Error(`Collection not found: ${name}`);
+    })();
 
-    // Delete records first (CASCADE may not be enforced without PRAGMA foreign_keys)
-    this.db.prepare("DELETE FROM ds_records WHERE collection = ?").run(name);
-    this.db.prepare("DELETE FROM ds_collections WHERE name = ?").run(name);
-
-    // Emit event
     this.eventBus.emit("data-store:collection-deleted", { collection: name });
   }
 
