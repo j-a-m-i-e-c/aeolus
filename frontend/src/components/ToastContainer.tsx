@@ -1,9 +1,10 @@
 // frontend/src/components/ToastContainer.tsx — Animated toast notifications
 
-import { useEffect, useRef } from "react";
+import { HISTORY_INCOMPLETE } from "../lib/history-warning";
+import { useEffect, useRef, useState } from "react";
 import { useDeviceStore } from "../store/device-store";
 import { motion, AnimatePresence } from "framer-motion";
-import { Zap, Radio, X } from "lucide-react";
+import { TriangleAlert, Zap, Radio, X } from "lucide-react";
 import { create } from "zustand";
 
 interface Toast {
@@ -41,6 +42,14 @@ export function ToastContainer() {
   const addToast = useToastStore((s) => s.addToast);
   const automationEvents = useDeviceStore((s) => s.automationEvents);
   const lastEventRef = useRef("");
+  const [historyWarning, setHistoryWarning] = useState(false);
+
+  // Keep a single warning until dismissed, independent of transient action toasts.
+  useEffect(() => {
+    const warn = () => setHistoryWarning(true);
+    window.addEventListener(HISTORY_INCOMPLETE, warn);
+    return () => window.removeEventListener(HISTORY_INCOMPLETE, warn);
+  }, []);
 
   // AUTOMATION_FIRED is an execution/observability signal, not a user
   // notification channel. Telemetry-driven rules can execute many times during
@@ -82,6 +91,23 @@ export function ToastContainer() {
 
   return (
     <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none">
+      {historyWarning && (
+        <div role="alert" className="pointer-events-auto flex items-start gap-3 w-[min(360px,calc(100vw-2rem))] rounded-lg bg-surface border border-amber-400/60 p-3 shadow-xl">
+          <TriangleAlert size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-amber-400" />
+          <div className="min-w-0 flex-1 text-xs">
+            <p className="font-medium text-amber-300">Action history is incomplete</p>
+            <p className="mt-1 text-slate-200">Check device state before retrying.</p>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss history warning"
+            className="shrink-0 p-1 text-slate-300 hover:text-white"
+            onClick={() => setHistoryWarning(false)}
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
       <AnimatePresence>
         {toasts.map((toast) => (
           <motion.div

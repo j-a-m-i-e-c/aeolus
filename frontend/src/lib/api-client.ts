@@ -1,5 +1,7 @@
 // frontend/src/lib/api-client.ts — HTTP client for backend API
 
+import type { CommandResult } from "../sandbox/rpc-types";
+import { checkCommandHistory } from "./history-warning";
 import { authFetch } from "./auth-fetch";
 import { API_URL } from "./env";
 import { createMutationId, rememberLocalMutation } from "./mutation-id";
@@ -11,7 +13,7 @@ export class ApiRequestError extends Error {
   }
 }
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+async function request<T>(path: string, options?: RequestInit, onBody?: (body: unknown) => void): Promise<T> {
   const { headers: optionHeaders, ...rest } = options ?? {};
   const res = await authFetch(`${API_URL}${path}`, {
     ...rest,
@@ -19,9 +21,12 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
+    onBody?.(body);
     throw new ApiRequestError(res.status, body.error || `Request failed: ${res.status}`);
   }
-  return res.json();
+  const body = await res.json();
+  onBody?.(body);
+  return body;
 }
 
 export async function fetchDevices() {
@@ -41,10 +46,10 @@ export async function fetchHealth() {
 }
 
 export async function sendAction(deviceId: string, type: string, params?: Record<string, unknown>) {
-  return request<{ success: boolean }>(`/api/devices/${deviceId}/action`, {
+  return request<CommandResult>(`/api/devices/${deviceId}/action`, {
     method: "POST",
     body: JSON.stringify({ type, params }),
-  });
+  }, checkCommandHistory);
 }
 
 export async function publishMqtt(topic: string, payload: string) {

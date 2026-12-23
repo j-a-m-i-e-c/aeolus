@@ -56,6 +56,8 @@ export interface PendingCommand {
    * lookup (locked decision 6). Optional until the transition hook lands in Task 4.
    */
   commandId?: string;
+  /** Let this command's caller know if the intermediate transition sink failed. */
+  onTransitionError?: (toState: CommandLifecycleState) => void;
   correlationId: string;
   targetDeviceId: string;
   /** Device whose state is inspected for observation (may differ from target). */
@@ -211,14 +213,19 @@ export class PendingCommandTracker {
       // Report it (once) so the durable timeline keeps both the ACKNOWLEDGED and
       // the later observed/failure completion transition (Req 3.5).
       if (advanced) {
-        this.deps.onTransition?.({
-          ...(entry.command.commandId ? { commandId: entry.command.commandId } : {}),
-          correlationId: entry.command.correlationId,
-          targetDeviceId: entry.command.targetDeviceId,
-          fromState: "DISPATCHED",
-          toState: "ACKNOWLEDGED",
-          timestamp: Date.now(),
-        });
+        try {
+          this.deps.onTransition?.({
+            ...(entry.command.commandId ? { commandId: entry.command.commandId } : {}),
+            correlationId: entry.command.correlationId,
+            targetDeviceId: entry.command.targetDeviceId,
+            fromState: "DISPATCHED",
+            toState: "ACKNOWLEDGED",
+            timestamp: Date.now(),
+          });
+        } catch {
+          // The same reply can still prove the observed condition.
+          entry.command.onTransitionError?.("ACKNOWLEDGED");
+        }
       }
     }
 

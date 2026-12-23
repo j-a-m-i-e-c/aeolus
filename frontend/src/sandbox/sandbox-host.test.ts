@@ -27,6 +27,7 @@ vi.mock("../store/automation-state-store", () => ({
 }));
 
 // Import after mocks are set up
+import { HISTORY_INCOMPLETE } from "../lib/history-warning";
 import { sandboxBroker } from "./sandbox-host";
 
 describe("sandbox-host deps wiring", () => {
@@ -71,6 +72,33 @@ describe("sandbox-host deps wiring", () => {
     expect(response.ok).toBe(true);
     expect(response.result).toEqual({ success: true });
     sandboxBroker.unregister("f1");
+  });
+
+  it("reports incomplete command and fire history without dropping the SDK receipt", async () => {
+    const port = createFakePort();
+    const grant = { frameId: "warning", entityType: "automation" as const, entityId: "rule-1", port };
+    const warn = vi.fn();
+    const receipt = { success: false, lifecycleState: "TIMED_OUT", commandHistoryRecorded: false };
+    mockAuthFetch.mockResolvedValueOnce(Response.json(receipt, { status: 504 }))
+      .mockResolvedValueOnce(Response.json({ success: true, historyRecorded: false }));
+    window.addEventListener(HISTORY_INCOMPLETE, warn);
+    sandboxBroker.register(grant);
+    try {
+      await sandboxBroker.handleMessage(grant, {
+        channel: "aeolus-sdk", kind: "request", id: "w1", op: "control",
+        params: { deviceId: "light-1", actionType: "toggle" },
+      });
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ ok: true, result: receipt }));
+      expect(warn).toHaveBeenCalledTimes(1);
+      await sandboxBroker.handleMessage(grant, {
+        channel: "aeolus-sdk", kind: "request", id: "w2", op: "fire", params: { eventName: "clicked" },
+      });
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2));
+      expect(mockAuthFetch).toHaveBeenCalledTimes(2);
+    } finally {
+      window.removeEventListener(HISTORY_INCOMPLETE, warn);
+      sandboxBroker.unregister(grant.frameId);
+    }
   });
 
   it("publish calls authFetch with the MQTT endpoint", async () => {
