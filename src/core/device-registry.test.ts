@@ -474,6 +474,122 @@ describe("DeviceRegistry — unit tests", () => {
     });
   });
 
+  describe("configuration writes with pending telemetry", () => {
+    const pump: Device = {
+      id: "pump", name: "Pump", type: "pump", capabilities: ["on/off"], state: {},
+      integration: "mqtt", lastSeen: 1, topic: "pump/state", commandTopic: "pump/set",
+      mqttCommandProfile: { qos: 0 },
+    };
+
+    function queueReading() {
+      registry.registerDevice(pump);
+      return registry.upsert({
+        deviceId: pump.id, topic: "pump/state", deviceType: "pump", state: { on: true }, timestamp: 2,
+      });
+    }
+
+    function reload() {
+      registry.dispose();
+      registry = new DeviceRegistry(db, eventBus);
+      registry.loadFromDb();
+    }
+
+    it("keeps the old profile and retries only the reading after a failed profile write", () => {
+      const reading = queueReading();
+      db.pragma("query_only = ON");
+      expect(() => registry.setMqttCommandProfile(pump.id, { qos: 1 })).toThrow();
+      expect(registry.getById(pump.id)).toEqual(reading);
+      db.pragma("query_only = OFF");
+      reload();
+      expect(registry.getByMqttTopic("pump/state")).toEqual(reading);
+    });
+
+    it("keeps the original topic and reading if re-registration fails", () => {
+      const reading = queueReading();
+      db.pragma("query_only = ON");
+      expect(() => registry.registerDevice({ ...pump, topic: "other/state" })).toThrow();
+      expect(registry.getByMqttTopic("other/state")).toBeUndefined();
+      expect(registry.getByMqttTopic("pump/state")).toEqual(reading);
+      db.pragma("query_only = OFF");
+      reload();
+      expect(registry.getById(pump.id)).toEqual(reading);
+    });
+
+    it("preserves the topic and pending reading on failed removal, then drops both on success", () => {
+      const reading = queueReading();
+      db.pragma("query_only = ON");
+      expect(() => registry.remove(pump.id)).toThrow();
+      expect(registry.getByMqttTopic("pump/state")).toEqual(reading);
+      db.pragma("query_only = OFF");
+      reload();
+      expect(registry.getById(pump.id)).toEqual(reading);
+      queueReading();
+      expect(registry.remove(pump.id)).toBe(true);
+      expect(registry.getByMqttTopic("pump/state")).toBeUndefined();
+      reload();
+      expect(registry.getById(pump.id)).toBeUndefined();
+    });
+
+    it("commits the current reading with the profile without flushing other devices or replaying an old profile", () => {
+      const reading = queueReading();
+      registry.upsert({
+        deviceId: "other", topic: "other/state", deviceType: "pump", state: {}, timestamp: 3,
+      });
+      registry.setMqttCommandProfile(pump.id, { qos: 1 });
+      const snapshot = new DeviceRegistry(db, eventBus);
+      snapshot.loadFromDb();
+      const updated = { ...reading, mqttCommandProfile: { qos: 1 } };
+      expect(snapshot.getById(pump.id)).toEqual(updated);
+      expect(snapshot.getById("other")).toBeUndefined();
+      snapshot.dispose();
+      reload();
+      expect(registry.getById(pump.id)).toEqual(updated);
+      expect(registry.getById("other")).toBeDefined();
+    });
+
+    it("keeps failed telemetry batches retryable without replaying an older profile", () => {
+      queueReading();
+      registry.upsert({
+        deviceId: "other", topic: "other/state", deviceType: "pump", state: {}, timestamp: 3,
+      });
+      db.exec(`
+        CREATE TEMP TRIGGER block_other BEFORE INSERT ON devices WHEN NEW.id = 'other'
+        BEGIN SELECT RAISE(ABORT, 'simulated telemetry failure'); END;
+      `);
+      registry.flushPendingWrites();
+      expect(db.prepare("SELECT last_seen FROM devices WHERE id = 'pump'").pluck().get()).toBe(1);
+      registry.setMqttCommandProfile(pump.id, undefined);
+      expect(db.prepare("SELECT mqtt_command_profile FROM devices WHERE id = 'pump'").pluck().get()).toBeNull();
+      db.exec("DROP TRIGGER block_other");
+      reload();
+      expect(registry.getById("other")).toBeDefined();
+      expect(registry.getById(pump.id)?.lastSeen).toBe(2);
+      expect(registry.getById(pump.id)?.mqttCommandProfile).toBeUndefined();
+    });
+
+    it("rolls back the row if SQLite reports a failure after applying the delete", () => {
+      registry.registerDevice(pump);
+      db.exec(`
+        CREATE TEMP TRIGGER fail_delete AFTER DELETE ON devices
+        BEGIN SELECT RAISE(FAIL, 'simulated delete failure'); END;
+      `);
+      expect(() => registry.remove(pump.id)).toThrow("simulated delete failure");
+      reload();
+      expect(registry.getByMqttTopic("pump/state")).toEqual(pump);
+    });
+
+    it("does not publish ignored updates or deletes when the stored row still exists", () => {
+      registry.registerDevice(pump);
+      db.exec(`
+        CREATE TEMP TRIGGER skip_profile BEFORE UPDATE ON devices BEGIN SELECT RAISE(IGNORE); END;
+        CREATE TEMP TRIGGER skip_delete BEFORE DELETE ON devices BEGIN SELECT RAISE(IGNORE); END;
+      `);
+      expect(() => registry.setMqttCommandProfile(pump.id, undefined)).toThrow();
+      expect(() => registry.remove(pump.id)).toThrow();
+      expect(registry.getByMqttTopic("pump/state")).toEqual(pump);
+    });
+  });
+
   describe("write behind persistence", () => {
     it("persists only the newest dirty snapshot when telemetry changes before a flush", () => {
       registry.upsert({ deviceId: "sensor-fast", deviceType: "sensor", state: { value: 1 }, topic: "bench/sensor-fast/state", timestamp: 1 });

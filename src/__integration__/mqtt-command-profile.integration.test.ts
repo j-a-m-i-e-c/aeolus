@@ -81,6 +81,19 @@ describe("MQTT command profile API", () => {
     expect(afterRestart.body).toEqual(profile);
   });
 
+  it.each([{ qos: 1 }, {}])("rejects an unsaved profile change %j and keeps the last committed value", async (body) => {
+    const path = "/api/devices/esp32-relay/mqtt-command-profile";
+    const auth = `Bearer ${adminToken()}`;
+    await request(app).put(path).set("Authorization", auth).send({ qos: 0 }).expect(200);
+    db.exec(`
+      CREATE TEMP TRIGGER reject_profile BEFORE UPDATE ON devices
+      BEGIN SELECT RAISE(ABORT, 'simulated storage failure'); END;
+    `);
+    await request(app).put(path).set("Authorization", auth).send(body).expect(500);
+    await request(app).get(path).set("Authorization", auth).expect(200, { qos: 0 });
+    await request(createTestApp(db, eventBus)).get(path).set("Authorization", auth).expect(200, { qos: 0 });
+  });
+
   it("rejects an invalid profile (bad qos) with 400", async () => {
     await request(app)
       .put("/api/devices/esp32-relay/mqtt-command-profile")
