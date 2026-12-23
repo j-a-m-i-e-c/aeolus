@@ -1,6 +1,6 @@
 // src/db/migration-runner.ts — Versioned, transactional migration runner for better-sqlite3
 
-import type { Database as DatabaseType } from "better-sqlite3";
+import Database, { type Database as DatabaseType } from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
 import { type Migration, assertUniqueIds } from "./migrations/index.js";
@@ -11,11 +11,12 @@ import {
   IntegrityError,
 } from "./migration-errors.js";
 import logger from "../logger.js";
+import { fsyncDirectory } from "../secrets/keyring.js";
 
 // ─── Public types ────────────────────────────────────────────────────────────
 
 export interface RunMigrationsOptions {
-  /** Path used to derive the checkpoint file name. Required for file-backed DBs. */
+  /** Path used to derive the checkpoint file name. Defaults to the open DB path. */
   dbPath?: string;
   /** Disable the safety checkpoint (used by in-memory tests). Default false. */
   skipCheckpoint?: boolean;
@@ -75,6 +76,10 @@ export function getPendingMigrations(db: DatabaseType, migrations: Migration[]):
     .sort((a, b) => a.id - b.id);
 }
 
+function hasMigrationHistory(db: DatabaseType): boolean {
+  return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='schema_migrations'").get();
+}
+
 /**
  * True when app tables exist but schema_migrations has no rows (R4.3).
  * Uses `automation_rules` as the sentinel table.
@@ -85,10 +90,7 @@ export function isLegacyDatabase(db: DatabaseType): boolean {
   ).get();
   if (!hasApp) return false; // fresh, not legacy
 
-  const hasHistory = db.prepare(
-    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'",
-  ).get();
-  if (!hasHistory) return true; // app tables, no history → legacy
+  if (!hasMigrationHistory(db)) return true; // app tables, no history → legacy
 
   const row = db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get() as { n: number };
   return row.n === 0; // history table exists but empty → still legacy
@@ -127,24 +129,54 @@ export function findNewerThanBinary(db: DatabaseType, expectedVersion: number): 
   return row?.maxId ?? null;
 }
 
-/**
- * Create a synchronous, WAL-consistent safety checkpoint.
- *
- * Performs a WAL checkpoint (TRUNCATE mode) to fold all WAL data into the main
- * file, then copies the DB file. This ensures the copy is a complete snapshot.
- * Returns the checkpoint file path.
- */
-export function createSafetyCheckpoint(db: DatabaseType, dbPath: string): string {
+/** This value changes only when another connection commits to this database. */
+function dataVersion(db: DatabaseType): number {
+  return db.pragma("main.data_version", { simple: true }) as number;
+}
+
+function checkVersion(db: DatabaseType, version: number, dest: string): void {
+  if (dataVersion(db) !== version) {
+    throw new CheckpointError(dest, new Error("Another writer committed during the upgrade. Stop other writers and retry."));
+  }
+}
+
+/** SQLite reads committed WAL frames even when a reader prevents a checkpoint. */
+export function createSafetyCheckpoint(db: DatabaseType, dbPath: string, version = dataVersion(db)): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const dest = `${dbPath}.pre-migration.${stamp}.bak`;
+  let staging: string | undefined;
   try {
-    // Fold WAL into main file for a consistent copy
-    db.pragma("wal_checkpoint(TRUNCATE)");
-    fs.copyFileSync(dbPath, dest);
+    staging = fs.mkdtempSync(`${dest}.tmp-`);
+    const snapshot = path.join(staging, "snapshot");
+    const fd = fs.openSync(snapshot, "wx+", 0o600);
+    try {
+      db.prepare("VACUUM main INTO ?").run(snapshot);
+      fs.fsyncSync(fd);
+      if (!fs.fstatSync(fd).size) throw new Error("Empty safety checkpoint");
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    const copy = new Database(snapshot, { readonly: true, fileMustExist: true });
+    try {
+      if (copy.pragma("integrity_check(1)", { simple: true }) !== "ok") {
+        throw new Error("Safety checkpoint failed SQLite integrity verification");
+      }
+    } finally {
+      copy.close();
+    }
+
+    checkVersion(db, version, dest);
+    // Publish only a complete file. A timestamp collision must never overwrite a previous backup.
+    fs.linkSync(snapshot, dest);
+    fsyncDirectory(path.dirname(dest));
     logger.info({ dest }, "Safety checkpoint created");
     return dest;
   } catch (err) {
+    if (err instanceof CheckpointError) throw err;
     throw new CheckpointError(dest, err);
+  } finally {
+    if (staging) fs.rmSync(staging, { recursive: true, force: true });
   }
 }
 
@@ -152,16 +184,18 @@ export function createSafetyCheckpoint(db: DatabaseType, dbPath: string): string
  * Clean up old checkpoint files, keeping the N most recent.
  * Called after a successful migration run.
  */
-function cleanupOldCheckpoints(dbPath: string, keep: number = 5): void {
+function cleanupOldCheckpoints(dbPath: string, created: string, keep: number = 5): void {
   const dir = path.dirname(dbPath);
-  const base = path.basename(dbPath);
+  const prefix = `${path.basename(dbPath)}.pre-migration.`;
+  const automatic = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.bak$/;
   try {
     const files = fs.readdirSync(dir)
-      .filter((f) => f.startsWith(base) && f.includes(".pre-migration.") && f.endsWith(".bak"))
+      .filter(f => f !== path.basename(created) && f.startsWith(prefix) && automatic.test(f.slice(prefix.length)))
       .map((f) => ({ name: f, path: path.join(dir, f), mtime: fs.statSync(path.join(dir, f)).mtimeMs }))
       .sort((a, b) => b.mtime - a.mtime);
 
-    for (const file of files.slice(keep)) {
+    // Always retain this run’s snapshot, even if the system clock moved backwards.
+    for (const file of files.slice(keep - 1)) {
       fs.unlinkSync(file.path);
     }
   } catch {
@@ -187,49 +221,50 @@ export function runMigrations(
   // R2.5: reject duplicate ids before any mutation
   assertUniqueIds(migrations);
 
-  // R1.5: ensure the history table exists
-  ensureMigrationHistory(db);
-
+  // Plan without changing the source, including legacy databases with no history table.
+  const version = dataVersion(db);
+  const hasHistory = hasMigrationHistory(db);
   const expectedVersion = getExpectedVersion(migrations);
-
-  // R7: newer-than-binary fail-safe (no mutation)
-  const newer = findNewerThanBinary(db, expectedVersion);
-  if (newer !== null) {
+  if (hasHistory && findNewerThanBinary(db, expectedVersion) !== null) {
     const dbVersion = getSchemaVersion(db);
-    logger.error(
-      { databaseVersion: dbVersion, expectedVersion },
-      "Database is newer than the running binary",
-    );
+    logger.error({ databaseVersion: dbVersion, expectedVersion }, "Database is newer than the running binary");
     throw new DatabaseNewerThanBinaryError(dbVersion, expectedVersion);
   }
 
-  // R4: adopt legacy database at baseline (stamp only, no re-run)
-  let adoptedLegacy = false;
-  if (isLegacyDatabase(db)) {
-    const baselineMigration = migrations.find((m) => m.id === 1);
-    if (!baselineMigration) {
-      throw new Error("Cannot adopt legacy database: no baseline migration (id=1) in registry");
-    }
-    adoptLegacyDatabase(db, baselineMigration, now);
-    adoptedLegacy = true;
-    logger.info({ version: 1 }, "Adopted legacy database at baseline");
+  const adoptedLegacy = isLegacyDatabase(db);
+  const baseline = adoptedLegacy ? migrations.find(m => m.id === 1) : undefined;
+  if (adoptedLegacy && !baseline) {
+    throw new Error("Cannot adopt legacy database: no baseline migration (id=1) in registry");
+  }
+  const fromVersion = baseline ? 1 : hasHistory ? getSchemaVersion(db) : 0;
+  const pending = (hasHistory ? getPendingMigrations(db, migrations) : [...migrations].sort((a, b) => a.id - b.id))
+    .filter(m => m !== baseline);
+
+  const dbPath = options.dbPath ?? db.name;
+  let checkpointPath: string | undefined;
+  if (!options.skipCheckpoint && !db.memory && (baseline || pending.length) &&
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1").get()) {
+    checkpointPath = createSafetyCheckpoint(db, dbPath, version);
   }
 
-  const fromVersion = getSchemaVersion(db);
-  const pending = getPendingMigrations(db, migrations);
+  // Reserve the writer before every version check. A second connection cannot
+  // commit between this check and the corresponding schema change.
+  if (!hasHistory || baseline) {
+    db.transaction(() => {
+      if (checkpointPath) checkVersion(db, version, checkpointPath);
+      if (baseline) adoptLegacyDatabase(db, baseline, now);
+      else ensureMigrationHistory(db);
+    }).immediate();
+    if (baseline) logger.info({ version: 1 }, "Adopted legacy database at baseline");
+  }
 
   if (pending.length === 0) {
     logger.info({ version: fromVersion }, "Database already at expected version");
-    return { fromVersion, toVersion: fromVersion, applied: [], adoptedLegacy };
+    if (checkpointPath) cleanupOldCheckpoints(dbPath, checkpointPath);
+    return { fromVersion, toVersion: fromVersion, applied: [], adoptedLegacy, ...(checkpointPath && { checkpointPath }) };
   }
 
   logger.info({ fromVersion, expectedVersion }, "Applying pending migrations");
-
-  // R8: safety checkpoint for non-empty databases
-  let checkpointPath: string | undefined;
-  if (!options.skipCheckpoint && !isFreshDatabase(db) && options.dbPath) {
-    checkpointPath = createSafetyCheckpoint(db, options.dbPath);
-  }
 
   // Apply loop: each migration in its own transaction with FK pragma handling
   const applied: number[] = [];
@@ -238,6 +273,7 @@ export function runMigrations(
     db.pragma("foreign_keys = OFF");
     try {
       const tx = db.transaction(() => {
+        if (checkpointPath) checkVersion(db, version, checkpointPath);
         m.up(db);
         // R9.5: verify referential integrity INSIDE the transaction so FK violations
         // prevent the migration record from being committed.
@@ -251,11 +287,11 @@ export function runMigrations(
           now(),
         );
       });
-      tx(); // commit on success, automatic rollback on throw
+      tx.immediate(); // commit on success, automatic rollback on throw
     } catch (err) {
       db.pragma("foreign_keys = ON"); // R9.3: restore on rollback
       logger.error({ id: m.id, error: (err as Error).message }, "Migration failed; halting");
-      if (err instanceof IntegrityError) throw err;
+      if (err instanceof IntegrityError || err instanceof CheckpointError) throw err;
       throw new MigrationError(m.id, err);
     }
     db.pragma("foreign_keys = ON"); // R9.2: restore after commit
@@ -274,8 +310,8 @@ export function runMigrations(
   logger.info({ toVersion }, "All migrations applied successfully");
 
   // Clean up old checkpoints (best-effort)
-  if (checkpointPath && options.dbPath) {
-    cleanupOldCheckpoints(options.dbPath);
+  if (checkpointPath) {
+    cleanupOldCheckpoints(dbPath, checkpointPath);
   }
 
   return { fromVersion, toVersion, applied, adoptedLegacy, checkpointPath };

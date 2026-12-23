@@ -341,7 +341,9 @@ If anything was revoked after the backup was taken (a Project API key or grant, 
 
 ### Automatic pre-migration backups
 
-When Aeolus upgrades to a new version that includes schema migrations, it automatically creates a WAL-consistent backup of the database before applying any changes. These are stored alongside the DB file as `aeolus.db.pre-migration.<timestamp>.bak` (the 5 most recent are retained). If an upgrade goes wrong, you can restore from one of these without needing your own backup. Migrations are transactional — a failed migration rolls back cleanly and Aeolus refuses to start rather than leaving the database half-changed.
+Before upgrading an existing database, Aeolus uses SQLite to take a standalone snapshot that includes committed writes still in the WAL. Aeolus flushes and reopens the snapshot, runs SQLite’s integrity check and publishes it beside the database as `aeolus.db.pre-migration.<timestamp>.bak`. A successful upgrade retains the five most recent copies. Keep your own off-volume backups and the matching secrets volume as well.
+
+Stop other writers before upgrading. If snapshot creation or verification fails, startup stops before changing the schema. A competing commit detected before a migration also stops startup. Each migration has its own transaction, so earlier successful migrations can remain committed. Check free space, volume permissions and other writers before retrying. A snapshot needs space for a standalone database and a filesystem that supports hard links. Aeolus never restores a snapshot automatically.
 
 ---
 
