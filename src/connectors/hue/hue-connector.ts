@@ -26,6 +26,12 @@ interface ZigbeeSearchState {
   error: string | null;
 }
 
+interface HueDevice {
+  index: string;
+  capabilitySet: CapabilitySet;
+  state: Record<string, unknown>;
+}
+
 /**
  * Build a stable, globally-unique Aeolus device id for a Hue light.
  *
@@ -53,9 +59,8 @@ export class HueConnector implements Connector {
   private apiKey: string;
   private bridgeId: string;
   private readonly localFetch: HueFetch;
-  private deviceMap = new Map<string, string>(); // aeolus deviceId → hue light index
-  private capabilityMap = new Map<string, CapabilitySet>(); // deviceId → CapabilitySet
-  private deviceStateMap = new Map<string, Record<string, unknown>>(); // deviceId → last known state
+  private deviceMap = new Map<string, HueDevice>();
+  private discoveryVersion = 0;
   private lastSuccessTimestamp = 0;
   private healthStatus: ConnectorHealthStatus = {
     status: "disconnected",
@@ -196,11 +201,42 @@ export class HueConnector implements Connector {
   }
 
   async discoverDevices(): Promise<Device[]> {
-    const res = await this.localFetch(`${this.baseUrl}/lights`);
-    let lights: Record<string, RawHueLight>;
+    // Polls, post-search refreshes and renames can overlap. Only the latest
+    // request may publish an inventory or change discovery health.
+    const version = ++this.discoveryVersion;
+    const next = new Map<string, HueDevice>();
+    const devices: Device[] = [];
     try {
-      lights = await this.readHueResponse<Record<string, RawHueLight>>(res, "discover lights");
+      const res = await this.localFetch(`${this.baseUrl}/lights`);
+      const lights = await this.readHueResponse<Record<string, RawHueLight>>(res, "discover lights");
+      if (version !== this.discoveryVersion) {
+        throw new Error("Hue discovery superseded");
+      }
+      if (!lights || typeof lights !== "object" || Array.isArray(lights)) {
+        throw new Error("Invalid Hue lights inventory");
+      }
+
+      for (const [index, light] of Object.entries(lights)) {
+        if (!light || typeof light.name !== "string" || typeof light.type !== "string" ||
+            typeof light.state?.on !== "boolean") {
+          throw new Error(`Invalid Hue light at index ${index}`);
+        }
+        const deviceId = hueDeviceId(light.uniqueid, index);
+        const capabilitySet = mapTypeToCapabilities(light.type);
+        const state = extractDeviceState(light, capabilitySet);
+        next.set(deviceId, { index, capabilitySet, state });
+        devices.push({
+          id: deviceId,
+          name: light.name,
+          type: "light",
+          capabilities: capabilitySet.capabilities,
+          state,
+          integration: "hue",
+          lastSeen: Date.now(),
+        });
+      }
     } catch (err) {
+      if (version !== this.discoveryVersion) throw err;
       const msg = (err as Error).message;
       this.healthStatus = {
         status: "disconnected",
@@ -210,59 +246,39 @@ export class HueConnector implements Connector {
       throw err;
     }
 
+    // A bridge index can be reused. Replace all routes, capabilities and
+    // cached states together, including when the inventory is empty.
+    this.deviceMap = next;
     this.lastSuccessTimestamp = Date.now();
     this.healthStatus = {
       status: "connected",
       lastSeen: this.lastSuccessTimestamp,
     };
 
-    const devices: Device[] = [];
-
-    for (const [index, light] of Object.entries(lights)) {
-      // Derive a globally-unique, stable identity from the light's immutable
-      // Zigbee uniqueid rather than the bridge-local index, so two bridges
-      // cannot both expose `hue-light-1` (see H7). The index is bridge-local
-      // and can change; uniqueid is the device's MAC + endpoint.
-      const deviceId = hueDeviceId(light.uniqueid, index);
-      this.deviceMap.set(deviceId, index);
-
-      const capabilitySet = mapTypeToCapabilities(light.type);
-      this.capabilityMap.set(deviceId, capabilitySet);
-
-      const state = extractDeviceState(light, capabilitySet);
-      this.deviceStateMap.set(deviceId, state);
-
-      devices.push({
-        id: deviceId,
-        name: light.name,
-        type: "light",
-        capabilities: capabilitySet.capabilities as string[],
-        state,
-        integration: "hue",
-        lastSeen: Date.now(),
-      });
-    }
-
     logger.info({ count: devices.length }, "Discovered Hue lights");
     return devices;
   }
 
   async execute(action: Action): Promise<void> {
-    const lightIndex = this.deviceMap.get(action.deviceId);
-    if (!lightIndex) {
+    const device = this.deviceMap.get(action.deviceId);
+    if (!device) {
       throw new Error(`Unknown Hue device: ${action.deviceId}`);
     }
 
-    const capabilitySet = this.capabilityMap.get(action.deviceId);
+    const { index: lightIndex, capabilitySet, state: deviceState } = device;
     const url = `${this.baseUrl}/lights/${lightIndex}/state`;
 
     let body: Record<string, unknown>;
 
     switch (action.type) {
       case "toggle": {
-        // Toggle always works — on/off is always present
         const stateRes = await this.localFetch(`${this.baseUrl}/lights/${lightIndex}`);
         const light = await this.readHueResponse<RawHueLight>(stateRes, "read light state");
+        // The index may have been reassigned while the read was in flight.
+        if (this.deviceMap.get(action.deviceId)?.index !== lightIndex ||
+            (light.uniqueid && hueDeviceId(light.uniqueid, lightIndex) !== action.deviceId)) {
+          throw new Error(`Hue light changed during toggle: ${action.deviceId}`);
+        }
         body = { on: !light.state.on };
         break;
       }
@@ -277,7 +293,7 @@ export class HueConnector implements Connector {
         break;
       }
       case "brightness": {
-        if (capabilitySet && !capabilitySet.hasBrightness) {
+        if (!capabilitySet.hasBrightness) {
           throw new Error(
             `Light '${action.deviceId}' does not support brightness (type: ${this.getLightType(action.deviceId)})`,
           );
@@ -290,7 +306,7 @@ export class HueConnector implements Connector {
         break;
       }
       case "color": {
-        if (!capabilitySet || !capabilitySet.hasColor) {
+        if (!capabilitySet.hasColor) {
           throw new Error(
             `Light '${action.deviceId}' does not support color (type: ${this.getLightType(action.deviceId)})`,
           );
@@ -301,14 +317,13 @@ export class HueConnector implements Connector {
         break;
       }
       case "color-temp": {
-        if (!capabilitySet || !capabilitySet.hasColorTemp) {
+        if (!capabilitySet.hasColorTemp) {
           throw new Error(
             `Light '${action.deviceId}' does not support color temperature (type: ${this.getLightType(action.deviceId)})`,
           );
         }
-        const deviceState = this.deviceStateMap.get(action.deviceId);
-        const ctMin = (deviceState?.ctMin as number) ?? 153;
-        const ctMax = (deviceState?.ctMax as number) ?? 500;
+        const ctMin = (deviceState.ctMin as number) ?? 153;
+        const ctMax = (deviceState.ctMax as number) ?? 500;
         const ct = clampCt(Number(action.params.ct ?? ctMin), ctMin, ctMax);
         body = { ct };
         break;
@@ -334,9 +349,10 @@ export class HueConnector implements Connector {
           method: "DELETE",
         });
         await this.assertHueActionSuccess(deleteRes, "delete");
-        this.deviceMap.delete(action.deviceId);
-        this.capabilityMap.delete(action.deviceId);
-        this.deviceStateMap.delete(action.deviceId);
+        if (this.deviceMap.get(action.deviceId)?.index === lightIndex) {
+          this.discoveryVersion++;
+          this.deviceMap.delete(action.deviceId);
+        }
         this.lastSuccessTimestamp = Date.now();
         this.healthStatus = { status: "connected", lastSeen: this.lastSuccessTimestamp };
         logger.info({ deviceId: action.deviceId }, "Hue light deleted from bridge");
@@ -367,7 +383,7 @@ export class HueConnector implements Connector {
   }
 
   private getLightType(deviceId: string): string {
-    const state = this.deviceStateMap.get(deviceId);
+    const state = this.deviceMap.get(deviceId)?.state;
     return (state?.lightType as string) ?? "unknown";
   }
 
@@ -384,7 +400,7 @@ export class HueConnector implements Connector {
    * device's capability set.
    */
   getActionCatalog(deviceId: string): CapabilityDescriptor[] | undefined {
-    const capabilitySet = this.capabilityMap.get(deviceId);
+    const capabilitySet = this.deviceMap.get(deviceId)?.capabilitySet;
     if (!capabilitySet) {
       return undefined;
     }
@@ -601,9 +617,8 @@ export class HueConnector implements Connector {
       clearInterval(this.searchPollTimer);
       this.searchPollTimer = null;
     }
+    this.discoveryVersion++;
     this.deviceMap.clear();
-    this.capabilityMap.clear();
-    this.deviceStateMap.clear();
     this.lastSuccessTimestamp = 0;
     this.healthStatus = { status: "disconnected", lastSeen: 0 };
     this.updatesAvailable = false;

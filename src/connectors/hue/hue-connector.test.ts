@@ -96,6 +96,13 @@ function setupConnectedAndDiscovered() {
   mockFetch.mockResolvedValueOnce({ ok: true, json: async () => MOCK_LIGHTS });
 }
 
+function deferNextHueResponse() {
+  let resolve!: (value: unknown) => void;
+  const body = new Promise<unknown>((done) => { resolve = done; });
+  mockFetch.mockResolvedValueOnce({ ok: true, json: () => body });
+  return resolve;
+}
+
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 describe("HueConnector", () => {
@@ -244,10 +251,73 @@ describe("HueConnector", () => {
       expect(devices[1].state.on).toBe(false);
     });
 
-    it("returns empty array when bridge returns empty", async () => {
+    it("retires the old light when a new uniqueid takes its bridge index", async () => {
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ "1": MOCK_LIGHTS["1"] }) });
+      await connector.discoverDevices();
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ "1": MOCK_LIGHTS["3"] }) });
+      const devices = await connector.discoverDevices();
+      expect(devices.map((d) => d.id)).toEqual([ID3]);
+
+      mockFetch.mockClear();
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => [{ success: {} }] });
+      await expect(connector.execute({ type: "on", deviceId: ID1, params: {} }))
+        .rejects.toThrow("Unknown Hue device");
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(connector.getActionCatalog(ID1)).toBeUndefined();
+      expect(connector.getActionCatalog(ID3)?.map((d) => d.type)).not.toContain("color");
+
+      await connector.execute({ type: "on", deviceId: ID3, params: {} });
+      expect(mockFetch).toHaveBeenCalledWith(
+        expect.stringMatching(/\/lights\/1\/state$/),
+        expect.objectContaining({ method: "PUT" }),
+      );
+    });
+
+    it("retires all lights when the bridge returns an empty inventory", async () => {
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => MOCK_LIGHTS });
+      await connector.discoverDevices();
       mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) });
       const devices = await connector.discoverDevices();
       expect(devices).toEqual([]);
+      expect(connector.getActionCatalog(ID1)).toBeUndefined();
+    });
+
+    it("keeps the last complete inventory and timestamp if a later entry fails to map", async () => {
+      const original = { ...MOCK_LIGHTS["1"], capabilities: { control: { ct: { min: 220, max: 400 } } } };
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ "1": original }) });
+      await connector.discoverDevices();
+      const { lastSeen } = connector.getHealthStatus();
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ "1": MOCK_LIGHTS["3"], "2": { ...MOCK_LIGHTS["2"], state: null } }),
+      });
+      await expect(connector.discoverDevices()).rejects.toThrow();
+      expect(connector.getHealthStatus()).toMatchObject({ status: "disconnected", lastSeen });
+      expect(connector.getActionCatalog(ID3)).toBeUndefined();
+      expect(connector.getActionCatalog(ID2)).toBeUndefined();
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => [{ success: {} }] });
+      await connector.execute({ type: "color-temp", deviceId: ID1, params: {} });
+      expect(JSON.parse(mockFetch.mock.calls.at(-1)![1].body)).toEqual({ ct: 220 });
+    });
+
+    it("rejects a malformed inventory instead of treating it as an empty bridge", async () => {
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => MOCK_LIGHTS });
+      await connector.discoverDevices();
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => [] });
+      await expect(connector.discoverDevices()).rejects.toThrow();
+      expect(connector.getActionCatalog(ID1)).toBeDefined();
+    });
+
+    it("does not restore an old route when overlapping discoveries finish out of order", async () => {
+      const finishOlderScan = deferNextHueResponse();
+      const first = connector.discoverDevices();
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ "1": MOCK_LIGHTS["3"] }) });
+      await connector.discoverDevices();
+      finishOlderScan({ "1": MOCK_LIGHTS["1"] });
+      await expect(first).rejects.toThrow(/superseded/i);
+      expect(connector.getHealthStatus().status).toBe("connected");
+      expect(connector.getActionCatalog(ID1)).toBeUndefined();
+      expect(connector.getActionCatalog(ID3)).toBeDefined();
     });
 
     it("throws and sets disconnected when bridge returns error", async () => {
@@ -301,6 +371,23 @@ describe("HueConnector", () => {
       );
       const body = JSON.parse(putCall![1].body);
       expect(body.on).toBe(true);
+    });
+
+    it("does not PUT a toggle if discovery reassigned the index while reading state", async () => {
+      const finishRead = deferNextHueResponse();
+      const toggle = connector.execute({ type: "toggle", deviceId: ID1, params: {} });
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ "1": MOCK_LIGHTS["3"] }) });
+      await connector.discoverDevices();
+      finishRead(MOCK_LIGHTS["1"]);
+      await expect(toggle).rejects.toThrow(/changed/i);
+      expect(mockFetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+    });
+
+    it("does not toggle a different uniqueid returned by the bridge", async () => {
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => MOCK_LIGHTS["3"] });
+      await expect(connector.execute({ type: "toggle", deviceId: ID1, params: {} }))
+        .rejects.toThrow(/changed/i);
+      expect(mockFetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
     });
 
     it("executes brightness action with clamping", async () => {

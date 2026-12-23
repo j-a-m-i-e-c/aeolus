@@ -11,6 +11,20 @@ import type { Device, Action } from "../../core/types.js";
 import { kasaPowerState } from "./kasa-power-state.js";
 import logger from "../../logger.js";
 
+function kasaId(nativeId: string): string {
+  return `kasa-${nativeId.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}`;
+}
+
+// The SDK keeps the selected outlet's relay in a child-specific cache. Its
+// sysInfo is shared with the entire strip, including after a successful write.
+function powerState(device: Record<string, unknown>): boolean {
+  if (device.childId != null) {
+    if (typeof device.relayState !== "boolean") throw new Error("Missing Kasa outlet state");
+    return device.relayState;
+  }
+  return kasaPowerState(device.sysInfo as Record<string, unknown> | undefined);
+}
+
 /**
  * Connector for TP-Link Kasa smart plugs, bulbs, and switches.
  *
@@ -22,6 +36,7 @@ export class KasaConnector implements Connector {
   private broadcastAddress: string;
   private discoveryTimeout: number;
   private discoveredDevices = new Map<string, unknown>();
+  private multiOutletParents = new Set<string>();
   private lastSuccessTimestamp = 0;
   private healthStatus: ConnectorHealthStatus = {
     status: "disconnected",
@@ -86,6 +101,7 @@ export class KasaConnector implements Connector {
     try {
       await new Promise<void>((resolve) => {
         client.startDiscovery({
+          breakoutChildren: true,
           broadcast: this.broadcastAddress,
           discoveryTimeout: this.discoveryTimeout,
         });
@@ -144,7 +160,7 @@ export class KasaConnector implements Connector {
       (device.deviceId as string) || (device.id as string) || (device.mac as string) || "";
     let deviceId: string;
     if (nativeId && nativeId.trim() !== "") {
-      deviceId = `kasa-${nativeId.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}`;
+      deviceId = kasaId(nativeId);
     } else {
       logger.warn(
         { host },
@@ -154,7 +170,21 @@ export class KasaConnector implements Connector {
     }
 
     const sysInfo = device.sysInfo as Record<string, unknown> | undefined;
-    const isOn = kasaPowerState(sysInfo);
+    const hasChildren = Array.isArray(sysInfo?.children) && sysInfo.children.length > 0;
+    if (hasChildren || device.childId != null) {
+      // A legacy parent binding cannot identify an outlet. Retire any cached
+      // parent handle without changing saved bindings or guessing a child.
+      this.multiOutletParents.add(deviceId);
+      this.discoveredDevices.delete(deviceId);
+      const child = device.childId;
+      if (typeof child !== "string" || !child.trim() || child !== device.id || kasaId(child) === deviceId) {
+        logger.warn({ deviceId }, "Skipping Kasa strip without a distinct outlet identity");
+        return null;
+      }
+      deviceId = kasaId(child);
+    }
+    if (this.multiOutletParents.has(deviceId)) return null;
+    const isOn = powerState(device);
 
     // Determine device type based on constructor name / deviceType field
     const constructorName = device.constructor?.name || "";
@@ -182,10 +212,11 @@ export class KasaConnector implements Connector {
     const emeter = device.emeter as Record<string, unknown> | undefined;
     if (emeter?.realtime) {
       const realtime = emeter.realtime as Record<string, unknown>;
-      state.voltage = realtime.voltage ?? 0;
-      state.current = realtime.current ?? 0;
-      state.power = realtime.power ?? 0;
-      state.totalConsumption = realtime.total ?? realtime.total_wh ?? 0;
+      for (const key of ["voltage", "current", "power"]) {
+        if (realtime[key] != null) state[key] = realtime[key];
+      }
+      const total = realtime.total ?? realtime.total_wh;
+      if (total != null) state.totalConsumption = total;
     }
 
     // Energy telemetry (voltage/current/power) is exposed as device state for
@@ -222,11 +253,7 @@ export class KasaConnector implements Connector {
 
     switch (action.type) {
       case "toggle": {
-        const sysInfo = device.sysInfo as Record<string, unknown> | undefined;
-        // Use the canonical helper so bulbs (light_state.on_off) toggle
-        // correctly, not just plugs (relay_state) — see H2.
-        const currentlyOn = kasaPowerState(sysInfo);
-        await setPowerState.call(device, !currentlyOn);
+        await setPowerState.call(device, !powerState(device));
         break;
       }
       case "on":
@@ -258,6 +285,7 @@ export class KasaConnector implements Connector {
    * implemented later, it must be added here and in `execute()` together.
    */
   getActionCatalog(deviceId: string): CapabilityDescriptor[] | undefined {
+    if (this.multiOutletParents.has(deviceId)) return [];
     if (!this.discoveredDevices.has(deviceId)) {
       return undefined;
     }
@@ -303,6 +331,7 @@ export class KasaConnector implements Connector {
       this.client = null;
     }
     this.discoveredDevices.clear();
+    this.multiOutletParents.clear();
     this.lastSuccessTimestamp = 0;
     this.healthStatus = { status: "disconnected", lastSeen: 0 };
     logger.info("Kasa connector disposed");
