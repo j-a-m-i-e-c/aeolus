@@ -2,7 +2,7 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { EventEmitter } from "node:events";
-import { DEVICE_STATE_CHANGE, AUTOMATION_FIRED, AUTOMATION_COMPLETED } from "../core/event-bus.js";
+import { DEVICE_STATE_CHANGE, AUTOMATION_FIRED, AUTOMATION_COMPLETED, AUTOMATION_EVENT, SHARED_STATE_CHANGE } from "../core/event-bus.js";
 import { AutomationEngine } from "./automation-engine.js";
 import { ExecutionRecorder } from "./execution-recorder.js";
 import { CommandResultCollector } from "./command-result-collector.js";
@@ -328,7 +328,51 @@ describe("AutomationEngine", () => {
       };
       engine.register(rule);
       engine.dispose();
-      // Should not throw
+      expect(engine.hasCronTimer(rule.id)).toBe(false);
+    });
+
+    it("detaches only this engine's listeners, even if an emission already took a listener snapshot", () => {
+      eventBus.once(DEVICE_STATE_CHANGE, () => engine.dispose());
+      const observer = vi.fn();
+      const events = [DEVICE_STATE_CHANGE, AUTOMATION_EVENT, SHARED_STATE_CHANGE];
+      for (const event of events) eventBus.on(event, observer);
+      const engine = new AutomationEngine(eventBus);
+      const condition = vi.fn(() => true);
+      const action = vi.fn();
+      engine.register({ id: "sensor", topic: makeEvent().topic, condition, action });
+      eventBus.emit(DEVICE_STATE_CHANGE, makeEvent());
+      engine.dispose();
+      for (const event of events) expect(eventBus.listeners(event)).toEqual([observer]);
+      eventBus.emit(DEVICE_STATE_CHANGE, makeEvent());
+      expect(observer).toHaveBeenCalledTimes(2);
+      expect(condition).not.toHaveBeenCalled();
+      expect(action).not.toHaveBeenCalled();
+    });
+
+    it("settles queued and late callers before the active action finishes, without replay", async () => {
+      const engine = new AutomationEngine(eventBus, { gateConfig: { maxActive: 1 } });
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const action = vi.fn(() => held);
+      for (const id of ["first", "second"]) engine.register({ id, topic: "test", action });
+      const active = engine.fire("first", makeEvent());
+      const queued = engine.fire("first", makeEvent({ deviceId: "queued" }));
+      const other = engine.fire("second", makeEvent());
+      try {
+        expect(engine.gateStats.queueDepths).toEqual({ first: 1, second: 1 });
+        engine.dispose();
+        engine.dispose();
+        expect(engine.gateStats).toEqual({ activeCount: 1, queueDepths: {} });
+        const late = engine.fire("first", makeEvent({ deviceId: "late" }));
+        for (const result of await Promise.all([queued, other, late])) {
+          expect(result).toMatchObject({ success: false, executionId: "", commandResults: [], failureReason: expect.stringMatching(/stopped/i) });
+        }
+      } finally {
+        release();
+      }
+      await expect(active).resolves.toMatchObject({ success: true });
+      await expect(engine.waitForIdle("first", 100)).resolves.toEqual({ idle: true, running: 0 });
+      expect(action).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -12,6 +12,7 @@ function makeRequest(overrides: Partial<ExecutionRequest> = {}): ExecutionReques
     // Forwarded rather than defaulted: its absence is what marks a request as a
     // discrete occurrence, so the helper has to be able to express both.
     coalesceKey: overrides.coalesceKey,
+    onError: overrides.onError,
     execute: overrides.execute ?? (() => new Promise(() => {})), // never resolves by default
   };
 }
@@ -181,6 +182,50 @@ describe("ExecutionGate", () => {
     });
   });
 
+  describe("escaped execution failures", () => {
+    it.each([
+      ["admitted", "throw"], ["admitted", "reject"],
+      ["queued", "throw"], ["queued", "reject"],
+    ])("%s execution with a synchronous throw or rejection (%s) reports once and frees its key", async (status, mode) => {
+      const report = vi.fn();
+      const gate = new ExecutionGate({ maxActive: 1 }, { onError: report });
+      const error = new Error("history unavailable");
+      const settle = vi.fn();
+      const execute = vi.fn(() => {
+        if (mode === "throw") throw error;
+        return Promise.reject(error);
+      });
+      let release!: () => void;
+      if (status === "queued") {
+        gate.submit(makeRequest({ deviceId: "blocker", execute: () => new Promise<void>(r => { release = r; }) }));
+      }
+      expect(gate.submit(makeRequest({ execute, onError: settle })).status).toBe(status);
+      if (status === "queued") release();
+      await expect(gate.waitForIdle("rule-1", 500)).resolves.toEqual({ idle: true, running: 0 });
+      expect(execute).toHaveBeenCalledOnce();
+      expect(settle.mock.calls).toEqual([[error]]);
+      expect(report.mock.calls).toEqual([["rule-1", error]]);
+      expect(gate.stats()).toEqual({ activeCount: 0, queueDepths: {} });
+      // An explicit new request may reuse the failed execution's key.
+      expect(gate.submit(makeRequest()).status).toBe("admitted");
+    });
+
+    it("drains the next request even when failure hooks throw or reject", async () => {
+      const report = vi.fn(async () => { throw new Error("logging failed"); });
+      const settle = vi.fn(() => { throw new Error("caller failed"); });
+      const gate = new ExecutionGate({ maxActive: 1 }, { onError: report });
+      const complete = vi.spyOn(gate, "complete");
+      const next = vi.fn(async () => {});
+      gate.submit(makeRequest({ execute: async () => { throw new Error("action failed"); }, onError: settle }));
+      expect(gate.submit(makeRequest({ deviceId: "next", execute: next })).status).toBe("queued");
+      await expect(gate.waitForIdle("rule-1", 500)).resolves.toEqual({ idle: true, running: 0 });
+      expect(settle).toHaveBeenCalledOnce();
+      expect(report).toHaveBeenCalledOnce();
+      expect(next).toHaveBeenCalledOnce();
+      expect(complete).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe("complete — slot release and drain", () => {
     it("is idempotent for unknown/stale handles", () => {
       const gate = new ExecutionGate();
@@ -314,6 +359,71 @@ describe("ExecutionGate superseded requests and idle waits (F2-D2)", () => {
     const done = new Promise<void>((r) => { finish = r; });
     return { execute: vi.fn(() => done), finish };
   }
+
+  it("drops a request if its eligibility check throws, releases its key and continues draining", async () => {
+    const failure = new Error("approval store unavailable");
+    const onError = vi.fn(() => { throw new Error("reporter failed"); });
+    const gate = new ExecutionGate({ maxActive: 1 }, { onError });
+    const running = held();
+    const execute = vi.fn(async () => {});
+    const onSuperseded = vi.fn();
+    const next = vi.fn(async () => {});
+    const first = gate.submit(makeRequest({ execute: running.execute }));
+    const request = makeRequest({ deviceId: "pending", execute });
+    gate.submit({ ...request, isCurrent: () => { throw failure; }, onSuperseded });
+    gate.submit(makeRequest({ deviceId: "next", execute: next }));
+    if (first.status !== "admitted") throw new Error("expected first request to start");
+    gate.complete(first.handle);
+    running.finish();
+    expect(onError).toHaveBeenCalledWith("rule-1", failure);
+    expect(onSuperseded).toHaveBeenCalledTimes(1);
+    expect(execute).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(1);
+    await expect(gate.waitForIdle("rule-1", 100)).resolves.toEqual({ idle: true, running: 0 });
+    expect(gate.submit(request).status).toBe("admitted");
+    await gate.waitForIdle("rule-1", 100);
+  });
+
+  it("settles the rest of the queue even if a cancellation observer fails", async () => {
+    const gate = new ExecutionGate({ maxActive: 1 }, {
+      onSupersede: () => { throw new Error("logging failed"); },
+    });
+    const running = held();
+    const first = vi.fn(() => { throw new Error("metrics failed"); });
+    const second = vi.fn();
+    const third = vi.fn();
+    gate.submit(makeRequest({ execute: running.execute }));
+    gate.submit({ ...makeRequest({ deviceId: "first" }), onSuperseded: first });
+    gate.submit({ ...makeRequest({ deviceId: "second" }), onSuperseded: second });
+    gate.submit({ ...makeRequest({ ruleId: "other" }), onSuperseded: third });
+    try {
+      gate.stop();
+      gate.stop();
+      for (const hook of [first, second, third]) expect(hook).toHaveBeenCalledTimes(1);
+      expect(gate.stats()).toEqual({ activeCount: 1, queueDepths: {} });
+    } finally {
+      running.finish();
+    }
+    await expect(gate.waitForIdle("rule-1", 100)).resolves.toEqual({ idle: true, running: 0 });
+  });
+
+  it("cannot promote an entry when its recheck stops the gate or a cancellation hook resubmits", async () => {
+    const gate = new ExecutionGate({ maxActive: 1 });
+    const running = held();
+    const execute = vi.fn(async () => {});
+    const onSuperseded = vi.fn(() => gate.submit(makeRequest({ deviceId: "late", execute })));
+    gate.submit(makeRequest({ execute: running.execute }));
+    gate.submit({
+      ...makeRequest({ deviceId: "pending", execute }),
+      isCurrent: () => { gate.stop(); return true; },
+      onSuperseded,
+    });
+    running.finish();
+    await expect(gate.waitForIdle("rule-1", 100)).resolves.toEqual({ idle: true, running: 0 });
+    expect(onSuperseded).toHaveBeenCalledTimes(1);
+    expect(onSuperseded).toHaveReturnedWith({ status: "dropped", reason: "stopped" });
+    expect(execute).not.toHaveBeenCalled();
+  });
 
   it("purge drops a rule's queued requests, settles their callers, and leaves running and other rules' work alone", async () => {
     const onSupersede = vi.fn();

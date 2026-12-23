@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
+import logger from "../logger.js";
 import { DataStore } from "./data-store.js";
 
 vi.mock("../logger.js", () => ({
@@ -258,13 +259,53 @@ describe("DataStore — retention enforcement", () => {
       expect(listener).not.toHaveBeenCalled();
     });
 
+    it.each(["a", "b"])("rolls back both limits when eviction of %s is silently skipped", collection => {
+      const before = snapshot();
+      const listener = vi.fn();
+      eventBus.on("data-store:write", listener);
+      db.exec(`CREATE TEMP TRIGGER keep_row BEFORE DELETE ON ds_records
+        WHEN OLD.collection = '${collection}' BEGIN SELECT RAISE(IGNORE); END`);
+      expect(() => dataStore.write("b", { v: 3 })).toThrow(/eviction/i);
+      expect(snapshot()).toEqual(before);
+      expect(listener).not.toHaveBeenCalled();
+    });
+
+    it("refuses a write if automatic collection creation is silently skipped", () => {
+      dataStore.updateConfig({ maxCollections: 3 });
+      db.pragma("foreign_keys = OFF");
+      const before = snapshot();
+      db.exec("CREATE TEMP TRIGGER skip_create BEFORE INSERT ON ds_collections BEGIN SELECT RAISE(IGNORE); END");
+      expect(() => dataStore.write("c", { v: 3 })).toThrow(/not created/);
+      expect(snapshot()).toEqual(before);
+    });
+
+    it("keeps collection metadata if a record could not be deleted", () => {
+      db.pragma("foreign_keys = OFF");
+      const before = snapshot();
+      db.exec("CREATE TEMP TRIGGER keep_record BEFORE DELETE ON ds_records BEGIN SELECT RAISE(IGNORE); END");
+      expect(() => dataStore.deleteCollection("b")).toThrow(/not deleted/);
+      expect(snapshot()).toEqual(before);
+    });
+
+    it("reports listener errors separately from a committed write or deletion", () => {
+      const listener = vi.fn(() => { throw new Error("private payload"); });
+      eventBus.on("data-store:write", listener);
+      eventBus.on("data-store:collection-deleted", listener);
+      vi.mocked(logger.error).mockClear();
+      dataStore.write("b", { v: 3 });
+      expect(dataStore.query("b")).toMatchObject({ total: 1, records: [{ payload: { v: 3 } }] });
+      dataStore.deleteCollection("b");
+      expect(dataStore.listCollections().map(row => row.name)).toEqual(["a"]);
+      expect(listener).toHaveBeenCalledTimes(2);
+      expect(logger.error).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain("private payload");
+    });
+
     it("keeps both limits and announces the new record only after commit", () => {
-      const listener = vi.fn(() => {
-        expect(db.inTransaction).toBe(false);
-        expect(dataStore.getStats().totalRecords).toBe(1);
-      });
+      const listener = vi.fn(() => ({ inTransaction: db.inTransaction, total: dataStore.getStats().totalRecords }));
       eventBus.on("data-store:write", listener);
       dataStore.write("b", { v: 3 }, { timestamp: 3000 });
+      expect(listener).toHaveReturnedWith({ inTransaction: false, total: 1 });
       expect(listener).toHaveBeenCalledExactlyOnceWith({
         collection: "b",
         record: { id: 3, collection: "b", payload: { v: 3 }, tags: {}, timestamp: 3000 },

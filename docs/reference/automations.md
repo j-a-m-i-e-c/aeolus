@@ -679,6 +679,10 @@ Source: `src/automations/automation-event-service.ts`, `src/automations/event-co
 
 Runs are written to SQLite (`execution_history`) and the most recent 200 are also held in memory for the dashboard. Execution history is kept for 7 days by default; completed command evidence is retained indefinitely without automatic pruning. See [history retention](data-and-storage.md#history-retention). Only the live pending-command registry is process memory.
 
+When a history write fails, the engine logs the rule and execution IDs. The completion event and the manual fire API response include `historyRecorded: false`. The `success` field still describes the execution. The engine keeps the prior history intact and never replays an action to repair a missing entry. Check the device and its command evidence before retrying.
+
+Shutdown stops new automation runs and cancels queued runs before they start. An action already in progress can still affect its device. Shutdown does not guarantee that the action finishes before the process exits.
+
 ## Main source files
 
 ```text

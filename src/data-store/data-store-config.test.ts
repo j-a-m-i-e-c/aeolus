@@ -345,10 +345,7 @@ describe("DataStore — Schema and Config", () => {
   it("keeps records if collection deletion fails and signals only a committed deletion", () => {
     const store = new DataStore(db, eventBus, { enabled: true });
     store.write("tank", { level: 42 });
-    const listener = vi.fn(() => {
-      expect(db.inTransaction).toBe(false);
-      expect(store.getStats()).toMatchObject({ totalCollections: 0, totalRecords: 0 });
-    });
+    const listener = vi.fn(() => ({ inTransaction: db.inTransaction, stats: store.getStats() }));
     eventBus.on("data-store:collection-deleted", listener);
     db.exec(`CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON ds_collections
       BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END`);
@@ -358,6 +355,9 @@ describe("DataStore — Schema and Config", () => {
     db.exec("DROP TRIGGER fail_delete");
     store.deleteCollection("tank");
     expect(listener).toHaveBeenCalledExactlyOnceWith({ collection: "tank" });
+    expect(listener).toHaveReturnedWith({
+      inTransaction: false, stats: expect.objectContaining({ totalCollections: 0, totalRecords: 0 }),
+    });
   });
 
   describe("maxCollections enforcement on the auto-create write path", () => {

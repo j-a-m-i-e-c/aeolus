@@ -8,7 +8,7 @@
 import type { Database as DatabaseType } from "better-sqlite3";
 import type { EventEmitter } from "node:events";
 import logger from "../logger.js";
-import { DATA_STORE_QUERY } from "../core/event-bus.js";
+import { DATA_STORE_COLLECTION_DELETED, DATA_STORE_QUERY, DATA_STORE_WRITE } from "../core/event-bus.js";
 import { SharedStateStore } from "../shared-state/shared-state-store.js";
 import { parseDuration } from "./duration.js";
 
@@ -309,11 +309,12 @@ export class DataStore {
       const total = this.db.prepare("SELECT COUNT(*) as cnt FROM ds_records").get() as { cnt: number };
       const globalEvicted = Math.max(0, total.cnt - maxRecordsByStorage + 1);
       if (globalEvicted > 0) {
-        this.db.prepare(
+        const removed = this.db.prepare(
           `DELETE FROM ds_records WHERE id IN (
             SELECT id FROM ds_records ORDER BY timestamp ASC, id ASC LIMIT ?
           )`,
         ).run(globalEvicted);
+        if (removed.changes !== globalEvicted) throw new Error("Incomplete global FIFO eviction");
       }
 
       // The global eviction may already have made room in this collection.
@@ -322,11 +323,12 @@ export class DataStore {
       ).get(collection) as { cnt: number };
       const collectionEvicted = Math.max(0, current.cnt - this.config.maxRecordsPerCollection + 1);
       if (collectionEvicted > 0) {
-        this.db.prepare(
+        const removed = this.db.prepare(
           `DELETE FROM ds_records WHERE id IN (
             SELECT id FROM ds_records WHERE collection = ? ORDER BY timestamp ASC, id ASC LIMIT ?
           )`
         ).run(collection, collectionEvicted);
+        if (removed.changes !== collectionEvicted) throw new Error("Incomplete collection FIFO eviction");
       }
 
       const result = this.db.prepare(
@@ -358,8 +360,17 @@ export class DataStore {
       timestamp,
     };
 
-    // Emit event on eventBus
-    this.eventBus.emit("data-store:write", { collection, record });
+    this.notifyCommitted(DATA_STORE_WRITE, { collection, record });
+  }
+
+  /** A subscriber failure cannot undo a committed change. Retrying could duplicate it. */
+  private notifyCommitted(event: typeof DATA_STORE_WRITE | typeof DATA_STORE_COLLECTION_DELETED,
+    payload: { collection: string; record?: DataRecord }): void {
+    try {
+      this.eventBus.emit(event, payload);
+    } catch {
+      logger.error({ event, recordId: payload.record?.id }, "Data Store notification failed after commit");
+    }
   }
 
   query(collection: string, options?: QueryOptions): QueryResult {
@@ -651,9 +662,10 @@ export class DataStore {
     }
 
     const now = Date.now();
-    this.db.prepare(
+    const created = this.db.prepare(
       "INSERT INTO ds_collections (name, description, retention_days, created_at, updated_at) VALUES (?, ?, ?, ?, ?)"
     ).run(name, description ?? null, retentionDays ?? null, now, now);
+    if (created.changes !== 1) throw new Error("Data Store collection was not created");
   }
 
   updateCollection(name: string, updates: { description?: string; retentionDays?: number | null }): void {
@@ -688,11 +700,14 @@ export class DataStore {
     this.db.transaction(() => {
       // Some callers use connections with foreign key cascades disabled.
       this.db.prepare("DELETE FROM ds_records WHERE collection = ?").run(name);
+      if (this.db.prepare("SELECT 1 FROM ds_records WHERE collection = ? LIMIT 1").get(name)) {
+        throw new Error("Data Store records were not deleted");
+      }
       const result = this.db.prepare("DELETE FROM ds_collections WHERE name = ?").run(name);
       if (result.changes !== 1) throw new Error(`Collection not found: ${name}`);
     })();
 
-    this.eventBus.emit("data-store:collection-deleted", { collection: name });
+    this.notifyCommitted(DATA_STORE_COLLECTION_DELETED, { collection: name });
   }
 
   listCollections(): CollectionMetadata[] {
