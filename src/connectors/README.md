@@ -2,7 +2,11 @@
 
 Build connectors to integrate external device ecosystems into Aeolus. A connector bridges a third-party protocol such as Hue, Kasa, Zigbee or Z-Wave into the Aeolus device model. Connector devices appear in the Device Grid and can be targeted by automations. A bundled connector must be added to `BUNDLED_CONNECTOR_MODULES` in `src/connectors/bundled.ts` (registered by `src/index.ts`); the connector contract itself does not require changes to the registry or manager. For connector-specific controls such as colour pickers or energy statistics, you can optionally add a frontend pane component.
 
-## Quick Start
+## Choose a distribution path
+
+For a private polling connector, start with the [standalone SDK example](../../examples/polling-connector/README.md) and [custom image guide](../../scripts/connector-sdk/README.md). You can build your own image without editing core source or submitting an upstream PR. The code runs with backend and offline CLI privileges.
+
+## Quick start for a bundled connector
 
 ```bash
 # 1. Copy the template

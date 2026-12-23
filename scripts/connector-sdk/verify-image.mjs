@@ -11,6 +11,13 @@ import { lock, recipe, stage } from "./private-image.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const src = join(root, "src");
+const [mode, baseline, custom] = process.argv.slice(2);
+if (process.argv.length !== 2) {
+  assert.equal(process.argv.length, 5);
+  assert.equal(mode, "--images");
+  for (const image of [baseline, custom]) assert.match(image, /^sha256:[a-f0-9]{64}$/);
+  assert.notEqual(baseline, custom);
+}
 const dir = mkdtempSync(join(root, ".private-test-"));
 const file = "example.tgz";
 const output = join(dir, "out");
@@ -65,9 +72,10 @@ function checkMissingDeviceTypes(pin) {
 
 async function checkRotation(backend, secrets, keys, config) {
   const entry = join(src, "cli/aeolus-secrets.ts");
-  const native = await compile(entry, "native-cli");
-  const built = await compile(entry, "private-cli", true);
+  const native = baseline ?? await compile(entry, "native-cli");
+  const built = custom ?? await compile(entry, "private-cli", true);
   mkdirSync(join(dir, "data"));
+  mkdirSync(join(dir, "secrets"), { mode: 0o700 });
   const file = join(dir, "data", "disposable.db");
   const ring = join(dir, "secrets", "keyring.json");
   const fixtures = await bundle(join(src, "__test-helpers__/secrets-fixtures.ts"), "fixtures");
@@ -80,10 +88,19 @@ async function checkRotation(backend, secrets, keys, config) {
   }
 
   function run(cli, command, refusal) {
-    const result = spawnSync(process.execPath, [cli, command, "--db", file, "--keyring", ring], {
-      cwd: dir, encoding: "utf8", timeout: 5000,
-      env: { SystemRoot: process.env.SystemRoot, NODE_ENV: "test" },
-    });
+    const options = { cwd: dir, encoding: "utf8", timeout: mode ? 60_000 : 5000 };
+    const result = mode
+      ? spawnSync("docker", [
+        "run", "--rm", "--network", "none", "--read-only", "--cap-drop=ALL",
+        "--user", process.getuid() + ":" + process.getgid(), "--entrypoint", "node",
+        "--mount", "type=bind,src=" + join(dir, "data") + ",dst=/app/data",
+        "--mount", "type=bind,src=" + join(dir, "secrets") + ",dst=/app/secrets",
+        cli, "dist/cli/aeolus-secrets.js", command,
+        "--db", "/app/data/disposable.db", "--keyring", "/app/secrets/keyring.json",
+      ], options)
+      : spawnSync(process.execPath, [cli, command, "--db", file, "--keyring", ring], {
+        ...options, env: { SystemRoot: process.env.SystemRoot, NODE_ENV: "test" },
+      });
     if (result.error) throw result.error;
     assert.equal(result.signal, null);
     assert.ok(!(result.stdout + result.stderr).includes(config.token));

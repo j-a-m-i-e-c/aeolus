@@ -137,3 +137,70 @@ describe("an Aeolus Remote consumer of a suspended publisher", () => {
     await stopPublisher();
   });
 });
+
+describe("read-only multi-site pilot", () => {
+  realIt("isolates route grants through rotation, revocation and a publisher restart", async () => {
+    await startPublisher();
+    const publications = createProjectApiStore(db);
+    const access = createApiAccessStore(db);
+    const origin = `http://127.0.0.1:${port}`;
+    const settings = (route: string, apiKey: string) => ({
+      baseUrl: origin, endpointPath: `/api/exposed/v1/site-a/${route}`, apiKey, allowPlaintextHttp: true,
+    });
+    const consumers: AeolusRemoteConnector[] = [];
+    function connect(route: string, apiKey: string, id: string) {
+      const consumer = new AeolusRemoteConnector(settings(route, apiKey), id);
+      consumers.push(consumer);
+      return consumer;
+    }
+    const read = async (consumer: AeolusRemoteConnector) => (await consumer.discoverDevices())[0]!.state;
+    try {
+      publications.setSlug("a1", "site-a", ADMIN);
+      const routes = ["level", "capacity"].map(id => ({
+        id, method: "GET", path: "/" + id, handler: id, response: { type: "object" },
+      }));
+      const api = (await compileProjectApi([
+        { path: "api/routes.json", content: JSON.stringify({ version: 1, routes }) },
+        { path: "api/handlers.ts", content: `
+          export function level() { return { percent: state.get("level") }; }
+          export function capacity() { return { litres: 5000 }; }
+        ` },
+      ]))!;
+      publications.publish("a1", api, 1, api.contentHash, ADMIN);
+      const meter = access.createClient("Meter", ADMIN);
+      const inventory = access.createClient("Inventory", ADMIN);
+      const old = access.issueKey(meter.id, null, ADMIN);
+      const other = access.issueKey(inventory.id, null, ADMIN);
+      access.grant(meter.id, "a1", "level", ADMIN);
+      access.grant(inventory.id, "a1", "capacity", ADMIN);
+      const level = connect("level", old.key, "level");
+      const capacity = connect("capacity", other.key, "capacity");
+      const hidden = { httpStatus: 404, stale: true, data: null, staleReason: "not-found-or-not-granted" };
+      const freshLevel = { data: { percent: 61 }, stale: false };
+      const freshCapacity = { data: { litres: 5000 }, stale: false };
+      expect(await read(level)).toMatchObject(freshLevel);
+      expect(await read(capacity)).toMatchObject(freshCapacity);
+      expect(await read(connect("capacity", old.key, "crossed"))).toMatchObject(hidden);
+      expect(await read(connect("missing", old.key, "missing"))).toMatchObject(hidden);
+
+      const replacement = access.issueKey(meter.id, null, ADMIN);
+      access.revokeKey(meter.id, old.credential.id, ADMIN);
+      expect(await read(level)).toMatchObject({ httpStatus: 401, stale: true, data: null });
+      level.onConfigUpdate(settings("level", replacement.key));
+      expect(await read(level)).toMatchObject(freshLevel);
+      expect(access.revokeGrant(meter.id, "a1", "level", ADMIN)).toBe(true);
+      expect(await read(level)).toMatchObject(hidden);
+      expect(await read(capacity)).toMatchObject(freshCapacity);
+
+      await stopPublisher();
+      db.close();
+      db = open();
+      await startPublisher();
+      expect(await read(level)).toMatchObject(hidden);
+      expect(await read(capacity)).toMatchObject(freshCapacity);
+    } finally {
+      await Promise.all(consumers.map(consumer => consumer.dispose()));
+      if (server.listening) await stopPublisher();
+    }
+  });
+});

@@ -2,7 +2,7 @@
 
 Connectors adapt local products and APIs to the Aeolus device model. Hue, Kasa and Aeolus Remote are bundled.
 
-For implementation steps, use the [connector developer guide](../../src/connectors/README.md).
+Use the [connector developer guide](../../src/connectors/README.md) for bundled connectors or the [private image guide](../../scripts/connector-sdk/README.md) for an external polling connector. See the [validation session](connector-validation.md) for image recovery and read-only multi-site checks.
 
 ## Module contract
 
