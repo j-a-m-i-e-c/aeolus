@@ -89,7 +89,9 @@ See [Add an MQTT device](how-to/add-mqtt-device.md).
 
 ## 2. Receive commands
 
-An actuator subscribes to a command topic and publishes its resulting state on a normal state topic.
+Give each actuator its own topic pair. The extractor publishes to `switch/workshop/extractor/state`
+and listens on `switch/workshop/extractor/set`. A second switch can use `switch/workshop/fan/state`
+and `switch/workshop/fan/set`.
 
 ```cpp
 #include <WiFi.h>
@@ -101,7 +103,7 @@ WiFiClient wifi;
 PubSubClient mqtt(wifi);
 
 const char* COMMAND_TOPIC = "switch/workshop/extractor/set";
-const char* STATE_TOPIC = "switch/workshop/extractor";
+const char* STATE_TOPIC = "switch/workshop/extractor/state";
 
 void publishState() {
   const bool on = digitalRead(RELAY_PIN) == HIGH;
@@ -152,71 +154,78 @@ void loop() {
 }
 ```
 
-Publishing state after a command lets the dashboard and automations see what the device reports.
+This sketch accepts the compact JSON commands `{"on":true}` and `{"on":false}`. The dashboard toggle
+sends `{"actionType":"toggle"}`, which leaves this relay unchanged. The sketch publishes its current
+state even when it ignores a command. Use the Logic example below to set an explicit value.
 
 ## Command topic selection
 
-For an MQTT device action, Aeolus uses:
+Aeolus resolves the first available command destination in this order.
 
-1. an explicit `commandTopic` on the device when available;
-2. otherwise the state topic with its last segment replaced by `set`;
-3. otherwise `{deviceId}/set`.
+1. An explicit `commandTopic` on the device.
+2. A string `commandTopic` in the device's reported state.
+3. The stored state topic (or a string `state.topic`) with its final segment replaced by `set`.
+4. `{deviceId}/set` when there is no state topic.
 
-Aeolus persists the original MQTT state topic, so this routing remains exact across a restart. Device IDs are
-human-readable where possible; if two different topics would produce the same legacy ID, Aeolus gives the second one
-a deterministic hash suffix rather than merging their state.
+| State topic | Derived command destination |
+|---|---|
+| `switch/workshop/extractor/state` | `switch/workshop/extractor/set` |
+| `switch/workshop/fan/state` | `switch/workshop/fan/set` |
+| `switch/workshop/extractor` | `switch/workshop/set` |
+| `switch/workshop/fan` | `switch/workshop/set` |
 
-For example:
+The last two devices have different IDs and share a destination. Open the MQTT device details
+and expand **Routing and example payloads**. Check the destination and payload against the firmware
+before sending a command. The shared destination warning covers only devices you can see.
 
-```text
-sensor/workshop/fan/state
-```
+Changing a state topic can create a new device. Review saved bindings before changing existing firmware.
 
-becomes:
-
-```text
-sensor/workshop/fan/set
-```
-
-Choose topic shapes deliberately when the derived form is not suitable.
+Aeolus stores the original state topic across restarts. If two topics produce the same readable ID,
+the second device receives a deterministic hash suffix. Use the ID displayed in Aeolus.
 
 ## Sending commands
 
 ### Preferred: device action
 
-Free-form Logic can target the registered device rather than hardcoding the transport:
+Use this example in `logic/index.ts`, targeting the registered device by ID. With the example
+firmware and no acknowledgement profile, success means that Aeolus handed the message to
+its MQTT client.
 
-```javascript
-const result = await devices.action(
-  "switch-workshop-extractor",
-  "command",
-  {
-    payload: { on: true }
-  }
-);
-
-if (!result.success) {
-  log.error(result.error ?? "Extractor command failed");
+```ts
+export default async function run() {
+  const result = await devices.action(
+    "switch-workshop-extractor-state",
+    "command",
+    { payload: { on: true } }
+  );
+  if (!result.success) throw new Error(result.error ?? "Extractor command failed");
 }
 ```
 
-The exact device ID is visible in Aeolus. MQTT devices expose a `command` action in their action catalog.
+To wait for a matching state report, use this alternative. The condition crosses the Logic sandbox
+as plain data. A JavaScript predicate function cannot be transferred.
 
-To wait for a state reported by the same device:
-
-```javascript
-const result = await devices.action(
-  "switch-workshop-extractor",
-  "command",
-  { payload: { on: true } },
-  {
-    condition: state => state.on === true,
-    timeoutMs: 5000
+```ts
+export default async function run() {
+  const result = await devices.action(
+    "switch-workshop-extractor-state",
+    "command",
+    { payload: { on: true } },
+    {
+      tier: "observed",
+      condition: { field: "on", op: "eq", value: true },
+      timeoutMs: 5000
+    }
+  );
+  if (result.lifecycleState !== "OBSERVED") {
+    throw new Error(result.error ?? "No matching relay state");
   }
-);
+}
 ```
 
-Confirmation can also observe another device. A pump command could, for example, wait for a flow sensor rather than trusting a relay state.
+A matching relay report only establishes what the device reported. To check the physical effect,
+set `deviceId` in the options to an independent sensor and use a condition on its measurement,
+such as airflow.
 
 ### Raw MQTT publish
 
@@ -247,7 +256,8 @@ curl -X POST http://aeolus.local:3001/api/mqtt/publish \
   }'
 ```
 
-This is also a raw publish path.
+This raw publish example requires an account allowed to publish outside the user namespace.
+It bypasses device action tracking.
 
 ## Testing without hardware
 
@@ -279,13 +289,15 @@ Add `-u` and `-P` when broker authentication is enabled.
 
 ## Command acknowledgement (optional)
 
-For most devices, publishing state after handling a command is all you need. Aeolus can observe the state change and confirm the action worked — no extra firmware logic required.
-
-If you need stronger guarantees for critical equipment (pumps, valves, access control), your firmware can acknowledge commands directly. This tells Aeolus the device received and acted on a specific command, rather than inferring it from state.
+The extractor sketch above publishes state only. Firmware that can reply to a specific request can
+also report success or failure using a correlation ID. An acknowledgement alone cannot establish
+that a fan moved air or a pump moved water.
 
 ### How it works
 
-When Aeolus sends a command to an ack-capable device, the payload includes a correlation envelope:
+For example, a pump might accept `{ payload: { action: "on", params: { speed: 100 } } }`.
+When its profile supports acknowledgements and the command requests a tracked tier, Aeolus adds
+the correlation ID and response topic to the JSON object and MQTT 5 properties.
 
 ```json
 {
@@ -315,13 +327,15 @@ Or on failure:
 }
 ```
 
-That's the entire protocol. Aeolus matches the correlation ID back to the pending command and advances it to the `ACKNOWLEDGED` lifecycle state.
+Aeolus matches a timely reply to a pending command by correlation ID. A successful acknowledgement
+completes an `acknowledged` wait. A reported failure fails the command. An `observed` wait for
+another device still needs a matching reading from that device.
 
 ### Enable acknowledgement on the device
 
-A generic MQTT device is dispatch-only until you tell Aeolus it can acknowledge.
-Configure its **MQTT command profile** so the correlation envelope is sent and
-the acknowledged tier becomes available:
+A generic MQTT device can use state observation without an acknowledgement profile. Enable
+acknowledgements only when the firmware implements replies. The following example configures
+the command profile for a device with the ID `pump-01`.
 
 ```bash
 curl -X PUT http://aeolus.local:3001/api/devices/pump-01/mqtt-command-profile \
@@ -336,13 +350,15 @@ curl -X PUT http://aeolus.local:3001/api/devices/pump-01/mqtt-command-profile \
   }'
 ```
 
-- `acknowledgement.supported` — `true` turns on the correlation envelope and the
-  `acknowledged` completion tier for this device.
+- `acknowledgement.supported` — `true` enables the `acknowledged` tier. An explicit
+  `dispatch` request still sends the original payload without correlation fields.
 - `acknowledgement.responseTopic` — the topic the device publishes its ack on.
-  Optional; defaults to `aeolus/acks/<deviceId>`. Must be a concrete topic
-  (no `+`/`#` wildcards).
-- `acknowledgement.ackIndicatorValues` — optional. Values of a `status` field
-  that count as acknowledgement when the device does not send `success: true`.
+  The default is `aeolus/acks/<deviceId>`. Use a concrete topic under `aeolus/acks/` without
+  wildcards. Aeolus listens on `aeolus/acks/#` and routes replies by that prefix. A topic such
+  as `switch/workshop/extractor/ack` can be saved but will not reach the acknowledgement tracker.
+- `acknowledgement.ackIndicatorField` — the reply field to check, defaulting to `status`.
+- `acknowledgement.ackIndicatorValues` — accepted string values for that field. Without a list,
+  any nonempty string counts. A boolean `success: false` takes precedence and fails the command.
 - `qos` — optional MQTT QoS (`0`, `1`, or `2`) for the device-command publish.
 
 The profile survives restart. `GET` the same path to read it back; send an empty
@@ -384,13 +400,12 @@ void onCommand(char* topic, byte* payload, unsigned int length) {
 
 If `correlationId` is absent, the command came without requesting an ack — just handle it normally.
 
-### When to use this
+### Choose the evidence you need
 
-- Fire-and-forget (`dispatch` tier) is fine for lights, notifications, non-critical switches
-- State observation (`observed` tier) works when a sensor can confirm the effect — no firmware changes needed
-- Direct acknowledgement (`acknowledged` tier) is for when you need the device itself to confirm, and no external sensor can observe the result
-
-Most setups won't need ack. Start with state observation for anything critical, and add ack only where observation isn't practical.
+- `dispatch` records the handoff to the MQTT client.
+- `acknowledged` waits for a correlated reply from the device.
+- `observed` waits for a report that satisfies the requested condition. Choose an independent
+  measurement when the relay output alone cannot establish the effect.
 
 ## Further reading
 

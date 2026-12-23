@@ -5,6 +5,7 @@ import type { Device, Action, ActionResult } from "../core/types.js";
 import type { CapabilityDescriptor, AcknowledgementCapability } from "./connector.interface.js";
 import { CAPABILITY_ACTION_MAP, MQTT_COMMAND_DESCRIPTOR } from "./capability-action-map.js";
 import type { ConnectorRegistry } from "./connector-registry.js";
+import { encodeCommandPayload, resolveCommandTopic } from "../mqtt/command-routing.js";
 import type { MqttService } from "../mqtt/mqtt-service.js";
 import type { ManagedInstance } from "./connector-manager.js";
 import logger from "../logger.js";
@@ -327,34 +328,8 @@ export class ActionRouter {
       return { success: false, error: "MQTT broker not connected", failureKind: "transport" };
     }
 
-    // Derive command topic: replace last segment with "set", or use explicit commandTopic
-    const topic = device.topic
-      ?? (typeof device.state.topic === "string" ? device.state.topic : undefined);
-
-    const explicitCommandTopic = device.commandTopic
-      ?? (typeof device.state.commandTopic === "string" ? device.state.commandTopic : undefined);
-
-    const commandTopic = explicitCommandTopic
-      ?? (topic ? topic.split("/").slice(0, -1).concat("set").join("/") : `${device.id}/set`);
-
-    // Determine payload; mirror correlation fields into the JSON body when present.
-    let payload: string;
-    if (correlation) {
-      const base = action.params.payload !== undefined && typeof action.params.payload === "object" && action.params.payload !== null
-        ? (action.params.payload as Record<string, unknown>)
-        : action.params;
-      payload = JSON.stringify({
-        ...base,
-        correlationId: correlation.correlationId,
-        responseTopic: correlation.responseTopic,
-      });
-    } else {
-      payload = action.params.payload !== undefined
-        ? (typeof action.params.payload === "string"
-            ? action.params.payload
-            : JSON.stringify(action.params.payload))
-        : JSON.stringify(action.params);
-    }
+    const { commandTopic } = resolveCommandTopic(device);
+    const payload = encodeCommandPayload(action.params, correlation);
 
     // Honour a device-configured MQTT QoS for the command publish; default
     // behaviour is unchanged when no profile QoS is set (phase-1 Req 2.8).

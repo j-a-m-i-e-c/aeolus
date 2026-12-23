@@ -37,6 +37,21 @@ export async function fetchDevice(id: string) {
   return request<Record<string, unknown>>(`/api/devices/${id}`);
 }
 
+export interface MqttPreview {
+  commandTopic: string;
+  source: "device" | "telemetry" | "state-topic" | "id";
+  qos: 0 | 1 | 2;
+  sharedWithVisibleDevice: boolean;
+  examples: Array<{ action: "toggle" | "brightness" | "command"; payload: string }>;
+  acknowledgement: { responseTopic: string; filter: string; matchesFilter: boolean } | null;
+}
+
+export async function fetchMqttCommandPreview(id: string, signal: AbortSignal) {
+  return request<MqttPreview>(`/api/devices/${encodeURIComponent(id)}/mqtt-command-preview`, {
+    cache: "no-store", signal,
+  });
+}
+
 export async function fetchState() {
   return request<Record<string, unknown>>("/api/state");
 }

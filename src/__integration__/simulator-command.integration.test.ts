@@ -68,6 +68,36 @@ describeE2E("Phase 2 simulator command E2E", () => {
     expect(env.registry.getById(FLOW)?.state).toMatchObject({ litresPerMinute: 0 });
   });
 
+  it("delivers sibling /state commands separately and exposes the legacy bare-topic collision", async () => {
+    const { controlClient, registry, commandService } = env;
+    const received: string[][] = [];
+    controlClient.on("message", (topic, payload) => received.push([topic, payload.toString()]));
+    await controlClient.subscribeAsync(["switch/workshop/+/set", "switch/workshop/set"]);
+
+    // Wait for each actual delivery before sending the next identical payload.
+    for (const [suffix, destination] of [
+      ["extractor/state", "extractor/set"],
+      ["other/state", "other/set"],
+      ["extractor", "set"],
+      ["other", "set"],
+    ]) {
+      const topic = `switch/workshop/${suffix}`;
+      const target = topic.replaceAll("/", "-");
+      await controlClient.publishAsync(topic, '{"on":false}');
+      await waitFor(() => registry.getByMqttTopic(topic)?.id === target, { label: `discover ${target}` });
+
+      const index = received.length;
+      const result = await commandService.execute(
+        { type: "device_action", target, params: { actionType: "command", payload: { on: true } } },
+        restSource(),
+      );
+      expect(result.lifecycleState).toBe("DISPATCHED");
+      await waitFor(() => received.length > index, { label: `command for ${target}` });
+      expect(received[index]).toEqual([`switch/workshop/${destination}`, '{"on":true}']);
+    }
+    expect(received).toHaveLength(4);
+  }, 20000);
+
   it("reaches durable ACKNOWLEDGED via CommandService -> MQTT -> simulator -> ACK", async () => {
     const result = await pumpCommand(env, true, undefined, "acknowledged");
     expect(result.lifecycleState).toBe("ACKNOWLEDGED");

@@ -274,7 +274,93 @@ describe("Production command-path composition (integration)", () => {
 
   afterEach(async () => {
     await manager.disposeAll();
+    registry.dispose();
     cleanup({ databases: [db] });
+  });
+
+  describe("MQTT command preview", () => {
+    const preview = (id: string, token = adminToken()) =>
+      request(app).get(`/api/devices/${id}/mqtt-command-preview`).set("Authorization", `Bearer ${token}`);
+
+    it("shows the actual JSON for available actions without sending any of them", async () => {
+      registry.upsert({ deviceId: "lamp", deviceType: "light", topic: "light/shop/lamp/state", timestamp: NOW, state: {} });
+      const result = await preview("lamp").expect(200);
+      expect(result.headers["cache-control"]).toContain("no-store");
+      expect(result.body).toEqual({
+        commandTopic: "light/shop/lamp/set", source: "state-topic", qos: 0,
+        sharedWithVisibleDevice: false, acknowledgement: null,
+        examples: [
+          { action: "toggle", payload: '{"actionType":"toggle"}' },
+          { action: "brightness", payload: '{"actionType":"brightness","brightness":50}' },
+          { action: "command", payload: '{"on":true}' },
+        ],
+      });
+      expect(mqtt.published).toHaveLength(0);
+
+      for (const [i, action] of [
+        { type: "toggle" },
+        { type: "brightness", params: { brightness: 50 } },
+        { type: "command", params: { payload: { on: true } } },
+      ].entries()) {
+        await request(app).post("/api/devices/lamp/action").set("Authorization", `Bearer ${adminToken()}`)
+          .send(action).expect(200);
+        expect(mqtt.published[i]).toEqual({ topic: result.body.commandTopic, payload: result.body.examples[i].payload });
+      }
+    });
+
+    it("checks only visible siblings and follows live route overrides", async () => {
+      const user = userToken();
+      const event = { deviceId: "relay", deviceType: "switch" as const, topic: "room/relay", state: {}, timestamp: NOW };
+      registry.upsert(event);
+      registry.upsert({ ...event, deviceId: "probe", deviceType: "sensor", topic: "room/probe" });
+      await preview("probe", user).expect(403);
+      db.prepare("UPDATE panes SET pane_type = 'sensor-panel' WHERE id = 'pane-a-hue'").run();
+      db.prepare("UPDATE group_tab_assignments SET permission = 'read' WHERE group_id = 'g-a'").run();
+      const scoped = await preview("probe", user).expect(200);
+      expect(scoped.body.sharedWithVisibleDevice).toBe(false);
+      expect((await preview("probe")).body).toMatchObject({ commandTopic: "room/set", sharedWithVisibleDevice: true });
+      await preview("relay", user).expect(403);
+      registry.upsert({ ...event, state: { commandTopic: "room/relay/set" } });
+      expect((await preview("relay")).body).toMatchObject({
+        commandTopic: "room/relay/set", source: "telemetry", sharedWithVisibleDevice: false,
+      });
+      registry.upsert({ ...event, commandTopic: "room/set" });
+      expect((await preview("relay")).body).toMatchObject({ commandTopic: "room/set", source: "device" });
+      registry.upsert({ ...event, deviceId: "probe2", deviceType: "sensor", topic: "room/probe2" });
+      expect((await preview("probe", user)).body.sharedWithVisibleDevice).toBe(true);
+      expect(mqtt.published).toHaveLength(0);
+    });
+
+    it("refreshes the acknowledgement envelope and distinguishes the reply prefix from a similar topic", async () => {
+      const first = await preview("dev-mqtt").expect(200);
+      expect(first.body).toMatchObject({ source: "id", commandTopic: "dev-mqtt/set", acknowledgement: null });
+      for (const [responseTopic, matchesFilter] of [
+        [undefined, true], ["aeolus/acks", false], ["aeolus/acks-extra/device", false], ["other/ack", false],
+        ["aeolus/acks/relay", true],
+      ] as const) {
+        registry.setMqttCommandProfile("dev-mqtt", { acknowledgement: { supported: true, responseTopic }, qos: 2 });
+        const topic = responseTopic ?? "aeolus/acks/dev-mqtt";
+        const result = await preview("dev-mqtt").expect(200);
+        expect(result.body).toMatchObject({
+          qos: 2, acknowledgement: { responseTopic: topic, filter: "aeolus/acks/#", matchesFilter },
+          examples: [{ action: "command", payload: JSON.stringify({ on: true, correlationId: "<generated>", responseTopic: topic }) }],
+        });
+      }
+      expect(mqtt.published).toHaveLength(0);
+      await request(app).post("/api/devices/dev-mqtt/action").set("Authorization", `Bearer ${adminToken()}`)
+        .send({ type: "command", params: { payload: { on: true } } }).expect(200);
+      expect(JSON.parse(mqtt.published[0].payload)).toEqual({
+        on: true, correlationId: expect.stringMatching(/^[a-f0-9-]{36}$/), responseTopic: "aeolus/acks/relay",
+      });
+    });
+
+    it("requires an authenticated read on an existing MQTT device", async () => {
+      await request(app).get("/api/devices/dev-mqtt/mqtt-command-preview").expect(401);
+      await preview("dev-mqtt", userToken()).expect(403);
+      await preview("missing").expect(404);
+      await preview("dev-hue").expect(400);
+      expect(mqtt.published).toHaveLength(0);
+    });
   });
 
   // Req 7.2 — authorized REST toggle reaches the connector for admin and a permitted user.
