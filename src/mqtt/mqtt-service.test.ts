@@ -348,6 +348,65 @@ describe("MqttService", () => {
   });
 
   describe("connectWithRetry — initial-connection failure enters the reconnection loop", () => {
+    it("retries exactly once after a close before the broker acknowledges the connection", async () => {
+      let started = false;
+      const start = service.connectWithRetry().then(() => { started = true; });
+      mockClient.emit("close");
+      mockClient.emit("close");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(started).toBe(true);
+      await start;
+      expect(service.getConnectionState()).toBe("waiting_retry");
+      expect(mockClient.listenerCount("connect")).toBe(0);
+
+      const next = createMockMqttClientInstance();
+      mockConnect.mockReturnValue(next);
+      await vi.advanceTimersByTimeAsync(1000);
+      next.emit("connect");
+      mockClient.emit("close");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(mockConnect).toHaveBeenCalledTimes(2);
+      expect(service.isConnected()).toBe(true);
+      expect(next.subscribe).toHaveBeenCalledWith("sensor/#", expect.any(Function));
+    });
+
+    it.each(["close", "connect"])("ignores a late %s from a retry replaced during its handshake", async (late) => {
+      const start = service.connectWithRetry();
+      mockClient.emit("error", new Error("refused"));
+      await start;
+      const obsolete = createMockMqttClientInstance();
+      mockConnect.mockReturnValue(obsolete);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(service.getConnectionState()).toBe("connecting");
+
+      const replacement = createMockMqttClientInstance();
+      mockConnect.mockReturnValue(replacement);
+      const reconnect = service.reconnectWithCredentials(null);
+      await vi.advanceTimersByTimeAsync(0);
+      replacement.emit("connect");
+      await reconnect;
+      obsolete.emit(late);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(mockConnect).toHaveBeenCalledTimes(3);
+      expect(service.isConnected()).toBe(true);
+      expect(replacement.subscribe).toHaveBeenCalledTimes(2);
+      expect(replacement.listenerCount("message")).toBe(1);
+      expect(obsolete.listenerCount("connect")).toBe(0);
+      await service.disconnect();
+    });
+
+    it("handles an error followed by close as a single failed attempt", async () => {
+      const start = service.connectWithRetry();
+      mockClient.emit("error", new Error("refused"));
+      mockClient.emit("close");
+      await start;
+      expect(mockClient.listenerCount("close")).toBe(0);
+      expect(vi.getTimerCount()).toBe(1);
+      await service.disconnect();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(mockConnect).toHaveBeenCalledTimes(1);
+    });
+
     it("resolves (does not throw) and enters the reconnection loop when the initial connection fails", async () => {
       const p = service.connectWithRetry();
       mockClient.emit("error", new Error("Connection refused"));

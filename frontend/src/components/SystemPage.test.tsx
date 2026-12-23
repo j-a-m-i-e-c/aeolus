@@ -1,7 +1,7 @@
 // frontend/src/components/SystemPage.test.tsx — Host diagnostics page render + error paths
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import type { HealthStatus } from "../store/device-store";
 
 const { mockState, mockFetchHealth, mockAuthFetch } = vi.hoisted(() => ({
@@ -97,6 +97,60 @@ describe("SystemPage", () => {
     render(<SystemPage />);
     expect(await screen.findByText("System Information Unavailable")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it.each([true, false])("applies slow refreshes that outlast the interval (success %s)", async (ok) => {
+    vi.useFakeTimers();
+    try {
+      const slow = () => new Promise<Awaited<ReturnType<typeof jsonResponse>>>(resolve => {
+        setTimeout(() => resolve(jsonResponse(SYSTEM_INFO, ok, ok ? 200 : 503)), 35_000);
+      });
+      routeAuthFetch(ok ? slow : undefined);
+      await act(async () => { render(<SystemPage />); });
+      routeAuthFetch(slow);
+      await act(async () => { await vi.advanceTimersByTimeAsync(66_000); });
+      expect(screen.getByText("45°C")).toBeInTheDocument();
+      if (!ok) expect(screen.getByRole("status")).toHaveTextContent(/stale/i);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores a failed refresh that arrived after a newer success", async () => {
+    vi.useFakeTimers();
+    try {
+      let finish!: (response: Awaited<ReturnType<typeof jsonResponse>>) => void;
+      routeAuthFetch(() => new Promise(resolve => { finish = resolve; }));
+      await act(async () => { render(<SystemPage />); });
+      routeAuthFetch(() => jsonResponse(SYSTEM_INFO));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      await act(async () => finish(await jsonResponse({}, false, 503)));
+      expect(screen.getByText("45°C")).toBeInTheDocument();
+      expect(screen.queryByText(/stale/i)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("marks previous readings as stale after a failed refresh and clears the warning on recovery", async () => {
+    vi.useFakeTimers();
+    try {
+      routeAuthFetch();
+      await act(async () => { render(<SystemPage />); });
+      expect(screen.getByText("45°C")).toBeInTheDocument();
+
+      routeAuthFetch(() => jsonResponse({}, false, 503));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(screen.getByText("45°C")).toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent(/stale/i);
+
+      routeAuthFetch(() => jsonResponse({ ...SYSTEM_INFO, cpuTemp: 52 }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(screen.queryByText(/stale/i)).not.toBeInTheDocument();
+      expect(screen.getByText("52°C")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("renders the health summary when health data is present", async () => {
