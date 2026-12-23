@@ -2,10 +2,10 @@
 //
 // Authoring is code-only, so these cover the single authoring panel (create + edit)
 // and the list actions (toggle/delete/edit). Legacy form rules still appear in the
-// list and are asserted as read-only there. The embedded Monaco editor and
-// framer-motion are mocked so the logic runs in jsdom.
+// list and are asserted as read-only there. Use the real motion lifecycle. The project editor is
+// stubbed so the tests can invoke its save shortcut without Monaco.
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 
 const { mockAuthFetch } = vi.hoisted(() => ({ mockAuthFetch: vi.fn() }));
@@ -35,43 +35,21 @@ vi.mock("./packages/ExportPackageDialog", () => ({
   ),
 }));
 
-// framer-motion: render children synchronously, strip animation-only props.
-// The component type per key MUST be stable (cached) — returning a fresh
-// function each access would remount the subtree on every render.
-vi.mock("framer-motion", () => {
-  const cache = new Map<string, React.FC<Record<string, unknown> & { children?: React.ReactNode }>>();
-  return {
-    AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-    motion: new Proxy(
-      {},
-      {
-        get: (_t, key: string) => {
-          if (!cache.has(key)) {
-            cache.set(key, ({ children, ...rest }) => {
-              const {
-                initial: _i, animate: _a, exit: _e, transition: _t2,
-                whileHover: _wh, whileTap: _wt, ...dom
-              } = rest;
-              return <div {...(dom as Record<string, unknown>)}>{children}</div>;
-            });
-          }
-          return cache.get(key);
-        },
-      },
-    ),
-  };
-});
-
+import * as draftStorage from "../lib/automation-drafts";
 import { AutomationsPage } from "./AutomationsPage";
 import { useAuthStore } from "../store/auth-store";
 import { usePermissionsStore } from "../store/permissions-store";
 import { useDashboardStore } from "../store/dashboard-store";
 import { useConfigurationInvalidationStore } from "../store/configuration-invalidation-store";
 
+// Framer Motion measures layout with scrollTo, which jsdom does not implement.
+beforeEach(() => { vi.stubGlobal("scrollTo", vi.fn()); });
+afterEach(() => { vi.unstubAllGlobals(); });
+
 const RULES = [
   // Legacy form rule with a non-device action: no acknowledgement level applies.
   { id: "r1", name: "Form Rule", topic: "a/b", hasCondition: false, source: "ui", ruleType: "form", enabled: true, actionType: "log" },
-  { id: "r2", name: "Script Rule", topic: "c/d", hasCondition: true, source: "ui", ruleType: "script", enabled: false },
+  { id: "r2", revision: 1, name: "Script Rule", topic: "c/d", hasCondition: true, source: "ui", ruleType: "script", enabled: false },
   // Legacy device-directed form rule: runtime-only, no authoring surface any more.
   { id: "r3", name: "Toggle Rule", topic: "e/f", hasCondition: false, source: "ui", ruleType: "form", enabled: false, actionType: "toggle", actionTarget: "light/x" },
 ];
@@ -213,7 +191,7 @@ describe("AutomationsPage", () => {
     mockAuthFetch.mockImplementation((url: string) => {
       if (url.endsWith("/api/automations/r2/project")) {
         return Promise.resolve(jsonResponse({
-          automationId: "r2", revision: 4, files: [], logicEntry: "logic/index.ts", uiEntry: null,
+          automationId: "r2", revision: 1, files: [], logicEntry: "logic/index.ts", uiEntry: null,
         }));
       }
       return Promise.resolve(jsonResponse(RULES));
@@ -311,6 +289,144 @@ describe("AutomationsPage", () => {
 
     await waitFor(() => expect(lastCallWithMethod("PUT")).toBeTruthy());
     expect(lastCallWithMethod("PUT")![0]).toBe("http://test.local:3001/api/automations/r2");
+  });
+
+  function secondRule() {
+    const rows = [...RULES, { ...RULES[1], id: "south", name: "South", topic: "farm/south", revision: 7 }];
+    const read = mockAuthFetch.getMockImplementation()!;
+    let finish!: (response: Response) => void;
+    const response = new Promise<Response>((resolve) => { finish = resolve; });
+    mockAuthFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.endsWith("/south/project")) return response;
+      if (url.endsWith("/api/automations") && !init?.method) return Promise.resolve(jsonResponse(rows));
+      return read(url, init);
+    });
+    return finish;
+  }
+
+  it("blocks both save paths during a switch and retains the entire draft on a failed read", async () => {
+    const finish = secondRule();
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("Script Rule"));
+    const name = await screen.findByLabelText("Name");
+    fireEvent.change(name, { target: { value: "North unsaved" } });
+    fireEvent.click(screen.getByText("South"));
+    expect(screen.getByRole("button", { name: "Update Automation" })).toBeDisabled();
+    fireEvent.click(screen.getByText("project-editor-save"));
+    expect(lastCallWithMethod("PUT")).toBeUndefined();
+    await act(async () => finish(jsonResponse({}, 503)));
+    expect(name).toHaveValue("North unsaved");
+    expect(screen.getByLabelText("Trigger Topic")).toHaveValue("c/d");
+    fireEvent.click(screen.getByText("project-editor-save"));
+    const [url, init] = lastCallWithMethod("PUT")!;
+    expect(url).toMatch(/\/r2$/);
+    expect(init.headers["If-Match"]).toBe('"1"');
+    expect(JSON.parse(init.body)).toMatchObject({
+      name: "North unsaved", triggerTopic: "c/d", project: { files: [{ content: "when(x)" }] },
+    });
+  });
+
+  it("ignores an older response that arrives after the latest selection", async () => {
+    const finish = secondRule();
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("South"));
+    fireEvent.click(screen.getByText("Script Rule"));
+    await screen.findByRole("heading", { name: "Edit Automation" });
+    await act(async () => finish(jsonResponse({
+      automationId: "south", revision: 7, files: [], logicEntry: "logic/index.ts", uiEntry: null,
+    })));
+    fireEvent.click(screen.getByText("project-editor-save"));
+    expect(lastCallWithMethod("PUT")![0]).toMatch(/\/r2$/);
+  });
+
+  it("refuses a newer source revision paired with outdated list metadata", async () => {
+    const finish = secondRule();
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("South"));
+    await act(async () => finish(jsonResponse({
+      automationId: "south", revision: 8, files: [], logicEntry: "logic/index.ts", uiEntry: null,
+    })));
+    expect(screen.queryByTestId("project-editor")).not.toBeInTheDocument();
+    expect(screen.getByText(/automation changed while loading/i)).toHaveAttribute("role", "alert");
+  });
+
+  it.each([503, 200])("keeps the open draft if the stale list refresh returns a non-list (%i)", async (status) => {
+    const finish = secondRule();
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("Script Rule"));
+    const name = await screen.findByLabelText("Name");
+    fireEvent.change(name, { target: { value: "North unsaved" } });
+    fireEvent.click(screen.getByText("South"));
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse({ error: "unavailable" }, status));
+    await act(async () => finish(jsonResponse({
+      automationId: "south", revision: 8, files: [], logicEntry: "logic/index.ts", uiEntry: null,
+    })));
+    expect(screen.getByText("South")).toBeInTheDocument();
+    expect(name).toHaveValue("North unsaved");
+    expect(screen.getByText(/automation changed while loading/i)).toHaveAttribute("role", "alert");
+    fireEvent.click(screen.getByText("project-editor-save"));
+    expect(lastCallWithMethod("PUT")![0]).toMatch(/\/r2$/);
+  });
+
+  it("keeps the server ID and newer edits if creating succeeds but local draft storage fails", async () => {
+    const failure = vi.spyOn(draftStorage, "putAutomationDraft").mockRejectedValue(new Error("Storage unavailable"));
+    try {
+      render(<AutomationsPage />);
+      await screen.findByText("Script Rule");
+      await openPanel();
+      const name = screen.getByLabelText("Name");
+      fireEvent.change(name, { target: { value: "Sent" } });
+      fireEvent.change(screen.getByLabelText("Trigger Topic"), { target: { value: "x/y" } });
+      let finish!: (value: Response) => void;
+      mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+      fireEvent.click(screen.getByRole("button", { name: "Create Automation" }));
+      fireEvent.change(name, { target: { value: "Newer edit" } });
+      await act(async () => finish(jsonResponse({ id: "created", revision: 1 })));
+      expect(name).toHaveValue("Newer edit");
+      expect(screen.getByText(/saved.*newer edits/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByText("project-editor-save"));
+      expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+      const [url, init] = lastCallWithMethod("PUT")!;
+      expect(url).toMatch(/\/created$/);
+      expect(init.headers["If-Match"]).toBe('"1"');
+      expect(JSON.parse(init.body).name).toBe("Newer edit");
+    } finally {
+      failure.mockRestore();
+    }
+  });
+
+  it("submits one create when the save button and keyboard overlap", async () => {
+    render(<AutomationsPage />);
+    await screen.findByText("Script Rule");
+    await openPanel();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "New rule" } });
+    fireEvent.change(screen.getByLabelText("Trigger Topic"), { target: { value: "x/y" } });
+    let finish!: (value: Response) => void;
+    mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Create Automation" }));
+    fireEvent.click(screen.getByText("project-editor-save"));
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    const shortcut = screen.getByText("project-editor-save");
+    await act(async () => finish(jsonResponse({ id: "new", revision: 1 })));
+    fireEvent.click(shortcut);
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    expect(shortcut).not.toBeInTheDocument();
+  });
+
+  it("immediately disconnects both save paths on cancellation", async () => {
+    render(<AutomationsPage />);
+    await screen.findByText("Script Rule");
+    await openPanel();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Cancelled" } });
+    fireEvent.change(screen.getByLabelText("Trigger Topic"), { target: { value: "x/y" } });
+    const submit = screen.getByRole("button", { name: "Create Automation" });
+    const shortcut = await screen.findByText("project-editor-save");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(submit);
+    fireEvent.click(shortcut);
+    expect(lastCallWithMethod("POST")).toBeUndefined();
+    expect(submit).not.toBeInTheDocument();
+    expect(shortcut).not.toBeInTheDocument();
   });
 
   it("does not open editing with stale source when the Project read fails", async () => {

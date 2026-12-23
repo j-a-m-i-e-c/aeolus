@@ -13,7 +13,7 @@
 // omitted so each device resolves to the strongest level it can actually prove.
 
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   Plus,
   Trash2,
@@ -106,9 +106,17 @@ export function AutomationsPage() {
   const [triggerValid, setTriggerValid] = useState(true);
   const [projectSource, setProjectSource] = useState<AutomationProjectSource>(() => createDefaultAutomationProject());
   const [newProjectSession, setNewProjectSession] = useState(0);
+  const currentSession = useRef(0);
   const [transpileErrors, setTranspileErrors] = useState<TranspileError[]>([]);
-  // Surfaced outside the authoring panel: a failed project read deliberately
-  // leaves the panel closed, so an in-panel error would never be seen.
+  // A synchronous guard also covers two saves before React can render
+  // the disabled button. Only the current read may commit a new draft.
+  const readVersion = useRef(0);
+  const pending = useRef<"loading" | "saving" | null>(null);
+  const [busy, setBusy] = useState<typeof pending.current>(null);
+  const setPending = (value: typeof pending.current) => {
+    pending.current = value;
+    setBusy(value);
+  };
   const [projectLoadError, setProjectLoadError] = useState<string | null>(null);
 
   // Editing state
@@ -144,7 +152,9 @@ export function AutomationsPage() {
   const fetchRules = useCallback(async () => {
     try {
       const res = await authFetch(`${API_URL}/api/automations`);
-      setRules(await res.json());
+      if (!res.ok) return;
+      const rows: unknown = await res.json();
+      if (Array.isArray(rows)) setRules(rows);
     } catch {}
   }, []);
 
@@ -221,13 +231,16 @@ export function AutomationsPage() {
   }, [reconcileSequence, editingRuleId, showForm, fetchRules]);
 
   const resetAuthoring = () => {
+    readVersion.current++;
+    setPending(null);
     setScriptName("");
     setScriptTriggerTopic("");
     setTriggerType("mqtt");
     setCronExpression("");
     setTriggerValid(true);
     setProjectSource(createDefaultAutomationProject());
-    setNewProjectSession((session) => session + 1);
+    // Invalidate the old save closure before React unmounts the editor.
+    setNewProjectSession(++currentSession.current);
     setTranspileErrors([]);
     setProjectLoadError(null);
     setEditingRuleId(null);
@@ -236,9 +249,11 @@ export function AutomationsPage() {
   };
 
   const saveScript = async () => {
+    if (pending.current || !showForm || currentSession.current !== newProjectSession) return;
     if (!scriptName.trim() || !triggerIsConfigured(triggerType, scriptTriggerTopic, cronExpression, triggerValid)) return;
     setTranspileErrors([]);
 
+    setPending("saving");
     const isEditing = !!editingRuleId;
     const url = isEditing
       ? `${API_URL}/api/automations/${editingRuleId}`
@@ -284,24 +299,32 @@ export function AutomationsPage() {
       const saved = await res.json() as { id: string; revision: number };
       const newer = draft.markSaved(draftPayload);
       if (newer) {
-        // The submitted version was saved, but the editor moved on. Keep it
-        // open; on a create, transfer recovery to the newly created ID.
-        if (!isEditing) {
-          const newKey = `${userId}:page:${saved.id}`;
-          await putAutomationDraft({ key: newKey, baseline: JSON.stringify(draftPayload), payload: newer, savedAt: Date.now() });
-          await deleteAutomationDraft(draftKey);
-          setEditingRuleId(saved.id);
-        }
+        // The server has committed the write. A local recovery failure
+        // must never turn the next update back into a second create.
         serverRevisionAtOpen.current = saved.revision;
         savedProjectJson.current = JSON.stringify(draftPayload.project);
-        setProjectLoadError("The submitted version was saved, but you made newer edits during the request. They are retained locally; save again when ready.");
+        setProjectLoadError("The submitted version was saved. Newer edits are still open and need saving.");
+        if (!isEditing) {
+          setEditingRuleId(saved.id);
+          const newKey = `${userId}:page:${saved.id}`;
+          try {
+            await putAutomationDraft({ key: newKey, baseline: JSON.stringify(draftPayload), payload: newer, savedAt: Date.now() });
+            await deleteAutomationDraft(draftKey);
+          } catch {
+            setProjectLoadError("The submitted version was saved. Local recovery failed. Save or copy your newer edits before leaving.");
+          }
+        }
         fetchRules();
         return;
       }
       resetAuthoring();
       setShowForm(false);
       fetchRules();
-    } catch {}
+    } catch {
+      setProjectLoadError("Could not confirm the save. Check the automation list before retrying.");
+    } finally {
+      setPending(null);
+    }
   };
 
   const deleteRule = async (id: string) => {
@@ -348,34 +371,39 @@ export function AutomationsPage() {
   };
 
   const openForEditing = async (rule: AutomationRule) => {
-    setScriptName(rule.name);
-    setScriptTriggerTopic(rule.topic || "");
-    setTriggerType(rule.triggerType || "mqtt");
-    setCronExpression(rule.cronExpression || "");
-    setTriggerValid(true);
-    setTranspileErrors([]);
+    if (pending.current === "saving") return;
+    const version = ++readVersion.current;
+    setPending("loading");
     setProjectLoadError(null);
     try {
-      // The project endpoint transparently projects pre-Project automations too.
-      // Existing installations therefore use the same authoring surface as new
-      // automations and the public demo. Saving promotes the projection into a
-      // persisted Automation Project.
       const response = await authFetch(`${API_URL}/api/automations/${rule.id}/project`);
       if (!response.ok) throw new Error("Failed to load Automation Project");
-      const loaded = await response.json() as AutomationProjectSource & { revision: number };
-      const { revision, ...project } = loaded;
+      const loaded = await response.json() as AutomationProjectSource & { automationId: string; revision: number };
+      if (version !== readVersion.current) return;
+      const { automationId, revision, ...project } = loaded;
+      // The list supplies the trigger and name. Never pair a newer source
+      // revision (and its If-Match token) with an older list snapshot.
+      if (automationId !== rule.id || !Number.isInteger(revision) || revision !== rule.revision) {
+        setProjectLoadError("The automation changed while loading. Select it again after the list refreshes.");
+        void fetchRules();
+        return;
+      }
       serverRevisionAtOpen.current = revision;
       savedProjectJson.current = JSON.stringify(project);
       setProjectSource(project);
+      setScriptName(rule.name);
+      setScriptTriggerTopic(rule.topic || "");
+      setTriggerType(rule.triggerType || "mqtt");
+      setCronExpression(rule.cronExpression || "");
+      setTriggerValid(true);
+      setTranspileErrors([]);
+      setEditingRuleId(rule.id);
+      setShowForm(true);
     } catch {
-      // Fail closed rather than opening the editor with a stale/default Project:
-      // saving that state could overwrite valid authored source after a transient
-      // project-read failure. The panel stays closed, so report it at page level.
-      setProjectLoadError("Failed to load Automation Project source");
-      return;
+      if (version === readVersion.current) setProjectLoadError("Failed to load Automation Project source");
+    } finally {
+      if (version === readVersion.current) setPending(null);
     }
-    setEditingRuleId(rule.id);
-    setShowForm(true);
   };
 
   return (
@@ -386,11 +414,13 @@ export function AutomationsPage() {
         <div className="flex items-center gap-3">
           {canAuthor ? (
             <button
+              disabled={busy === "saving"}
               onClick={() => {
                 if (showForm) {
                   setShowForm(false);
                   resetAuthoring();
                 } else {
+                  resetAuthoring();
                   setShowForm(true);
                 }
               }}
@@ -407,8 +437,7 @@ export function AutomationsPage() {
         </div>
       </div>
 
-      {/* Project read failed, so the authoring panel stayed closed on purpose.
-          Report it here rather than inside the panel nobody can see. */}
+      {busy === "loading" && <p role="status">Loading automation…</p>}
       {projectLoadError && (
         <div
           role="alert"
@@ -420,116 +449,115 @@ export function AutomationsPage() {
 
       {/* Authoring panel — create and edit share one surface, so a setting is
           defined in exactly one place for both. */}
-      <AnimatePresence>
-        {showForm && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            className="bg-surface border border-[#2A3441] rounded-xl p-5 space-y-4"
-          >
-            {/* Owning-tab selector — non-admin authors bind scope to a tab they
-                can write. The automation may then act only on that tab's devices
-                and collections. Admins author unrestricted, so no selector. */}
-            {!editingRuleId && !isAdmin && (
-              <div className="rounded-lg border border-[#2A3441] bg-background p-3 space-y-1.5">
-                <label className="block text-[10px] text-[#6B7785] uppercase">Owning tab</label>
-                <select
-                  aria-label="Owning tab"
-                  value={ownerTabId}
-                  onChange={(e) => setOwnerTabId(e.target.value)}
-                  className="w-full px-3 py-2 text-sm bg-surface border border-[#2A3441] rounded-lg text-[#E6EDF3] focus:outline-none focus:border-primary transition-colors"
-                >
-                  {writableTabs.map((t) => (
-                    <option key={t.id} value={t.id}>{t.name}</option>
-                  ))}
-                </select>
-                <p className="text-[10px] text-[#6B7785]">
-                  This automation can act only on the devices and collections this tab exposes.
-                </p>
+      {/* Animate entry only. Closing must detach every interactive control immediately. */}
+      {showForm && (
+        <motion.div
+          initial={{ opacity: 0, height: 0 }}
+          animate={{ opacity: 1, height: "auto" }}
+          className="bg-surface border border-[#2A3441] rounded-xl p-5 space-y-4"
+        >
+          {/* Owning-tab selector — non-admin authors bind scope to a tab they
+              can write. The automation may then act only on that tab's devices
+              and collections. Admins author unrestricted, so no selector. */}
+          {!editingRuleId && !isAdmin && (
+            <div className="rounded-lg border border-[#2A3441] bg-background p-3 space-y-1.5">
+              <label className="block text-[10px] text-[#6B7785] uppercase">Owning tab</label>
+              <select
+                aria-label="Owning tab"
+                value={ownerTabId}
+                onChange={(e) => setOwnerTabId(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-surface border border-[#2A3441] rounded-lg text-[#E6EDF3] focus:outline-none focus:border-primary transition-colors"
+              >
+                {writableTabs.map((t) => (
+                  <option key={t.id} value={t.id}>{t.name}</option>
+                ))}
+              </select>
+              <p className="text-[10px] text-[#6B7785]">
+                This automation can act only on the devices and collections this tab exposes.
+              </p>
+            </div>
+          )}
+
+          <h2 className="text-sm font-semibold text-[#E6EDF3]">
+            {editingRuleId ? "Edit Automation" : "Create Automation"}
+          </h2>
+
+          <div className="space-y-4">
+            {draft.recovery && <AutomationDraftBanner savedAt={draft.recovery.savedAt}
+              conflict={draft.recovery.baseline !== draft.serverBaseline}
+              onRestore={draft.recover} onDiscard={draft.discardRecovery} />}
+            {draft.savedAt && !draft.recovery && <p role="status" className="text-[10px] text-[#73D99A]">Local recovery draft saved {new Date(draft.savedAt).toLocaleTimeString()}</p>}
+            {draft.storageError && <p role="alert" className="text-xs text-amber-400">Local draft storage is unavailable. Save or copy your work before leaving.</p>}
+            <div className="rounded-lg border border-[#2A3441] bg-background p-3">
+              <AutomationAuthoringFields
+                name={scriptName}
+                triggerType={triggerType}
+                mqttTopic={scriptTriggerTopic}
+                cronExpression={cronExpression}
+                onNameChange={setScriptName}
+                onTriggerTypeChange={setTriggerType}
+                onMqttTopicChange={setScriptTriggerTopic}
+                onCronExpressionChange={setCronExpression}
+                onTriggerValidityChange={setTriggerValid}
+                namePlaceholder="e.g. Smart heating logic"
+              />
+            </div>
+
+            <Suspense fallback={<div className="flex items-center justify-center h-64 text-neutral-500">Loading editor...</div>}>
+              <div className="h-[420px]">
+                <AutomationProjectEditor
+                  eventTrigger={triggerType === "events"}
+                  project={projectSource}
+                  projectKey={editingRuleId || `new-automation-${newProjectSession}`}
+                  onChange={setProjectSource}
+                  onSave={saveScript}
+                  errors={transpileErrors}
+                  endpoints={editingRuleId && isAdmin && !PUBLIC_DEMO ? {
+                    automationId: editingRuleId,
+                    savedRevision: serverRevisionAtOpen.current,
+                    unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
+                  } : undefined}
+                  bindings={bindingsFor(editingRuleId, {
+                    isAdmin,
+                    publicDemo: PUBLIC_DEMO,
+                    unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
+                  })}
+                />
+              </div>
+            </Suspense>
+
+            {transpileErrors.length > 0 && (
+              <div className="bg-[#EF4444]/10 border border-[#EF4444]/30 rounded-lg p-3 space-y-1">
+                {transpileErrors.map((err, i) => (
+                  <div key={i} className="text-xs text-[#EF4444] font-mono">
+                    Line {err.line}:{err.column} — {err.message}
+                  </div>
+                ))}
               </div>
             )}
 
-            <h2 className="text-sm font-semibold text-[#E6EDF3]">
-              {editingRuleId ? "Edit Automation" : "Create Automation"}
-            </h2>
-
-            <div className="space-y-4">
-              {draft.recovery && <AutomationDraftBanner savedAt={draft.recovery.savedAt}
-                conflict={draft.recovery.baseline !== draft.serverBaseline}
-                onRestore={draft.recover} onDiscard={draft.discardRecovery} />}
-              {draft.savedAt && !draft.recovery && <p role="status" className="text-[10px] text-[#73D99A]">Local recovery draft saved {new Date(draft.savedAt).toLocaleTimeString()}</p>}
-              {draft.storageError && <p role="alert" className="text-xs text-amber-400">Local draft storage is unavailable. Save or copy your work before leaving.</p>}
-              <div className="rounded-lg border border-[#2A3441] bg-background p-3">
-                <AutomationAuthoringFields
-                  name={scriptName}
-                  triggerType={triggerType}
-                  mqttTopic={scriptTriggerTopic}
-                  cronExpression={cronExpression}
-                  onNameChange={setScriptName}
-                  onTriggerTypeChange={setTriggerType}
-                  onMqttTopicChange={setScriptTriggerTopic}
-                  onCronExpressionChange={setCronExpression}
-                  onTriggerValidityChange={setTriggerValid}
-                  namePlaceholder="e.g. Smart heating logic"
-                />
-              </div>
-
-              <Suspense fallback={<div className="flex items-center justify-center h-64 text-neutral-500">Loading editor...</div>}>
-                <div className="h-[420px]">
-                  <AutomationProjectEditor
-                    eventTrigger={triggerType === "events"}
-                    project={projectSource}
-                    projectKey={editingRuleId || `new-automation-${newProjectSession}`}
-                    onChange={setProjectSource}
-                    onSave={saveScript}
-                    errors={transpileErrors}
-                    endpoints={editingRuleId && isAdmin && !PUBLIC_DEMO ? {
-                      automationId: editingRuleId,
-                      savedRevision: serverRevisionAtOpen.current,
-                      unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
-                    } : undefined}
-                    bindings={bindingsFor(editingRuleId, {
-                      isAdmin,
-                      publicDemo: PUBLIC_DEMO,
-                      unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
-                    })}
-                  />
-                </div>
-              </Suspense>
-
-              {transpileErrors.length > 0 && (
-                <div className="bg-[#EF4444]/10 border border-[#EF4444]/30 rounded-lg p-3 space-y-1">
-                  {transpileErrors.map((err, i) => (
-                    <div key={i} className="text-xs text-[#EF4444] font-mono">
-                      Line {err.line}:{err.column} — {err.message}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="flex gap-2">
-                <button
-                  onClick={() => {
-                    setShowForm(false);
-                    resetAuthoring();
-                  }}
-                  className="flex-1 py-2 text-xs font-medium rounded-lg bg-elevated text-[#6B7785] border border-[#2A3441] hover:text-[#9AA6B2] transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={saveScript}
-                  disabled={!scriptName.trim() || !triggerIsConfigured(triggerType, scriptTriggerTopic, cronExpression, triggerValid)}
-                  className="flex-1 py-2 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-40"
-                >
-                  {editingRuleId ? "Update Automation" : "Create Automation"}
-                </button>
-              </div>
+            <div className="flex gap-2">
+              <button
+                disabled={busy === "saving"}
+                onClick={() => {
+                  setShowForm(false);
+                  resetAuthoring();
+                }}
+                className="flex-1 py-2 text-xs font-medium rounded-lg bg-elevated text-[#6B7785] border border-[#2A3441] hover:text-[#9AA6B2] transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={saveScript}
+                disabled={busy !== null || !scriptName.trim() || !triggerIsConfigured(triggerType, scriptTriggerTopic, cronExpression, triggerValid)}
+                className="flex-1 py-2 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-40"
+              >
+                {editingRuleId ? "Update Automation" : "Create Automation"}
+              </button>
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </div>
+        </motion.div>
+      )}
 
       {/* Rules list */}
       <div className="space-y-2">
@@ -618,6 +646,7 @@ export function AutomationsPage() {
                           openForEditing(rule);
                         }}
                         className="p-1 text-[#6B7785] hover:text-primary transition-colors"
+                        disabled={busy === "saving"}
                         title="Edit automation"
                       >
                         <Pencil size={14} />

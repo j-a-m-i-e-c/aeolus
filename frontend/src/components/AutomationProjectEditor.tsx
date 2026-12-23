@@ -1,6 +1,6 @@
 // frontend/src/components/AutomationProjectEditor.tsx — Progressive multi-file Automation Project editor
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import {
@@ -395,6 +395,14 @@ export function AutomationProjectEditor({
     ed.focus();
   }, []);
 
+  // Monaco registers this command once per mount. The editor can outlive
+  // the current project, draft and even the permission to save it.
+  const saveRef = useRef(onSave);
+  useLayoutEffect(() => {
+    saveRef.current = onSave;
+    return () => { saveRef.current = undefined; };
+  }, [onSave]);
+
   const handleMount: OnMount = useCallback((ed, monaco) => {
     editorRef.current = ed;
     monacoRef.current = monaco;
@@ -433,8 +441,8 @@ export function AutomationProjectEditor({
       noSyntaxValidation: false,
     });
     void loadAeolusTypes(monaco);
-    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => onSave?.());
-  }, [onSave, project, projectKey]);
+    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => saveRef.current?.());
+  }, [project, projectKey]);
 
   if (!activeFile) return null;
 
