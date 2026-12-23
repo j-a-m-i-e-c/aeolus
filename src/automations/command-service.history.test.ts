@@ -190,6 +190,30 @@ describe("CommandService — execution context linkage (design §2.3)", () => {
 });
 
 describe("CommandService — independent command and recording outcomes", () => {
+  it.each(["command_records", "command_transitions"])("refuses dispatch if the opening %s insert is ignored", async table => {
+    const emitted = vi.fn();
+    const history = new CommandHistoryStore(db, emitted);
+    const svc = new CommandService(baseDeps({ commandHistoryStore: history }));
+    const dispatch = vi.fn().mockResolvedValue({ success: true });
+    svc.registerHandler("device_action", dispatch);
+    db.exec(`CREATE TEMP TRIGGER skip_open BEFORE INSERT ON ${table}
+      ${table === "command_transitions" ? "WHEN NEW.to_state = 'REQUESTED'" : ""}
+      BEGIN SELECT RAISE(IGNORE); END`);
+
+    const action = { type: "device_action", target: "dev-1", params: {} };
+    const result = await svc.execute(action, restSource());
+    expect(result).toMatchObject({ success: false, lifecycleState: "FAILED", error: expect.stringContaining("refused before dispatch") });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(emitted).not.toHaveBeenCalled();
+    expect(history.list()).toHaveLength(0);
+    expect(db.prepare("SELECT count(*) FROM command_transitions").pluck().get()).toBe(0);
+    db.exec("DROP TRIGGER skip_open");
+    const next = await svc.execute(action, restSource());
+    expect(next.success).toBe(true);
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(history.get(next.commandId!)?.transitions.map(t => t.toState)).toEqual(["REQUESTED", "DISPATCHED"]);
+  });
+
   it.each([
     [{ success: true, data: { intensity: 10 } }, "DISPATCHED"],
     [{ success: false, error: "offline" }, "FAILED"],

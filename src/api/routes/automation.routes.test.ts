@@ -917,6 +917,16 @@ describe("automation.routes", () => {
       }));
     });
 
+    it("distinguishes a history write failure from an action failure", async () => {
+      mockEngine.getRule.mockReturnValue({ id: "fire-rule", topic: "sensors/temp", action: vi.fn() });
+      mockEngine.fire.mockResolvedValueOnce({
+        executionId: "run-1", success: true, commandResults: [], historyRecorded: false,
+      });
+      const res = await request(app, "POST", "/api/automations/fire-rule/fire", { eventName: "run" });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ ruleId: "fire-rule", executionId: "run-1", success: true, historyRecorded: false });
+    });
+
     it("persists and fires a constrained stateSet without accepting an arbitrary topic", async () => {
       mockEngine.getRule.mockReturnValue({
         id: "fire-rule", topic: "sensors/temp", name: "Fire Me", action: vi.fn(),

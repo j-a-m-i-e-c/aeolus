@@ -384,7 +384,7 @@ export class CommandHistoryStore {
    */
   create(record: CommandRecord, evidence?: CommandEvidence): void {
     const tx = this.db.transaction(() => {
-      this.db
+      const inserted = this.db
         .prepare(
           `INSERT INTO command_records (
             command_id, correlation_id, source_kind, source_id, rule_id, execution_id,
@@ -427,6 +427,7 @@ export class CommandHistoryStore {
           record.triggerId ?? null,
           record.triggerTopic ?? null,
         );
+      if (inserted.changes !== 1) throw new Error("Command record insert did not take effect");
       if (record.deploymentGeneration !== undefined && this.hasGenerationColumn()) {
         this.db.prepare("UPDATE command_records SET deployment_generation = ? WHERE command_id = ?").run(record.deploymentGeneration, record.commandId);
       }
@@ -435,7 +436,7 @@ export class CommandHistoryStore {
           WHERE command_id = ?`).run(record.triggerProvenance, record.triggerDeploymentGeneration ?? null, record.triggerCauseProvenance ?? null,
           record.triggerSubscriptionId ?? null, record.commandId);
       }
-      this.db
+      const requested = this.db
         .prepare(
           "INSERT INTO command_transitions (command_id, from_state, to_state, timestamp, details) VALUES (?, ?, ?, ?, ?)",
         )
@@ -446,6 +447,7 @@ export class CommandHistoryStore {
           record.requestedAt,
           evidence ? JSON.stringify(evidence) : null,
         );
+      if (requested.changes !== 1) throw new Error("Opening command transition did not take effect");
     });
     tx();
 

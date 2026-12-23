@@ -106,6 +106,17 @@ export class AutomationEngine {
   private cronTimerManager: CronTimerManager;
   private gate: ExecutionGate;
 
+  // EventEmitter can still invoke a detached listener from an emission already in progress.
+  private readonly onDeviceState = (event: NormalizedEvent) => {
+    if (!this.gate.stopped) this.evaluate(event);
+  };
+  private readonly onAutomationEvent = (event: { topic: string; envelope: AutomationEventEnvelopeV1 }) => {
+    if (!this.gate.stopped) this.evaluateAutomationEvent(event.topic, event.envelope);
+  };
+  private readonly onSharedState = (change: SharedStateChange) => {
+    if (!this.gate.stopped) this.evaluateSharedStateChange(change);
+  };
+
   constructor(eventBus: EventEmitter, deps?: AutomationEngineDeps) {
     this.registry = new RuleRegistry();
     this.eventBus = eventBus;
@@ -126,6 +137,9 @@ export class AutomationEngine {
     }
 
     this.gate = new ExecutionGate(deps?.gateConfig, {
+      onError: (ruleId) => {
+        logger.error({ ruleId }, "Unexpected error checking or executing an automation request");
+      },
       onDrop: (ruleId, deviceId, topic) => {
         logger.warn({ ruleId, deviceId, topic }, "Execution gate: request dropped (queue full)");
       },
@@ -133,37 +147,34 @@ export class AutomationEngine {
         logger.debug({ ruleId, deviceId, topic }, "Execution gate: request suppressed (duplicate)");
       },
       onSupersede: (ruleId, deviceId, topic) => {
-        logger.info({ ruleId, deviceId, topic }, "Execution gate: queued request dropped; the automation's source was replaced, disabled or deleted");
+        logger.info({ ruleId, deviceId, topic }, this.gate.stopped
+          ? "Execution gate: queued request cancelled during shutdown"
+          : "Execution gate: queued request dropped; the automation's source was replaced, disabled or deleted");
       },
     });
 
     this.cronTimerManager = new CronTimerManager();
-    this.eventBus.on(DEVICE_STATE_CHANGE, (event: NormalizedEvent) => {
-      this.evaluate(event);
-    });
+    this.eventBus.on(DEVICE_STATE_CHANGE, this.onDeviceState);
     // Automation Events are domain messages, not device state — they trigger
     // topic-matching rules WITHOUT the device-scope admission gate (Req 6.10,
     // 6.11), and never carry a hidden device id.
-    this.eventBus.on(AUTOMATION_EVENT, (event: { topic: string; envelope: AutomationEventEnvelopeV1 }) => {
-      this.evaluateAutomationEvent(event.topic, event.envelope);
-    });
+    this.eventBus.on(AUTOMATION_EVENT, this.onAutomationEvent);
     // A durable Shared State value changed (ADR-0016). Internal, latest-value
     // semantics: only `shared-state` rules see it, and pending work per
     // bucket/key is coalesced keep-latest.
-    this.eventBus.on(SHARED_STATE_CHANGE, (change: SharedStateChange) => {
-      this.evaluateSharedStateChange(change);
-    });
+    this.eventBus.on(SHARED_STATE_CHANGE, this.onSharedState);
   }
 
   /** Register a rule */
   register(rule: Rule): void {
+    if (this.gate.stopped) return;
     this.registry.register(rule);
 
     // Emit rule registered event for MetricsService
     this.eventBus.emit(AUTOMATION_RULE_REGISTERED, { ruleId: rule.id, ruleName: rule.name || "Unnamed Rule" });
 
-    // If this is a cron-triggered rule, start a timer
-    if (rule.triggerType === "cron" && rule.cronExpression) {
+    // Registration listeners can synchronously dispose the engine.
+    if (!this.gate.stopped && rule.triggerType === "cron" && rule.cronExpression) {
       const started = this.cronTimerManager.start(rule.id, rule.cronExpression, () => {
         const context: EventContext = {
           topic: `cron/${rule.name || rule.id}`,
@@ -255,12 +266,19 @@ export class AutomationEngine {
     let resolve!: (result: AutomationExecutionResult) => void;
     const resultPromise = new Promise<AutomationExecutionResult>((r) => { resolve = r; });
 
+    const executionId = randomUUID();
     const gateResult = this.gate.submit({
       ruleId: rule.id,
       deviceId: context.deviceId,
       topic: context.topic,
+      onError: () => resolve({
+        executionId,
+        success: false,
+        commandResults: [],
+        failureReason: "Automation outcome unavailable. Check device state before retrying.",
+      }),
       execute: async () => {
-        const result = await this.executeRule(rule, context, { provenance: "host", path: "fire" });
+        const result = await this.executeRule(rule, context, { provenance: "host", path: "fire" }, undefined, executionId);
         resolve(result);
       },
       isCurrent: () => this.isCurrent(rule),
@@ -268,7 +286,9 @@ export class AutomationEngine {
         executionId: "",
         success: false,
         commandResults: [],
-        failureReason: "Superseded: the automation's source was replaced, disabled or deleted before this run started",
+        failureReason: this.gate.stopped
+          ? "Automation engine stopped before this run started"
+          : "Superseded: the automation's source was replaced, disabled or deleted before this run started",
       }),
     });
 
@@ -281,9 +301,11 @@ export class AutomationEngine {
       executionId: "",
       success: false,
       commandResults: [],
-      failureReason: gateResult.status === "dropped"
-        ? "Execution gate: dropped (queue full)"
-        : "Execution gate: suppressed (duplicate)",
+      failureReason: gateResult.status !== "dropped"
+        ? "Execution gate: suppressed (duplicate)"
+        : gateResult.reason === "stopped"
+          ? "Automation engine stopped before this run started"
+          : "Execution gate: dropped (queue full)",
     };
   }
 
@@ -297,8 +319,12 @@ export class AutomationEngine {
     return this.gate.stats();
   }
 
-  /** Stop all cron timers and clean up resources */
+  /** Permanently stop new and queued work. In-flight actions keep their execution context. */
   dispose(): void {
+    this.gate.stop();
+    this.eventBus.off(DEVICE_STATE_CHANGE, this.onDeviceState);
+    this.eventBus.off(AUTOMATION_EVENT, this.onAutomationEvent);
+    this.eventBus.off(SHARED_STATE_CHANGE, this.onSharedState);
     this.cronTimerManager.stopAll();
   }
 
@@ -544,13 +570,15 @@ export class AutomationEngine {
     return this.scopeResolver.resolve(ruleId).kind === "unrestricted";
   }
 
-  /** Route a rule to the script or form execution path. Never rejects. */
-  private executeRule(rule: Rule, context: EventContext, origin: TriggerOrigin, trusted?: TrustedEventContext): Promise<AutomationExecutionResult> {
+  /** Route a rule to the script or form execution path under one execution ID. */
+  private executeRule(
+    rule: Rule, context: EventContext, origin: TriggerOrigin, trusted?: TrustedEventContext, executionId = randomUUID(),
+  ): Promise<AutomationExecutionResult> {
     const compiledJs = rule.compiled_js;
     if (compiledJs && this.sandbox) {
-      return this.executeScriptRule(rule, compiledJs, context, origin, trusted);
+      return this.executeScriptRule(rule, compiledJs, context, origin, executionId, trusted);
     }
-    return this.executeDirectRule(rule, context, origin, trusted);
+    return this.executeDirectRule(rule, context, origin, executionId, trusted);
   }
 
   /**
@@ -619,9 +647,9 @@ export class AutomationEngine {
     compiledJs: string,
     context: EventContext,
     origin: TriggerOrigin,
+    executionId: string,
     trusted?: TrustedEventContext,
   ): Promise<AutomationExecutionResult> {
-    const executionId = randomUUID();
     const start = Date.now();
 
     // Exactly one "started" signal, emitted synchronously before any await so it
@@ -655,10 +683,17 @@ export class AutomationEngine {
         triggerOrigin: origin,
         ...(trusted ? { trustedEvent: trusted } : {}),
       },
-      () =>
-        this.collector.context.run(executionId, () =>
-          this.sandbox!.execute(compiledJs, sandboxContext, rule.id),
-        ),
+      async () => {
+        try {
+          return await this.collector.context.run(executionId, () =>
+            this.sandbox!.execute(compiledJs, sandboxContext, rule.id),
+          );
+        } catch {
+          // Even if a host implementation breaks the sandbox contract, close
+          // the collector and retain receipts from commands already issued.
+          return { success: false, error: "Sandbox outcome unavailable", reason: "unavailable" } as const;
+        }
+      },
     );
 
     const logic: LogicOutcome =
@@ -679,8 +714,7 @@ export class AutomationEngine {
 
     const commandResults = this.collector.close(executionId);
     const result = assembleExecutionResult(executionId, logic, commandResults);
-    this.record(rule, context, result, Date.now() - start);
-    return result;
+    return this.record(rule, context, result, Date.now() - start);
   }
 
   /**
@@ -689,8 +723,9 @@ export class AutomationEngine {
    * migrated), incorporates it into the {@link AutomationExecutionResult}, and
    * records the execution (Req 5.1, 5.2).
    */
-  private async executeDirectRule(rule: Rule, context: EventContext, origin: TriggerOrigin, trusted?: TrustedEventContext): Promise<AutomationExecutionResult> {
-    const executionId = randomUUID();
+  private async executeDirectRule(
+    rule: Rule, context: EventContext, origin: TriggerOrigin, executionId: string, trusted?: TrustedEventContext,
+  ): Promise<AutomationExecutionResult> {
     const start = Date.now();
 
     // Exactly one "started" signal, before any await (Req 6.1, 6.6). The
@@ -725,14 +760,13 @@ export class AutomationEngine {
         this.collector.push(executionId, returned);
       }
     } catch (err) {
-      logic = { ok: false, error: (err as Error).message };
-      logger.error({ ruleId: rule.id, error: (err as Error).message }, "Rule action failed");
+      logic = { ok: false, error: err instanceof Error ? err.message : "Rule action failed" };
+      logger.error({ ruleId: rule.id, error: logic.error }, "Rule action failed");
     }
 
     const commandResults = this.collector.close(executionId);
     const result = assembleExecutionResult(executionId, logic, commandResults);
-    this.record(rule, context, result, Date.now() - start);
-    return result;
+    return this.record(rule, context, result, Date.now() - start);
   }
 
   /** Emit exactly one AUTOMATION_FIRED ("started") for an execution (Req 6.1). */
@@ -753,8 +787,8 @@ export class AutomationEngine {
     ctx: EventContext,
     result: AutomationExecutionResult,
     durationMs: number,
-  ): void {
-    if (!this.executionRecorder) return;
+  ): AutomationExecutionResult {
+    if (!this.executionRecorder) return result;
     const ruleType: ExecutionRecordRule["ruleType"] = rule.compiled_js ? "script" : "form";
     const recordRule: ExecutionRecordRule = {
       id: rule.id,
@@ -763,7 +797,7 @@ export class AutomationEngine {
       triggerTopic: ctx.topic,
       ...(rule.deploymentGeneration !== undefined ? { deploymentGeneration: rule.deploymentGeneration } : {}),
     };
-    this.executionRecorder.record({ rule: recordRule, result, durationMs });
+    return this.executionRecorder.record({ rule: recordRule, result, durationMs }) ?? result;
   }
 
   /**

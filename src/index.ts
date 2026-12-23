@@ -803,7 +803,9 @@ async function main(): Promise<void> {
     forceExitTimeout.unref();
 
     try {
-      // 1. Stop accepting new HTTP connections
+      // 1. Stop automation admission before waiting for open HTTP requests.
+      // Queued manual runs settle now, including callers waiting on those requests.
+      engine.dispose();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
       });
@@ -811,14 +813,13 @@ async function main(): Promise<void> {
       // 2. Close WebSocket connections (send close frames)
       wsServer.closeAll();
 
-      // 3. Stop all active timers (retention timers, polling intervals, cron schedules)
+      // 3. Stop retention timers, polling intervals and connectors
       await metricsHistoryService.dispose();
       dataStore.dispose();
       housekeeping.stop();
       await connectorManager.disposeAll();
 
-      // 4. Stop automation engine (cron timers)
-      engine.dispose();
+      // 4. Dispose the registry
       registry.dispose();
 
       // 4b. Dispose MetricsService
