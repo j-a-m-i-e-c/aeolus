@@ -61,7 +61,7 @@ function preview(data: unknown, fields: unknown) {
 }
 
 export function RemoteReading({ device }: { device: Device }) {
-  const connected = useDeviceStore(s => s.wsConnected);
+  const connected = useDeviceStore(s => s.wsConnected && s.snapshotReady);
   const { state } = device;
   const source = timestamp(state.sourceTime);
   const fetched = timestamp(state.fetchedAt);

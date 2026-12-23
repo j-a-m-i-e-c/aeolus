@@ -22,20 +22,23 @@ export function connectWebSocket(): void {
   if (!accessToken) return;
 
   // Connect without token in URL (prevents capture in reverse-proxy logs)
-  ws = new WebSocket(WS_URL);
+  const socket = new WebSocket(WS_URL);
+  ws = socket;
 
-  ws.onopen = () => {
+  socket.onopen = () => {
+    if (ws !== socket) return socket.close();
     // Send auth as first message instead of query parameter
-    ws!.send(JSON.stringify({ type: "auth", token: accessToken }));
+    socket.send(JSON.stringify({ type: "auth", token: accessToken }));
     useDeviceStore.getState().setWsConnected(true);
   };
 
-  ws.onmessage = (event) => {
+  socket.onmessage = (event) => {
+    if (ws !== socket) return;
     try {
       const msg = JSON.parse(event.data);
 
       if (msg.type === "snapshot") {
-        useDeviceStore.getState().setDevices(msg.data);
+        useDeviceStore.getState().setDevices(msg.data, "snapshot");
         useDashboardStore.getState().reconcileLayout();
         useConfigurationInvalidationStore.getState().noteReconcile();
       } else if (msg.type === "state-change") {
@@ -101,13 +104,15 @@ export function connectWebSocket(): void {
     }
   };
 
-  ws.onclose = () => {
+  socket.onclose = () => {
+    if (ws !== socket) return;
+    ws = null;
     useDeviceStore.getState().setWsConnected(false);
     scheduleReconnect();
   };
 
-  ws.onerror = () => {
-    ws?.close();
+  socket.onerror = () => {
+    socket.close();
   };
 }
 
@@ -124,6 +129,8 @@ export function disconnectWebSocket(): void {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
-  ws?.close();
+  const socket = ws;
   ws = null;
+  socket?.close();
+  useDeviceStore.getState().setWsConnected(false);
 }

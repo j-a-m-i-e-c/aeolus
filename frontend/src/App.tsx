@@ -75,18 +75,19 @@ function AuthenticatedApp() {
   useEffect(() => { fetchPermissions(); }, [fetchPermissions]);
 
   useEffect(() => {
+    let active = true;
     fetchDevices()
       .then((data) => {
         const devices: Record<string, Device> = {};
         for (const d of data as unknown as Device[]) {
           devices[d.id] = d;
         }
-        setDevices(devices);
+        if (active) setDevices(devices, "initial");
       })
       .catch(() => {});
 
     connectWebSocket();
-    return () => { disconnectWebSocket(); };
+    return () => { active = false; disconnectWebSocket(); };
   }, [setDevices]);
 
   // Non-admin navigation and interaction permissions arrive asynchronously.

@@ -47,7 +47,7 @@ describe("DeviceRegistry — unit tests", () => {
     registry.loadFromDb();
     expect(registry.getById("local")?.state).toEqual(data);
     expect(registry.getById(remote.deviceId)).toMatchObject({
-      name: "North", connectorInstanceId: "site",
+      name: "North", connectorInstanceId: "site", lastSeen: remote.timestamp,
       state: { data: null, lastKnown: null, fetchedAt: null, stale: true, staleReason: "never-fetched" },
     });
     expect(registry.getById(remote.deviceId)?.state.displayFields).toEqual([]);

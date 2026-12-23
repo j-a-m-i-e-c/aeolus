@@ -22,11 +22,11 @@ function sensor(state: Record<string, unknown> = {}): Device {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(now);
-  useDeviceStore.setState({ wsConnected: true, devices: {} });
+  useDeviceStore.setState({ wsConnected: true, snapshotReady: true, devices: {} });
 });
 afterEach(() => {
   vi.useRealTimers();
-  useDeviceStore.setState({ wsConnected: false, devices: {} });
+  useDeviceStore.setState({ wsConnected: false, snapshotReady: false, devices: {} });
 });
 
 describe("remote reading", () => {
@@ -77,6 +77,8 @@ describe("remote reading", () => {
     expect(screen.getByText("Age unknown")).toBeInTheDocument();
     act(() => useDeviceStore.setState({ wsConnected: false }));
     view.rerender(<RemoteReading device={sensor()} />);
+    expect(screen.getByText("Updates paused")).toBeInTheDocument();
+    act(() => useDeviceStore.getState().setWsConnected(true));
     expect(screen.getByText("Updates paused")).toBeInTheDocument();
     act(() => {
       vi.setSystemTime(now + 60_000);
