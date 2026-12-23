@@ -99,6 +99,22 @@ describe("SystemPage", () => {
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });
 
+  it("ignores a failed refresh that arrived after a newer success", async () => {
+    vi.useFakeTimers();
+    try {
+      let finish!: (response: Awaited<ReturnType<typeof jsonResponse>>) => void;
+      routeAuthFetch(() => new Promise(resolve => { finish = resolve; }));
+      await act(async () => { render(<SystemPage />); });
+      routeAuthFetch(() => jsonResponse(SYSTEM_INFO));
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      await act(async () => finish(await jsonResponse({}, false, 503)));
+      expect(screen.getByText("45°C")).toBeInTheDocument();
+      expect(screen.queryByText(/stale/i)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("marks previous readings as stale after a failed refresh and clears the warning on recovery", async () => {
     vi.useFakeTimers();
     try {

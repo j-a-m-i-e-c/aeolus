@@ -108,7 +108,9 @@ export class MqttService {
   private connectionState: MqttConnectionState = "disconnected";
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private intentionalDisconnect = false;
+  // All retries belong to one session. Once replaced, its callbacks must
+  // never be able to revive the old connection or subscribe the new one.
+  private session = new AbortController();
   private credentials: { username?: string; password?: string } | null = null;
   private ackRouter?: AckRouter;
   private deviceRegistry?: DeviceRegistry;
@@ -150,10 +152,19 @@ export class MqttService {
     this.ackRouter = deps?.ackRouter;
   }
 
-  async connect(): Promise<void> {
-    this.intentionalDisconnect = false;
+  private beginSession(): AbortSignal {
+    this.session.abort();
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.client?.end(true);
+    this.client = null;
+    this.session = new AbortController();
     this.reconnectAttempt = 0;
-    await this.attemptConnection();
+    return this.session.signal;
+  }
+
+  async connect(): Promise<void> {
+    await this.attemptConnection(this.beginSession());
   }
 
   /**
@@ -166,20 +177,20 @@ export class MqttService {
    * initial failure does not reject.
    */
   async connectWithRetry(): Promise<void> {
-    this.intentionalDisconnect = false;
-    this.reconnectAttempt = 0;
+    const signal = this.beginSession();
     try {
-      await this.attemptConnection();
+      await this.attemptConnection(signal);
     } catch (err) {
+      if (signal.aborted) return;
       logger.warn(
         { error: (err as Error).message, broker: redactBrokerUrl(this.config.brokerUrl) },
         "Initial MQTT connection failed — scheduling background reconnection",
       );
-      this.startReconnectionLoop();
+      this.startReconnectionLoop(signal);
     }
   }
 
-  private attemptConnection(): Promise<void> {
+  private attemptConnection(signal: AbortSignal): Promise<void> {
     this.setConnectionState("connecting");
 
     return new Promise<void>((resolve, reject) => {
@@ -201,8 +212,8 @@ export class MqttService {
         this.reconnectAttempt = 0;
         this.setConnectionState("connected");
         this.subscribeToTopics();
-        this.setupMessageHandler();
-        this.setupDisconnectHandler();
+        this.setupMessageHandler(client, signal);
+        this.setupDisconnectHandler(client, signal);
         logger.info(
           { broker: redactBrokerUrl(this.config.brokerUrl), topics: this.config.topics },
           "Connected to MQTT broker"
@@ -223,20 +234,26 @@ export class MqttService {
       // A broker can close before CONNACK without emitting an error.
       // Until connect succeeds the normal disconnect listener is absent.
       const onClose = () => onError(new Error("MQTT connection closed before acknowledgement"));
+      const onCancel = () => {
+        cleanup();
+        reject(new Error("MQTT connection attempt cancelled"));
+      };
       const cleanup = () => {
+        signal.removeEventListener("abort", onCancel);
         client.removeListener("connect", onConnect);
         client.removeListener("error", onError);
         client.removeListener("close", onClose);
       };
 
+      signal.addEventListener("abort", onCancel, { once: true });
       client.on("connect", onConnect);
       client.on("error", onError);
       client.on("close", onClose);
     });
   }
 
-  private startReconnectionLoop(): void {
-    if (this.intentionalDisconnect) return;
+  private startReconnectionLoop(signal: AbortSignal): void {
+    if (signal.aborted) return;
 
     this.reconnectAttempt++;
     const delay = computeRetryDelay(
@@ -254,21 +271,23 @@ export class MqttService {
     this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = null;
 
-      if (this.intentionalDisconnect) return;
+      if (signal.aborted) return;
 
       try {
-        await this.attemptConnection();
+        await this.attemptConnection(signal);
+        if (signal.aborted) return;
         logger.info(
           { attempt: this.reconnectAttempt, broker: redactBrokerUrl(this.config.brokerUrl) },
           "MQTT reconnection successful"
         );
       } catch (err) {
+        if (signal.aborted) return;
         logger.error(
           { attempt: this.reconnectAttempt, error: (err as Error).message },
           `MQTT reconnection attempt ${this.reconnectAttempt} failed`
         );
         // Schedule next attempt (indefinite retries)
-        this.startReconnectionLoop();
+        this.startReconnectionLoop(signal);
       }
     }, delay);
   }
@@ -295,21 +314,20 @@ export class MqttService {
     }
   }
 
-  private setupMessageHandler(): void {
-    if (!this.client) return;
-    this.client.on("message", (topic: string, payload: Buffer, packet: IPublishPacket) => {
+  private setupMessageHandler(client: MqttClient, signal: AbortSignal): void {
+    client.on("message", (topic: string, payload: Buffer, packet: IPublishPacket) => {
+      if (signal.aborted || client !== this.client) return;
       logger.debug({ topic, payloadLength: payload.length }, "MQTT message received");
       this.handleMessage(topic, payload, packet);
     });
   }
 
-  private setupDisconnectHandler(): void {
-    if (!this.client) return;
-    this.client.on("close", () => {
-      if (this.connectionState === "connected" && !this.intentionalDisconnect) {
+  private setupDisconnectHandler(client: MqttClient, signal: AbortSignal): void {
+    client.on("close", () => {
+      if (!signal.aborted && this.client === client && this.connectionState === "connected") {
         logger.warn("MQTT connection lost, entering reconnection loop");
         this.setConnectionState("disconnected");
-        this.startReconnectionLoop();
+        this.startReconnectionLoop(signal);
       }
     });
   }
@@ -504,7 +522,7 @@ export class MqttService {
   }
 
   async disconnect(): Promise<void> {
-    this.intentionalDisconnect = true;
+    this.session.abort();
 
     // Cancel any pending reconnection timer
     if (this.reconnectTimer) {
@@ -518,7 +536,12 @@ export class MqttService {
         resolve();
         return;
       }
-      this.client.end(false, () => {
+      const client = this.client;
+      client.end(false, () => {
+        if (this.client !== client) {
+          resolve();
+          return;
+        }
         this.client = null;
         this.setConnectionState("disconnected");
         logger.info("Disconnected from MQTT broker");

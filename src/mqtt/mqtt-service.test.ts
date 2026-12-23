@@ -369,6 +369,31 @@ describe("MqttService", () => {
       expect(next.subscribe).toHaveBeenCalledWith("sensor/#", expect.any(Function));
     });
 
+    it.each(["close", "connect"])("ignores a late %s from a retry replaced during its handshake", async (late) => {
+      const start = service.connectWithRetry();
+      mockClient.emit("error", new Error("refused"));
+      await start;
+      const obsolete = createMockMqttClientInstance();
+      mockConnect.mockReturnValue(obsolete);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(service.getConnectionState()).toBe("connecting");
+
+      const replacement = createMockMqttClientInstance();
+      mockConnect.mockReturnValue(replacement);
+      const reconnect = service.reconnectWithCredentials(null);
+      await vi.advanceTimersByTimeAsync(0);
+      replacement.emit("connect");
+      await reconnect;
+      obsolete.emit(late);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(mockConnect).toHaveBeenCalledTimes(3);
+      expect(service.isConnected()).toBe(true);
+      expect(replacement.subscribe).toHaveBeenCalledTimes(2);
+      expect(replacement.listenerCount("message")).toBe(1);
+      expect(obsolete.listenerCount("connect")).toBe(0);
+      await service.disconnect();
+    });
+
     it("handles an error followed by close as a single failed attempt", async () => {
       const start = service.connectWithRetry();
       mockClient.emit("error", new Error("refused"));

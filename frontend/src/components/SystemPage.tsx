@@ -1,6 +1,6 @@
 // frontend/src/components/SystemPage.tsx — Read-only host system diagnostics
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Cpu, HardDrive, MemoryStick, Thermometer, Wifi, Server, RefreshCw, ScrollText, ChevronDown, Activity, Zap, Info } from "lucide-react";
 import { useDeviceStore } from "../store/device-store";
 import { fetchHealth } from "../lib/api-client";
@@ -79,7 +79,9 @@ export function SystemPage() {
   const health = useDeviceStore((s) => s.health);
   const setHealth = useDeviceStore((s) => s.setHealth);
 
+  const latestRequest = useRef(0);
   const fetchInfo = useCallback(async () => {
+    const request = ++latestRequest.current;
     // Normal non-admins are not permitted to read host diagnostics; skip the
     // request so their dashboard shows health + version without an error.
     // Public-demo sessions are permitted (masked), so they proceed.
@@ -89,13 +91,16 @@ export function SystemPage() {
     }
     try {
       const res = await authFetch(`${API_URL}/api/system`);
+      const reading = res.ok ? await res.json() : null;
+      if (request !== latestRequest.current) return;
       if (res.ok) {
-        setInfo(await res.json());
+        setInfo(reading);
         setError(null);
       } else {
         setError("Failed to load system information");
       }
     } catch {
+      if (request !== latestRequest.current) return;
       setError("Failed to load system information");
     }
     setLoading(false);
@@ -250,7 +255,7 @@ export function SystemPage() {
       )}
 
       {/* Host diagnostics (admin only) */}
-      {info && (
+      {canViewDiagnostics && info && (
       <>
       {error && (
         <p role="status" className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-4 py-2 text-sm text-amber-300">
