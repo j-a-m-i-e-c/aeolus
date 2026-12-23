@@ -62,7 +62,11 @@ Ownership is persisted, so it survives a restart; a device discovered before own
 Device IDs must be unique across instances of the same type (namespace them by bridge/account), since the device registry is keyed by ID. The bundled connectors use immutable native IDs where available, avoiding normal cross-instance collisions, and renaming a device does not change its identity:
 
 - Hue uses the light's `uniqueid` (its Zigbee address), e.g. `hue-00-11-22-33-44-55-66-77-0b`.
-- Kasa uses the device's native id/MAC, e.g. `kasa-8006abcd1234`.
+- Kasa uses the device's native ID or MAC, e.g. `kasa-8006abcd1234`. A multi-outlet strip exposes one device per outlet using the SDK's full child ID. For example, strip `D001` with outlets `00` and `01` exposes `kasa-d00100` and `kasa-d00101`.
+
+**Existing Kasa strips.** After discovery identifies a strip, the connector rejects commands to its old parent ID (in this example, `kasa-d001`). An old row may still appear in the registry. Check which outlet each saved control or automation should operate and select that outlet explicitly. Aeolus leaves saved bindings unchanged because the parent ID alone cannot identify the intended outlet.
+
+**Hue replacements.** Each successful full scan replaces the connector's routing table. If a different light with its own `uniqueid` takes over a bridge index, commands to the missing light fail after that scan. A failed scan keeps the last complete inventory. When both lights lack a `uniqueid`, Aeolus cannot distinguish replacements at the same index.
 
 When a native identifier is missing, the connector falls back to a less stable identity (Hue to the bridge-local light index, Kasa to the host address) and logs it. These fallback IDs are not guaranteed unique across instances.
 

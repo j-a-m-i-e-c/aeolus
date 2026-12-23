@@ -13,7 +13,8 @@ export interface KasaSysInfo {
 }
 
 /**
- * Resolve the on/off state for any Kasa device from its `sysInfo`.
+ * Resolve a standalone plug, switch or bulb from its `sysInfo`. Multi-outlet
+ * devices use the SDK's per-child relay cache in KasaConnector instead.
  *
  * This is the single source of truth used by both discovery (`mapDevice`) and
  * action execution (`toggle`) so plugs and bulbs are interpreted identically.
