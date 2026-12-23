@@ -1,5 +1,6 @@
 // frontend/src/components/ConnectorsPage.tsx — Connector management dashboard
 
+import { RemoteDestination, RemoteSetup } from "./RemoteSetup";
 import { useState, useEffect, useCallback, useId, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import * as icons from "lucide-react";
@@ -120,9 +121,7 @@ function ConfigForm({
     <div className="space-y-3">
       {schema.map((field) => (
         <div key={field.id}>
-          {/* The boolean toggle carries its own state text as its accessible
-              name, so only text/number/password/select controls are wired to
-              the visible label. */}
+          {/* Toggle buttons expose their label and pressed state directly. */}
           <label
             htmlFor={field.type === "boolean" ? undefined : controlId(field.id)}
             className="text-[10px] text-[#6B7785] uppercase tracking-wider block mb-1"
@@ -133,6 +132,8 @@ function ConfigForm({
 
           {field.type === "boolean" ? (
             <button
+              aria-label={field.label}
+              aria-pressed={!!values[field.id]}
               onClick={() => update(field.id, !values[field.id])}
               className={`px-3 py-1.5 text-xs rounded-lg border transition-colors ${
                 values[field.id]
@@ -184,6 +185,27 @@ function ConfigForm({
         </div>
       ))}
     </div>
+  );
+}
+
+function ConnectorFields({ type, enabled, editing, children, ...form }: React.ComponentProps<typeof ConfigForm> & {
+  type: string;
+  enabled: EnabledConnector[];
+  editing?: EnabledConnector;
+  children: (blocked: boolean) => React.ReactNode;
+}) {
+  if (type !== "aeolus-remote" || !form.schema.some(field => field.id === "endpointPath")) {
+    return <>{form.schema.length > 0 && <ConfigForm {...form} />}{children(false)}</>;
+  }
+  return (
+    <RemoteSetup values={form.values} onChange={form.onChange} previous={editing?.config}
+      others={enabled.filter(c => c.connectorType === type && c.id !== editing?.id).map(c => c.config)}
+      fields={(ids, remaining = false) => {
+        const schema = form.schema.filter(field => ids.includes(field.id) !== remaining);
+        return schema.length ? <ConfigForm {...form} schema={schema} /> : null;
+      }}>
+      {children}
+    </RemoteSetup>
   );
 }
 
@@ -774,6 +796,13 @@ export function ConnectorsPage() {
                   )}
                 </div>
 
+                {!readOnly && conn.connectorType === "aeolus-remote" && (
+                  <div className="space-y-1">
+                    <RemoteDestination config={conn.config} />
+                    <p className="break-all font-mono text-[11px] text-[#9AA6B2]">aeolus-remote-{conn.id}</p>
+                  </div>
+                )}
+
                 {conn.health.errorMessage && (
                   <p className="text-[10px] text-[#EF4444] bg-[#EF4444]/10 px-2 py-1 rounded">{conn.health.errorMessage}</p>
                 )}
@@ -786,23 +815,27 @@ export function ConnectorsPage() {
                   const schema = available.find((a) => a.metadata.id === conn.connectorType)?.configSchema ?? [];
                   return (
                     <div className="space-y-3 pt-2 border-t border-[#2A3441]">
-                      <ConfigForm schema={schema} values={editValues} onChange={setEditValues} />
-                      {editError && <p role="alert" className="text-[10px] text-[#EF4444] bg-[#EF4444]/10 px-2 py-1 rounded">{editError}</p>}
-                      <div className="flex gap-2">
-                        <button
-                          onClick={() => handleSaveEdit(conn.id)}
-                          disabled={actionLoading === conn.id}
-                          className="px-3 py-1.5 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-50"
-                        >
-                          Save configuration
-                        </button>
-                        <button
-                          onClick={() => { setEditingId(null); setEditError(null); }}
-                          className="px-3 py-1.5 text-xs font-medium rounded-lg bg-elevated text-[#9AA6B2] border border-[#2A3441]"
-                        >
-                          Cancel
-                        </button>
-                      </div>
+                      <ConnectorFields schema={schema} values={editValues} onChange={setEditValues}
+                        type={conn.connectorType} enabled={enabled} editing={conn}>
+                        {blocked => <>
+                          {editError && <p role="alert" className="text-[10px] text-[#EF4444] bg-[#EF4444]/10 px-2 py-1 rounded">{editError}</p>}
+                          <div className="flex gap-2">
+                            <button
+                              onClick={() => handleSaveEdit(conn.id)}
+                              disabled={blocked || actionLoading === conn.id}
+                              className="px-3 py-1.5 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-50"
+                            >
+                              Save configuration
+                            </button>
+                            <button
+                              onClick={() => { setEditingId(null); setEditError(null); }}
+                              className="px-3 py-1.5 text-xs font-medium rounded-lg bg-elevated text-[#9AA6B2] border border-[#2A3441]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </>}
+                      </ConnectorFields>
                     </div>
                   );
                 })()}
@@ -933,51 +966,52 @@ export function ConnectorsPage() {
                       exit={{ opacity: 0, height: 0 }}
                       className="space-y-3 pt-2 border-t border-[#2A3441]"
                     >
-                      {connType.configSchema.length > 0 && (
-                        <ConfigForm schema={connType.configSchema} values={configValues} onChange={setConfigValues} />
-                      )}
+                      <ConnectorFields schema={connType.configSchema} values={configValues} onChange={setConfigValues}
+                        type={connType.metadata.id} enabled={readOnly ? [] : enabled}>
+                        {blocked => <>
+                          {enableError && <p role="alert" className="text-[10px] text-[#EF4444] bg-[#EF4444]/10 px-2 py-1 rounded">{enableError}</p>}
 
-                      {enableError && <p role="alert" className="text-[10px] text-[#EF4444] bg-[#EF4444]/10 px-2 py-1 rounded">{enableError}</p>}
-
-                      {readOnly && connType.metadata.requiresSetup && (
-                        <div className="rounded-lg border border-[#31506A] bg-[#0D1822] p-3 space-y-3">
-                          <div className="space-y-1">
-                            <div className="text-[10px] font-semibold uppercase tracking-wider text-[#8CC9F0]">Setup preview</div>
-                            <p className="text-xs leading-relaxed text-[#8B9AAA]">
-                              Aeolus discovers the bridge on the local network, waits for its physical link button,
-                              stores the resulting local API credential, then discovers devices. The demo can mimic
-                              that physical button press without creating a connector.
-                            </p>
-                          </div>
-                          {demoPairedType === connType.metadata.id ? (
-                            <div className="rounded-lg border border-[#22C55E]/25 bg-[#22C55E]/8 px-3 py-2 text-xs text-[#8ED9A5]">
-                              Bridge authorised · next Aeolus would discover its devices. Nothing was saved.
+                          {readOnly && connType.metadata.requiresSetup && (
+                            <div className="rounded-lg border border-[#31506A] bg-[#0D1822] p-3 space-y-3">
+                              <div className="space-y-1">
+                                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#8CC9F0]">Setup preview</div>
+                                <p className="text-xs leading-relaxed text-[#8B9AAA]">
+                                  Aeolus discovers the bridge on the local network, waits for its physical link button,
+                                  stores the resulting local API credential, then discovers devices. The demo can mimic
+                                  that physical button press without creating a connector.
+                                </p>
+                              </div>
+                              {demoPairedType === connType.metadata.id ? (
+                                <div className="rounded-lg border border-[#22C55E]/25 bg-[#22C55E]/8 px-3 py-2 text-xs text-[#8ED9A5]">
+                                  Bridge authorised · next Aeolus would discover its devices. Nothing was saved.
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setDemoPairedType(connType.metadata.id)}
+                                  className="w-full py-2 text-xs font-medium rounded-lg bg-[#F59E0B]/15 text-[#E7BB70] border border-[#F59E0B]/25 hover:bg-[#F59E0B]/20 transition-colors"
+                                >
+                                  Simulate physical bridge button
+                                </button>
+                              )}
                             </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setDemoPairedType(connType.metadata.id)}
-                              className="w-full py-2 text-xs font-medium rounded-lg bg-[#F59E0B]/15 text-[#E7BB70] border border-[#F59E0B]/25 hover:bg-[#F59E0B]/20 transition-colors"
-                            >
-                              Simulate physical bridge button
-                            </button>
                           )}
-                        </div>
-                      )}
 
-                      <button
-                        onClick={readOnly ? undefined : handleEnableSubmit}
-                        disabled={readOnly || actionLoading === connType.metadata.id}
-                        className="w-full py-2 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
-                      >
-                        {actionLoading === connType.metadata.id ? (
-                          <Loader2 size={14} className="animate-spin mx-auto" />
-                        ) : readOnly ? (
-                          "Demo preview · not saved"
-                        ) : (
-                          "Enable Connector"
-                        )}
-                      </button>
+                          <button
+                            onClick={readOnly ? undefined : handleEnableSubmit}
+                            disabled={blocked || readOnly || actionLoading === connType.metadata.id}
+                            className="w-full py-2 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                          >
+                            {actionLoading === connType.metadata.id ? (
+                              <Loader2 size={14} className="animate-spin mx-auto" />
+                            ) : readOnly ? (
+                              "Demo preview · not saved"
+                            ) : (
+                              "Enable Connector"
+                            )}
+                          </button>
+                        </>}
+                      </ConnectorFields>
                     </motion.div>
                   )}
                 </AnimatePresence>

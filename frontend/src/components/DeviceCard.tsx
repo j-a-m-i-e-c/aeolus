@@ -1,5 +1,6 @@
 // frontend/src/components/DeviceCard.tsx — Individual device card
 
+import { RemoteReading } from "./RemoteReading";
 import { motion } from "framer-motion";
 import { Lightbulb, Thermometer, ToggleLeft, Wind } from "lucide-react";
 import { sendAction } from "../lib/api-client";
@@ -20,7 +21,7 @@ interface DeviceCardProps {
 export function DeviceCard({ device, onClick }: DeviceCardProps) {
   const Icon = TYPE_ICONS[device.type] || ToggleLeft;
   const isOn = device.state.on === true;
-  const showToggle = device.type === "light" || device.type === "switch";
+  const showToggle = device.integration !== "aeolus-remote" && (device.type === "light" || device.type === "switch");
 
   const handleToggle = async () => {
     try {
@@ -56,7 +57,7 @@ export function DeviceCard({ device, onClick }: DeviceCardProps) {
       </div>
 
       {/* Primary value */}
-      {primaryLabel && (
+      {device.integration === "aeolus-remote" ? <RemoteReading device={device} /> : primaryLabel && (
         <div className="text-lg font-mono font-semibold text-[#E6EDF3]">
           {String(primaryValue)}
           {primaryLabel === "brightness" && <span className="text-xs text-[#6B7785] ml-1">bri</span>}
