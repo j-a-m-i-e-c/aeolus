@@ -216,15 +216,27 @@ describe("DataStore — Schema and Config", () => {
       expect(store.getConfig()).toEqual(before);
     });
 
-    it("stays enabled if disabling cannot be persisted", () => {
+    it.each([["BEFORE", "ABORT"], ["AFTER", "FAIL"]])("stays enabled if disabling fails %s the insert", (timing, mode) => {
       const store = new DataStore(db, eventBus);
       store.updateConfig({ enabled: true });
-      db.exec(`CREATE TEMP TRIGGER fail_disable BEFORE INSERT ON ds_config
-        BEGIN SELECT RAISE(ABORT, 'injected disable failure'); END`);
+      db.exec(`CREATE TEMP TRIGGER fail_disable ${timing} INSERT ON ds_config
+        BEGIN SELECT RAISE(${mode}, 'injected disable failure'); END`);
       expect(() => store.disable()).toThrow(/injected disable failure/);
       expect(store.isEnabled()).toBe(true);
       expect(new DataStore(db, eventBus).isEnabled()).toBe(true);
     });
+  });
+
+  it("rolls back a late error when creating or updating a collection", () => {
+    const store = new DataStore(db, eventBus);
+    db.exec("CREATE TEMP TRIGGER fail_create AFTER INSERT ON ds_collections BEGIN SELECT RAISE(FAIL, 'late create'); END");
+    expect(() => store.createCollection("tank")).toThrow(/late create/);
+    expect(store.listCollections()).toEqual([]);
+    db.exec("DROP TRIGGER fail_create");
+    store.createCollection("tank", "original");
+    db.exec("CREATE TEMP TRIGGER fail_update AFTER UPDATE ON ds_collections BEGIN SELECT RAISE(FAIL, 'late update'); END");
+    expect(() => store.updateCollection("tank", { description: "changed" })).toThrow(/late update/);
+    expect(store.listCollections()[0].description).toBe("original");
   });
 
   describe("getConfig()", () => {

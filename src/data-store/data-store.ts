@@ -255,7 +255,7 @@ export class DataStore {
 
   /** Disable the Data Store. Existing data is preserved. */
   disable(): void {
-    this.saveConfigKey("enabled", "false");
+    this.db.transaction(() => this.saveConfigKey("enabled", "false"))();
     this.config.enabled = false;
     logger.info("Data Store disabled");
   }
@@ -303,7 +303,7 @@ export class DataStore {
     // insert must leave existing records and the collection list intact.
     const { id, globalEvicted, collectionEvicted } = this.db.transaction(() => {
       if (!this.db.prepare("SELECT 1 FROM ds_collections WHERE name = ?").get(collection)) {
-        this.createCollection(collection);
+        this.insertCollection(collection);
       }
 
       const total = this.db.prepare("SELECT COUNT(*) as cnt FROM ds_records").get() as { cnt: number };
@@ -647,6 +647,10 @@ export class DataStore {
   // ─── Collection Management ─────────────────────────────────────────────────
 
   createCollection(name: string, description?: string, retentionDays?: number | null): void {
+    this.db.transaction(() => this.insertCollection(name, description, retentionDays))();
+  }
+
+  private insertCollection(name: string, description?: string, retentionDays?: number | null): void {
     // Check maxCollections limit
     const countRow = this.db.prepare("SELECT COUNT(*) as cnt FROM ds_collections").get() as { cnt: number };
     const currentCount = countRow.cnt;
@@ -669,14 +673,6 @@ export class DataStore {
   }
 
   updateCollection(name: string, updates: { description?: string; retentionDays?: number | null }): void {
-    // Check collection exists
-    const existsRow = this.db.prepare(
-      "SELECT 1 as exists_flag FROM ds_collections WHERE name = ?"
-    ).get(name) as { exists_flag: number } | undefined;
-    if (!existsRow) {
-      throw new Error(`Collection not found: ${name}`);
-    }
-
     const now = Date.now();
     const setClauses: string[] = ["updated_at = ?"];
     const params: unknown[] = [now];
@@ -691,9 +687,12 @@ export class DataStore {
     }
 
     params.push(name);
-    this.db.prepare(
-      `UPDATE ds_collections SET ${setClauses.join(", ")} WHERE name = ?`
-    ).run(...params);
+    this.db.transaction(() => {
+      const updated = this.db.prepare(
+        `UPDATE ds_collections SET ${setClauses.join(", ")} WHERE name = ?`
+      ).run(...params);
+      if (updated.changes !== 1) throw new Error(`Collection not found: ${name}`);
+    })();
   }
 
   deleteCollection(name: string): void {
@@ -787,39 +786,28 @@ export class DataStore {
   // ─── Retention Enforcement ───────────────────────────────────────────────
 
   enforceRetention(): void {
-    // Get all collections with a retention policy
-    const rows = this.db.prepare(
-      "SELECT name, retention_days FROM ds_collections WHERE retention_days IS NOT NULL"
-    ).all() as Array<{ name: string; retention_days: number }>;
-
-    if (rows.length === 0) {
-      return;
-    }
-
-    let _totalPruned = 0;
-
-    for (const row of rows) {
-      const collectionName = row.name;
-      const retentionDays = row.retention_days;
-
-      const cutoffMs = Date.now() - retentionDays * 86_400_000;
-
-      // Count records to be pruned
-      const countRow = this.db.prepare(
-        "SELECT COUNT(*) as cnt FROM ds_records WHERE collection = ? AND timestamp < ?"
-      ).get(collectionName, cutoffMs) as { cnt: number };
-      const prunedCount = countRow.cnt;
-
-      if (prunedCount > 0) {
-        this.db.prepare(
+    const pruned = this.db.transaction(() => {
+      const policies = this.db.prepare(
+        "SELECT name, retention_days FROM ds_collections WHERE retention_days IS NOT NULL"
+      ).all() as Array<{ name: string; retention_days: number }>;
+      const now = Date.now();
+      const counts = [];
+      for (const { name, retention_days: retentionDays } of policies) {
+        const cutoff = now - retentionDays * 86_400_000;
+        const expected = this.db.prepare(
+          "SELECT COUNT(*) FROM ds_records WHERE collection = ? AND timestamp < ?"
+        ).pluck().get(name, cutoff);
+        if (expected === 0) continue;
+        const removed = this.db.prepare(
           "DELETE FROM ds_records WHERE collection = ? AND timestamp < ?"
-        ).run(collectionName, cutoffMs);
-        _totalPruned += prunedCount;
-        logger.info(
-          { collection: collectionName, pruned: prunedCount, retentionDays },
-          "Retention enforcement: pruned expired records",
-        );
+        ).run(name, cutoff);
+        if (removed.changes !== expected) throw new Error("Incomplete Data Store retention pass");
+        counts.push({ collection: name, pruned: removed.changes, retentionDays });
       }
+      return counts;
+    })();
+    for (const details of pruned) {
+      logger.info(details, "Retention enforcement: pruned expired records");
     }
   }
 

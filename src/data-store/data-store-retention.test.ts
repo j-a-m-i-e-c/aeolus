@@ -52,6 +52,20 @@ describe("DataStore — retention enforcement", () => {
       expect(result.total).toBe(1); // Only the recent record remains
     });
 
+    it("rolls back the retention pass if an expired row cannot be removed", () => {
+      for (const collection of ["a", "b"]) {
+        dataStore.createCollection(collection, "Test", 1);
+        dataStore.write(collection, { value: 1 }, { timestamp: Date.now() - 172_800_000 });
+      }
+      db.exec(`CREATE TEMP TRIGGER skip_expired BEFORE DELETE ON ds_records
+        WHEN OLD.collection = 'b' BEGIN SELECT RAISE(IGNORE); END`);
+      expect(() => dataStore.enforceRetention()).toThrow(/retention/i);
+      expect(dataStore.getStats().totalRecords).toBe(2);
+      db.exec("DROP TRIGGER skip_expired");
+      dataStore.enforceRetention();
+      expect(dataStore.getStats().totalRecords).toBe(0);
+    });
+
     it("does nothing when no collections have retention policies", () => {
       dataStore.createCollection("no-retention", "Test");
       dataStore.write("no-retention", { value: 1 });
