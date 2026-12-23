@@ -2,6 +2,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import express from "express";
+import os from "node:os";
 import { createSystemRoutes } from "./system.routes.js";
 import { errorHandler } from "../middleware/error-handler.js";
 
@@ -81,6 +82,54 @@ describe("system.routes — branch coverage", () => {
   });
 
   describe("GET /api/system — edge cases", () => {
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it("keeps other diagnostics when the host denies interface enumeration", async () => {
+      vi.spyOn(os, "networkInterfaces").mockImplementation(() => { throw new Error("probe denied"); });
+      mockReadFileSync.mockReturnValueOnce("51000\n");
+      mockExecSync.mockReturnValueOnce("/dev/sda1 100000000 60000000 40000000 60% /\n");
+
+      const res = await request(app, "GET", "/api/system");
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ network: [], cpuTemp: 51, disk: { usagePercent: 60 } });
+      expect(res.body.memory.total).toBeGreaterThan(0);
+      expect(JSON.stringify(res.body)).not.toContain("probe denied");
+    });
+
+    it("keeps external IPv4 addresses and excludes loopback and IPv6", async () => {
+      const ipv4 = {
+        family: "IPv4" as const, address: "192.0.2.1", internal: false,
+        netmask: "255.255.255.0", mac: "00:00:00:00:00:00", cidr: "192.0.2.1/24",
+      };
+      vi.spyOn(os, "networkInterfaces").mockReturnValue({
+        lo: [{ ...ipv4, address: "127.0.0.1", internal: true }],
+        eth0: [ipv4, { ...ipv4, family: "IPv6", address: "2001:db8::1", scopeid: 0 }],
+      });
+
+      const res = await request(app, "GET", "/api/system");
+      expect(res.status).toBe(200);
+      expect(res.body.network).toEqual([{ name: "eth0", address: "192.0.2.1" }]);
+    });
+
+    it.each([
+      ["  \n", ""],
+      ["unavailable", "/dev/sda1 1000000 300000"],
+      ["Infinity", "/dev/sda1 ? 100000 100000 50% /"],
+    ])("returns null for invalid host readings (%s)", async (temp, disk) => {
+      mockReadFileSync.mockReturnValueOnce(temp);
+      mockExecSync.mockReturnValueOnce(disk);
+      const res = await request(app, "GET", "/api/system");
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ cpuTemp: null, disk: null });
+    });
+
+    it("distinguishes real zeros from missing readings", async () => {
+      mockReadFileSync.mockReturnValueOnce("0\n");
+      mockExecSync.mockReturnValueOnce("/dev/sda1 1000000 0 1000000 0% /\n");
+      const res = await request(app, "GET", "/api/system");
+      expect(res.body).toMatchObject({ cpuTemp: 0, disk: { used: 0, usagePercent: 0 } });
+    });
+
     it("returns cpuTemp null when thermal_zone read fails", async () => {
       mockReadFileSync.mockImplementation((p: string) => {
         if (typeof p === "string" && p.includes("thermal_zone0")) {

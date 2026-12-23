@@ -4,6 +4,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { DEVICE_STATE_CHANGE, MQTT_RAW_MESSAGE, MQTT_CONNECTION_STATE } from "../core/event-bus.js";
+import { PendingCommandTracker } from "../automations/pending-command-tracker.js";
 import type { NormalizedEvent } from "../core/types.js";
 
 // Mock logger
@@ -347,6 +348,65 @@ describe("MqttService", () => {
   });
 
   describe("connectWithRetry — initial-connection failure enters the reconnection loop", () => {
+    it("retries exactly once after a close before the broker acknowledges the connection", async () => {
+      let started = false;
+      const start = service.connectWithRetry().then(() => { started = true; });
+      mockClient.emit("close");
+      mockClient.emit("close");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(started).toBe(true);
+      await start;
+      expect(service.getConnectionState()).toBe("waiting_retry");
+      expect(mockClient.listenerCount("connect")).toBe(0);
+
+      const next = createMockMqttClientInstance();
+      mockConnect.mockReturnValue(next);
+      await vi.advanceTimersByTimeAsync(1000);
+      next.emit("connect");
+      mockClient.emit("close");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(mockConnect).toHaveBeenCalledTimes(2);
+      expect(service.isConnected()).toBe(true);
+      expect(next.subscribe).toHaveBeenCalledWith("sensor/#", expect.any(Function));
+    });
+
+    it.each(["close", "connect"])("ignores a late %s from a retry replaced during its handshake", async (late) => {
+      const start = service.connectWithRetry();
+      mockClient.emit("error", new Error("refused"));
+      await start;
+      const obsolete = createMockMqttClientInstance();
+      mockConnect.mockReturnValue(obsolete);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(service.getConnectionState()).toBe("connecting");
+
+      const replacement = createMockMqttClientInstance();
+      mockConnect.mockReturnValue(replacement);
+      const reconnect = service.reconnectWithCredentials(null);
+      await vi.advanceTimersByTimeAsync(0);
+      replacement.emit("connect");
+      await reconnect;
+      obsolete.emit(late);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(mockConnect).toHaveBeenCalledTimes(3);
+      expect(service.isConnected()).toBe(true);
+      expect(replacement.subscribe).toHaveBeenCalledTimes(2);
+      expect(replacement.listenerCount("message")).toBe(1);
+      expect(obsolete.listenerCount("connect")).toBe(0);
+      await service.disconnect();
+    });
+
+    it("handles an error followed by close as a single failed attempt", async () => {
+      const start = service.connectWithRetry();
+      mockClient.emit("error", new Error("refused"));
+      mockClient.emit("close");
+      await start;
+      expect(mockClient.listenerCount("close")).toBe(0);
+      expect(vi.getTimerCount()).toBe(1);
+      await service.disconnect();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(mockConnect).toHaveBeenCalledTimes(1);
+    });
+
     it("resolves (does not throw) and enters the reconnection loop when the initial connection fails", async () => {
       const p = service.connectWithRetry();
       mockClient.emit("error", new Error("Connection refused"));
@@ -845,6 +905,48 @@ describe("MqttService ack-topic routing", () => {
         { properties: {} },
       );
     }).not.toThrow();
+  });
+
+  it("hydrates the dashboard from retained state but waits for matching live telemetry", async () => {
+    const tracker = new PendingCommandTracker();
+    ackService.setAckRouter(tracker);
+    const connection = ackService.connect();
+    mockClient.emit("connect");
+    await connection;
+
+    const state = vi.fn();
+    eventBus.on(DEVICE_STATE_CHANGE, state);
+    const pending = tracker.register({
+      correlationId: "c1", targetDeviceId: "pump", observedDeviceId: "sensor-flow",
+      requiredTier: "observed", timeoutMs: 1000, condition: (s) => s.flow === 12,
+    });
+    mockClient.emit("message", "sensor/flow", Buffer.from('{"flow":12}'), { retain: true });
+    expect(state).toHaveBeenCalledWith(expect.objectContaining({ deviceId: "sensor-flow", state: { flow: 12 } }));
+    mockClient.emit("message", "sensor/flow", Buffer.from('{"flow":0}'), { retain: false });
+    expect(tracker.has("c1")).toBe(true);
+    mockClient.emit("message", "sensor/flow", Buffer.from('{"flow":12}'), { retain: false });
+    await expect(pending).resolves.toEqual({ lifecycleState: "OBSERVED", success: true });
+  });
+
+  it("keeps the ACK but excludes retained reply state from a same-device observation", async () => {
+    const onTransition = vi.fn();
+    const tracker = new PendingCommandTracker({ onTransition });
+    ackService.setAckRouter(tracker);
+    const connection = ackService.connect();
+    mockClient.emit("connect");
+    await connection;
+
+    const pending = tracker.register({
+      correlationId: "c1", targetDeviceId: "pump", observedDeviceId: "pump",
+      requiredTier: "observed", timeoutMs: 1000, condition: (s) => s.running === true,
+    });
+    const body = Buffer.from('{"correlationId":"c1","success":true,"state":{"running":true}}');
+    mockClient.emit("message", "aeolus/acks/pump", body, { retain: true });
+    expect(onTransition).toHaveBeenCalledWith(expect.objectContaining({ toState: "ACKNOWLEDGED" }));
+    expect(tracker.has("c1")).toBe(true);
+    mockClient.emit("message", "aeolus/acks/pump", body, { retain: false });
+    await expect(pending).resolves.toEqual({ lifecycleState: "OBSERVED", success: true });
+    expect(onTransition).toHaveBeenCalledOnce();
   });
 
   it("feeds observeState on normal (non-ack) topic messages", async () => {

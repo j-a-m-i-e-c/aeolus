@@ -1,6 +1,6 @@
 // frontend/src/components/SystemPage.tsx — Read-only host system diagnostics
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Cpu, HardDrive, MemoryStick, Thermometer, Wifi, Server, RefreshCw, ScrollText, ChevronDown, Activity, Zap, Info } from "lucide-react";
 import { useDeviceStore } from "../store/device-store";
 import { fetchHealth } from "../lib/api-client";
@@ -79,23 +79,36 @@ export function SystemPage() {
   const health = useDeviceStore((s) => s.health);
   const setHealth = useDeviceStore((s) => s.setHealth);
 
+  // A refresh may outlast the interval. Only a newer *completed* request
+  // supersedes its result, otherwise a slow host never displays anything.
+  const latestRequest = useRef(0);
+  const lastApplied = useRef(0);
   const fetchInfo = useCallback(async () => {
+    const request = ++latestRequest.current;
     // Normal non-admins are not permitted to read host diagnostics; skip the
     // request so their dashboard shows health + version without an error.
     // Public-demo sessions are permitted (masked), so they proceed.
     if (!canViewDiagnostics) {
+      lastApplied.current = request;
+      setInfo(null);
+      setError(null);
       setLoading(false);
       return;
     }
     try {
       const res = await authFetch(`${API_URL}/api/system`);
+      const reading = res.ok ? await res.json() : null;
+      if (request <= lastApplied.current) return;
+      lastApplied.current = request;
       if (res.ok) {
-        setInfo(await res.json());
+        setInfo(reading);
         setError(null);
       } else {
         setError("Failed to load system information");
       }
     } catch {
+      if (request <= lastApplied.current) return;
+      lastApplied.current = request;
       setError("Failed to load system information");
     }
     setLoading(false);
@@ -250,8 +263,13 @@ export function SystemPage() {
       )}
 
       {/* Host diagnostics (admin only) */}
-      {info && (
+      {canViewDiagnostics && info && (
       <>
+      {error && (
+        <p role="status" className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-4 py-2 text-sm text-amber-300">
+          Host readings may be stale. The last refresh failed.
+        </p>
+      )}
       {/* Host info */}
       <div className="bg-surface border border-[#2A3441] rounded-xl p-4">
         <div className="flex items-center gap-2 mb-3">

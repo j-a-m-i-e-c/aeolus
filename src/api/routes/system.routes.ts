@@ -15,8 +15,10 @@ const VALID_LOG_LEVELS = ["trace", "debug", "info", "warn", "error", "fatal"];
 
 function getCpuTemp(): number | null {
   try {
-    const temp = fs.readFileSync("/sys/class/thermal/thermal_zone0/temp", "utf-8");
-    return Math.round(Number(temp.trim()) / 100) / 10;
+    const raw = fs.readFileSync("/sys/class/thermal/thermal_zone0/temp", "utf-8").trim();
+    const millidegrees = Number(raw);
+    if (!raw || !Number.isFinite(millidegrees)) return null;
+    return Math.round(millidegrees / 100) / 10;
   } catch {
     return null;
   }
@@ -29,10 +31,22 @@ function getDiskUsage(): { total: number; used: number; free: number; usagePerce
     const total = Number(parts[1]);
     const used = Number(parts[2]);
     const free = Number(parts[3]);
-    const usagePercent = total > 0 ? Math.min(100, Math.max(0, Math.round((used / total) * 100))) : 0;
+    // An empty or truncated df row can still reach us when tail succeeds.
+    if (![total, used, free].every(Number.isFinite) || total <= 0) return null;
+    const usagePercent = Math.min(100, Math.max(0, Math.round((used / total) * 100)));
     return { total, used, free, usagePercent };
   } catch {
     return null;
+  }
+}
+
+function getNetworkInterfaces(): ReturnType<typeof os.networkInterfaces> {
+  try {
+    return os.networkInterfaces();
+  } catch {
+    // A restricted host may deny enumeration. Keep the network list empty
+    // and the other diagnostics available without exposing the OS error.
+    return {};
   }
 }
 
@@ -150,7 +164,7 @@ export function createSystemRoutes(deps: SystemRouteDeps = {}): Router {
     const disk = getDiskUsage();
     const cpuTemp = getCpuTemp();
 
-    const networkInterfaces = os.networkInterfaces();
+    const networkInterfaces = getNetworkInterfaces();
     const ips: { name: string; address: string }[] = [];
     for (const [name, addrs] of Object.entries(networkInterfaces)) {
       for (const addr of addrs || []) {

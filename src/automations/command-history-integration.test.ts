@@ -41,7 +41,7 @@ function buildService(tracker: PendingCommandTracker): CommandService {
       getAcknowledgementCapability: () => ({ supported: true, responseTopic: "aeolus/acks/dev-1" }),
     },
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-    deviceRegistry: { getById: () => ({ id: "dev-1" }) },
+    deviceRegistry: { getById: (id: string) => ({ id }) },
     pendingCommandTracker: tracker,
     commandHistoryStore: store,
   } as unknown as CommandServiceDeps;
@@ -61,6 +61,34 @@ beforeEach(() => {
 afterEach(() => db.close());
 
 describe("durable timeline — observed tier with ACK before observation (Req 3.5)", () => {
+  it.each([0, 12])("keeps an ACK with target flow=%d pending for the independent meter", async (flow) => {
+    const tracker = buildTracker();
+    const svc = buildService(tracker);
+    const result = svc.execute(
+      { type: "device_action", target: "dev-1", params: {} },
+      restSource(),
+      { deviceId: "meter", condition: (s) => Number(s.flow) > 0, timeoutMs: 10_000 },
+    );
+
+    const [{ commandId, correlationId }] = store.list();
+    const reply = { correlationId: correlationId!, success: true, state: { flow } };
+    tracker.route(reply);
+    tracker.route(reply);
+    tracker.observeState("dev-1", { flow: 12 });
+    tracker.observeState("meter", { flow: 0 });
+    expect(tracker.has(correlationId!)).toBe(true);
+    expect(store.currentState(commandId)).toBe("ACKNOWLEDGED");
+
+    tracker.observeState("meter", { flow: 12 });
+    await expect(result).resolves.toMatchObject({ commandId, lifecycleState: "OBSERVED", success: true });
+    const { transitions } = store.get(commandId)!;
+    expect(transitions[0].details?.observedDeviceId).toBe("meter");
+    expect(transitions.map((t) => t.toState)).toEqual([
+      "REQUESTED", "DISPATCHED", "ACKNOWLEDGED", "OBSERVED",
+    ]);
+    expect(executeActionMock).toHaveBeenCalledOnce();
+  });
+
   it("persists REQUESTED -> DISPATCHED -> ACKNOWLEDGED -> OBSERVED", async () => {
     const tracker = buildTracker();
     const svc = buildService(tracker);

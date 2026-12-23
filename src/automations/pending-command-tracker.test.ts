@@ -7,6 +7,48 @@ describe("PendingCommandTracker branch coverage", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
+  describe("confirmation deadlines", () => {
+    // Advance elapsed time independently of the timer queue, as when the event
+    // loop is blocked and data is processed before an overdue timer callback.
+    afterEach(() => vi.restoreAllMocks());
+
+    it.each(["ack", "observation"])("expires a late %s even if the timer has not fired", async (kind) => {
+      const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+      const onResolve = vi.fn();
+      const tracker = new PendingCommandTracker({ onResolve });
+      const promise = tracker.register({
+        correlationId: "c1", targetDeviceId: "pump", observedDeviceId: "meter",
+        requiredTier: kind === "ack" ? "acknowledged" : "observed",
+        condition: (s) => s.flow === 12, timeoutMs: 10,
+      });
+
+      clock.mockReturnValue(kind === "ack" ? 110 : 120);
+      if (kind === "ack") tracker.route({ correlationId: "c1", success: true });
+      else tracker.observeState("meter", { flow: 12 });
+
+      await expect(promise).resolves.toEqual({ lifecycleState: "TIMED_OUT", success: false });
+      expect(tracker.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(100);
+      expect(onResolve).toHaveBeenCalledOnce();
+    });
+
+    it("keeps an in-window observation valid across a wall clock jump", async () => {
+      const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+      const tracker = new PendingCommandTracker();
+      const promise = tracker.register({
+        correlationId: "c1", targetDeviceId: "pump", observedDeviceId: "meter",
+        requiredTier: "observed", condition: (s) => s.flow === 12, timeoutMs: 10,
+      });
+
+      vi.setSystemTime(Date.now() + 60_000);
+      clock.mockReturnValue(109);
+      tracker.observeState("meter", { flow: 12 });
+      await expect(promise).resolves.toEqual({ lifecycleState: "OBSERVED", success: true });
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+
   describe("observeState", () => {
     it("ignores state for non-matching deviceId", async () => {
       const tracker = new PendingCommandTracker();
@@ -207,6 +249,22 @@ describe("PendingCommandTracker branch coverage", () => {
       tracker.observeState("flow-1", { litresPerMinute: 120 });
       await promise;
       expect(transitions).toContain("DISPATCHED->ACKNOWLEDGED");
+    });
+
+    it("times out if only the pump reports the expected flow and the meter stays silent", async () => {
+      const tracker = new PendingCommandTracker();
+      const promise = tracker.register({
+        correlationId: "c1",
+        targetDeviceId: "pump",
+        observedDeviceId: "meter",
+        requiredTier: "observed",
+        condition: (s) => s.flow === 12,
+        timeoutMs: 1000,
+      });
+
+      tracker.route({ correlationId: "c1", success: true, state: { flow: 12 } });
+      vi.advanceTimersByTime(1000);
+      await expect(promise).resolves.toEqual({ lifecycleState: "TIMED_OUT", success: false });
     });
 
     it("STATE_MISMATCH only when the device explicitly reports a mismatching settled observation", async () => {
