@@ -1,5 +1,5 @@
 import { createElement } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { automationProjectModelUri } from "../lib/automation-project-model";
 
@@ -13,6 +13,7 @@ vi.mock("@monaco-editor/react", () => ({
     return createElement("pre", { "data-testid": "monaco-editor" }, `${String(props.path ?? "")}\n${String(props.defaultValue ?? "")}`);
   },
 }));
+vi.mock("../lib/auth-fetch", () => ({ authFetch: async () => new Response(null, { status: 404 }) }));
 vi.mock("../lib/monaco-setup", () => ({}));
 vi.mock("./endpoints/EndpointsPanel", () => ({
   EndpointsPanel: (props: { automationId: string; savedRevision: number | null; unsavedChanges: boolean }) =>
@@ -31,6 +32,34 @@ const PROJECT: AutomationProjectSource = {
 };
 
 describe("AutomationProjectEditor Monaco model identity", () => {
+  it("routes the mounted save shortcut to the latest draft and honours a disabled save", () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const draw = (onSave?: () => void) => createElement(AutomationProjectEditor, {
+      project: PROJECT, onChange: vi.fn(), onSave,
+    });
+    const { rerender } = render(draw(first));
+    const addCommand = vi.fn();
+    const onMount = editorHarness.props!.onMount as (ed: unknown, monaco: unknown) => void;
+    act(() => onMount({ addCommand }, {
+      KeyMod: { CtrlCmd: 1 }, KeyCode: { KeyS: 2 },
+      Uri: { parse: (uri: string) => uri },
+      editor: { getModels: () => [], getModel: vi.fn(), createModel: vi.fn(), defineTheme: vi.fn(), setTheme: vi.fn() },
+      languages: { typescript: {
+        ScriptTarget: {}, ModuleKind: {}, ModuleResolutionKind: {}, JsxEmit: {},
+        typescriptDefaults: { setCompilerOptions: vi.fn(), setDiagnosticsOptions: vi.fn(), addExtraLib: () => ({ dispose: vi.fn() }) },
+      } },
+    }));
+    const shortcut = addCommand.mock.calls[0][1];
+    rerender(draw(second));
+    shortcut();
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledOnce();
+    rerender(draw());
+    shortcut();
+    expect(second).toHaveBeenCalledOnce();
+  });
+
   it("namespaces identical file paths by automation identity", () => {
     const water = automationProjectModelUri("farm-water", "logic/index.ts");
     const energy = automationProjectModelUri("farm-energy", "logic/index.ts");

@@ -107,8 +107,15 @@ export function AutomationsPage() {
   const [projectSource, setProjectSource] = useState<AutomationProjectSource>(() => createDefaultAutomationProject());
   const [newProjectSession, setNewProjectSession] = useState(0);
   const [transpileErrors, setTranspileErrors] = useState<TranspileError[]>([]);
-  // Surfaced outside the authoring panel: a failed project read deliberately
-  // leaves the panel closed, so an in-panel error would never be seen.
+  // A synchronous guard also covers two saves before React can render
+  // the disabled button. Only the current read may commit a new draft.
+  const readVersion = useRef(0);
+  const pending = useRef<"loading" | "saving" | null>(null);
+  const [busy, setBusy] = useState<typeof pending.current>(null);
+  const setPending = (value: typeof pending.current) => {
+    pending.current = value;
+    setBusy(value);
+  };
   const [projectLoadError, setProjectLoadError] = useState<string | null>(null);
 
   // Editing state
@@ -221,6 +228,8 @@ export function AutomationsPage() {
   }, [reconcileSequence, editingRuleId, showForm, fetchRules]);
 
   const resetAuthoring = () => {
+    readVersion.current++;
+    setPending(null);
     setScriptName("");
     setScriptTriggerTopic("");
     setTriggerType("mqtt");
@@ -236,9 +245,11 @@ export function AutomationsPage() {
   };
 
   const saveScript = async () => {
+    if (pending.current || !showForm) return;
     if (!scriptName.trim() || !triggerIsConfigured(triggerType, scriptTriggerTopic, cronExpression, triggerValid)) return;
     setTranspileErrors([]);
 
+    setPending("saving");
     const isEditing = !!editingRuleId;
     const url = isEditing
       ? `${API_URL}/api/automations/${editingRuleId}`
@@ -301,7 +312,11 @@ export function AutomationsPage() {
       resetAuthoring();
       setShowForm(false);
       fetchRules();
-    } catch {}
+    } catch {
+      setProjectLoadError("Could not confirm the save. Check the automation list before retrying.");
+    } finally {
+      setPending(null);
+    }
   };
 
   const deleteRule = async (id: string) => {
@@ -348,34 +363,39 @@ export function AutomationsPage() {
   };
 
   const openForEditing = async (rule: AutomationRule) => {
-    setScriptName(rule.name);
-    setScriptTriggerTopic(rule.topic || "");
-    setTriggerType(rule.triggerType || "mqtt");
-    setCronExpression(rule.cronExpression || "");
-    setTriggerValid(true);
-    setTranspileErrors([]);
+    if (pending.current === "saving") return;
+    const version = ++readVersion.current;
+    setPending("loading");
     setProjectLoadError(null);
     try {
-      // The project endpoint transparently projects pre-Project automations too.
-      // Existing installations therefore use the same authoring surface as new
-      // automations and the public demo. Saving promotes the projection into a
-      // persisted Automation Project.
       const response = await authFetch(`${API_URL}/api/automations/${rule.id}/project`);
       if (!response.ok) throw new Error("Failed to load Automation Project");
-      const loaded = await response.json() as AutomationProjectSource & { revision: number };
-      const { revision, ...project } = loaded;
+      const loaded = await response.json() as AutomationProjectSource & { automationId: string; revision: number };
+      if (version !== readVersion.current) return;
+      const { automationId, revision, ...project } = loaded;
+      // The list supplies the trigger and name. Never pair a newer source
+      // revision (and its If-Match token) with an older list snapshot.
+      if (automationId !== rule.id || !Number.isInteger(revision) || revision !== rule.revision) {
+        setProjectLoadError("The automation changed while loading. Select it again after the list refreshes.");
+        void fetchRules();
+        return;
+      }
       serverRevisionAtOpen.current = revision;
       savedProjectJson.current = JSON.stringify(project);
       setProjectSource(project);
+      setScriptName(rule.name);
+      setScriptTriggerTopic(rule.topic || "");
+      setTriggerType(rule.triggerType || "mqtt");
+      setCronExpression(rule.cronExpression || "");
+      setTriggerValid(true);
+      setTranspileErrors([]);
+      setEditingRuleId(rule.id);
+      setShowForm(true);
     } catch {
-      // Fail closed rather than opening the editor with a stale/default Project:
-      // saving that state could overwrite valid authored source after a transient
-      // project-read failure. The panel stays closed, so report it at page level.
-      setProjectLoadError("Failed to load Automation Project source");
-      return;
+      if (version === readVersion.current) setProjectLoadError("Failed to load Automation Project source");
+    } finally {
+      if (version === readVersion.current) setPending(null);
     }
-    setEditingRuleId(rule.id);
-    setShowForm(true);
   };
 
   return (
@@ -386,11 +406,13 @@ export function AutomationsPage() {
         <div className="flex items-center gap-3">
           {canAuthor ? (
             <button
+              disabled={busy === "saving"}
               onClick={() => {
                 if (showForm) {
                   setShowForm(false);
                   resetAuthoring();
                 } else {
+                  resetAuthoring();
                   setShowForm(true);
                 }
               }}
@@ -407,8 +429,7 @@ export function AutomationsPage() {
         </div>
       </div>
 
-      {/* Project read failed, so the authoring panel stayed closed on purpose.
-          Report it here rather than inside the panel nobody can see. */}
+      {busy === "loading" && <p role="status">Loading automation…</p>}
       {projectLoadError && (
         <div
           role="alert"
@@ -510,6 +531,7 @@ export function AutomationsPage() {
 
               <div className="flex gap-2">
                 <button
+                  disabled={busy === "saving"}
                   onClick={() => {
                     setShowForm(false);
                     resetAuthoring();
@@ -520,7 +542,7 @@ export function AutomationsPage() {
                 </button>
                 <button
                   onClick={saveScript}
-                  disabled={!scriptName.trim() || !triggerIsConfigured(triggerType, scriptTriggerTopic, cronExpression, triggerValid)}
+                  disabled={busy !== null || !scriptName.trim() || !triggerIsConfigured(triggerType, scriptTriggerTopic, cronExpression, triggerValid)}
                   className="flex-1 py-2 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-40"
                 >
                   {editingRuleId ? "Update Automation" : "Create Automation"}
@@ -618,6 +640,7 @@ export function AutomationsPage() {
                           openForEditing(rule);
                         }}
                         className="p-1 text-[#6B7785] hover:text-primary transition-colors"
+                        disabled={busy === "saving"}
                         title="Edit automation"
                       >
                         <Pencil size={14} />

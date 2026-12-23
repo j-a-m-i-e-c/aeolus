@@ -71,7 +71,7 @@ import { useConfigurationInvalidationStore } from "../store/configuration-invali
 const RULES = [
   // Legacy form rule with a non-device action: no acknowledgement level applies.
   { id: "r1", name: "Form Rule", topic: "a/b", hasCondition: false, source: "ui", ruleType: "form", enabled: true, actionType: "log" },
-  { id: "r2", name: "Script Rule", topic: "c/d", hasCondition: true, source: "ui", ruleType: "script", enabled: false },
+  { id: "r2", revision: 1, name: "Script Rule", topic: "c/d", hasCondition: true, source: "ui", ruleType: "script", enabled: false },
   // Legacy device-directed form rule: runtime-only, no authoring surface any more.
   { id: "r3", name: "Toggle Rule", topic: "e/f", hasCondition: false, source: "ui", ruleType: "form", enabled: false, actionType: "toggle", actionTarget: "light/x" },
 ];
@@ -213,7 +213,7 @@ describe("AutomationsPage", () => {
     mockAuthFetch.mockImplementation((url: string) => {
       if (url.endsWith("/api/automations/r2/project")) {
         return Promise.resolve(jsonResponse({
-          automationId: "r2", revision: 4, files: [], logicEntry: "logic/index.ts", uiEntry: null,
+          automationId: "r2", revision: 1, files: [], logicEntry: "logic/index.ts", uiEntry: null,
         }));
       }
       return Promise.resolve(jsonResponse(RULES));
@@ -311,6 +311,79 @@ describe("AutomationsPage", () => {
 
     await waitFor(() => expect(lastCallWithMethod("PUT")).toBeTruthy());
     expect(lastCallWithMethod("PUT")![0]).toBe("http://test.local:3001/api/automations/r2");
+  });
+
+  function secondRule() {
+    const rows = [...RULES, { ...RULES[1], id: "south", name: "South", topic: "farm/south", revision: 7 }];
+    const read = mockAuthFetch.getMockImplementation()!;
+    let finish!: (response: Response) => void;
+    const response = new Promise<Response>((resolve) => { finish = resolve; });
+    mockAuthFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.endsWith("/south/project")) return response;
+      if (url.endsWith("/api/automations") && !init?.method) return Promise.resolve(jsonResponse(rows));
+      return read(url, init);
+    });
+    return finish;
+  }
+
+  it("blocks both save paths during a switch and retains the entire draft on a failed read", async () => {
+    const finish = secondRule();
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("Script Rule"));
+    const name = await screen.findByLabelText("Name");
+    fireEvent.change(name, { target: { value: "North unsaved" } });
+    fireEvent.click(screen.getByText("South"));
+    expect(screen.getByRole("button", { name: "Update Automation" })).toBeDisabled();
+    fireEvent.click(screen.getByText("project-editor-save"));
+    expect(lastCallWithMethod("PUT")).toBeUndefined();
+    await act(async () => finish(jsonResponse({}, 503)));
+    expect(name).toHaveValue("North unsaved");
+    expect(screen.getByLabelText("Trigger Topic")).toHaveValue("c/d");
+    fireEvent.click(screen.getByText("project-editor-save"));
+    const [url, init] = lastCallWithMethod("PUT")!;
+    expect(url).toMatch(/\/r2$/);
+    expect(init.headers["If-Match"]).toBe('"1"');
+    expect(JSON.parse(init.body)).toMatchObject({
+      name: "North unsaved", triggerTopic: "c/d", project: { files: [{ content: "when(x)" }] },
+    });
+  });
+
+  it("ignores an older response that arrives after the latest selection", async () => {
+    const finish = secondRule();
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("South"));
+    fireEvent.click(screen.getByText("Script Rule"));
+    await screen.findByRole("heading", { name: "Edit Automation" });
+    await act(async () => finish(jsonResponse({
+      automationId: "south", revision: 7, files: [], logicEntry: "logic/index.ts", uiEntry: null,
+    })));
+    fireEvent.click(screen.getByText("project-editor-save"));
+    expect(lastCallWithMethod("PUT")![0]).toMatch(/\/r2$/);
+  });
+
+  it("refuses a newer source revision paired with outdated list metadata", async () => {
+    const finish = secondRule();
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("South"));
+    await act(async () => finish(jsonResponse({
+      automationId: "south", revision: 8, files: [], logicEntry: "logic/index.ts", uiEntry: null,
+    })));
+    expect(screen.queryByTestId("project-editor")).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/changed/i);
+  });
+
+  it("submits one create when the save button and keyboard overlap", async () => {
+    render(<AutomationsPage />);
+    await screen.findByText("Script Rule");
+    await openPanel();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "New rule" } });
+    fireEvent.change(screen.getByLabelText("Trigger Topic"), { target: { value: "x/y" } });
+    let finish!: (value: Response) => void;
+    mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Create Automation" }));
+    fireEvent.click(screen.getByText("project-editor-save"));
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    await act(async () => finish(jsonResponse({ id: "new", revision: 1 })));
   });
 
   it("does not open editing with stale source when the Project read fails", async () => {
