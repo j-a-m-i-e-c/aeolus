@@ -13,6 +13,11 @@ import type { Database as DatabaseType } from "better-sqlite3";
 import { EventEmitter } from "node:events";
 import request from "supertest";
 import type { Express } from "express";
+import type { DeviceRegistry } from "../core/device-registry.js";
+import { createCollectionOwnershipStore } from "../auth/collection-ownership-store.js";
+import { createDeviceExposureResolver } from "../auth/device-exposure-resolver.js";
+import { createAutomationScopeResolver } from "../automations/automation-scope-resolver.js";
+import { AeolusRemoteConnector } from "../connectors/aeolus-remote/connector.js";
 import {
   createTestDatabase,
   createTestApp,
@@ -107,7 +112,72 @@ describe("Read-surface authorization (integration)", () => {
   });
 
   afterEach(() => {
+    app.locals.registry.dispose();
     cleanup({ databases: [db] });
+  });
+
+  it("shares local and Remote sensors through a readable Sensor Panel, including unmapped and historical data", async () => {
+    db.prepare("UPDATE group_tab_assignments SET permission = 'read' WHERE group_id = 'g-a' AND tab_id = 'tab-a'").run();
+    db.prepare("UPDATE automation_rules SET authored_unrestricted = 0, owner_tab_id = 'tab-a' WHERE id = 'auto-a'").run();
+    const registry: DeviceRegistry = app.locals.registry;
+    const scope = createAutomationScopeResolver(
+      createDeviceExposureResolver(registry, db), createCollectionOwnershipStore(db), db,
+    );
+    const expectScope = (ids: string[]) => {
+      const current = scope.resolve("auto-a");
+      expect(current.kind).toBe("scoped");
+      if (current.kind === "scoped") expect([...current.deviceIds].sort()).toEqual(ids);
+    };
+    const read = () => request(app).get("/api/state").set("Authorization", `Bearer ${userToken()}`).expect(200);
+    const panel = db.prepare("UPDATE panes SET pane_type = ? WHERE id = 'pane-a-grid'");
+    registry.upsert({
+      deviceId: "local", deviceType: "sensor", integration: "local", topic: "local", timestamp: NOW, state: { value: 12 },
+    });
+    expect((await read()).body).toEqual({});
+    expectScope([]);
+    panel.run("sensor-panel");
+    expect(Object.keys((await read()).body)).toEqual(["local"]);
+    expectScope(["local"]);
+
+    // Add sites after granting access. The display mapping selects only level.
+    for (const site of ["north", "south"]) {
+      let status = 200;
+      const connector = new AeolusRemoteConnector({
+        baseUrl: `https://${site}.lan`, endpointPath: "/api/exposed/v1/site/tank",
+        displayFields: "level | Tank | %", apiKey: "aeo_0123456789abcdef_" + "Z".repeat(43),
+      }, site, {
+        fetch: async () => ({
+          kind: "response", status, body: Buffer.from(JSON.stringify({ level: 0, location: site })),
+          contentType: "application/json", date: null, retryAfter: null,
+        }),
+      });
+      const poll = async () => {
+        const [device] = await connector.discoverDevices();
+        registry.upsert({
+          deviceId: device!.id, deviceType: device!.type, integration: device!.integration,
+          topic: `connector/aeolus-remote/${site}`, timestamp: NOW, state: device!.state,
+        });
+      };
+      await poll();
+      if (site === "south") {
+        status = 404;
+        await poll();
+      }
+      await connector.dispose();
+    }
+    const visible = (await read()).body;
+    const ids = ["aeolus-remote-north", "aeolus-remote-south", "local"];
+    expect(Object.keys(visible).sort()).toEqual(ids);
+    expectScope(ids);
+    expect(visible["aeolus-remote-north"].state.data).toEqual({ level: 0, location: "north" });
+    expect(visible["aeolus-remote-north"].state.displayFields).toEqual([{ label: "Tank", value: "0", unit: "%" }]);
+    const south = visible["aeolus-remote-south"].state;
+    expect(south).toMatchObject({ httpStatus: 404, stale: true, data: null, lastKnown: { data: { location: "south" } } });
+    expect(south.displayFields).toEqual([]);
+
+    panel.run("device-grid");
+    expect((await read()).body).toEqual({});
+    expectScope([]);
   });
 
   describe("GET /api/state (R1)", () => {

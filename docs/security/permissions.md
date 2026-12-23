@@ -65,6 +65,16 @@ For automation firing, `interact` means operating the exposed UI contract, not f
 
 Public-demo sessions accept the same two forms inside a tighter envelope. A named event must appear in the rule's declared `fireEvents`; a `stateSet` clears exactly the bounds a direct state write clears, including the rule's `writableStateKeys` allowlist, so firing is never a looser route into the automation state store than `PUT /api/automations/:id/state`. A `context` override is refused outright.
 
+### Sensor Panel access
+
+A standard Sensor Panel exposes all devices of type `sensor` on the installation. A group with at least `read` on any tab containing that panel can read local sensors and every Aeolus Remote sensor, including ones added later. An automation scoped to that tab also includes those sensors in its device inventory. A Remote sensor has no commands.
+
+For example, if a tab already shows a North tank and an administrator connects a South tank, both appear under the same access rule. Separate panels, site labels and dashboard field mappings do not isolate the two sites.
+
+The publisher grants a route to the consumer installation. The consumer controls local access to the resulting device. A reader can retrieve the full response in `state.data` through `GET /api/state`, including fields omitted from the dashboard. After a route refusal, current data and the preview clear, but `state.lastKnown` can still contain the earlier response for diagnostics. Withdrawing a grant stops future reads from the publisher. It does not erase data already delivered.
+
+Publish only fields suitable for everyone with sensor access on the consumer. If a group should see no sensors, check **all** its accessible tabs for Sensor Panels. If it should see only some sites, the standard panel cannot enforce that split.
+
 ## Automation authoring scope
 
 Every automation carries a server-side authorization scope so authored Logic
