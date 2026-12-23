@@ -14,7 +14,7 @@ import type { NormalizedEvent, EventContext, EventSourceKind, Rule, TrustedEvent
 import type { SharedStateChange, SharedStateSource } from "../shared-state/shared-state-types.js";
 import { sharedStatePath } from "../shared-state/shared-state-store.js";
 import { MAX_EVENT_DEPTH, type AutomationEventEnvelopeV1 } from "./automation-event-service.js";
-import type { Sandbox, SandboxContext } from "./sandbox.js";
+import type { Sandbox, SandboxContext, SandboxExecutionResult } from "./sandbox.js";
 import type { CommandService } from "./command-service.js";
 import type { AutomationScopeResolver } from "./automation-scope-resolver.js";
 import type { ExecutionLog } from "./execution-log.js";
@@ -670,7 +670,7 @@ export class AutomationEngine {
     // both the collector ALS (for pushCurrent) and the narrow execution context
     // (so commands/events issued during this execution carry executionId and the
     // triggering causation, phase-1 Req 5.6, 5.7).
-    const sandboxResult = await runInExecutionContext(
+    const sandboxResult: SandboxExecutionResult = await runInExecutionContext(
       {
         executionId,
         ...(context.meta?.eventId ? { causationId: context.meta.eventId } : {}),
@@ -714,6 +714,7 @@ export class AutomationEngine {
 
     const commandResults = this.collector.close(executionId);
     const result = assembleExecutionResult(executionId, logic, commandResults);
+    if (sandboxResult?.dataWriteFailed) result.dataWriteFailed = true;
     return this.record(rule, context, result, Date.now() - start);
   }
 

@@ -200,6 +200,45 @@ describe("DataStore — Schema and Config", () => {
     });
   });
 
+  describe("failed configuration writes", () => {
+    it.each(["enable", "updateConfig"] as const)("keeps the whole previous config after %s fails", (method) => {
+      const store = new DataStore(db, eventBus);
+      store.updateConfig({ enabled: method === "updateConfig", maxStorageMb: 500 });
+      const before = store.getConfig();
+      // Abort after writing enabled and the reduced budget, before the other limits.
+      db.exec(`CREATE TEMP TRIGGER fail_config BEFORE INSERT ON ds_config
+        WHEN NEW.key = 'maxRecordsPerCollection'
+        BEGIN SELECT RAISE(ABORT, 'injected config failure'); END`);
+      expect(() => store[method]({
+        enabled: true, maxStorageMb: 50, maxRecordsPerCollection: 80_000, maxCollections: 5,
+      })).toThrow(/injected config failure/);
+      expect(new DataStore(db, eventBus).getConfig()).toEqual(before);
+      expect(store.getConfig()).toEqual(before);
+    });
+
+    it.each([["BEFORE", "ABORT"], ["AFTER", "FAIL"]])("stays enabled if disabling fails %s the insert", (timing, mode) => {
+      const store = new DataStore(db, eventBus);
+      store.updateConfig({ enabled: true });
+      db.exec(`CREATE TEMP TRIGGER fail_disable ${timing} INSERT ON ds_config
+        BEGIN SELECT RAISE(${mode}, 'injected disable failure'); END`);
+      expect(() => store.disable()).toThrow(/injected disable failure/);
+      expect(store.isEnabled()).toBe(true);
+      expect(new DataStore(db, eventBus).isEnabled()).toBe(true);
+    });
+  });
+
+  it("rolls back a late error when creating or updating a collection", () => {
+    const store = new DataStore(db, eventBus);
+    db.exec("CREATE TEMP TRIGGER fail_create AFTER INSERT ON ds_collections BEGIN SELECT RAISE(FAIL, 'late create'); END");
+    expect(() => store.createCollection("tank")).toThrow(/late create/);
+    expect(store.listCollections()).toEqual([]);
+    db.exec("DROP TRIGGER fail_create");
+    store.createCollection("tank", "original");
+    db.exec("CREATE TEMP TRIGGER fail_update AFTER UPDATE ON ds_collections BEGIN SELECT RAISE(FAIL, 'late update'); END");
+    expect(() => store.updateCollection("tank", { description: "changed" })).toThrow(/late update/);
+    expect(store.listCollections()[0].description).toBe("original");
+  });
+
   describe("getConfig()", () => {
     it("returns a copy (not a reference)", () => {
       const store = new DataStore(db, eventBus);
@@ -312,6 +351,24 @@ describe("DataStore — Schema and Config", () => {
     it("enforceRetention() does not throw when no collections have retention", () => {
       const store = new DataStore(db, eventBus);
       expect(() => store.enforceRetention()).not.toThrow();
+    });
+  });
+
+  it("keeps records if collection deletion fails and signals only a committed deletion", () => {
+    const store = new DataStore(db, eventBus, { enabled: true });
+    store.write("tank", { level: 42 });
+    const listener = vi.fn(() => ({ inTransaction: db.inTransaction, stats: store.getStats() }));
+    eventBus.on("data-store:collection-deleted", listener);
+    db.exec(`CREATE TEMP TRIGGER fail_delete BEFORE DELETE ON ds_collections
+      BEGIN SELECT RAISE(ABORT, 'injected delete failure'); END`);
+    expect(() => store.deleteCollection("tank")).toThrow(/injected delete failure/);
+    expect(store.query("tank")).toMatchObject({ total: 1, records: [{ payload: { level: 42 } }] });
+    expect(listener).not.toHaveBeenCalled();
+    db.exec("DROP TRIGGER fail_delete");
+    store.deleteCollection("tank");
+    expect(listener).toHaveBeenCalledExactlyOnceWith({ collection: "tank" });
+    expect(listener).toHaveReturnedWith({
+      inTransaction: false, stats: expect.objectContaining({ totalCollections: 0, totalRecords: 0 }),
     });
   });
 
