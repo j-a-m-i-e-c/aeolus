@@ -62,6 +62,7 @@ vi.mock("framer-motion", () => {
   };
 });
 
+import * as draftStorage from "../lib/automation-drafts";
 import { AutomationsPage } from "./AutomationsPage";
 import { useAuthStore } from "../store/auth-store";
 import { usePermissionsStore } from "../store/permissions-store";
@@ -369,7 +370,52 @@ describe("AutomationsPage", () => {
       automationId: "south", revision: 8, files: [], logicEntry: "logic/index.ts", uiEntry: null,
     })));
     expect(screen.queryByTestId("project-editor")).not.toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent(/changed/i);
+    expect(screen.getByText(/automation changed while loading/i)).toHaveAttribute("role", "alert");
+  });
+
+  it.each([503, 200])("keeps the open draft if the stale list refresh returns a non-list (%i)", async (status) => {
+    const finish = secondRule();
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("Script Rule"));
+    const name = await screen.findByLabelText("Name");
+    fireEvent.change(name, { target: { value: "North unsaved" } });
+    fireEvent.click(screen.getByText("South"));
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse({ error: "unavailable" }, status));
+    await act(async () => finish(jsonResponse({
+      automationId: "south", revision: 8, files: [], logicEntry: "logic/index.ts", uiEntry: null,
+    })));
+    expect(screen.getByText("South")).toBeInTheDocument();
+    expect(name).toHaveValue("North unsaved");
+    expect(screen.getByText(/automation changed while loading/i)).toHaveAttribute("role", "alert");
+    fireEvent.click(screen.getByText("project-editor-save"));
+    expect(lastCallWithMethod("PUT")![0]).toMatch(/\/r2$/);
+  });
+
+  it("keeps the server ID and newer edits if creating succeeds but local draft storage fails", async () => {
+    const failure = vi.spyOn(draftStorage, "putAutomationDraft").mockRejectedValue(new Error("Storage unavailable"));
+    try {
+      render(<AutomationsPage />);
+      await screen.findByText("Script Rule");
+      await openPanel();
+      const name = screen.getByLabelText("Name");
+      fireEvent.change(name, { target: { value: "Sent" } });
+      fireEvent.change(screen.getByLabelText("Trigger Topic"), { target: { value: "x/y" } });
+      let finish!: (value: Response) => void;
+      mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+      fireEvent.click(screen.getByRole("button", { name: "Create Automation" }));
+      fireEvent.change(name, { target: { value: "Newer edit" } });
+      await act(async () => finish(jsonResponse({ id: "created", revision: 1 })));
+      expect(name).toHaveValue("Newer edit");
+      expect(screen.getByText(/saved.*newer edits/i)).toBeInTheDocument();
+      fireEvent.click(screen.getByText("project-editor-save"));
+      expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+      const [url, init] = lastCallWithMethod("PUT")!;
+      expect(url).toMatch(/\/created$/);
+      expect(init.headers["If-Match"]).toBe('"1"');
+      expect(JSON.parse(init.body).name).toBe("Newer edit");
+    } finally {
+      failure.mockRestore();
+    }
   });
 
   it("submits one create when the save button and keyboard overlap", async () => {

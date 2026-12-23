@@ -151,7 +151,9 @@ export function AutomationsPage() {
   const fetchRules = useCallback(async () => {
     try {
       const res = await authFetch(`${API_URL}/api/automations`);
-      setRules(await res.json());
+      if (!res.ok) return;
+      const rows: unknown = await res.json();
+      if (Array.isArray(rows)) setRules(rows);
     } catch {}
   }, []);
 
@@ -295,17 +297,21 @@ export function AutomationsPage() {
       const saved = await res.json() as { id: string; revision: number };
       const newer = draft.markSaved(draftPayload);
       if (newer) {
-        // The submitted version was saved, but the editor moved on. Keep it
-        // open; on a create, transfer recovery to the newly created ID.
-        if (!isEditing) {
-          const newKey = `${userId}:page:${saved.id}`;
-          await putAutomationDraft({ key: newKey, baseline: JSON.stringify(draftPayload), payload: newer, savedAt: Date.now() });
-          await deleteAutomationDraft(draftKey);
-          setEditingRuleId(saved.id);
-        }
+        // The server has committed the write. A local recovery failure
+        // must never turn the next update back into a second create.
         serverRevisionAtOpen.current = saved.revision;
         savedProjectJson.current = JSON.stringify(draftPayload.project);
-        setProjectLoadError("The submitted version was saved, but you made newer edits during the request. They are retained locally; save again when ready.");
+        setProjectLoadError("The submitted version was saved. Newer edits are still open and need saving.");
+        if (!isEditing) {
+          setEditingRuleId(saved.id);
+          const newKey = `${userId}:page:${saved.id}`;
+          try {
+            await putAutomationDraft({ key: newKey, baseline: JSON.stringify(draftPayload), payload: newer, savedAt: Date.now() });
+            await deleteAutomationDraft(draftKey);
+          } catch {
+            setProjectLoadError("The submitted version was saved. Local recovery failed. Save or copy your newer edits before leaving.");
+          }
+        }
         fetchRules();
         return;
       }
