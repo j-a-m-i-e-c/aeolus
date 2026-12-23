@@ -164,6 +164,34 @@ describe("ws-client", () => {
     expect(useDeviceStore.getState().automationEvents).toHaveLength(1);
   });
 
+  it("shows one warning only for explicit write failures on scoped completions", () => {
+    connectWebSocket();
+    const socket = latest();
+    socket.open();
+    socket.message({ type: "automation-completed", data: { result: { success: false } } });
+    socket.message({ type: "automation-completed", data: { result: { dataWriteFailed: "true" } } });
+    socket.message({ type: "automation-event", data: { result: { dataWriteFailed: true } } });
+    expect(useDeviceStore.getState().dataWriteWarning).toBe(false);
+
+    const event = { type: "automation-completed", data: { ruleId: "r", result: {
+      success: true, dataWriteFailed: true, commandResults: [{ error: "private details" }],
+    } } };
+    socket.message(event);
+    const warned = useDeviceStore.getState();
+    expect(warned.dataWriteWarning).toBe(true);
+    expect(JSON.stringify(warned)).not.toContain("private details");
+    expect(warned.automationEvents).toEqual([]);
+    socket.message(event);
+    socket.message({ type: "automation-completed", data: { result: { success: true } } });
+    expect(useDeviceStore.getState()).toBe(warned);
+
+    socket.fireClose();
+    expect(useDeviceStore.getState().dataWriteWarning).toBe(true);
+    disconnectWebSocket();
+    socket.message(event);
+    expect(useDeviceStore.getState().dataWriteWarning).toBe(false);
+  });
+
   it("routes automation-state into the automation-state store", () => {
     connectWebSocket();
     latest().message({ type: "automation-state", data: { ruleId: "r1", key: "count", value: 3 } });

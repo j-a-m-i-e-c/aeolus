@@ -236,6 +236,8 @@ export interface CommandResult {
   correlationId?: string;
   /** Stable Aeolus id for a verified physical command. */
   commandId?: string;
+  /** A lifecycle transition could not be recorded. The command outcome is independent. */
+  commandHistoryRecorded?: false;
   /** Coarse failure classification when `success` is false. */
   failureKind?: string;
 }

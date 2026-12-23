@@ -48,6 +48,7 @@ interface DeviceState {
   snapshotVersion: number;
   mqttMessages: MqttMessage[];
   automationEvents: AutomationEvent[];
+  dataWriteWarning: boolean;
   deviceHistory: Record<string, number[]>; // deviceId → last N values
   setDevices: (devices: Record<string, Device>, source?: { initialVersion: number } | "snapshot") => void;
   updateDevice: (deviceId: string, state: Record<string, unknown>) => void;
@@ -58,6 +59,7 @@ interface DeviceState {
   clearMqttMessages: () => void;
   addAutomationEvent: (event: AutomationEvent) => void;
   clearAutomationEvents: () => void;
+  setDataWriteWarning: (visible: boolean) => void;
   addDeviceValue: (deviceId: string, value: number) => void;
 }
 
@@ -69,6 +71,7 @@ export const useDeviceStore = create<DeviceState>((set) => ({
   snapshotVersion: 0,
   mqttMessages: [],
   automationEvents: [],
+  dataWriteWarning: false,
   deviceHistory: {},
   setDevices: (devices, source) => set(state => {
     // The initial HTTP request can finish after the authenticated socket snapshot.
@@ -105,6 +108,8 @@ export const useDeviceStore = create<DeviceState>((set) => ({
       automationEvents: [event, ...prev.automationEvents].slice(0, 20),
     })),
   clearAutomationEvents: () => set({ automationEvents: [] }),
+  setDataWriteWarning: (visible) =>
+    set((state) => state.dataWriteWarning === visible ? state : { dataWriteWarning: visible }),
   addDeviceValue: (deviceId, value) =>
     set((prev) => ({
       deviceHistory: {

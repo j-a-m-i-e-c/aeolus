@@ -442,6 +442,16 @@ describe("device.routes", () => {
       );
     });
 
+    it("returns a recording warning without changing the HTTP action outcome", async () => {
+      mockRegistry.getById.mockReturnValue(makeDevice("dev-1"));
+      const receipt = { success: true, lifecycleState: "DISPATCHED", commandId: "c1", commandHistoryRecorded: false };
+      mockCommandService.execute.mockResolvedValue(receipt);
+      const res = await request(app, "POST", "/api/devices/dev-1/action", { type: "toggle" });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(receipt);
+      expect(mockCommandService.execute).toHaveBeenCalledOnce();
+    });
+
     it("should pass empty params when not provided in body", async () => {
       const device = makeDevice("dev-1");
       mockRegistry.getById.mockReturnValue(device);

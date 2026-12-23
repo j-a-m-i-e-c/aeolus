@@ -140,6 +140,28 @@ to keep a history of observations, write a Collection record with `db`. See
 
 For the UI-side mental model behind `read()`, `save()`, `fire()` and `saveAndFire()`, including when state should stay separate from an event, see [Custom UI SDK: state, events and operator intent](custom-ui-sdk.md).
 
+### Handling a rejected collection write
+
+When the Data Store is enabled, `db.write()` returns `true` for a saved record. The default is best effort. If the store rejects a write, Logic receives `false` and can continue. Existing scripts that ignore the return value can keep running. A script that tested the previous `undefined` return value should check the boolean instead.
+
+```typescript
+const saved = db.write("tank-levels", { litres: 420 });
+if (!saved) log.warn("Skipped a tank reading");
+```
+
+When later steps depend on the record, request a required write before those steps.
+
+```typescript
+db.write("batch-starts", { batch: 42 }, { required: true });
+state.set("activeBatch", 42);
+```
+
+If the second example cannot save the record, it throws and skips the state update. An uncaught error fails the run. The author can catch the error to handle it explicitly. Earlier writes and device actions stay in effect. Aeolus never replays them to repair a missed sample.
+
+Both modes flag the run with `dataWriteFailed: true` in the completion event and manual fire response. The flag survives a caught error or a later successful write. Viewers connected to that automation see a dismissible warning. The server logs one warning per affected run. This live warning is separate from `historyRecorded: false`, which means the engine could not save its own execution history. No warning is replayed when a dashboard reconnects.
+
+If the Data Store is disabled at startup, `db` is absent. A script that can run without storage should check `typeof db !== "undefined"` first.
+
 ### Logic to UI
 
 ```javascript

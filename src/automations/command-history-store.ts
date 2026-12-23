@@ -10,7 +10,8 @@
 
 import type { Database as DatabaseType } from "better-sqlite3";
 import type { CommandLifecycleState, CommandFailureKind } from "../core/types.js";
-import { canTransition } from "./command-lifecycle.js";
+import { buildCommandEvidence, canTransition, describeRung } from "./command-lifecycle.js";
+import type { PendingCommandTransition } from "./pending-command-tracker.js";
 import type { CommandEvidence, ConfirmationTier } from "./command-lifecycle.js";
 import logger from "../logger.js";
 
@@ -342,6 +343,28 @@ export class CommandHistoryStore {
     return (this.generationColumn ??= (this.db.prepare("PRAGMA table_info(command_records)").all() as Array<{ name: string }>).some((c) => c.name === "deployment_generation"));
   }
 
+  /** Record a tracker's intermediate acknowledgement, including a racing dispatch. */
+  recordIntermediate(event: PendingCommandTransition): void {
+    const { commandId, timestamp, toState } = event;
+    if (!commandId) return;
+    // An ACK can arrive before the handler returns. In that case it proves the
+    // dispatch too. Keep the original inference visible in the timeline.
+    if (this.currentState(commandId) === "REQUESTED") {
+      const dispatched = this.transition({
+        commandId, timestamp, toState: "DISPATCHED", terminal: false,
+        details: buildCommandEvidence({
+          reason: "Inferred from the device's reply, which arrived before the dispatch was recorded",
+        }),
+      });
+      if (!dispatched) throw new Error("Implied dispatch was not recorded");
+    }
+    const recorded = this.transition({
+      commandId, timestamp, toState, terminal: false,
+      details: buildCommandEvidence({ reason: describeRung(toState) }),
+    });
+    if (!recorded) throw new Error("Intermediate command transition was not recorded");
+  }
+
   /** Forward a durably-recorded transition to the optional sink, never throwing. */
   private emitRecorded(event: CommandLifecycleTransitionEvent): void {
     if (!this.onTransitionRecorded) return;
@@ -361,7 +384,7 @@ export class CommandHistoryStore {
    */
   create(record: CommandRecord, evidence?: CommandEvidence): void {
     const tx = this.db.transaction(() => {
-      this.db
+      const inserted = this.db
         .prepare(
           `INSERT INTO command_records (
             command_id, correlation_id, source_kind, source_id, rule_id, execution_id,
@@ -404,6 +427,7 @@ export class CommandHistoryStore {
           record.triggerId ?? null,
           record.triggerTopic ?? null,
         );
+      if (inserted.changes !== 1) throw new Error("Command record insert did not take effect");
       if (record.deploymentGeneration !== undefined && this.hasGenerationColumn()) {
         this.db.prepare("UPDATE command_records SET deployment_generation = ? WHERE command_id = ?").run(record.deploymentGeneration, record.commandId);
       }
@@ -412,7 +436,7 @@ export class CommandHistoryStore {
           WHERE command_id = ?`).run(record.triggerProvenance, record.triggerDeploymentGeneration ?? null, record.triggerCauseProvenance ?? null,
           record.triggerSubscriptionId ?? null, record.commandId);
       }
-      this.db
+      const requested = this.db
         .prepare(
           "INSERT INTO command_transitions (command_id, from_state, to_state, timestamp, details) VALUES (?, ?, ?, ?, ?)",
         )
@@ -423,6 +447,7 @@ export class CommandHistoryStore {
           record.requestedAt,
           evidence ? JSON.stringify(evidence) : null,
         );
+      if (requested.changes !== 1) throw new Error("Opening command transition did not take effect");
     });
     tx();
 
@@ -458,9 +483,10 @@ export class CommandHistoryStore {
    * Guarded by the central lifecycle table: a transition from the persisted
    * current state that is not allowed (or a repeat of the current state, or any
    * transition after the configured command wait has completed) is an idempotent no-op — no
-   * duplicate row is written (Req 3.6, 3.7).
+   * duplicate row is written (Req 3.6, 3.7). Returns whether the requested
+   * transition was written or is already covered by the durable timeline.
    */
-  transition(input: CommandTransitionInput): void {
+  transition(input: CommandTransitionInput): boolean {
     let recorded: CommandLifecycleTransitionEvent | undefined;
 
     const tx = this.db.transaction(() => {
@@ -491,18 +517,20 @@ export class CommandHistoryStore {
           { commandId: input.commandId, toState: input.toState },
           "CommandHistoryStore.transition: no command record found; transition dropped",
         );
-        return;
+        return false;
       }
 
       const from = current.lifecycle_state as CommandLifecycleState;
 
       // Already completed, or a repeat of the current state, or a disallowed
       // advance → idempotent no-op.
-      if (current.terminal_at !== null) return;
-      if (from === input.toState) return;
-      if (!canTransition(from, input.toState)) return;
+      if (from === input.toState) return (current.terminal_at !== null) === input.terminal;
+      if (current.terminal_at !== null) return false;
+      // A fast ACK can persist the implied dispatch before its handler returns.
+      if (!input.terminal && input.toState === "DISPATCHED" && from === "ACKNOWLEDGED") return true;
+      if (!canTransition(from, input.toState)) return false;
 
-      this.db
+      const inserted = this.db
         .prepare(
           "INSERT INTO command_transitions (command_id, from_state, to_state, timestamp, details) VALUES (?, ?, ?, ?, ?)",
         )
@@ -514,7 +542,9 @@ export class CommandHistoryStore {
           input.details ? JSON.stringify(input.details) : null,
         );
 
-      this.db
+      if (inserted.changes !== 1) throw new Error("Command transition insert did not take effect");
+
+      const updated = this.db
         .prepare(
           `UPDATE command_records
              SET lifecycle_state = ?,
@@ -533,6 +563,8 @@ export class CommandHistoryStore {
           input.commandId,
         );
 
+      if (updated.changes !== 1) throw new Error("Command summary update did not take effect");
+
       recorded = {
         commandId: input.commandId,
         ...(current.correlation_id !== null ? { correlationId: current.correlation_id } : {}),
@@ -550,11 +582,13 @@ export class CommandHistoryStore {
         ...(input.failureKind ? { failureKind: input.failureKind } : {}),
         ...(input.error ? { error: input.error } : {}),
       };
+      return true;
     });
-    tx();
+    const persisted = tx();
 
     // Emit only after the durable write commits (Req 7.5).
     if (recorded) this.emitRecorded(recorded);
+    return persisted;
   }
 
   /**

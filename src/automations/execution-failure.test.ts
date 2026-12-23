@@ -17,6 +17,30 @@ import type { Sandbox } from "./sandbox.js";
 const trigger = { deviceId: "d", topic: "tank/level", state: { value: 4 }, timestamp: 1 };
 
 describe("Automation execution failures", () => {
+  it.each([true, false])("reports a refused Logic write separately from success=%s", async success => {
+    const bus = new EventEmitter();
+    const completed = vi.fn();
+    bus.on(AUTOMATION_COMPLETED, completed);
+    const execute = vi.fn()
+      .mockResolvedValueOnce({ success, dataWriteFailed: true, ...(success ? {} : { error: "Required Data Store write failed" }) })
+      .mockResolvedValueOnce({ success: true });
+    const history = new ExecutionLog();
+    const engine = new AutomationEngine(bus, { executionLog: history, sandbox: { execute } as unknown as Sandbox });
+    engine.register({ id: "r", topic: trigger.topic, action: vi.fn(), compiled_js: "run()" });
+    try {
+      const result = await engine.fire("r", trigger);
+      expect(result).toMatchObject({ success, dataWriteFailed: true, commandResults: [] });
+      expect(result).not.toHaveProperty("historyRecorded");
+      expect(completed.mock.calls[0][0].result).toBe(result);
+      expect(history.list()[0].success).toBe(success);
+      if (!success) expect(result.failureReason).toBe("Required Data Store write failed");
+      const next = await engine.fire("r", trigger);
+      expect(next).not.toHaveProperty("dataWriteFailed");
+    } finally {
+      engine.dispose();
+    }
+  });
+
   it.each(["form", "script"])("preserves the %s result and previous history on a rejected write", async (kind) => {
     const db = new Database(":memory:");
     runMigrations(db, migrations);

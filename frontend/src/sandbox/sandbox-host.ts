@@ -6,6 +6,7 @@
 // state store. The frame never sees any of these — it only sends RPC requests that
 // the broker executes on its behalf, always scoped to the frame's granted entity.
 
+import { checkCommandHistory, checkExecutionHistory } from "../lib/history-warning";
 import { authFetch } from "../lib/auth-fetch";
 import { API_URL } from "../lib/env";
 import {
@@ -33,6 +34,7 @@ async function control(
       body: JSON.stringify({ type: actionType, params }),
     });
     const body = await response.json() as CommandResult;
+    checkCommandHistory(body);
     return body;
   } catch (error) {
     // Network/fetch failure — resolve with success:false rather than rejecting (Req 3.4)
@@ -92,6 +94,8 @@ function fire(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ eventName, ...(payload ?? {}) }),
+  }).then(response => {
+    if (entityType === "automation") return checkExecutionHistory(response);
   }).catch(() => {});
 }
 

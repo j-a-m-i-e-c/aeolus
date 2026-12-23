@@ -1,5 +1,6 @@
 // frontend/src/store/automation-state-store.test.ts — Unit tests for the automation-state store
 
+import { HISTORY_INCOMPLETE } from "../lib/history-warning";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("../lib/auth-fetch", () => ({ authFetch: vi.fn() }));
@@ -58,6 +59,19 @@ describe("sendStateUpdate / sendStateUpdateAndFire", () => {
   it("does not throw when the request rejects (silent degrade)", () => {
     mockAuthFetch.mockRejectedValue(new Error("offline"));
     expect(() => sendStateUpdate("r1", "k", "v")).not.toThrow();
+  });
+
+  it("reports a missing execution record after a stateSet fire without repeating the request", async () => {
+    const warn = vi.fn();
+    window.addEventListener(HISTORY_INCOMPLETE, warn);
+    try {
+      mockAuthFetch.mockResolvedValueOnce(Response.json({ success: true, historyRecorded: false }));
+      sendStateUpdateAndFire("r1", "k", 5);
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledOnce());
+      expect(mockAuthFetch).toHaveBeenCalledOnce();
+    } finally {
+      window.removeEventListener(HISTORY_INCOMPLETE, warn);
+    }
   });
 
   it("sendStateUpdateAndFire uses the constrained atomic stateSet fire primitive", () => {

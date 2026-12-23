@@ -31,4 +31,6 @@ export interface AutomationExecutionResult {
   failureReason?: string;
   /** Present only if the attempt to save execution history failed. Independent of action success. */
   historyRecorded?: false;
+  /** At least one Logic collection write was refused, even if a later write succeeded. */
+  dataWriteFailed?: true;
 }

@@ -46,8 +46,8 @@ export type SandboxFailureReason = "runtime" | "timeout" | "memory" | "unavailab
  * AutomationEngine can act on the true outcome rather than assuming success.
  */
 export type SandboxExecutionResult =
-  | { success: true }
-  | { success: false; error: string; reason: SandboxFailureReason };
+  | { success: true; dataWriteFailed?: true }
+  | { success: false; error: string; reason: SandboxFailureReason; dataWriteFailed?: true };
 
 /**
  * Classify a thrown isolate error into a failure reason, honoring chronological
@@ -708,7 +708,21 @@ const BOOTSTRAP_SCRIPT = `
   if (dbWriteRef) {
     globalThis.db = {
       write: function(collection, payload, options) {
-        dbWriteRef.applySync(undefined, [collection, JSON.stringify(payload), JSON.stringify(options || {})]);
+        var required = options && options.required === true;
+        var payloadJson, optionsJson;
+        try {
+          payloadJson = JSON.stringify(payload);
+          optionsJson = JSON.stringify(options || {});
+        } catch {
+          // The host counts a serialization refusal without receiving the error or payload.
+          payloadJson = undefined;
+          optionsJson = undefined;
+        }
+        var written = dbWriteRef.applySync(undefined, [
+          typeof collection === "string" ? collection : undefined, payloadJson, optionsJson
+        ]);
+        if (!written && required) throw new Error("Required Data Store write failed");
+        return written;
       },
       query: function(collection, options) {
         var result = dbQueryRef.applySync(undefined, [collection, JSON.stringify(options || {})]);
@@ -896,6 +910,15 @@ export class Sandbox {
     // await gap can be closed before resolving (Req 11.1, 11.2). Held locally so
     // it is scoped to this single execution/isolate.
     const inFlight = new Set<Promise<unknown>>();
+    // Refusals belong to this execution, even if the author catches a required
+    // write failure or a later write succeeds. Never log collection data.
+    const warning: { dataWriteFailed?: true } = {};
+    const refuseWrite = (): false => {
+      if (!warning.dataWriteFailed) logger.warn({ ruleId }, "[sandbox] db.write failed");
+      warning.dataWriteFailed = true;
+      return false;
+    };
+    let completionDeadline: number | undefined;
 
     try {
       isolate = new ivm.Isolate({ memoryLimit: ISOLATE_MEMORY_MB });
@@ -947,7 +970,7 @@ export class Sandbox {
       await this.setHttpRefs(jail, ruleId);
       await this.setStateRefs(jail, ruleId, executionContext);
       await this.setSharedStateRefs(jail, ruleId, scope, executionContext);
-      await this.setDataStoreRefs(jail, ruleId, scope);
+      await this.setDataStoreRefs(jail, ruleId, scope, refuseWrite);
 
       // Run bootstrap to wire up the clean API from the raw refs
       const bootstrap = await isolate.compileScript(BOOTSTRAP_SCRIPT);
@@ -982,7 +1005,7 @@ export class Sandbox {
       // completion wait to ACTION_DRAIN_BUDGET_MS, so a never-settling action cannot
       // make execute() hang. On budget expiry each stage returns truthfully without
       // throwing (execute() never rejects — Req 1.7/11.6).
-      const completionDeadline = Date.now() + ACTION_DRAIN_BUDGET_MS;
+      completionDeadline = Date.now() + ACTION_DRAIN_BUDGET_MS;
 
       // Stage 1: deterministic automation()-body completion.
       const awaitAutomationsRef = await ivmContext.global.get("__awaitAutomations", {
@@ -1004,7 +1027,7 @@ export class Sandbox {
       // Stage 2: imperative straggler drain with the REMAINING shared budget.
       const remainingBudget = Math.max(0, completionDeadline - Date.now());
       await drainInFlight(inFlight, remainingBudget);
-      return outcome;
+      return { ...outcome, ...warning };
     } catch (err) {
       const wasDisposed = isolate?.isDisposed ?? false;
       const { reason, error } = classifySandboxError(err as Error, wasDisposed);
@@ -1012,7 +1035,7 @@ export class Sandbox {
         { ruleId, reason, error },
         `Sandbox execution error for rule ${ruleId}`,
       );
-      return { success: false, reason, error };
+      return { success: false, reason, error, ...warning };
     } finally {
       if (isolate) {
         try {
@@ -1020,6 +1043,11 @@ export class Sandbox {
         } catch {
           // Isolate may already be disposed after OOM
         }
+      }
+      // A required write can throw out of the top-level script before the
+      // normal drain. Stop Logic first, then collect already-issued commands.
+      if (warning.dataWriteFailed && completionDeadline === undefined && inFlight.size > 0) {
+        await drainInFlight(inFlight, ACTION_DRAIN_BUDGET_MS);
       }
     }
   }
@@ -1707,7 +1735,8 @@ export class Sandbox {
   private async setDataStoreRefs(
     jail: IvmGlobal,
     ruleId: string,
-    scope: AuthorizationScope = { kind: "unrestricted" },
+    scope: AuthorizationScope,
+    refuseWrite: () => false,
   ): Promise<void> {
     if (!ivm) return;
 
@@ -1729,24 +1758,16 @@ export class Sandbox {
     // Host-side callback for db.write(collection, payloadJson, optionsJson)
     await jail.set(
       "__dbWriteRef",
-      new ivm.Reference(function (collection: string, payloadJson: string, optionsJson: string) {
-        if (!alive()) {
-          logger.warn({ ruleId, collection }, "[sandbox] db.write refused: the automation has been deleted");
-          return;
-        }
-        if (!collectionAllowed(collection)) {
-          logger.warn(
-            { ruleId, collection },
-            "[sandbox] db.write refused — collection outside automation scope",
-          );
-          return;
-        }
+      new ivm.Reference(function (collection: unknown, payloadJson: unknown, optionsJson: unknown): boolean {
         try {
-          const payload = JSON.parse(payloadJson);
-          const options = JSON.parse(optionsJson);
-          dataStore.write(collection, payload, options);
-        } catch (err) {
-          logger.error({ ruleId, error: (err as Error).message }, "[sandbox] db.write failed");
+          if (!alive() || typeof collection !== "string" || !collectionAllowed(collection) ||
+              typeof payloadJson !== "string" || typeof optionsJson !== "string") {
+            return refuseWrite();
+          }
+          dataStore.write(collection, JSON.parse(payloadJson), JSON.parse(optionsJson));
+          return true;
+        } catch {
+          return refuseWrite();
         }
       }),
     );

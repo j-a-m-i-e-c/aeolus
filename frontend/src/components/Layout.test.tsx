@@ -16,6 +16,7 @@ vi.mock("./Sidebar", () => ({
   ),
 }));
 
+import { useDeviceStore } from "../store/device-store";
 import { Layout } from "./Layout";
 
 describe("Layout", () => {
@@ -38,6 +39,19 @@ describe("Layout", () => {
     const main = document.querySelector("main");
     expect(main).not.toBeNull();
     expect(main).toHaveTextContent("inner");
+  });
+
+  it("keeps the data write warning visible until dismissed without blocking the page", () => {
+    useDeviceStore.getState().setDataWriteWarning(true);
+    const action = vi.fn();
+    render(<Layout><button onClick={action}>Open logs</button></Layout>);
+    expect(screen.getByRole("alert")).toHaveTextContent("Some automation data was not saved");
+    fireEvent.click(screen.getByRole("button", { name: "Open logs" }));
+    expect(action).toHaveBeenCalledOnce();
+    expect(screen.getByRole("alert")).toHaveTextContent("Actions may already have run");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss data write warning" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(useDeviceStore.getState().dataWriteWarning).toBe(false);
   });
 
   // The narrow-viewport shell: the sidebar is hidden behind a hamburger, and

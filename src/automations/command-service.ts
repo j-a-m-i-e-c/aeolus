@@ -285,8 +285,15 @@ export class CommandService {
     const physical = this.isVerifiedPhysicalAction(action.type);
     const store = physical ? this.deps.commandHistoryStore : undefined;
     const commandId = physical ? randomUUID() : undefined;
+    let historyIncomplete = false;
+    const recordingFailed = (toState: CommandLifecycleState): void => {
+      historyIncomplete = true;
+      this.deps.logger.error({ commandId, toState }, "Failed to persist command transition");
+    };
     const withId = (result: ActionResult): ActionResult =>
-      commandId ? { ...result, commandId } : result;
+      commandId
+        ? { ...result, commandId, ...(historyIncomplete ? { commandHistoryRecorded: false } : {}) }
+        : result;
 
     // Record a lifecycle transition when history is active. Never throws into
     // the physical path: a post-dispatch persistence failure is logged, never
@@ -303,7 +310,7 @@ export class CommandService {
         // description for the state is used, so no transition lands unexplained.
         const details =
           evidence ?? buildCommandEvidence({ reason: describeRung(toState, extra?.error) });
-        store.transition({
+        const recorded = store.transition({
           commandId,
           toState,
           timestamp: Date.now(),
@@ -311,11 +318,9 @@ export class CommandService {
           ...extra,
           ...(details ? { details } : {}),
         });
-      } catch (err) {
-        this.deps.logger.error(
-          { commandId, toState, error: (err as Error).message },
-          "Failed to persist command transition; retaining truthful in-memory outcome",
-        );
+        if (!recorded) recordingFailed(toState);
+      } catch {
+        recordingFailed(toState);
       }
     };
 
@@ -528,6 +533,7 @@ export class CommandService {
     const timeoutMs = confirm?.timeoutMs ?? DEFAULT_CONFIRM_TIMEOUT_MS;
     const resolutionPromise = this.deps.pendingCommandTracker.register({
       ...(commandId ? { commandId } : {}),
+      ...(store ? { onTransitionError: recordingFailed } : {}),
       correlationId: correlationId as string,
       targetDeviceId,
       observedDeviceId,

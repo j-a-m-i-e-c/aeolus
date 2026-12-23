@@ -188,3 +188,61 @@ describe("CommandService — execution context linkage (design §2.3)", () => {
     expect(rec?.executionId).toBeUndefined();
   });
 });
+
+describe("CommandService — independent command and recording outcomes", () => {
+  it.each(["command_records", "command_transitions"])("refuses dispatch if the opening %s insert is ignored", async table => {
+    const emitted = vi.fn();
+    const history = new CommandHistoryStore(db, emitted);
+    const svc = new CommandService(baseDeps({ commandHistoryStore: history }));
+    const dispatch = vi.fn().mockResolvedValue({ success: true });
+    svc.registerHandler("device_action", dispatch);
+    db.exec(`CREATE TEMP TRIGGER skip_open BEFORE INSERT ON ${table}
+      ${table === "command_transitions" ? "WHEN NEW.to_state = 'REQUESTED'" : ""}
+      BEGIN SELECT RAISE(IGNORE); END`);
+
+    const action = { type: "device_action", target: "dev-1", params: {} };
+    const result = await svc.execute(action, restSource());
+    expect(result).toMatchObject({ success: false, lifecycleState: "FAILED", error: expect.stringContaining("refused before dispatch") });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(emitted).not.toHaveBeenCalled();
+    expect(history.list()).toHaveLength(0);
+    expect(db.prepare("SELECT count(*) FROM command_transitions").pluck().get()).toBe(0);
+    db.exec("DROP TRIGGER skip_open");
+    const next = await svc.execute(action, restSource());
+    expect(next.success).toBe(true);
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(history.get(next.commandId!)?.transitions.map(t => t.toState)).toEqual(["REQUESTED", "DISPATCHED"]);
+  });
+
+  it.each([
+    [{ success: true, data: { intensity: 10 } }, "DISPATCHED"],
+    [{ success: false, error: "offline" }, "FAILED"],
+  ] as const)("preserves %j when recording %s fails", async (outcome, lifecycleState) => {
+    const svc = new CommandService(baseDeps());
+    const dispatch = vi.fn().mockResolvedValue(outcome);
+    svc.registerHandler("device_action", dispatch);
+    db.exec(`CREATE TEMP TRIGGER refuse_completion BEFORE INSERT ON command_transitions
+      WHEN NEW.to_state != 'REQUESTED' BEGIN SELECT RAISE(ABORT, 'private fault'); END`);
+    const action = { type: "device_action", target: "dev-1", params: {} };
+    const result = await svc.execute(action, restSource());
+    expect(result).toMatchObject({ ...outcome, lifecycleState, commandHistoryRecorded: false });
+    expect(store.get(result.commandId!)?.lifecycleState).toBe("REQUESTED");
+    expect(dispatch).toHaveBeenCalledOnce();
+
+    db.exec("DROP TRIGGER refuse_completion");
+    const next = await svc.execute(action, restSource());
+    expect(next).not.toHaveProperty("commandHistoryRecorded");
+    expect(store.get(next.commandId!)?.lifecycleState).toBe(lifecycleState);
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a dropped transition if the durable row disappears during dispatch", async () => {
+    const svc = new CommandService(baseDeps());
+    svc.registerHandler("device_action", async () => {
+      db.exec("DELETE FROM command_records");
+      return { success: true };
+    });
+    const result = await svc.execute({ type: "device_action", target: "dev-1", params: {} }, restSource());
+    expect(result).toMatchObject({ success: true, lifecycleState: "DISPATCHED", commandHistoryRecorded: false });
+  });
+});

@@ -58,6 +58,12 @@ export function connectWebSocket(): void {
         useDeviceStore.getState().addMqttMessage(msg.data);
       } else if (msg.type === "automation-fired") {
         useDeviceStore.getState().addAutomationEvent(msg.data);
+      } else if (msg.type === "automation-completed") {
+        // The server scopes completions to the automation's viewers. Keep only
+        // the warning bit, never the command receipts or payload.
+        if (msg.data?.result?.dataWriteFailed === true) {
+          useDeviceStore.getState().setDataWriteWarning(true);
+        }
       } else if (msg.type === "automation-state") {
         const { ruleId, key, value } = msg.data;
         useAutomationStateStore.getState().setRuleState(ruleId, key, value);
@@ -132,5 +138,6 @@ export function disconnectWebSocket(): void {
   const socket = ws;
   ws = null;
   socket?.close();
+  useDeviceStore.getState().setDataWriteWarning(false);
   useDeviceStore.getState().setWsConnected(false);
 }

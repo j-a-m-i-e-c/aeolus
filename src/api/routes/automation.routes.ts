@@ -858,6 +858,7 @@ export function createAutomationRoutes(
       ruleId: id,
       executionId: result.executionId,
       ...(result.historyRecorded === false ? { historyRecorded: false } : {}),
+      ...(result.dataWriteFailed ? { dataWriteFailed: true } : {}),
       ...(result.failureReason ? { failureReason: result.failureReason } : {}),
     });
   }));

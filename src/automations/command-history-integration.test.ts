@@ -23,13 +23,7 @@ let executeActionMock: ReturnType<typeof vi.fn>;
 /** Compose the tracker + store adapter exactly like src/index.ts. */
 function buildTracker(): PendingCommandTracker {
   return new PendingCommandTracker({
-    onTransition: (ev) => {
-      if (!ev.commandId) return;
-      if (store.currentState(ev.commandId) === "REQUESTED") {
-        store.transition({ commandId: ev.commandId, toState: "DISPATCHED", timestamp: ev.timestamp, terminal: false });
-      }
-      store.transition({ commandId: ev.commandId, toState: ev.toState, timestamp: ev.timestamp, terminal: false });
-    },
+    onTransition: (ev) => store.recordIntermediate(ev),
   });
 }
 
@@ -110,6 +104,7 @@ describe("durable timeline — observed tier with ACK before observation (Req 3.
     expect(result.lifecycleState).toBe("OBSERVED");
     expect(result.commandId).toBeDefined();
 
+    expect(result).not.toHaveProperty("commandHistoryRecorded");
     const rec = store.get(result.commandId!);
     expect(rec?.transitions.map((t) => t.toState)).toEqual([
       "REQUESTED",
@@ -155,5 +150,55 @@ describe("restart reconciliation performs zero physical dispatch", () => {
     const result = await promise;
     expect(result.lifecycleState).toBe("TIMED_OUT");
     expect(store.get(recs[0].commandId)?.failureKind).toBe("interrupted");
+  });
+});
+
+describe("command outcome when durable recording fails", () => {
+  it.each([
+    ["aborted transition", "BEFORE INSERT ON command_transitions WHEN NEW.to_state='OBSERVED'", "ABORT, 'private fault'"],
+    ["ignored transition", "BEFORE INSERT ON command_transitions WHEN NEW.to_state='OBSERVED'", "IGNORE"],
+    ["ignored summary", "BEFORE UPDATE ON command_records WHEN NEW.lifecycle_state='OBSERVED'", "IGNORE"],
+  ])("keeps the observation and identifies an incomplete receipt on %s", async (_case, on, signal) => {
+    const onRecorded = vi.fn();
+    store = new CommandHistoryStore(db, onRecorded);
+    const tracker = buildTracker();
+    const svc = buildService(tracker);
+    db.exec(`CREATE TEMP TRIGGER refuse_observed ${on} BEGIN SELECT RAISE(${signal}); END`);
+    const result = svc.execute(
+      { type: "device_action", target: "dev-1", params: {} }, restSource(),
+      { deviceId: "meter", condition: (s) => s.flow === 12, timeoutMs: 1000 },
+    );
+    const [{ commandId, correlationId }] = store.list();
+    tracker.route({ correlationId: correlationId!, success: true });
+    tracker.observeState("meter", { flow: 12 });
+    const done = await result;
+    expect(done).toMatchObject({ commandId, correlationId, lifecycleState: "OBSERVED", success: true, commandHistoryRecorded: false });
+    expect(JSON.stringify(done)).not.toContain("private fault");
+    const record = store.get(commandId)!;
+    expect(record.lifecycleState).toBe("ACKNOWLEDGED");
+    expect(record.terminalAt).toBeUndefined();
+    expect(record.transitions.map((t) => t.toState)).toEqual(["REQUESTED", "DISPATCHED", "ACKNOWLEDGED"]);
+    expect(onRecorded).not.toHaveBeenCalledWith(expect.objectContaining({ state: "OBSERVED" }));
+    expect(tracker.size).toBe(0);
+    // Existing restart policy is unchanged. It cannot recover the unsaved observation.
+    expect(store.reconcileInterrupted(Date.now())).toBe(1);
+    expect(store.get(commandId)).toMatchObject({ lifecycleState: "FAILED", failureKind: "interrupted" });
+    expect(executeActionMock).toHaveBeenCalledOnce();
+  });
+
+  it("reports a missing ACK even if the subsequent observation is saved", async () => {
+    const tracker = buildTracker();
+    const svc = buildService(tracker);
+    db.exec(`CREATE TEMP TRIGGER refuse_ack BEFORE INSERT ON command_transitions
+      WHEN NEW.to_state='ACKNOWLEDGED' BEGIN SELECT RAISE(ABORT, 'private fault'); END`);
+    const result = svc.execute(
+      { type: "device_action", target: "dev-1", params: {} }, restSource(),
+      { condition: (s) => s.on === true, timeoutMs: 1000 },
+    );
+    const [{ commandId, correlationId }] = store.list();
+    tracker.route({ correlationId: correlationId!, success: true, state: { on: true } });
+    await expect(result).resolves.toMatchObject({ commandId, lifecycleState: "OBSERVED", success: true, commandHistoryRecorded: false });
+    expect(store.get(commandId)!.transitions.map(t => t.toState)).toEqual(["REQUESTED", "DISPATCHED", "OBSERVED"]);
+    expect(executeActionMock).toHaveBeenCalledOnce();
   });
 });

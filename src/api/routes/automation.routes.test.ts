@@ -917,6 +917,16 @@ describe("automation.routes", () => {
       }));
     });
 
+    it("returns the Logic write warning even when the automation completes successfully", async () => {
+      mockEngine.getRule.mockReturnValue({ id: "fire-rule", topic: "sensors/temp", action: vi.fn() });
+      mockEngine.fire.mockResolvedValueOnce({
+        executionId: "run-1", success: true, commandResults: [], dataWriteFailed: true,
+      });
+      const res = await request(app, "POST", "/api/automations/fire-rule/fire", { eventName: "run" });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ ruleId: "fire-rule", executionId: "run-1", success: true, dataWriteFailed: true });
+    });
+
     it("distinguishes a history write failure from an action failure", async () => {
       mockEngine.getRule.mockReturnValue({ id: "fire-rule", topic: "sensors/temp", action: vi.fn() });
       mockEngine.fire.mockResolvedValueOnce({

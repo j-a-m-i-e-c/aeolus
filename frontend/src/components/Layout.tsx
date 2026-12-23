@@ -1,16 +1,18 @@
 // frontend/src/components/Layout.tsx — Main application shell.
 
 import { useState } from "react";
-import { Menu } from "lucide-react";
+import { Menu, TriangleAlert, X } from "lucide-react";
 import { Sidebar } from "./Sidebar";
 import { DemoBanner } from "./DemoBanner";
 import { MachineAccessBanner } from "./MachineAccessBanner";
 import { AeolusLogo } from "./AeolusLogo";
 import { AeolusWordmark } from "./AeolusWordmark";
+import { useDeviceStore } from "../store/device-store";
 import { useDashboardStore } from "../store/dashboard-store";
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const dataWriteWarning = useDeviceStore((s) => s.dataWriteWarning);
   const layoutConflict = useDashboardStore((s) => s.layoutConflict);
   const resetLayout = useDashboardStore((s) => s.resetLayout);
 
@@ -18,6 +20,22 @@ export function Layout({ children }: { children: React.ReactNode }) {
     <div className="flex h-dvh flex-col overflow-hidden bg-background">
       <div className="shrink-0"><DemoBanner /></div>
       <MachineAccessBanner />
+      {dataWriteWarning && (
+        <div role="alert" className="shrink-0 flex items-center gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs leading-5 text-amber-100">
+          <TriangleAlert size={16} aria-hidden="true" className="shrink-0 text-amber-300" />
+          <span className="min-w-0 flex-1">
+            <strong>Some automation data was not saved.</strong> Actions may already have run. Check Data Store limits and logs.
+          </span>
+          <button
+            type="button"
+            aria-label="Dismiss data write warning"
+            onClick={() => useDeviceStore.getState().setDataWriteWarning(false)}
+            className="shrink-0 rounded-md p-2 hover:bg-amber-400/10"
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
+      )}
       {layoutConflict && (
         <div className="shrink-0 flex items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-100">
           <span>The dashboard changed in another browser. Your unsaved layout was not overwritten.</span>
