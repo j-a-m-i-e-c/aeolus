@@ -1,0 +1,12 @@
+{
+  "name": "@aeolus/connector-sdk",
+  "version": "0.0.0-prototype.1",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.20.0 <25" },
+  "files": ["dist"],
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./testing": { "types": "./dist/testing.d.ts", "import": "./dist/testing.js" }
+  }
+}

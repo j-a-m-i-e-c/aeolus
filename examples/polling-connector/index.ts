@@ -1,5 +1,5 @@
 // Simulated transport only. The sole import is the SDK contract.
-import type { Definition, SwitchAction } from "../../src/connector-sdk/index.js";
+import type { Definition, SwitchAction } from "@aeolus/connector-sdk";
 
 export function example(send: (instanceId: string, action: SwitchAction) => Promise<void>): Definition {
   return {
