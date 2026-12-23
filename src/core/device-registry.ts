@@ -201,23 +201,31 @@ export class DeviceRegistry {
 
   remove(id: string): boolean {
     const device = this.devices.get(id);
-    const existed = this.devices.delete(id);
-    if (existed) {
-      if (device?.integration === "mqtt" && device.topic) {
-        this.mqttDeviceIdsByTopic.delete(device.topic);
+    if (!device) return false;
+
+    this.db.transaction(() => {
+      const result = this.db.prepare("DELETE FROM devices WHERE id = ?").run(id);
+      // A newly discovered device can still be entirely in the telemetry batch.
+      // A zero-row delete is only successful if the device really is absent.
+      if (result.changes === 0 && this.db.prepare("SELECT 1 FROM devices WHERE id = ?").get(id)) {
+        throw new Error("Device deletion did not take effect");
       }
-      this.pendingWrites.delete(id);
-      this.db.prepare("DELETE FROM devices WHERE id = ?").run(id);
+    })();
+
+    this.devices.delete(id);
+    if (device.integration === "mqtt" && device.topic) {
+      this.mqttDeviceIdsByTopic.delete(device.topic);
     }
-    return existed;
+    this.pendingWrites.delete(id);
+    return true;
   }
 
   registerDevice(device: Device): void {
+    this.persistNow(device);
     this.devices.set(device.id, device);
     if (device.integration === "mqtt" && device.topic) {
       this.mqttDeviceIdsByTopic.set(device.topic, device.id);
     }
-    this.persistNow(device);
   }
 
   /**
@@ -237,8 +245,8 @@ export class DeviceRegistry {
       delete updated.mqttCommandProfile;
     }
 
-    this.devices.set(id, updated);
     this.persistNow(updated);
+    this.devices.set(id, updated);
     return updated;
   }
 
@@ -263,8 +271,35 @@ export class DeviceRegistry {
    * where a crash or a restart would silently discard them.
    */
   private persistNow(device: Device): void {
-    this.schedulePersist(device);
-    this.flushPendingWrites();
+    if (this.disposed) throw new Error("Device registry is disposed");
+    // Never queue rejected operator intent for retry. The new snapshot includes
+    // this device's latest reading, so retire its older batch entry only on commit.
+    this.writeSnapshots([device]);
+    this.pendingWrites.delete(device.id);
+  }
+
+  private writeSnapshots(devices: Device[]): void {
+    const upsert = this.db.prepare(
+      `INSERT INTO devices (id, name, type, capabilities, state, integration, last_seen, topic, command_topic, connector_instance_id, mqtt_command_profile)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         name=excluded.name, type=excluded.type, capabilities=excluded.capabilities,
+         state=excluded.state, integration=excluded.integration, last_seen=excluded.last_seen,
+         topic=excluded.topic, command_topic=excluded.command_topic,
+         connector_instance_id=excluded.connector_instance_id,
+         mqtt_command_profile=excluded.mqtt_command_profile`,
+    );
+
+    this.db.transaction(() => {
+      for (const device of devices) {
+        const s = serializeDevice(device);
+        const result = upsert.run(
+          s.id, s.name, s.type, s.capabilities, s.state, s.integration, s.last_seen,
+          s.topic, s.command_topic, s.connector_instance_id, s.mqtt_command_profile,
+        );
+        if (result.changes !== 1) throw new Error("Device write did not take effect");
+      }
+    })();
   }
 
   /**
@@ -293,28 +328,7 @@ export class DeviceRegistry {
       // `prepare` throws on a closed or broken connection, and this runs from a
       // timer, so anything thrown here escapes as an unhandled exception rather
       // than reaching the caller.
-      const upsert = this.db.prepare(
-        `INSERT INTO devices (id, name, type, capabilities, state, integration, last_seen, topic, command_topic, connector_instance_id, mqtt_command_profile)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           name=excluded.name, type=excluded.type, capabilities=excluded.capabilities,
-           state=excluded.state, integration=excluded.integration, last_seen=excluded.last_seen,
-           topic=excluded.topic, command_topic=excluded.command_topic,
-           connector_instance_id=excluded.connector_instance_id,
-           mqtt_command_profile=excluded.mqtt_command_profile`,
-      );
-
-      const writeBatch = this.db.transaction((devices: Device[]) => {
-        for (const device of devices) {
-          const s = serializeDevice(device);
-          upsert.run(
-            s.id, s.name, s.type, s.capabilities, s.state, s.integration, s.last_seen,
-            s.topic, s.command_topic, s.connector_instance_id, s.mqtt_command_profile,
-          );
-        }
-      });
-
-      writeBatch(batch);
+      this.writeSnapshots(batch);
     } catch (err) {
       logger.error({ count: batch.length, error: (err as Error).message }, "Failed to persist device batch");
       // Keep the newest in-memory state dirty so a later flush can retry it.
