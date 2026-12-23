@@ -345,7 +345,7 @@ describe("HueConnector", () => {
     it("executes toggle action (turns off when on)", async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ state: { on: true, bri: 254, reachable: true }, type: "Extended color light", name: "Living Room" }),
+        json: async () => MOCK_LIGHTS["1"],
       });
       mockFetch.mockResolvedValueOnce({ ok: true, json: async () => [{ success: {} }] });
 
@@ -361,7 +361,7 @@ describe("HueConnector", () => {
     it("executes toggle action (turns on when off)", async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ state: { on: false, bri: 100, reachable: true }, type: "Extended color light", name: "Living Room" }),
+        json: async () => ({ ...MOCK_LIGHTS["1"], state: { ...MOCK_LIGHTS["1"].state, on: false } }),
       });
       mockFetch.mockResolvedValueOnce({ ok: true, json: async () => [{ success: {} }] });
 
@@ -387,6 +387,36 @@ describe("HueConnector", () => {
       mockFetch.mockResolvedValueOnce({ ok: true, json: async () => MOCK_LIGHTS["3"] });
       await expect(connector.execute({ type: "toggle", deviceId: ID1, params: {} }))
         .rejects.toThrow(/changed/i);
+      expect(mockFetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+    });
+
+    it("refuses to toggle a previously identified light if its identity disappears", async () => {
+      const replacement = { ...MOCK_LIGHTS["3"], uniqueid: undefined };
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => replacement });
+      await expect(connector.execute({ type: "toggle", deviceId: ID1, params: {} }))
+        .rejects.toThrow(/changed/i);
+      expect(mockFetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
+    });
+
+    it("can still toggle a light discovered and read without a uniqueid", async () => {
+      const legacy = { ...MOCK_LIGHTS["1"], uniqueid: undefined };
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ "1": legacy }) });
+      const [light] = await connector.discoverDevices();
+      expect(light.id).toBe("hue-light-1");
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => legacy });
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => [{ success: {} }] });
+      await connector.execute({ type: "toggle", deviceId: light.id, params: {} });
+      expect(mockFetch).toHaveBeenLastCalledWith(
+        expect.stringContaining("/lights/1/state"),
+        expect.objectContaining({ method: "PUT", body: JSON.stringify({ on: false }) }),
+      );
+    });
+
+    it("refuses to toggle if the current on/off reading is missing", async () => {
+      const malformed = { ...MOCK_LIGHTS["1"], state: {} };
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => malformed });
+      await expect(connector.execute({ type: "toggle", deviceId: ID1, params: {} }))
+        .rejects.toThrow(/state/i);
       expect(mockFetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
     });
 
@@ -498,7 +528,7 @@ describe("HueConnector", () => {
       // toggle: GET state
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ state: { on: true }, type: "Extended color light", name: "X" }),
+        json: async () => MOCK_LIGHTS["1"],
       });
       // PUT state fails
       mockFetch.mockResolvedValueOnce({ ok: false, status: 503 });

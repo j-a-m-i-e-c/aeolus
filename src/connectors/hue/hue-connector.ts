@@ -276,8 +276,11 @@ export class HueConnector implements Connector {
         const light = await this.readHueResponse<RawHueLight>(stateRes, "read light state");
         // The index may have been reassigned while the read was in flight.
         if (this.deviceMap.get(action.deviceId)?.index !== lightIndex ||
-            (light.uniqueid && hueDeviceId(light.uniqueid, lightIndex) !== action.deviceId)) {
+            hueDeviceId(light.uniqueid, lightIndex) !== action.deviceId) {
           throw new Error(`Hue light changed during toggle: ${action.deviceId}`);
+        }
+        if (typeof light.state?.on !== "boolean") {
+          throw new Error("Invalid Hue light state during toggle");
         }
         body = { on: !light.state.on };
         break;
