@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -21,6 +21,7 @@ vi.mock("../logger.js", () => ({
 
 const config = { name: "Lamp", token: "simulated" };
 let example: (send: (id: string, action: SwitchAction) => Promise<void>) => Definition;
+let archive: Buffer;
 
 // Exercise the compiled external project in every host test. Only the compiler
 // is borrowed from the checkout. The consumer gets the SDK through npm.
@@ -54,6 +55,7 @@ beforeAll(() => {
     npm(consumer, "run", "build");
     npm(consumer, "test");
     npm(consumer, "pack", "--offline", "--ignore-scripts", "--pack-destination", host);
+    archive = readFileSync(join(host, "aeolus-example-polling-0.0.0.tgz"));
     rmSync(consumer, { recursive: true });
 
     // Load the installed connector by package name after deleting the author project.
@@ -73,6 +75,11 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe("private polling SDK", () => {
+  it("builds a pinned private registry shared with offline secrets tooling", async () => {
+    const script = resolve(import.meta.dirname, "../../scripts/connector-sdk/verify-image.mjs");
+    execFileSync(process.execPath, [script], { input: archive, timeout: 25_000 });
+  }, 30_000);
+
   it("checks the simulated author fixture and detects ignored cancellation", async () => {
     const fixture = example(vi.fn());
     await checkPollingFixture(fixture, config);
