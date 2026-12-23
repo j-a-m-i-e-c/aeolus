@@ -32,6 +32,31 @@ describe("DeviceRegistry — unit tests", () => {
     db.close();
   });
 
+  it("keeps Remote ownership but withholds cached readings until a new poll after restart", () => {
+    const remote = {
+      deviceId: "aeolus-remote-site", deviceType: "sensor" as const, name: "North",
+      connectorInstanceId: "site", integration: "aeolus-remote", topic: "connector/aeolus-remote/site", timestamp: Date.now(),
+    };
+    const data = { level: 90 };
+    registry.upsert({ ...remote, state: {
+      data, stale: false, lastKnown: { data }, fetchedAt: remote.timestamp, displayFields: [{ value: "90" }],
+    } });
+    registry.upsert({ deviceId: "local", deviceType: "sensor", topic: "local", timestamp: remote.timestamp, state: data });
+    registry.dispose();
+    registry = new DeviceRegistry(db, eventBus);
+    registry.loadFromDb();
+    expect(registry.getById("local")?.state).toEqual(data);
+    expect(registry.getById(remote.deviceId)).toMatchObject({
+      name: "North", connectorInstanceId: "site",
+      state: { data: null, lastKnown: null, fetchedAt: null, stale: true, staleReason: "never-fetched" },
+    });
+    expect(registry.getById(remote.deviceId)?.state.displayFields).toEqual([]);
+    registry.upsert({ ...remote, state: { stale: true, staleReason: "remote-unavailable" } });
+    expect(registry.getById(remote.deviceId)?.state.data).toBeNull();
+    registry.upsert({ ...remote, state: { data: { level: 12 }, stale: false, staleReason: null } });
+    expect(registry.getById(remote.deviceId)?.state).toMatchObject({ data: { level: 12 }, stale: false });
+  });
+
   describe("remove", () => {
     it("removes an existing device and returns true", () => {
       registry.upsert({

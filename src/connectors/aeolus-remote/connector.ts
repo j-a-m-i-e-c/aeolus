@@ -10,7 +10,7 @@ import type { Action, Device } from "../../core/types.js";
 import logger from "../../logger.js";
 import { parseRemoteConfig, type RemoteConfig } from "./config.js";
 import { fetchRemote, type FetchDeps, type TransportResult } from "./transport.js";
-import { initialObservation, nextDelayMs, nextObservation, retryAfterMs, type RemoteObservation } from "./observation.js";
+import { readPath, initialObservation, nextDelayMs, nextObservation, retryAfterMs, type RemoteObservation } from "./observation.js";
 
 export const CONNECTOR_ID = "aeolus-remote";
 
@@ -147,7 +147,19 @@ export class AeolusRemoteConnector implements Connector {
       name: this.config.displayName,
       type: "sensor",
       capabilities: [],
-      state: { ...this.observation } as unknown as Record<string, unknown>,
+      state: {
+        ...this.observation,
+        // Always replace the preview, including after a refusal or removal of a mapping.
+        displayFields: this.observation.data == null ? [] : this.config.displayFields.map(({ path, label, unit }) => {
+          const value = readPath(this.observation.data, path);
+          const scalar = typeof value === "number" || typeof value === "boolean" || typeof value === "string";
+          return {
+            label,
+            value: scalar ? String(value).slice(0, 120) : null,
+            unit: typeof value === "number" ? unit : "",
+          };
+        }),
+      },
       integration: CONNECTOR_ID,
       lastSeen: this.observation.lastSuccessAt ?? 0,
     };

@@ -35,7 +35,21 @@ function useExpired(deadline: number | null) {
   return expired;
 }
 
-function preview(data: unknown) {
+function preview(data: unknown, fields: unknown) {
+  if (Array.isArray(fields) && fields.length) {
+    return fields.slice(0, 6).map((field, index) => {
+      if (!field || typeof field.label !== "string") return null;
+      const value = typeof field.value === "string" ? field.value : null;
+      return (
+        <div key={index} className="min-w-0">
+          <dt className="truncate text-[11px] text-[#9AA6B2]">{field.label}</dt>
+          <dd className="break-words font-mono text-sm text-[#E6EDF3]">
+            {value === null ? "Unavailable" : value + (typeof field.unit === "string" && field.unit ? " " + field.unit : "")}
+          </dd>
+        </div>
+      );
+    });
+  }
   const entries: [string, unknown][] = typeof data === "object" && data !== null ? Object.entries(data) : [["", data]];
   return entries.filter(([, value]) => ["number", "boolean", "string"].includes(typeof value))
     .slice(0, 6).map(([key, value]) => (
@@ -60,13 +74,14 @@ export function RemoteReading({ device }: { device: Device }) {
   const label = !available ? "Unavailable" : stale ? "Stale" : uncertain ? "Age unknown"
     : !connected ? "Updates paused" : source ? "Recent sample" : "Recent fetch";
   const recent = available && !stale && !uncertain && connected;
-  const fields = available ? preview(state.data) : [];
+  const fields = available ? preview(state.data, state.displayFields) : [];
   return (
     <div className="min-w-0 space-y-2">
       <div className="flex flex-wrap items-center gap-2 text-[11px]">
         <span className={recent ? "text-accent" : "text-amber-200"}>{label}</span>
         <span className="text-[#9AA6B2]">Remote · read only</span>
       </div>
+      {state.staleReason === "never-fetched" && <p className="text-xs text-[#9AA6B2]">Awaiting first reading</p>}
       {state.httpStatus === 404 && <p className="text-xs text-amber-200">Route unavailable or access withdrawn</p>}
       {state.staleReason === "source-clock-ahead" && <p className="text-xs text-amber-200">Check the publisher clock</p>}
       {state.staleReason === "no-source-time" && <p className="text-xs text-amber-200">Required sample time missing</p>}

@@ -41,6 +41,7 @@ export interface RemoteConfig {
   staleAfterMs: number;
   maxResponseBytes: number;
   sourceTimeField: string | null;
+  displayFields: { path: string; label: string; unit: string }[];
   requireSourceTime: boolean;
   displayName: string;
   /**
@@ -143,6 +144,22 @@ export function parseRemoteConfig(raw: Record<string, unknown>): ParseResult {
   if (staleSeconds < pollSeconds) problems.push("staleAfterSeconds must be at least pollIntervalSeconds");
   const maxKiB = bounded(raw.maxResponseKiB, "maxResponseKiB", MAX_RESPONSE_KIB, problems);
 
+  const displayFields: RemoteConfig["displayFields"] = [];
+  const lines = text(raw.displayFields).split("\n").filter(line => line.trim());
+  if ((raw.displayFields != null && typeof raw.displayFields !== "string") || lines.length > 6) {
+    problems.push("Display fields must be text with up to six non-empty lines");
+  } else {
+    for (const [index, line] of lines.entries()) {
+      const [path = "", label = "", unit = "", extra] = line.split("|").map(part => part.trim());
+      if (extra !== undefined || !FIELD_PATH.test(path) || path.length > 128 ||
+          label.length > 64 || unit.length > 24 || displayFields.some(field => field.path === path)) {
+        problems.push(`Display field ${index + 1} needs a unique dotted path (1–4 names, up to 128 characters), optional label (64) and optional unit (24), separated by |`);
+      } else {
+        displayFields.push({ path, label: label || path, unit });
+      }
+    }
+  }
+
   const sourceTimeField = text(raw.sourceTimeField);
   if (sourceTimeField && !FIELD_PATH.test(sourceTimeField)) {
     problems.push("sourceTimeField must be a field name or a dotted path of up to four names, such as observedAt or reading.time");
@@ -173,6 +190,7 @@ export function parseRemoteConfig(raw: Record<string, unknown>): ParseResult {
       pollIntervalMs: pollSeconds * 1000,
       staleAfterMs: staleSeconds * 1000,
       maxResponseBytes: maxKiB * 1024,
+      displayFields,
       sourceTimeField: sourceTimeField || null,
       requireSourceTime,
       displayName: displayName || `Remote ${slug}`,

@@ -91,6 +91,14 @@ export class DeviceRegistry {
     for (const row of rows) {
       const device = deserializeDevice(row as unknown as Record<string, unknown>);
       if (device) {
+        // A persisted Remote snapshot predates this process and its grant check.
+        // Keep identity and ownership, but expose no cached payload before discovery.
+        if (device.integration === "aeolus-remote") {
+          device.state = {
+            data: null, fetchedAt: null, sourceTime: null, lastKnown: null,
+            stale: true, staleReason: "never-fetched", displayFields: [],
+          };
+        }
         this.devices.set(device.id, device);
         if (device.integration === "mqtt" && device.topic) {
           this.mqttDeviceIdsByTopic.set(device.topic, device.id);

@@ -77,9 +77,19 @@ When a native identifier is missing, the connector falls back to a less stable i
 3. Add the client key. Expand **Certificates, HTTP and response limits** for private trust settings. Set the measurement timestamp field and require it if a successful request alone cannot establish sample freshness.
 4. Check the exact destination before enabling. Duplicate destinations prompt a warning. Editing the origin or path requires confirmation because the key will be sent there. When switching publishers, replace the key and review certificate settings. Use a separate instance when the new route represents a different device.
 
-The active connector shows the destination and device ID. Match that ID to the Sensor Panel or device detail when labels overlap. The reading preview shows up to six top-level scalar fields, with long values shortened. It never substitutes diagnostic history for withdrawn data. **Recent fetch** means the measurement time is unknown. **Recent sample** uses the measurement time. The display expires at the earlier of sample and fetch time plus the configured limit. A lost dashboard connection makes the last reading historical even before expiry.
+The active connector shows the destination and device ID. Match that ID to the Sensor Panel or device detail when labels overlap. By default the reading preview shows up to six top-level scalar fields, with long values shortened. It never substitutes diagnostic history for withdrawn data. **Recent fetch** means the measurement time is unknown. **Recent sample** uses the measurement time. The display expires at the earlier of sample and fetch time plus the configured limit. A lost dashboard connection makes the last reading historical even before expiry.
 
-These labels reflect the latest observation available to the browser. They do not prove the publisher is reachable now or that a cached value was revalidated after restart. Automations still need to check source time, fetch time and the stale flag independently. No new permissions, remote commands or field conversions are introduced.
+In **Dashboard fields**, choose up to six response fields in display order. For example, a publisher returning `{"tank":{"level":62},"water":{"temp":21.4},"pump":false}` can use the following mapping.
+
+```text
+tank.level | Tank level | %
+water.temp | Water temperature | °C
+pump | Pump running
+```
+
+Each line contains a unique path and optional label and unit separated by `|`. Paths accept up to four dot-separated names, as for source time. Units appear only on numbers and never convert them. A missing, null or complex value shows **Unavailable**. Clear the mapping to restore the automatic preview. The connector publishes the selected preview as `state.displayFields` on the next poll. The full response remains in `state.data`, so field selection provides no access control. Use the original data for automation.
+
+After consumer restart the live registry keeps the device ID, ownership and historical last-seen time. It withholds cached readings and diagnostics until the connector polls again. A failed first fetch leaves no current value. This does not erase stored history. A successful fetch still requires normal age checks. Automations should check source time, fetch time and the stale flag independently.
 
 **Configuration:** base URL (origin only), endpoint path (`/api/exposed/v1/<slug>/…`, no query), API key (a `password` field), poll interval (5–3600 s, default 60), stale-after (10 s – 7 days, at least the interval, default 300), optional source-time field and "require a source time", maximum response size (1–1024 KiB, default 256), and **Allow plaintext HTTP on a trusted LAN** (default off), and an optional **trusted certificate** (PEM) for a remote with a private CA or a self-signed certificate. Several instances may be enabled.
 

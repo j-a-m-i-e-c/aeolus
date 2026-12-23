@@ -344,6 +344,7 @@ describe("guided remote connection", () => {
       { id: "endpointPath", label: "Route", type: "text", required: true },
       { id: "displayName", label: "Name", type: "text" },
       { id: "apiKey", label: "API key", type: "password", required: true },
+      { id: "displayFields", label: "Dashboard fields", type: "text", multiline: true },
       { id: "requireSourceTime", label: "Require sample time", type: "boolean", default: false },
       { id: "maxResponseKiB", label: "Response limit", type: "number", default: 64 },
     ],
@@ -376,9 +377,11 @@ describe("guided remote connection", () => {
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Mirror" } });
     fireEvent.change(screen.getByLabelText(/API key/), { target: { value: "fixture-key" } });
     expect(screen.queryByText(/fixture-key/)).not.toBeInTheDocument();
+    const displayFields = "tank.level | Tank | %\npump.running";
+    fireEvent.change(screen.getByLabelText("Dashboard fields"), { target: { value: displayFields } });
     fireEvent.click(screen.getByRole("button", { name: "Enable Connector" }));
     await waitFor(() => expect(api.enableConnector).toHaveBeenCalledWith("aeolus-remote", {
-      ...config, displayName: "Mirror", apiKey: "fixture-key", requireSourceTime: false, maxResponseKiB: 64,
+      ...config, displayFields, displayName: "Mirror", apiKey: "fixture-key", requireSourceTime: false, maxResponseKiB: 64,
     }));
   });
 

@@ -38,7 +38,8 @@ Use a publisher and consumer plus a second publisher with overlapping names. Kee
 | Two routes with independent grants | Withdraw one grant. The affected current reading clears on the next refusal. The other route stays available. A missing route and an ungranted route both return 404. |
 | Overlapping names and paths | Confirm identical display names never combine readings. Identify each origin from local configuration. Check label edits preserve ownership. |
 | Old, missing or future measurement time | Compare source time with fetch time. Require source time for the trial. An old sample or one more than two minutes ahead must be stale even after a successful fetch. |
-| Outage and restart | Observe stale last-known data after loss, then restart before recovery. Check any persisted dashboard state separately. Confirm local automations continue and record what remote state is readable between polls. |
+| Dashboard fields | Map a nested number with a unit, a false boolean and a missing field. Check order, units and missing values, edit the mapping and clear it. Verify raw data is unchanged. |
+| Outage and restart | Observe stale last-known data after loss, then restart before recovery. Before the first poll, check the registry and a newly loaded dashboard have no current or mapped reading. Keep the publisher offline through the first poll and check again. Reconnect and confirm only the new reading appears. Confirm local automations continue and record what remote state is readable between polls. |
 | Key rotation and recovery | Revoke the old key, confirm refusal, set the replacement and check fresh data returns. Revoke the route and restart the publisher. It must stay withdrawn. |
 | Limited account | Compare dashboard and automation access for permitted and excluded devices. Check what diagnostics remain visible. Record any leakage or stale reading used as current as a blocker. |
 

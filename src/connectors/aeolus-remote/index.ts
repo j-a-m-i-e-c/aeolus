@@ -77,6 +77,15 @@ export const configSchema: ConnectorConfigSchema = [
     helpText: `A reading observed longer ago than this is stale even when the fetch succeeds. From ${STALE_AFTER_SECONDS.min}, and at least the poll interval.`,
   },
   {
+    id: "displayFields",
+    label: "Dashboard fields (optional)",
+    type: "text",
+    multiline: true,
+    required: false,
+    placeholder: "tank.level | Tank level | %\nwater.temperature | Water | °C\npump.running | Running",
+    helpText: "One path | label | unit per line, up to six. Label and unit are optional. Units label numbers without converting them. Leave blank for an automatic preview. This only changes the display. The full response remains available in device data.",
+  },
+  {
     id: "sourceTimeField",
     label: "Source time field",
     type: "text",
