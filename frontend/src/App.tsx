@@ -76,13 +76,14 @@ function AuthenticatedApp() {
 
   useEffect(() => {
     let active = true;
+    const initialVersion = useDeviceStore.getState().snapshotVersion;
     fetchDevices()
       .then((data) => {
         const devices: Record<string, Device> = {};
         for (const d of data as unknown as Device[]) {
           devices[d.id] = d;
         }
-        if (active) setDevices(devices, "initial");
+        if (active) setDevices(devices, { initialVersion });
       })
       .catch(() => {});
 

@@ -112,6 +112,9 @@ describe("ws-client", () => {
     old.open();
     const cached = { north: device("north") };
     const store = useDeviceStore.getState;
+    const initialVersion = store().snapshotVersion;
+    store().setDevices(cached, { initialVersion });
+    expect(store().devices).toEqual(cached);
     old.message({ type: "snapshot", data: cached });
     expect(store().snapshotReady).toBe(true);
     old.fireClose();
@@ -122,11 +125,14 @@ describe("ws-client", () => {
     old.message({ type: "snapshot", data: cached });
     expect(store().snapshotReady).toBe(false);
     latest().message({ type: "snapshot", data: {} });
-    store().setDevices(cached, "initial");
+    store().setDevices(cached, { initialVersion });
     expect(store().devices).toEqual({});
     expect(store().snapshotReady).toBe(true);
-    disconnectWebSocket();
+    latest().fireClose();
     expect(store().snapshotReady).toBe(false);
+    store().setDevices(cached, { initialVersion });
+    expect(store().devices).toEqual({});
+    disconnectWebSocket();
   });
 
   it("applies a snapshot message to the device store", () => {
