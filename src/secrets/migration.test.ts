@@ -283,7 +283,8 @@ describe("after encryption there is no plaintext fallback", () => {
     const { db, fixture, keyring } = setup();
     run(db, keyring);
     const envelope = stored(db).get("setting:jwt_secret")!;
-    const flipped = `${envelope.slice(0, -2)}${envelope.endsWith("A") ? "B" : "A"}${envelope.slice(-1)}`;
+    const flipped = `${envelope.slice(0, -2)}${envelope.at(-2) === "A" ? "B" : "A"}${envelope.slice(-1)}`;
+    expect(flipped !== envelope).toBe(true);
     db.prepare("UPDATE system_settings SET value = ? WHERE key = 'jwt_secret'").run(flipped);
     let message = "";
     try { run(db, keyring); } catch (error) { message = (error as Error).message; }
