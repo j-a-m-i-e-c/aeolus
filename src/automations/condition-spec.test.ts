@@ -50,6 +50,17 @@ describe("evaluateConditionSpec", () => {
     expect(evaluateConditionSpec({ field: "flow", op: "gt", value: 0 }, { flow: null })).toBe(false);
   });
 
+  it("distinguishes a measured zero from a missing, blank or non-scalar reading", () => {
+    const stopped = { field: "rpm", op: "eq", value: 0 };
+    for (const rpm of [undefined, null, "", "  ", [], [0], {}]) {
+      expect(evaluateConditionSpec(stopped, { rpm })).toBe(false);
+    }
+    expect(evaluateConditionSpec(stopped, { rpm: 0 })).toBe(true);
+    expect(evaluateConditionSpec(stopped, { rpm: "0" })).toBe(true);
+    expect(evaluateConditionSpec({ ...stopped, value: null }, { rpm: 0 })).toBe(false);
+    expect(evaluateConditionSpec({ ...stopped, op: "gt" }, { rpm: "Infinity" })).toBe(false);
+  });
+
   it("evaluates an { all: [...] } conjunction", () => {
     const spec = { all: [{ field: "low", op: "eq", value: 0 }, { field: "average", op: "gte", value: 80 }] };
     expect(evaluateConditionSpec(spec, { low: 0, average: 88 })).toBe(true);

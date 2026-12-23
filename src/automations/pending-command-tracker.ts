@@ -117,6 +117,7 @@ export interface PendingCommandTrackerDeps {
 interface TrackedEntry {
   command: PendingCommand;
   state: CommandLifecycleState;
+  deadline: number;
   timer: ReturnType<typeof setTimeout>;
   resolve: (resolution: PendingResolution) => void;
 }
@@ -152,6 +153,7 @@ export class PendingCommandTracker {
    */
   register(command: PendingCommand): Promise<PendingResolution> {
     return new Promise<PendingResolution>((resolve) => {
+      const deadline = performance.now() + command.timeoutMs;
       const timer = setTimeout(() => {
         this.finalizeById(command.correlationId, "TIMED_OUT", false);
       }, command.timeoutMs);
@@ -161,6 +163,7 @@ export class PendingCommandTracker {
       this.pending.set(command.correlationId, {
         command,
         state: "DISPATCHED",
+        deadline,
         timer,
         resolve,
       });
@@ -173,7 +176,7 @@ export class PendingCommandTracker {
    */
   route(message: AckMessage): void {
     const entry = this.pending.get(message.correlationId);
-    if (!entry) {
+    if (!entry || this.expireIfDue(entry, performance.now())) {
       this.deps.onLateMessage?.(message.correlationId);
       return;
     }
@@ -219,8 +222,13 @@ export class PendingCommandTracker {
       }
     }
 
-    // 2. Observation — a correlated reply carrying state is a settled observation.
-    if (message.state !== undefined && entry.command.requiredTier === "observed") {
+    // A reply describes the target. A separate sensor's condition can only
+    // be evaluated against that sensor's own telemetry.
+    if (
+      message.state !== undefined &&
+      entry.command.requiredTier === "observed" &&
+      entry.command.observedDeviceId === entry.command.targetDeviceId
+    ) {
       this.evaluateObservation(entry, message.state, /* settled */ true);
     }
   }
@@ -233,9 +241,11 @@ export class PendingCommandTracker {
    * satisfying state resolves the command as OBSERVED.
    */
   observeState(deviceId: string, state: Record<string, unknown>): void {
+    const receivedAt = performance.now();
     for (const entry of this.pending.values()) {
       if (entry.command.requiredTier !== "observed") continue;
       if (entry.command.observedDeviceId !== deviceId) continue;
+      if (this.expireIfDue(entry, receivedAt)) continue;
       this.evaluateObservation(entry, state, /* settled */ false);
     }
   }
@@ -268,6 +278,14 @@ export class PendingCommandTracker {
   /** Number of outstanding commands (for observability/tests). */
   get size(): number {
     return this.pending.size;
+  }
+
+  // The event loop can process a message before an overdue timeout callback.
+  // Check the same monotonic window at receipt, even when the timer is late.
+  private expireIfDue(entry: TrackedEntry, receivedAt: number): boolean {
+    if (receivedAt < entry.deadline) return false;
+    this.finalize(entry, "TIMED_OUT", false);
+    return true;
   }
 
   /**

@@ -148,9 +148,18 @@ export function evaluateConditionSpec(spec: unknown, state: Record<string, unkno
   ) {
     return false;
   }
-  const actual = Number(state[s.field]);
+  // Number(null), Number("") and Number([]) all produce a false zero.
+  // Preserve boolean and numeric-string telemetry, including real zero.
+  const reading = state[s.field];
+  if (
+    typeof reading !== "number" &&
+    typeof reading !== "boolean" &&
+    !(typeof reading === "string" && reading.trim() !== "")
+  ) return false;
+  if (typeof s.value !== "number" && typeof s.value !== "boolean") return false;
+  const actual = Number(reading);
   const expected = Number(s.value);
-  if (Number.isNaN(actual) || Number.isNaN(expected)) return false;
+  if (!Number.isFinite(actual) || !Number.isFinite(expected)) return false;
   return CONDITION_COMPARATORS[s.op](actual, expected);
 }
 
@@ -979,18 +988,15 @@ export class Sandbox {
       const awaitAutomationsRef = await ivmContext.global.get("__awaitAutomations", {
         reference: true,
       });
-      // The bridged promise may reject if a user action callback throws (rather than
-      // returning success:false); swallow it here so execute() preserves its
-      // never-reject contract (Req 11.6) — logical command failures are already
-      // surfaced by the closure-local fail-fast state and CommandResults pushed
-      // into the collector.
+      // A command receipt cannot tell us whether the rest of its Logic ran.
+      // Keep the body failure as data so we still drain outstanding receipts
+      // within the same deadline and execute() never rejects.
+      let outcome: SandboxExecutionResult = { success: true };
       const automationBodies = (
         awaitAutomationsRef.apply(undefined, [], { result: { promise: true } }) as Promise<unknown>
       ).catch((err: unknown) => {
-        logger.debug(
-          { ruleId, error: (err as Error)?.message },
-          "automation() body rejected during completion wait",
-        );
+        const cause = err instanceof Error ? err : new Error(typeof err === "string" ? err : "automation() body rejected");
+        outcome = { success: false, ...classifySandboxError(cause, isolate?.isDisposed ?? false) };
       });
       await awaitUntilDeadline(automationBodies, completionDeadline);
       awaitAutomationsRef.release();
@@ -998,7 +1004,7 @@ export class Sandbox {
       // Stage 2: imperative straggler drain with the REMAINING shared budget.
       const remainingBudget = Math.max(0, completionDeadline - Date.now());
       await drainInFlight(inFlight, remainingBudget);
-      return { success: true };
+      return outcome;
     } catch (err) {
       const wasDisposed = isolate?.isDisposed ?? false;
       const { reason, error } = classifySandboxError(err as Error, wasDisposed);
