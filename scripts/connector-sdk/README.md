@@ -42,7 +42,7 @@ docker buildx build --load --build-context "connectorinput=$work/input" \
 
 ## Check the artifacts
 
-The example's default export has no transport. Both devices should be read-only. Run `npm test -- src/connectors/sdk-adapter.test.ts` for the generated registry, discovery, refusal cases and a secret field round trip with fresh keys. The installed factory tests separately inject a simulated sender for commands.
+The example's default export has no transport. Both devices should be read-only. Run `npm test -- src/connectors/sdk-adapter.test.ts` for the generated registry, discovery, refusal cases and offline key rotation. The test builds the actual secrets CLI entry point with and without the private registry. It migrates a disposable SQLite fixture using the private CLI, checks that the stock CLI refuses rotation without changing the stored configuration, settings or keyring, then rotates and verifies with the private CLI. The backend codec must recover the original token with the new active key alone. The installed factory tests separately inject a simulated sender for commands.
 
 For a local image comparison, run the following from the same checkout. This only inspects compiled files in disposable containers without networking, secrets or data volumes. It checks for the example's description anywhere in the compiled JavaScript, including shared chunks.
 
@@ -62,4 +62,4 @@ done
 
 Keep the last working image by digest. Build upgrades with a new input directory and tag. Reject any failed build and retain the previous image, lock and archives. Do not remove a connector or change a password field while stored instances still depend on it. Reverting an image alone does not roll back data.
 
-These artifact checks do not validate a deployed instance. Before adoption, separately verify a disposable database through real offline rotation, failed upgrade and recovery. Measure build time, size, RSS, CPU and event-loop delay on ARM64 against the same baseline. No hardware or deployment is required for the local registry tests.
+These artifact checks do not validate a deployed instance. The fixture uses only the two tables needed for secret storage. Before adoption, verify the built images against a disposable full-schema installation through offline rotation, failed upgrade and recovery. Measure build time, size, RSS, CPU and event-loop delay on ARM64 against the same baseline. No hardware or deployment is required for the local registry tests.

@@ -1,8 +1,11 @@
 // Invoked by sdk-adapter.test.ts with the freshly packed example on stdin.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import Database from "better-sqlite3";
 import { build } from "esbuild";
 import { lock, recipe, stage } from "./private-image.mjs";
 
@@ -14,7 +17,7 @@ const output = join(dir, "out");
 const archive = readFileSync(0);
 const manifest = join(dir, "connectors.lock.json");
 
-async function bundle(entry, name) {
+async function compile(entry, name, privateRegistry = false) {
   const outfile = join(dir, name + ".mjs");
   await build({
     entryPoints: [entry], outfile, bundle: true, format: "esm", platform: "node",
@@ -22,6 +25,11 @@ async function bundle(entry, name) {
     plugins: [{
       name: "builder-layout",
       setup(builder) {
+        if (privateRegistry) {
+          builder.onResolve({ filter: /\/connectors\/bundled\.js$/ }, () => ({
+            path: join(output, "bundled.ts"),
+          }));
+        }
         // Resolve the two siblings as they appear after Docker's move and COPY.
         builder.onResolve({ filter: /^\.\/(native-bundled|sdk-adapter)\.js$/ }, args => ({
           path: join(src, "connectors", args.path.endsWith("native-bundled.js") ? "bundled.ts" : "sdk-adapter.ts"),
@@ -29,7 +37,84 @@ async function bundle(entry, name) {
       },
     }],
   });
-  return import(pathToFileURL(outfile).href);
+  return outfile;
+}
+
+async function bundle(entry, name) {
+  return import(pathToFileURL(await compile(entry, name)).href);
+}
+
+async function checkRotation(backend, secrets, keys, config) {
+  const entry = join(src, "cli/aeolus-secrets.ts");
+  const native = await compile(entry, "native-cli");
+  const built = await compile(entry, "private-cli", true);
+  mkdirSync(join(dir, "data"));
+  const file = join(dir, "data", "disposable.db");
+  const ring = join(dir, "secrets", "keyring.json");
+  const db = new Database(file);
+  try {
+    db.exec(`
+      CREATE TABLE system_settings (key TEXT PRIMARY KEY, value TEXT);
+      CREATE TABLE connectors (id TEXT PRIMARY KEY, connector_type TEXT, config TEXT);
+    `);
+    db.prepare("INSERT INTO connectors VALUES (?, ?, ?)").run("a", "example", JSON.stringify(config));
+  } finally {
+    db.close();
+  }
+
+  function run(cli, command, refusal) {
+    const result = spawnSync(process.execPath, [cli, command, "--db", file, "--keyring", ring], {
+      cwd: dir, encoding: "utf8", timeout: 5000,
+      env: { SystemRoot: process.env.SystemRoot, NODE_ENV: "test" },
+    });
+    if (result.error) throw result.error;
+    assert.equal(result.signal, null);
+    assert.ok(!(result.stdout + result.stderr).includes(config.token));
+    if (refusal) {
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, refusal);
+    } else {
+      assert.equal(result.status, 0, result.stderr);
+    }
+  }
+
+  function snapshot() {
+    const db = new Database(file, { readonly: true });
+    try {
+      return {
+        config: JSON.parse(db.prepare("SELECT config FROM connectors WHERE id = 'a'").get().config),
+        settings: db.prepare("SELECT * FROM system_settings ORDER BY key").all(),
+        keyringDigest: createHash("sha256").update(readFileSync(ring)).digest("hex"),
+      };
+    } finally {
+      db.close();
+    }
+  }
+
+  const lookup = backend.secretFieldLookup(backend.BUNDLED_CONNECTOR_MODULES);
+  function reopen(stored) {
+    const current = keys.loadKeyring(ring);
+    const active = keys.activeKey(current).id;
+    // Retired keys remain available for backups. Require the active key alone.
+    secrets.installSecretCodec(secrets.createSecretCodec({
+      ...current, keys: current.keys.filter(key => key.id === active),
+    }));
+    assert.notEqual(stored.token, config.token);
+    assert.deepEqual(secrets.openConnectorConfig("a", "example", stored, lookup), config);
+    return active;
+  }
+
+  run(built, "migrate");
+  const before = snapshot();
+  const oldId = reopen(before.config);
+  // An image without the connector must refuse rotation without changing stored data.
+  run(native, "rotate", /outside the recognised secret locations/);
+  assert.deepEqual(snapshot(), before);
+  run(built, "rotate");
+  run(built, "verify");
+  const after = snapshot();
+  assert.notEqual(after.config.token, before.config.token);
+  assert.notEqual(reopen(after.config), oldId);
 }
 
 try {
@@ -45,11 +130,9 @@ try {
   stage(dir, output);
   const original = await bundle(join(src, "connectors/bundled.ts"), "default");
   const backend = await bundle(join(output, "bundled.ts"), "backend");
-  const cli = await bundle(join(output, "bundled.ts"), "cli");
   const ids = m => m.BUNDLED_CONNECTOR_MODULES.map(mod => mod.metadata.id);
   assert.ok(!ids(original).includes("example"));
   assert.deepEqual(ids(backend), [...ids(original), "example"]);
-  assert.deepEqual(ids(cli), ids(backend));
 
   const invalid = (pins, error) => {
     writeFileSync(manifest, JSON.stringify(pins));
@@ -75,19 +158,7 @@ try {
 
   const secrets = await bundle(join(src, "secrets/secret-store.ts"), "store");
   const keys = await bundle(join(src, "secrets/keyring.ts"), "keys");
-  const lookup = m => m.secretFieldLookup(m.BUNDLED_CONNECTOR_MODULES);
-  assert.deepEqual(lookup(cli)("example"), ["token"]);
-  const old = keys.generateKeyring();
-  secrets.installSecretCodec(secrets.createSecretCodec(old));
-  const stored = secrets.sealConnectorConfig("a", "example", config, lookup(backend));
-  assert.notEqual(stored.token, config.token);
-  const opened = secrets.openConnectorConfig("a", "example", stored, lookup(cli));
-  assert.deepEqual(opened, config);
-  const fresh = keys.generateKeyring();
-  secrets.installSecretCodec(secrets.createSecretCodec(fresh));
-  const rotated = secrets.sealConnectorConfig("a", "example", opened, lookup(cli));
-  assert.notEqual(rotated.token, stored.token);
-  assert.deepEqual(secrets.openConnectorConfig("a", "example", rotated, lookup(backend)), config);
+  await checkRotation(backend, secrets, keys, config);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
