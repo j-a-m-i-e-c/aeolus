@@ -8,6 +8,8 @@ export interface LogicOutcome {
   ok: boolean;
   /** Logic failure detail (sandbox failure reason/message, thrown error). */
   error?: string;
+  /** There can be gaps in the issued commands when only some receipts arrived. */
+  completionTimedOut?: boolean;
 }
 
 /**
@@ -43,7 +45,17 @@ export function assembleExecutionResult(
   }
 
   let failureReason: string;
-  if (firstProblemIndex !== -1) {
+  if (logic.completionTimedOut) {
+    // A partial receipt list has no reliable mapping from array index to issued
+    // command number. Preserve the deadline and any known failure without guessing.
+    failureReason = logic.error || "Automation completion timed out.";
+    if (firstProblemIndex !== -1) {
+      const problem = commandResults[firstProblemIndex];
+      failureReason += problem?.error
+        ? ` A command also failed (${problem.error}).`
+        : " A command also failed.";
+    }
+  } else if (firstProblemIndex !== -1) {
     const problem = commandResults[firstProblemIndex];
     if (problem === null || problem === undefined) {
       failureReason = `Missing command result at index ${firstProblemIndex}`;

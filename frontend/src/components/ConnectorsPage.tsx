@@ -487,6 +487,9 @@ export function ConnectorsPage() {
     if (discard) {
       try { await disableConnector(setup.connectorId); } catch {}
     }
+    // A delayed cancellation must not take the list away from another
+    // wizard's connection check or start a new read after navigation.
+    if (activeSetup.current?.controller !== setup.controller) return;
     if (!confirmed) await refresh();
     releaseSetup(setup.controller);
   }, [setup, refresh, releaseSetup]);

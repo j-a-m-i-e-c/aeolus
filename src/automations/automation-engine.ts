@@ -695,14 +695,12 @@ export class AutomationEngine {
     );
 
     const logic: LogicOutcome =
-      sandboxResult && sandboxResult.success
+      sandboxResult?.success
         ? { ok: true }
         : {
             ok: false,
-            error:
-              sandboxResult && !sandboxResult.success
-                ? sandboxResult.error
-                : "Sandbox execution failed",
+            completionTimedOut: sandboxResult?.completionTimedOut,
+            error: sandboxResult ? sandboxResult.error : "Sandbox execution failed",
           };
 
     if (!logic.ok) {

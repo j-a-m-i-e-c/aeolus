@@ -325,3 +325,43 @@ it.each([true, false])("a confirmation cannot outrank a newer refresh (refresh s
   expect(screen.getByText("connected")).toBeInTheDocument();
   expect(api.patchConnectorConfig).toHaveBeenCalledTimes(1);
 });
+
+it("does not refresh after leaving the page during cancellation", async () => {
+  const pending = hold();
+  api.disableConnector.mockReturnValueOnce(pending.promise as ReturnType<typeof api.disableConnector>);
+  api.executeConnectorSetupStep.mockResolvedValueOnce(waiting);
+  await open();
+  await click("Cancel");
+  cleanup();
+  api.fetchEnabledConnectors.mockClear();
+  api.fetchAvailableConnectors.mockClear();
+  await pending.resolve({ success: true });
+  expect(api.fetchEnabledConnectors).not.toHaveBeenCalled();
+  expect(api.fetchAvailableConnectors).not.toHaveBeenCalled();
+});
+
+it("a late cancellation cannot invalidate the next connector's health check", async () => {
+  const pending = hold();
+  const check = hold();
+  const [type] = await api.fetchAvailableConnectors();
+  const other = { ...type, metadata: { ...type.metadata, id: "other" } };
+  api.fetchAvailableConnectors.mockResolvedValue([type, other]);
+  api.enableConnector.mockResolvedValueOnce({ success: true, id: "old" });
+  api.executeConnectorSetupStep.mockResolvedValueOnce(waiting);
+  api.fetchSetupSteps.mockResolvedValue([button]);
+  api.disableConnector.mockReturnValueOnce(pending.promise as ReturnType<typeof api.disableConnector>);
+  api.retryConnector.mockImplementationOnce(async () => {
+    api.fetchEnabledConnectors.mockReturnValueOnce(check.promise);
+    return { success: true };
+  });
+  await act(async () => { render(<ConnectorsPage />); });
+  await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "Enable" })[1]); });
+  await click("Cancel");
+  expect(api.disableConnector).toHaveBeenCalledExactlyOnceWith("old");
+  await click("Enable");
+  expect(api.retryConnector).toHaveBeenCalledExactlyOnceWith("bridge");
+  await pending.resolve({ success: true });
+  await check.resolve([bridge]);
+  expect(screen.queryByText("Setup Required")).toBeNull();
+  expect(screen.getByText("connected")).toBeInTheDocument();
+});
