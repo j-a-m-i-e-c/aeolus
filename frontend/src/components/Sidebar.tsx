@@ -81,7 +81,7 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
   const hasTabAccess = (tabId: string) => isAdmin || (permissionsLoaded && accessibleTabs.some((entry) => entry.tabId === tabId));
 
   // Fetch data store config once on mount so the sidebar dot is accurate
-  useEffect(() => { fetchDataStoreConfig(); }, [fetchDataStoreConfig]);
+  useEffect(() => { void fetchDataStoreConfig(); }, [fetchDataStoreConfig]);
 
   const tabs = useDashboardStore((s) => s.tabs);
   const addTab = useDashboardStore((s) => s.addTab);
@@ -455,7 +455,7 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
               {user.username} {isAdmin && <span className="text-[#3BA4FF]">(admin)</span>}
             </span>
             <button
-              onClick={() => { logout(); onClose?.(); }}
+              onClick={() => { void logout(); onClose?.(); }}
               className="text-[#6B7785] hover:text-[#EF4444] transition-colors shrink-0"
               title="Sign out"
             >

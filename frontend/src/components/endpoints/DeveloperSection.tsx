@@ -4,6 +4,7 @@
 
 import { useEffect, useId, useState } from "react";
 import { Download, Play } from "lucide-react";
+import { usePendingAction } from "../../hooks/usePendingAction";
 import { API_URL } from "../../lib/env";
 import { fetchOpenApiDocument, tryRoute, type ApiRouteInfo, type EndpointStatus, type TryResult } from "../../lib/project-api";
 import { curlExample, displayPath, RESPONSE_STATUSES } from "./endpoint-format";
@@ -77,6 +78,7 @@ export function DeveloperSection({ automationId, status }: { automationId: strin
 function OpenApiDocument({ automationId, slug }: { automationId: string; slug: string }) {
   const [document, setDocument] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { pending: generating, run } = usePendingAction();
   const [href, setHref] = useState<string | null>(null);
 
   useEffect(() => {
@@ -86,13 +88,13 @@ function OpenApiDocument({ automationId, slug }: { automationId: string; slug: s
     return () => { URL.revokeObjectURL(url); setHref(null); };
   }, [document]);
 
-  const load = async () => {
-    try {
+  const load = () => {
+    run(async () => {
       setError(null);
       setDocument(await fetchOpenApiDocument(automationId));
-    } catch (err) {
+    }, (err) => {
       setError(err instanceof Error ? err.message : "Could not generate the document");
-    }
+    });
   };
 
   return (
@@ -101,7 +103,7 @@ function OpenApiDocument({ automationId, slug }: { automationId: string; slug: s
         <span className="text-[10px] font-semibold text-[#9AA6B2]">OpenAPI 3.1</span>
         <span className="text-[10px] text-[#7E8A98]">Generated from the published snapshot, not the editable source.</span>
         <span className="flex-1" />
-        {!document && <Button onClick={load}>Generate document</Button>}
+        {!document && <Button onClick={load} disabled={generating}>Generate document</Button>}
         {document && href && (
           <a href={href} download={`${slug}.openapi.json`} className="inline-flex items-center gap-1.5 rounded-md border border-[#2A3441] px-2.5 py-1.5 text-[10px] font-semibold text-[#9AA6B2] hover:text-[#E6EDF3]">
             <Download size={11} /> Download {slug}.openapi.json

@@ -1,6 +1,7 @@
 // frontend/src/pages/SetupPage.tsx — First-run admin setup page
 
 import { useState, type FormEvent } from "react";
+import { usePendingAction } from "../hooks/usePendingAction";
 import { useAuthStore } from "../store/auth-store";
 
 export function SetupPage() {
@@ -9,10 +10,10 @@ export function SetupPage() {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const { pending: submitting, run } = usePendingAction();
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
+  function handleSubmit(event: FormEvent) {
+    event.preventDefault();
     setError(null);
 
     if (!username.trim()) {
@@ -28,16 +29,13 @@ export function SetupPage() {
       return;
     }
 
-    setSubmitting(true);
-    try {
+    run(async () => {
       await setup(username, password);
       // On success, the auth store sets isAuthenticated = true,
       // which triggers the app to show the dashboard
-    } catch (err) {
+    }, (err) => {
       setError(err instanceof Error ? err.message : "Setup failed");
-    } finally {
-      setSubmitting(false);
-    }
+    });
   }
 
   return (
@@ -56,6 +54,7 @@ export function SetupPage() {
 
         {/* Setup Card */}
         <form
+          aria-busy={submitting}
           onSubmit={handleSubmit}
           className="bg-[#121821] rounded-2xl p-6 border border-[#2A3441] shadow-lg"
         >
@@ -72,7 +71,7 @@ export function SetupPage() {
 
           {/* Error Message */}
           {error && (
-            <div className="mb-4 px-3 py-2 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/20 text-[#EF4444] text-sm">
+            <div role="alert" className="mb-4 px-3 py-2 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/20 text-[#EF4444] text-sm">
               {error}
             </div>
           )}

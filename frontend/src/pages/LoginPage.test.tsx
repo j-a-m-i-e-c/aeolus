@@ -1,7 +1,7 @@
 // frontend/src/pages/LoginPage.test.tsx — Login form validation, submission, and error handling
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 
 const { mockLogin } = vi.hoisted(() => ({ mockLogin: vi.fn() }));
 
@@ -67,7 +67,7 @@ describe("LoginPage", () => {
     fill("Username", "admin");
     fill("Password", "wrongpass");
     fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
-    expect(await screen.findByText("Login failed")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Login failed");
   });
 
   it("disables the form and shows progress while submitting", async () => {
@@ -76,10 +76,15 @@ describe("LoginPage", () => {
     render(<LoginPage />);
     fill("Username", "admin");
     fill("Password", "supersecret");
-    fireEvent.click(screen.getByRole("button", { name: "Sign In" }));
+    const form = screen.getByLabelText("Username").closest("form")!;
+    act(() => { form.requestSubmit(); form.requestSubmit(); });
 
     expect(await screen.findByText("Signing in…")).toBeInTheDocument();
     expect(screen.getByLabelText("Username")).toBeDisabled();
+
+    // A form submit can bypass the disabled button.
+    fireEvent.submit(form);
+    expect(mockLogin).toHaveBeenCalledOnce();
 
     // Resolve and let the component settle back to the idle state.
     resolveLogin();

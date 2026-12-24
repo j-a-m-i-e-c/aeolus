@@ -31,7 +31,46 @@ const PROJECT: AutomationProjectSource = {
   ],
 };
 
+function mountEditor(run = vi.fn()) {
+  const addCommand = vi.fn();
+  const onMount = editorHarness.props!.onMount as (ed: unknown, monaco: unknown) => void;
+  act(() => onMount({ addCommand, getAction: () => ({ run }) }, {
+    KeyMod: { CtrlCmd: 1 }, KeyCode: { KeyS: 2 },
+    Uri: { parse: (uri: string) => uri },
+    editor: { getModels: () => [], getModel: vi.fn(), createModel: vi.fn(), defineTheme: vi.fn(), setTheme: vi.fn() },
+    languages: { typescript: {
+      ScriptTarget: {}, ModuleKind: {}, ModuleResolutionKind: {}, JsxEmit: {},
+      typescriptDefaults: { setCompilerOptions: vi.fn(), setDiagnosticsOptions: vi.fn(), addExtraLib: () => ({ dispose: vi.fn() }) },
+    } },
+  }));
+  return addCommand;
+}
+
 describe("AutomationProjectEditor Monaco model identity", () => {
+  it("reports format rejection for the file being formatted and allows retry", async () => {
+    render(createElement(AutomationProjectEditor, { project: PROJECT, onChange: vi.fn() }));
+    const run = vi.fn().mockRejectedValueOnce(new Error("worker unavailable")).mockResolvedValue(undefined);
+    mountEditor(run);
+    const format = screen.getByTitle("Format current file");
+    act(() => { format.click(); format.click(); });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/format/i);
+    await act(async () => { fireEvent.click(format); });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not show a previous file's formatting failure on the current file", async () => {
+    render(createElement(AutomationProjectEditor, { project: PROJECT, onChange: vi.fn() }));
+    let reject!: (error: Error) => void;
+    mountEditor(vi.fn(() => new Promise<void>((_, fail) => { reject = fail; })));
+    fireEvent.click(screen.getByTitle("Format current file"));
+    expect(screen.getByTitle("Format current file")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "UI" }));
+    await act(async () => { reject(new Error("formatter cancelled")); });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTitle("Format current file")).toBeEnabled();
+  });
+
   it("routes the mounted save shortcut to the latest draft and honours a disabled save", () => {
     const first = vi.fn();
     const second = vi.fn();
@@ -39,17 +78,7 @@ describe("AutomationProjectEditor Monaco model identity", () => {
       project: PROJECT, onChange: vi.fn(), onSave,
     });
     const { rerender } = render(draw(first));
-    const addCommand = vi.fn();
-    const onMount = editorHarness.props!.onMount as (ed: unknown, monaco: unknown) => void;
-    act(() => onMount({ addCommand }, {
-      KeyMod: { CtrlCmd: 1 }, KeyCode: { KeyS: 2 },
-      Uri: { parse: (uri: string) => uri },
-      editor: { getModels: () => [], getModel: vi.fn(), createModel: vi.fn(), defineTheme: vi.fn(), setTheme: vi.fn() },
-      languages: { typescript: {
-        ScriptTarget: {}, ModuleKind: {}, ModuleResolutionKind: {}, JsxEmit: {},
-        typescriptDefaults: { setCompilerOptions: vi.fn(), setDiagnosticsOptions: vi.fn(), addExtraLib: () => ({ dispose: vi.fn() }) },
-      } },
-    }));
+    const addCommand = mountEditor();
     const shortcut = addCommand.mock.calls[0][1];
     rerender(draw(second));
     shortcut();

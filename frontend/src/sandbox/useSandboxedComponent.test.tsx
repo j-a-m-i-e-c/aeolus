@@ -47,6 +47,20 @@ describe("useSandboxedComponent module request (F2-D2)", () => {
     expect(urls()[1]).toBe("http://test.local:3001/api/automations/r1/ui-module?generation=4");
   });
 
+  it("cancels pending module reads on generation changes and teardown", () => {
+    mockAuthFetch.mockImplementation(() => new Promise(() => {}));
+    const { result, rerender, unmount } = renderHook(
+      (generation) => useSandboxedComponent("automation", "r1", true, PROPS, "untrusted", false, false, generation),
+      { initialProps: 3 },
+    );
+    rerender(4);
+    expect(mockAuthFetch.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(mockAuthFetch.mock.calls[1][1].signal.aborted).toBe(false);
+    expect(result.current.status).toBe("loading");
+    unmount();
+    expect(mockAuthFetch.mock.calls[1][1].signal.aborted).toBe(true);
+  });
+
   it("reports a superseded UI as changed, not as a load failure", async () => {
     mockAuthFetch.mockResolvedValue(response(409));
     const { result } = renderHook(() => useSandboxedComponent("automation", "r1", true, PROPS, "untrusted", false, false, 3));

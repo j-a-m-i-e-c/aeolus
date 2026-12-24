@@ -106,7 +106,8 @@ export function useSandboxedComponent(
       return;
     }
 
-    let cancelled = false;
+    const request = new AbortController();
+    const { signal } = request;
     const frameId = nextFrameId(entityId);
     let iframe: HTMLIFrameElement | null = null;
     let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -135,7 +136,7 @@ export function useSandboxedComponent(
 
     /** After the frame says it's ready: transfer a port, register, and init. */
     const completeHandshake = () => {
-      if (cancelled || !iframe) return;
+      if (signal.aborted || !iframe) return;
 
       const channel = new MessageChannel();
       const hostPort = channel.port1;
@@ -163,11 +164,11 @@ export function useSandboxedComponent(
       sandboxPool.acquire(frameId, teardown);
       frameIdRef.current = frameId;
 
-      if (!cancelled) setStatus("ready");
+      if (!signal.aborted) setStatus("ready");
     };
 
     const fail = (message: string) => {
-      if (cancelled) return;
+      if (signal.aborted) return;
       setError(message);
       setStatus("error");
       teardown();
@@ -199,10 +200,10 @@ export function useSandboxedComponent(
         ? `${API_URL}/api/automations/${entityId}/ui-module${presented}`
         : `${API_URL}/api/panels/${entityId}/ui-module`;
 
-    (async () => {
+    async function loadModule() {
       try {
-        const response = await authFetch(moduleUrl);
-        if (cancelled) return;
+        const response = await authFetch(moduleUrl, { signal });
+        if (signal.aborted) return;
         if (response.status === 409 && presented) {
           // Another generation became active after this pane read the list. The
           // pane refetches on the activation's invalidation and rebuilds the frame.
@@ -214,7 +215,7 @@ export function useSandboxedComponent(
           return;
         }
         moduleSourceRef.current = await response.text();
-        if (cancelled) return;
+        if (signal.aborted) return;
 
         // Mount the iframe and begin listening for its handshake.
         window.addEventListener("message", onWindowMessage);
@@ -230,7 +231,7 @@ export function useSandboxedComponent(
           fail("Sandbox failed to initialize (handshake timeout)");
         }, HANDSHAKE_TIMEOUT_MS);
       } catch (err) {
-        if (cancelled) return;
+        if (signal.aborted) return;
         const message =
           err instanceof TypeError
             ? "Connection error — could not reach the server"
@@ -239,10 +240,11 @@ export function useSandboxedComponent(
               : "Failed to load UI module";
         fail(message);
       }
-    })();
+    }
 
+    void loadModule();
     return () => {
-      cancelled = true;
+      request.abort();
       teardown();
     };
     // Re-create the frame when the target entity or its UI presence changes, or

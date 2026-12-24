@@ -1,7 +1,7 @@
 // frontend/src/pages/SetupPage.test.tsx — First-run admin setup: validation, submission, errors
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 
 const { mockSetup } = vi.hoisted(() => ({ mockSetup: vi.fn() }));
 
@@ -84,7 +84,7 @@ describe("SetupPage", () => {
     fill("Password", "supersecret");
     fill("Confirm Password", "supersecret");
     submit();
-    expect(await screen.findByText("Setup failed")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Setup failed");
   });
 
   it("disables the form and shows progress while submitting", async () => {
@@ -94,10 +94,15 @@ describe("SetupPage", () => {
     fill("Username", "admin");
     fill("Password", "supersecret");
     fill("Confirm Password", "supersecret");
-    submit();
+    const form = screen.getByLabelText("Username").closest("form")!;
+    act(() => { form.requestSubmit(); form.requestSubmit(); });
 
     expect(await screen.findByText("Creating account…")).toBeInTheDocument();
     expect(screen.getByLabelText("Username")).toBeDisabled();
+
+    // A form submit can bypass the disabled button.
+    fireEvent.submit(form);
+    expect(mockSetup).toHaveBeenCalledOnce();
 
     // Resolve and let the component settle back to the idle state.
     resolveSetup();
