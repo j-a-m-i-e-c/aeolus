@@ -19,6 +19,7 @@ import {
   SHARED_STATE_CHANGE,
 } from "../core/event-bus.js";
 import { AutomationEngine } from "./automation-engine.js";
+import type { AutomationEventEnvelopeV1 } from "./automation-event-service.js";
 import type { Rule, NormalizedEvent, EventContext } from "../core/types.js";
 import type { Sandbox } from "./sandbox.js";
 import type { SharedStateChange, SharedStateSource } from "../shared-state/shared-state-types.js";
@@ -64,19 +65,18 @@ function makeEvent(overrides: Partial<NormalizedEvent> = {}): NormalizedEvent {
   };
 }
 
-function makeEnvelope(overrides: Record<string, unknown> = {}) {
+function makeEnvelope(eventId = "evt-1"): AutomationEventEnvelopeV1 {
   return {
     schema: "aeolus.automation-event.v1",
     name: "farm/water/transfer",
     payload: { litres: 500 },
     meta: {
-      eventId: "evt-1",
+      eventId,
       timestamp: 1000,
       source: { kind: "automation", id: "rule-source" },
       depth: 1,
     },
-    ...overrides,
-  } as never;
+  };
 }
 
 function makeChange(overrides: Partial<SharedStateChange> = {}): SharedStateChange {
@@ -190,6 +190,52 @@ describe("AutomationEngine — refusals and provenance", () => {
       release?.();
     });
   });
+
+  it.each(["cron tick", "Automation Event"])(
+    "drops a queued %s when the rule is replaced and admits the next occurrence",
+    async source => {
+      const engine = new AutomationEngine(eventBus, { gateConfig: { maxActive: 1 } });
+      let release!: () => void;
+      const hold = new Promise<void>(resolve => { release = resolve; });
+      engine.register(makeRule({ id: "blocker", triggerType: "none", action: () => hold }));
+      const running = engine.fire("blocker", makeEvent());
+
+      const original = vi.fn<Rule["action"]>();
+      const replacement = vi.fn<Rule["action"]>();
+      const rule = source === "cron tick"
+        ? makeRule({ triggerType: "cron", cronExpression: "* * * * *", action: original })
+        : makeRule({ triggerType: "mqtt", topic: "farm/water/#", action: original });
+      const trigger = (eventId: string) => {
+        if (source === "cron tick") cronTasks.at(-1)!.onFire();
+        else eventBus.emit(AUTOMATION_EVENT, { topic: "farm/water/transfer", envelope: makeEnvelope(eventId) });
+      };
+
+      try {
+        engine.register(rule);
+        trigger("queued");
+        expect(engine.gateStats).toEqual({ activeCount: 1, queueDepths: { [rule.id]: 1 } });
+
+        // Replace directly. Unregistering first would purge the queue and bypass
+        // the rule identity check when the gate promotes pending work.
+        engine.register({ ...rule, action: replacement });
+        release();
+        await expect(running).resolves.toMatchObject({ success: true });
+        await expect(engine.waitForIdle("blocker", 1000)).resolves.toMatchObject({ idle: true });
+        expect(original).not.toHaveBeenCalled();
+        expect(replacement).not.toHaveBeenCalled();
+        expect(engine.gateStats).toEqual({ activeCount: 0, queueDepths: {} });
+
+        trigger("fresh");
+        await expect(engine.waitForIdle(rule.id, 1000)).resolves.toMatchObject({ idle: true });
+        expect(original).not.toHaveBeenCalled();
+        expect(replacement).toHaveBeenCalledOnce();
+        if (source === "Automation Event") expect(replacement.mock.calls[0][0].meta?.eventId).toBe("fresh");
+      } finally {
+        release();
+        engine.dispose();
+      }
+    },
+  );
 
   // ─── Cron registration ─────────────────────────────────────────────────────
 
