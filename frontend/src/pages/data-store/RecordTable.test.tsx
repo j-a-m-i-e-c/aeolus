@@ -107,6 +107,17 @@ describe("RecordTable", () => {
     expect(screen.getByText("—")).toBeInTheDocument();
   });
 
+  it("shows missing cells for inherited names while preserving real fields", () => {
+    const records = [
+      makeRecord({ id: 1, payload: { constructor: 0, toString: "actual" } }),
+      makeRecord({ id: 2, payload: {} }),
+    ];
+    render(<RecordTable records={records} total={2} loading={false} page={0} pageSize={50} onPageChange={vi.fn()} />);
+    const cells = screen.getAllByRole("cell").map(cell => cell.textContent);
+    expect(cells.slice(1, 3)).toEqual(["0", "actual"]);
+    expect(cells.slice(-2)).toEqual(["—", "—"]);
+  });
+
   it("disables the previous button on the first page and pages forward", () => {
     const onPageChange = vi.fn();
     render(
@@ -119,8 +130,9 @@ describe("RecordTable", () => {
         onPageChange={onPageChange}
       />,
     );
-    expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
-    const [prev, next] = screen.getAllByRole("button");
+    expect(screen.getByText("Page 1 of 2")).toHaveAttribute("aria-live", "polite");
+    const prev = screen.getByRole("button", { name: "Previous page of records" });
+    const next = screen.getByRole("button", { name: "Next page of records" });
     expect(prev).toBeDisabled();
     expect(next).not.toBeDisabled();
     fireEvent.click(next);
@@ -139,7 +151,8 @@ describe("RecordTable", () => {
         onPageChange={onPageChange}
       />,
     );
-    const [prev, next] = screen.getAllByRole("button");
+    const prev = screen.getByRole("button", { name: "Previous page of records" });
+    const next = screen.getByRole("button", { name: "Next page of records" });
     expect(next).toBeDisabled();
     expect(prev).not.toBeDisabled();
     fireEvent.click(prev);

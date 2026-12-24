@@ -1,6 +1,6 @@
 // frontend/src/pages/data-store/CollectionList.tsx — Card grid of collections with creation form
 
-import { useMemo } from "react";
+import { useMemo, type Ref } from "react";
 import {
   Plus,
   Clock,
@@ -31,11 +31,20 @@ function formatRetention(retentionDays: number | null): string {
   return `${Math.round(retentionDays)}d retention`;
 }
 
-export function CollectionList() {
+export function CollectionList({ cardRef, returnTo, onOpen }: {
+  cardRef?: Ref<HTMLButtonElement>;
+  returnTo?: string;
+  onOpen?: () => void;
+}) {
   const readOnly = useReadOnlyDemo();
   const collections = useDataStoreStore((s) => s.collections);
   const selectCollection = useDataStoreStore((s) => s.selectCollection);
   const fetchCollections = useDataStoreStore((s) => s.fetchCollections);
+
+  const openCollection = (name: string) => {
+    onOpen?.();
+    selectCollection(name);
+  };
 
   const replaced = useDataStoreStore(s => s.replacedCollection);
   const listRead = useDataStoreStore((s) => s.collectionsRead);
@@ -235,7 +244,8 @@ export function CollectionList() {
           {userCollections.map((col) => (
             <button
               key={col.name}
-              onClick={() => selectCollection(col.name)}
+              ref={col.name === returnTo ? cardRef : undefined}
+              onClick={() => openCollection(col.name)}
               className="bg-[#161B22] border border-[#30363D] rounded-xl p-4 text-left transition-colors group hover:border-primary/50"
             >
               <div className="flex items-start justify-between mb-2">
@@ -308,7 +318,8 @@ export function CollectionList() {
                 return (
                   <button
                     key={category}
-                    onClick={() => selectCollection(history?.name ?? live?.name ?? "")}
+                    ref={returnTo && (history?.name === returnTo || live?.name === returnTo) ? cardRef : undefined}
+                    onClick={() => openCollection(history?.name ?? live?.name ?? "")}
                     className="bg-[#161B22]/70 border border-[#30363D]/50 rounded-lg p-3 text-left transition-colors group hover:border-[#5CE1E6]/30 hover:bg-[#161B22]"
                   >
                     <div className="flex items-center gap-1.5 mb-1.5">
