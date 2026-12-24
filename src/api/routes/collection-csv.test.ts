@@ -20,6 +20,16 @@ describe("CSV transfer", () => {
     ].join("\n"));
   });
 
+  it("keeps carriage returns inside one quoted header or cell", async () => {
+    const csv = collectionCsv({
+      fields: ["line\rbreak"], tags: ["site"],
+      rows: [{ timestamp: 1, payload: JSON.stringify({ ["line\rbreak"]: "a\rb" }), tags: JSON.stringify({ site: "\rwest" }) }],
+    }, new AbortController().signal);
+    let result = "";
+    for await (const chunk of csv) result += chunk;
+    expect(result).toBe(`timestamp,"line\rbreak",tag:site\n1,"a\rb","'\rwest"\n`);
+  });
+
   it("yields wide rows without expanding the entire CSV before the next read", async () => {
     const controller = new AbortController();
     const fields = Array.from({ length: 4096 }, (_, i) => String(i));
