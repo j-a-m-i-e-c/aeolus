@@ -2,7 +2,7 @@
 // request; entries are read-only; installing creates a disabled automation and hands
 // over to the separate activation screen.
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 
 const api = vi.hoisted(() => ({
   fetchLibrary: vi.fn(),
@@ -26,7 +26,7 @@ vi.mock("../components/packages/ActivationDialog", () => ({
 
 import LibraryPage from "./LibraryPage";
 import { useAuthStore } from "../store/auth-store";
-import { PackageRequestError, type InspectResult, type LibraryEntry, type LibraryEntryDetail } from "../lib/package-api";
+import { PackageRequestError, type InspectResult, type InstallResult, type LibraryEntry, type LibraryEntryDetail } from "../lib/package-api";
 
 const DIGEST = "cd".repeat(32);
 const ENTRY: LibraryEntry = { id: "lib-1", packageId: "com.example.water", version: "1.0.0", name: "Water management", digest: DIGEST, documentBytes: 900, importedBy: "admin", importedAt: 1_700_000_000_000 };
@@ -51,6 +51,43 @@ const DETAIL: LibraryEntryDetail = {
   requirements: { roles: [], connectors: [] }, connectors: [], roles: ROLES, notices: NOTICES,
 };
 
+const OTHER = { ...ENTRY, id: "lib-2", name: "Ventilation", packageId: "com.example.fan", digest: "ef".repeat(32) };
+const otherDetail = { ...DETAIL, entry: OTHER, summary: { ...DETAIL.summary, name: OTHER.name, id: OTHER.packageId } };
+
+function receipt(entry = ENTRY, choices: Record<string, string> = {}): InstallResult {
+  return {
+    automationId: `installed-${entry.id}`, revision: 1, enabled: false,
+    installedFrom: { libraryId: entry.id, packageId: entry.packageId, version: entry.version, digest: entry.digest },
+    bindings: ROLES.map(role => ({
+      role: role.name, optional: !!role.optional, capabilities: role.capabilities,
+      deviceId: choices[role.name] ?? null, status: choices[role.name] ? "bound" : "unbound",
+    })),
+    activation: choices.pump ? { ready: true, problems: [] }
+      : { ready: false, problems: [{ role: "pump", message: "This required role is not bound to a device" }] },
+    notices: ["TRUST", "The package declares a Project API. It stays unpublished here."],
+  };
+}
+
+function holdInstallation() {
+  let finish!: (value: InstallResult) => void;
+  api.installLibraryEntry.mockReturnValueOnce(new Promise<InstallResult>(resolve => { finish = resolve; }));
+  return (value: InstallResult) => act(async () => finish(value));
+}
+
+const button = (name: string) => screen.getByRole("button", { name });
+const install = "Install as disabled automation";
+
+async function openEntry(entry: LibraryEntry) {
+  fireEvent.click(await screen.findByRole("button", { name: `Open ${entry.name} ${entry.version}` }));
+  await screen.findByRole("heading", { name: `${entry.name} ${entry.version}` });
+}
+
+function browse() {
+  api.fetchLibrary.mockResolvedValue([ENTRY, OTHER]);
+  api.fetchLibraryEntry.mockImplementation(async id => id === ENTRY.id ? DETAIL : otherDetail);
+  return render(<LibraryPage />);
+}
+
 function upload(content: string, name = "water.aeolus-project.json") {
   const file = new File([content], name, { type: "application/json" });
   fireEvent.change(screen.getByLabelText("Package file"), { target: { files: [file] } });
@@ -60,7 +97,10 @@ function upload(content: string, name = "water.aeolus-project.json") {
 beforeEach(() => {
   for (const mock of Object.values(api)) mock.mockReset();
   api.fetchLibrary.mockResolvedValue([]);
-  useAuthStore.setState({ user: { id: "admin", username: "admin", role: "admin", groupId: null } });
+  useAuthStore.setState({
+    user: { id: "admin", username: "admin", role: "admin", groupId: null },
+    session: Symbol(), isAuthenticated: true,
+  });
 });
 
 describe("LibraryPage", () => {
@@ -195,12 +235,7 @@ describe("LibraryPage", () => {
   it("installs with a reviewed trigger and bindings, then hands over to the activation screen", async () => {
     api.fetchLibrary.mockResolvedValue([ENTRY]);
     api.fetchLibraryEntry.mockResolvedValue(DETAIL);
-    api.installLibraryEntry.mockResolvedValue({
-      automationId: "auto-9", revision: 1, enabled: false,
-      installedFrom: { libraryId: "lib-1", packageId: "com.example.water", version: "1.0.0", digest: DIGEST },
-      bindings: [], activation: { ready: false, problems: [{ role: "pump", message: "This required role is not bound to a device" }] },
-      notices: ["TRUST", "The package declares a Project API. It stays unpublished here."],
-    });
+    api.installLibraryEntry.mockResolvedValue({ ...receipt(ENTRY, { level: "tank" }), automationId: "auto-9" });
     render(<LibraryPage />);
     fireEvent.click(await screen.findByRole("button", { name: "Open Water management 1.0.0" }));
     await screen.findByText("export default 1;");
@@ -235,7 +270,7 @@ describe("LibraryPage", () => {
       .mockRejectedValueOnce(new PackageRequestError(422, "The device bindings were refused", "invalid-bindings", [{ role: "pump", message: "No such device" }]))
       .mockRejectedValueOnce(new PackageRequestError(422, "The package was refused", "package-refused", [{ at: "logic/index.ts", message: "bad" }, { message: "plain" }]))
       .mockRejectedValueOnce("x")
-      .mockResolvedValueOnce({ automationId: "auto-2", revision: 1, enabled: false, installedFrom: { libraryId: "lib-1", packageId: "p", version: "1.0.0", digest: DIGEST }, bindings: [], activation: { ready: true, problems: [] }, notices: ["TRUST"] });
+      .mockResolvedValueOnce(receipt());
     render(<LibraryPage />);
     fireEvent.click(await screen.findByRole("button", { name: "Open Water management 1.0.0" }));
     await screen.findByText("export default 1;");
@@ -249,12 +284,13 @@ describe("LibraryPage", () => {
     expect(await screen.findByText("bad")).toBeInTheDocument();
     expect(screen.getByText("plain")).toBeInTheDocument();
     fireEvent.click(install);
-    expect(await screen.findByText("The package could not be installed")).toBeInTheDocument();
+    expect(await screen.findByText(/could not confirm installation/i)).toBeInTheDocument();
+    fireEvent.click(button("Prepare another installation"));
     fireEvent.change(screen.getByLabelText("pump"), { target: { value: "" } });
-    fireEvent.click(install);
+    fireEvent.click(button("Install as disabled automation"));
     expect(await screen.findByText(/Installed “Water management”/)).toBeInTheDocument();
     expect(api.installLibraryEntry).toHaveBeenLastCalledWith("lib-1", { name: "Water management", trigger: { type: "mqtt", topic: "tank/level" } });
-    expect(screen.queryByText(/Not ready to enable yet/)).toBeNull();
+    expect(screen.getByText(/Not ready to enable yet: pump/)).toBeInTheDocument();
   });
 
   it("starts the install form from a package without roles or a known trigger type", async () => {
@@ -265,5 +301,154 @@ describe("LibraryPage", () => {
     expect(await screen.findByText("This package declares no device roles.")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: " " } });
     expect(screen.getByRole("button", { name: "Install as disabled automation" })).toBeDisabled();
+  });
+
+  it("does not install details returned for another entry", async () => {
+    browse();
+    api.fetchLibraryEntry.mockResolvedValueOnce(otherDetail);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Water management 1.0.0" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not be verified/);
+    expect(screen.queryByRole("button", { name: install })).toBeNull();
+    expect(api.installLibraryEntry).not.toHaveBeenCalled();
+  });
+
+  it("shows a required role named constructor as unbound", async () => {
+    browse();
+    api.fetchLibraryEntry.mockResolvedValueOnce({ ...DETAIL, roles: [{ ...ROLES[0], name: "constructor" }] });
+    await openEntry(ENTRY);
+    expect(screen.getByText(/Required role left unbound: constructor/)).toBeInTheDocument();
+    expect(screen.getByLabelText("constructor")).toHaveValue("");
+  });
+
+  it("keeps the submitted name and prevents a nested second installation", async () => {
+    browse();
+    await openEntry(ENTRY);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Tank A" } });
+    const submit = button(install);
+    const finish = holdInstallation();
+    act(() => { submit.click(); submit.click(); });
+    expect(api.installLibraryEntry).toHaveBeenCalledOnce();
+    expect(screen.getByLabelText("Name")).toBeDisabled();
+    expect(screen.getByLabelText("pump")).toBeDisabled();
+    expect(button("Remove from Library")).toBeDisabled();
+    // Even a synthetic change to the form must not rename the receipt.
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Never sent" } });
+    await finish(receipt());
+    expect(screen.getByText(/Installed “Tank A”/)).toBeInTheDocument();
+    expect(api.installLibraryEntry.mock.calls[0][1].name).toBe("Tank A");
+  });
+
+  it("retains the pending install across A → B → A and keeps out-of-order receipts separate", async () => {
+    const first = holdInstallation();
+    const second = holdInstallation();
+    browse();
+    await openEntry(ENTRY);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Tank A" } });
+    fireEvent.change(screen.getByLabelText("pump"), { target: { value: "pump-b" } });
+    fireEvent.click(button(install));
+    await openEntry(OTHER);
+    const list = within(screen.getByRole("list", { name: "Library entries" }));
+    expect(list.getByText(/Installing “Tank A”/)).toBeInTheDocument();
+    fireEvent.click(button(install));
+    await openEntry(ENTRY);
+    expect(button("Installing…")).toBeDisabled();
+    expect(screen.getByLabelText("Name")).toHaveValue("Tank A");
+    expect(screen.getByLabelText("pump")).toHaveValue("pump-b");
+    await second(receipt(OTHER));
+    expect(list.getByText(/Installed “Ventilation”/)).toBeInTheDocument();
+    expect(screen.queryByText("Review and enable…")).toBeNull();
+    expect(button("Installing…")).toBeDisabled();
+    await first(receipt(ENTRY, { pump: "pump-b" }));
+    expect(screen.getByText(/Installed “Tank A” as a disabled automation/)).toBeInTheDocument();
+    expect(screen.queryByText(/Not ready to enable yet/)).toBeNull();
+    fireEvent.click(button("Review and enable…"));
+    expect(screen.getByRole("dialog")).toHaveTextContent("activation for installed-lib-1");
+    fireEvent.click(button("stub-close"));
+    await openEntry(OTHER);
+    fireEvent.click(button("Review and enable…"));
+    expect(screen.getByRole("dialog")).toHaveTextContent("activation for installed-lib-2");
+    fireEvent.click(button("stub-close"));
+    expect(api.installLibraryEntry).toHaveBeenCalledTimes(2);
+    fireEvent.click(button("Install another copy"));
+    expect(api.installLibraryEntry).toHaveBeenCalledTimes(2);
+    api.installLibraryEntry.mockResolvedValueOnce({ ...receipt(OTHER), automationId: "another" });
+    fireEvent.click(button(install));
+    fireEvent.click(await screen.findByRole("button", { name: "Review and enable…" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("activation for another");
+    expect(api.installLibraryEntry).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps a pending or uncertain install when the Library route is reopened", async () => {
+    let reject!: (reason: Error) => void;
+    api.installLibraryEntry.mockReturnValueOnce(new Promise((_resolve, fail) => { reject = fail; }));
+    const first = browse();
+    await openEntry(ENTRY);
+    fireEvent.click(button(install));
+    first.unmount();
+    act(() => useAuthStore.setState({ accessToken: "renewed" }));
+    const next = render(<LibraryPage />);
+    await openEntry(ENTRY);
+    expect(button("Installing…")).toBeDisabled();
+    next.unmount();
+    await act(async () => reject(new Error("offline")));
+    render(<LibraryPage />);
+    await openEntry(ENTRY);
+    expect(screen.getByRole("alert")).toHaveTextContent(/Could not confirm installation/);
+    expect(screen.queryByText(install)).toBeNull();
+    expect(api.installLibraryEntry).toHaveBeenCalledOnce();
+  });
+
+  it.each(["logout", "scope change"])("retires the old request after %s, even for the same account", async transition => {
+    const old = holdInstallation();
+    const current = holdInstallation();
+    const first = browse();
+    await openEntry(ENTRY);
+    fireEvent.click(button(install));
+    first.unmount();
+    const user = useAuthStore.getState().user!;
+    if (transition === "logout") {
+      useAuthStore.setState({ session: Symbol(), user: null, isAuthenticated: false });
+      useAuthStore.setState({ session: Symbol(), user, isAuthenticated: true });
+    } else {
+      useAuthStore.setState({ user: { ...user, groupId: "new-group" }, session: Symbol() });
+    }
+    render(<LibraryPage />);
+    await openEntry(ENTRY);
+    fireEvent.click(button(install));
+    await old(receipt());
+    expect(button("Installing…")).toBeDisabled();
+    await current({ ...receipt(), automationId: "new" });
+    fireEvent.click(button("Review and enable…"));
+    expect(screen.getByRole("dialog")).toHaveTextContent("activation for new");
+  });
+
+  it.each([
+    ["transport", new Error("raw transport detail")],
+    ["timeout", new PackageRequestError(408, "raw transport detail")],
+    ["server error", new PackageRequestError(503, "raw transport detail")],
+    ["other entry", receipt(OTHER)],
+    ["wrong digest", { ...receipt(), installedFrom: { ...receipt().installedFrom, digest: OTHER.digest } }],
+    ["wrong binding", receipt(ENTRY, { pump: "pump-a" })],
+    ["missing automation", { ...receipt(), automationId: "" }],
+    ["already enabled", { ...receipt(), enabled: true }],
+    ["invalid revision", { ...receipt(), revision: 2 }],
+    ["partial receipt", { ...receipt(), notices: null }],
+    ["invalid readiness", { ...receipt(), activation: { ready: true, problems: [null] } }],
+  ])("preserves uncertainty after %s without resending or offering activation", async (_label, outcome) => {
+    if (outcome instanceof Error) api.installLibraryEntry.mockRejectedValueOnce(outcome);
+    else api.installLibraryEntry.mockResolvedValueOnce(outcome);
+    browse();
+    await openEntry(ENTRY);
+    fireEvent.click(button(install));
+    await screen.findByText(/Could not confirm installation/);
+    await openEntry(OTHER);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await openEntry(ENTRY);
+    expect(screen.getByRole("alert")).toHaveTextContent(/check automations/i);
+    expect(screen.queryByText("Review and enable…")).toBeNull();
+    expect(screen.queryByText(/raw transport detail/)).toBeNull();
+    fireEvent.click(button("Prepare another installation"));
+    expect(button(install)).toBeEnabled();
+    expect(api.installLibraryEntry).toHaveBeenCalledOnce();
   });
 });
