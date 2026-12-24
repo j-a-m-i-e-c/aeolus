@@ -8,7 +8,7 @@ The package runs only on disposable containers and volumes that it creates for t
 
 - A Raspberry Pi 4 or 5 with at least 2 GB of RAM (4 GB or more recommended), on a 64-bit OS such as Raspberry Pi OS (Bookworm or later). Check with `uname -m`, which must print `aarch64`.
 - Docker Engine running natively on the Pi (`docker info --format '{{.Architecture}}'` prints `aarch64`), with your user in the `docker` group.
-- Node.js 24.20.0 (the version in `.nvmrc`), npm and git.
+- Node.js 24.24.0 (the version in `.nvmrc`), npm and git.
 - At least 4 GB of free disk, and internet access to pull `node`, `eclipse-mosquitto` and `alpine` images.
 - The official power supply and some cooling. The run keeps the CPU busy for a long time.
 - About 1–2 hours on a Pi 4; less on a Pi 5. The event-dispatch validation adds 30 to 45 minutes: about 1½ for each configuration it screens (less when one fails early), 11 for the soak, 2 for the overload test and 5 for its scenarios.

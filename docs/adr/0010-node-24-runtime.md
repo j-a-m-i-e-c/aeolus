@@ -4,6 +4,14 @@
 - **Date:** 2026-08-30
 - **Supersedes:** [ADR-0009](0009-pinned-node-22-runtime.md)
 
+## Runtime update, 24 December 2026
+
+The current pin and supported floor are **24.24.0**. The original decision and measurements below refer to 24.20.0.
+
+After a container failed before readiness, we reproduced the same native assertion on Linux x64 with the production bundle, empty databases and a source build of the locked `better-sqlite3` 12.10.0. Node 24.20.0 aborted in `RemoveEnvironmentCleanupHook` during SQLite statement destruction on 32 of 40 starts. The prebuilt addon passed 12 starts on that runtime. A passing install with one binary can therefore miss a problem with the other.
+
+On 24.24.0 the same source binary, a fresh build against matching headers and the prebuilt addon all passed repeated startup checks. Keep the SQLite version, journal settings and isolate flags unchanged. When moving the pin, test both install paths in separate clean checkouts. Build the native variant with `npm_config_build_from_source=true npm rebuild better-sqlite3 --foreground-scripts`, verify that compilation ran, and use a fresh disposable database and secrets directory per boot. Check readiness and clean shutdown. The pin consistency tests guard against drift between images and local tools. A native ARM64 run remains a separate check.
+
 ## Context
 
 [ADR-0009](0009-pinned-node-22-runtime.md) pinned Node 22 and gave one hard reason: `isolated-vm` 5.x does not build against Node 24's changed V8 API, and because `sandbox.ts` fails soft on a missing addon, a mismatched runtime would silently disable the automation engine rather than fail loudly.

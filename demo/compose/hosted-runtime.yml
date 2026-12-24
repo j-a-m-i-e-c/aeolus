@@ -224,7 +224,7 @@ services:
   #     run --rm -e SEED_PASS=... seed
   seed:
     profiles: ["seed"]
-    image: node:24.20.0-slim
+    image: node:24.24.0-slim
     working_dir: /repo
     volumes:
       - .:/repo
