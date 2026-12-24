@@ -6,7 +6,8 @@
  * plain HTTP, so copy buttons need a small legacy fallback rather than silently
  * doing nothing when `navigator.clipboard` is unavailable or denied.
  */
-export async function copyTextToClipboard(text: string): Promise<void> {
+export async function copyTextToClipboard(text: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   if (navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);
@@ -16,6 +17,8 @@ export async function copyTextToClipboard(text: string): Promise<void> {
     }
   }
 
+  // Permission prompts may outlive the credential that was on screen.
+  signal?.throwIfAborted();
   const textarea = document.createElement("textarea");
   textarea.value = text;
   textarea.setAttribute("readonly", "");

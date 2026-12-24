@@ -1,7 +1,7 @@
 // frontend/src/components/mqtt/CredentialCreatedDialog.test.tsx — One-time credential dialog: render, copy, dismiss
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import CredentialCreatedDialog from "./CredentialCreatedDialog";
 import type { MqttCredential } from "../../store/mqtt-provisioning-store";
 
@@ -70,5 +70,33 @@ describe("CredentialCreatedDialog", () => {
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     // The password remains visible; no crash occurred.
     expect(screen.getByText("s3cr3t-pass-xyz")).toBeInTheDocument();
+  });
+
+  it("reports denied copy and never includes the clipboard error text", async () => {
+    setClipboard(vi.fn().mockRejectedValue(new Error("private-clipboard-detail")));
+    render(<CredentialCreatedDialog credential={credential} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByTitle("Copy password"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not copy password/i);
+    expect(document.body).not.toHaveTextContent("private-clipboard-detail");
+    expect(screen.getByText(credential.password)).toBeInTheDocument();
+  });
+
+  it("does not copy an old password through the fallback when the selected credential changes", async () => {
+    let reject!: () => void;
+    setClipboard(vi.fn().mockReturnValue(new Promise((_, fail) => { reject = () => fail(new Error("denied")); })));
+    const fallback = vi.fn().mockReturnValue(true);
+    Object.defineProperty(document, "execCommand", { value: fallback, configurable: true });
+    try {
+      const view = render(<CredentialCreatedDialog credential={credential} onClose={vi.fn()} />);
+      fireEvent.click(screen.getByTitle("Copy password"));
+      expect(screen.getByTitle("Copy username")).toBeDisabled();
+      view.rerender(<CredentialCreatedDialog credential={{ ...credential, id: "next", password: "next" }} onClose={vi.fn()} />);
+      await act(async () => reject());
+      expect(fallback).not.toHaveBeenCalled();
+      expect(screen.getByTitle("Copy password")).toBeEnabled();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
   });
 });

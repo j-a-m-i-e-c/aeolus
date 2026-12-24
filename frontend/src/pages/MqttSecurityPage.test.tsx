@@ -1,7 +1,7 @@
 // frontend/src/pages/MqttSecurityPage.test.tsx
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import type { SecurityLevel } from "../store/mqtt-provisioning-store";
 
 let mockLevel: SecurityLevel = "open";
@@ -12,7 +12,7 @@ const mockFetchStatus = vi.fn().mockResolvedValue(undefined);
 vi.mock("../store/mqtt-provisioning-store", () => ({
   useMqttProvisioningStore: () => ({
     level: mockLevel,
-    loading: mockLoading,
+    status: mockLoading ? "idle" : "ready",
     brokerManagementAvailable: mockBrokerManagementAvailable,
     fetchStatus: mockFetchStatus,
   }),
@@ -35,28 +35,26 @@ describe("MqttSecurityPage", () => {
     mockLoading = true;
     mockFetchStatus.mockReturnValue(new Promise(() => {})); // never resolves
     render(<MqttSecurityPage />);
+    expect(mockFetchStatus).toHaveBeenCalledTimes(1);
     expect(document.querySelector(".animate-spin")).not.toBeNull();
   });
 
-  it("shows the shared credential panel in Shared Password mode", async () => {
+  it("shows the shared credential panel in Shared Password mode", () => {
     mockLevel = "shared_password";
     render(<MqttSecurityPage />);
-    await waitFor(() => expect(mockFetchStatus).toHaveBeenCalled());
     expect(screen.getByTestId("shared-password-panel")).toBeInTheDocument();
     expect(screen.queryByTestId("device-credential-list")).not.toBeInTheDocument();
   });
 
-  it("shows per-device credential management as a normal supported mode", async () => {
+  it("shows per-device credential management as a normal supported mode", () => {
     mockLevel = "per_device";
     render(<MqttSecurityPage />);
-    await waitFor(() => expect(mockFetchStatus).toHaveBeenCalled());
     expect(screen.getByTestId("device-credential-list")).toBeInTheDocument();
     expect(screen.queryByText(/under development|experimental/i)).not.toBeInTheDocument();
   });
 
-  it("shows neither credential panel in Open mode", async () => {
+  it("shows neither credential panel in Open mode", () => {
     render(<MqttSecurityPage />);
-    await waitFor(() => expect(mockFetchStatus).toHaveBeenCalled());
     expect(screen.queryByTestId("shared-password-panel")).not.toBeInTheDocument();
     expect(screen.queryByTestId("device-credential-list")).not.toBeInTheDocument();
   });

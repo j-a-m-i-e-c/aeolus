@@ -56,14 +56,14 @@ function getConfirmationMessage(currentLevel: SecurityLevel): string {
 export default function SecurityLevelSelector() {
   const readOnly = useReadOnlyDemo();
   const { level, setLevel, loading, brokerManagementAvailable } = useMqttProvisioningStore();
-  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [previewLevel, setPreviewLevel] = useState<SecurityLevel>(level);
 
   useEffect(() => setPreviewLevel(level), [level]);
   const displayedLevel = readOnly ? previewLevel : level;
 
-  const handleSelect = async (newLevel: SecurityLevel) => {
-    if (newLevel === displayedLevel || loading || pending) return;
+  const handleSelect = (newLevel: SecurityLevel) => {
+    if (newLevel === displayedLevel || loading || failed) return;
 
     if (readOnly) {
       setPreviewLevel(newLevel);
@@ -76,26 +76,23 @@ export default function SecurityLevelSelector() {
       if (!window.confirm(message)) return;
     }
 
-    setPending(true);
-    try {
-      await setLevel(newLevel);
-    } finally {
-      setPending(false);
-    }
+    setLevel(newLevel).catch(() => setFailed(true));
   };
 
   return (
     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      {failed && <p role="alert">Could not confirm the security level. Reopen MQTT Security to check the status.</p>}
       {LEVEL_OPTIONS.map(({ level: optionLevel, icon: Icon, title, description }) => {
         const isActive = optionLevel === displayedLevel;
         const needsBrokerManagement = !brokerManagementAvailable && optionLevel !== "open";
-        const isDisabled = loading || pending || (needsBrokerManagement && !readOnly);
+        const isDisabled = loading || failed || (needsBrokerManagement && !readOnly);
 
         return (
           <motion.button
             key={optionLevel}
             type="button"
             disabled={isDisabled}
+            aria-pressed={isActive}
             onClick={() => handleSelect(optionLevel)}
             className={`relative flex flex-col items-start gap-2 p-4 rounded-xl border-2 transition-colors duration-200 text-left ${
               isActive

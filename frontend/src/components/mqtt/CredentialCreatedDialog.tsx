@@ -1,9 +1,8 @@
 // frontend/src/components/mqtt/CredentialCreatedDialog.tsx — One-time password display dialog
 
-import { useState } from "react";
 import { Copy, Check, AlertTriangle, X } from "lucide-react";
 import type { MqttCredential } from "../../store/mqtt-provisioning-store";
-import { copyTextToClipboard } from "../../lib/clipboard";
+import { useCredentialCopy } from "./useCredentialCopy";
 
 interface CredentialCreatedDialogProps {
   credential: MqttCredential;
@@ -14,17 +13,7 @@ export default function CredentialCreatedDialog({
   credential,
   onClose,
 }: CredentialCreatedDialogProps) {
-  const [copiedField, setCopiedField] = useState<"username" | "password" | null>(null);
-
-  const copyToClipboard = async (text: string, field: "username" | "password") => {
-    try {
-      await copyTextToClipboard(text);
-      setCopiedField(field);
-      setTimeout(() => setCopiedField(null), 2000);
-    } catch {
-      // Keep the icon unchanged when the browser rejects both copy mechanisms.
-    }
-  };
+  const { copy, copied, copying, error } = useCredentialCopy(credential);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
@@ -56,11 +45,12 @@ export default function CredentialCreatedDialog({
               {credential.username}
             </span>
             <button
-              onClick={() => copyToClipboard(credential.username, "username")}
+              disabled={copying}
+              onClick={() => copy("username")}
               className="p-1 rounded text-muted hover:text-primary-text transition-colors"
               title="Copy username"
             >
-              {copiedField === "username" ? <Check size={12} className="text-green-400" /> : <Copy size={12} />}
+              {copied === "username" ? <Check size={12} className="text-green-400" /> : <Copy size={12} />}
             </button>
           </div>
         </div>
@@ -73,14 +63,17 @@ export default function CredentialCreatedDialog({
               {credential.password}
             </span>
             <button
-              onClick={() => copyToClipboard(credential.password, "password")}
+              disabled={copying}
+              onClick={() => copy("password")}
               className="p-1 rounded text-muted hover:text-primary-text transition-colors"
               title="Copy password"
             >
-              {copiedField === "password" ? <Check size={12} className="text-green-400" /> : <Copy size={12} />}
+              {copied === "password" ? <Check size={12} className="text-green-400" /> : <Copy size={12} />}
             </button>
           </div>
         </div>
+
+        {error && <p role="alert" className="text-sm text-amber-300">{error}</p>}
 
         {/* Dismiss button */}
         <button

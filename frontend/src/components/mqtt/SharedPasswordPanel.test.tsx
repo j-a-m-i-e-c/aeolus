@@ -57,7 +57,7 @@ describe("SharedPasswordPanel", () => {
   it("copies a field value to the clipboard", async () => {
     const writeText = setClipboard();
     render(<SharedPasswordPanel />);
-    const copyButtons = screen.getAllByLabelText("Copy to clipboard");
+    const copyButtons = screen.getAllByLabelText(/Copy (username|password)/);
     fireEvent.click(copyButtons[0]);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("shared_user"));
   });
@@ -72,5 +72,15 @@ describe("SharedPasswordPanel", () => {
     h.state.loading = true;
     render(<SharedPasswordPanel />);
     expect(screen.getByRole("button", { name: /Regenerate Password/ })).toBeDisabled();
+  });
+
+  it("reports copy failure so a manual copy is possible", async () => {
+    h.state.sharedCredential = { username: "fixture", password: "synthetic" };
+    h.state.loading = false;
+    setClipboard(vi.fn().mockRejectedValue(new Error("denied")));
+    render(<SharedPasswordPanel />);
+    fireEvent.click(screen.getAllByLabelText(/Copy (username|password)/)[1]);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not copy password/i);
+    expect(screen.getByText("synthetic")).toBeInTheDocument();
   });
 });

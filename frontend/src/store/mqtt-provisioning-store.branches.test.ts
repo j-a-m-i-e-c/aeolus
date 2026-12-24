@@ -3,7 +3,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("../lib/auth-fetch", () => ({ authFetch: vi.fn() }));
-vi.mock("../lib/env", () => ({ API_URL: "http://test.local:3001" }));
+vi.mock("../lib/env", () => ({ API_URL: "" }));
 
 import { useMqttProvisioningStore } from "./mqtt-provisioning-store";
 import { authFetch } from "../lib/auth-fetch";
@@ -14,9 +14,7 @@ const s = () => useMqttProvisioningStore.getState();
 describe("mqtt-provisioning-store — error branches", () => {
   beforeEach(() => {
     mockAuthFetch.mockReset();
-    useMqttProvisioningStore.setState({
-      level: "open", sharedCredential: null, credentials: [], loading: false,
-    });
+    useMqttProvisioningStore.setState(useMqttProvisioningStore.getInitialState(), true);
   });
 
   it("fetchStatus handles error gracefully", async () => {
