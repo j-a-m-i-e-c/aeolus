@@ -117,6 +117,9 @@ export interface EventMetadata {
   };
 }
 
+/** In-process only. Symbol keys stay out of JSON and structured clones. */
+export const OPTIMISTIC_ECHO = Symbol("optimistic device echo");
+
 /** Internal event emitted after MQTT message normalization */
 export interface NormalizedEvent {
   deviceId: string;
@@ -126,6 +129,7 @@ export interface NormalizedEvent {
   timestamp: number;
   /** Internal clock time for a missing observation time or an optimistic echo. */
   timestampInferred?: true;
+  [OPTIMISTIC_ECHO]?: true;
   /** Source integration identifier. Defaults to "mqtt" if not provided. */
   integration?: string;
   /** Owning connector instance id, carried from discovery to the registry. */

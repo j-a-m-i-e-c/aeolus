@@ -3,7 +3,7 @@
 import crypto from "node:crypto";
 import type { EventEmitter } from "node:events";
 import type { DeviceRegistry } from "../core/device-registry.js";
-import type { Device, Action, NormalizedEvent, ActionResult } from "../core/types.js";
+import { OPTIMISTIC_ECHO, type Device, type Action, type NormalizedEvent, type ActionResult } from "../core/types.js";
 import { DEVICE_STATE_CHANGE, CONNECTOR_POLL, CONNECTOR_ERROR } from "../core/event-bus.js";
 import type {
   Connector,
@@ -719,6 +719,7 @@ export class ConnectorManager {
       name: device.name,
       timestamp: device.lastSeen || Date.now(),
       ...((!device.lastSeen || source === "optimistic") && { timestampInferred: true as const }),
+      ...(source === "optimistic" && { [OPTIMISTIC_ECHO]: true as const }),
       integration: device.integration,
       capabilities: device.capabilities,
       ...(connectorInstanceId ? { connectorInstanceId } : {}),

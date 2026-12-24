@@ -6,7 +6,7 @@ import type { Database as DatabaseType } from "better-sqlite3";
 import { EventEmitter } from "node:events";
 import { DeviceRegistry, deserializeDevice } from "./device-registry.js";
 import { initSchema } from "../db/database.js";
-import type { Device } from "./types.js";
+import { OPTIMISTIC_ECHO, type Device } from "./types.js";
 
 vi.mock("../logger.js", () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -57,28 +57,49 @@ describe("DeviceRegistry — unit tests", () => {
     expect(registry.getById(remote.deviceId)?.state).toMatchObject({ data: { level: 12 }, stale: false });
   });
 
+  it("keeps each watch’s latest observation through optimistic echoes", () => {
+    const event = { deviceId: "a", deviceType: "light" as const, integration: "hue",
+      topic: "connector/hue/a", state: {}, timestamp: 1 };
+    registry.upsert(event);
+    const first = registry.watchRegistrations();
+    registry.upsert({ ...event, timestamp: 2 });
+    const second = registry.watchRegistrations();
+    const echo = { ...event, timestamp: 3, timestampInferred: true as const, [OPTIMISTIC_ECHO]: true as const };
+    registry.upsert(echo);
+    expect(first.observedAt("a")).toBe(2);
+    expect(second.observedAt("a")).toBeUndefined();
+    expect(registry.getById("a")?.lastSeen).toBe(3);
+
+    registry.upsert({ ...event, timestamp: 4 });
+    registry.upsert({ ...echo, timestamp: 5 });
+    expect(first.observedAt("a")).toBe(4);
+    expect(second.observedAt("a")).toBe(4);
+    first.stop();
+    second.stop();
+  });
+
   it("isolates overlapping watches and distinguishes telemetry from registration changes", () => {
     const event = { deviceId: "a", deviceType: "light" as const, integration: "hue",
       topic: "connector/hue/a", state: {}, timestamp: Date.now(), connectorInstanceId: "first" };
     registry.upsert(event);
     const first = registry.watchRegistrations();
-    expect(first.observed("a")).toBe(false);
+    expect(first.observedAt("a")).toBeUndefined();
     registry.upsert({ ...event, state: { brightness: 42 } });
-    expect(first.observed("a")).toBe(true);
+    expect(first.observedAt("a")).toBe(event.timestamp);
     registry.upsert({ ...event, timestampInferred: true });
-    expect(first.observed("a")).toBe(false);
+    expect(first.observedAt("a")).toBeUndefined();
     expect(first.changed("a")).toBe(false);
     registry.upsert({ ...event, connectorInstanceId: "second" });
     const second = registry.watchRegistrations();
-    expect(second.observed("a")).toBe(false);
+    expect(second.observedAt("a")).toBeUndefined();
     expect(first.changed("a")).toBe(true);
     expect(second.changed("a")).toBe(false);
     first.stop();
     first.stop();
     registry.upsert({ ...event, deviceId: "b" });
     registry.upsert({ ...event, deviceId: "b", state: { brightness: 22 } });
-    expect(first.observed("b")).toBe(false);
-    expect(second.observed("b")).toBe(true);
+    expect(first.observedAt("b")).toBeUndefined();
+    expect(second.observedAt("b")).toBe(event.timestamp);
     registry.remove("a");
     expect(first.changed("b")).toBe(false);
     expect(second.changed("b")).toBe(true);

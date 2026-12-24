@@ -10,9 +10,9 @@ import type { MqttService } from "../mqtt/mqtt-service.js";
 import type { ManagedInstance } from "./connector-manager.js";
 import logger from "../logger.js";
 
-function isOlderReading(inventory: number, current: number): boolean {
+function isOlderReading(inventory: number, current: number | undefined): boolean {
   // A connector may report zero when the time of observation is unknown.
-  return Number.isFinite(inventory) && Number.isFinite(current) && inventory > 0 && inventory < current;
+  return current !== undefined && Number.isFinite(inventory) && Number.isFinite(current) && inventory > 0 && inventory < current;
 }
 
 /**
@@ -77,7 +77,7 @@ export class ActionRouter {
         if (current && this.resolveOwningInstance(current) !== instance) continue;
         // Filter before publishing. Undoing a stale registry write afterwards
         // would still let the event reach automations.
-        if (current && watch.observed(device.id) && isOlderReading(device.lastSeen, current.lastSeen)) continue;
+        if (current && isOlderReading(device.lastSeen, watch.observedAt(device.id))) continue;
         // Keep legacy registrations stable, including the rename target. A
         // newly discovered device must be attributed to the discovering owner.
         const connectorInstanceId = current ? current.connectorInstanceId : instance.record.id;

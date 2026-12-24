@@ -3,7 +3,7 @@
 import type { Database as DatabaseType } from "better-sqlite3";
 import type { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
-import type { Device, NormalizedEvent, MqttCommandProfile } from "./types.js";
+import { OPTIMISTIC_ECHO, type Device, type NormalizedEvent, type MqttCommandProfile } from "./types.js";
 import { WS_STATE_CHANGE } from "./event-bus.js";
 import logger from "../logger.js";
 
@@ -74,7 +74,7 @@ export class DeviceRegistry {
   private readonly registrations = new Map<string, symbol>();
   private readonly registrationWatches = new Set<{
     changed: Set<string>;
-    observed: Set<string>;
+    observedAt: Map<string, number>;
   }>();
   /** Exact MQTT state topic → device ID. Unlike the legacy slug, this is lossless. */
   private mqttDeviceIdsByTopic = new Map<string, string>();
@@ -136,11 +136,11 @@ export class DeviceRegistry {
    * received during this particular inventory. Neither needs a full snapshot.
    */
   watchRegistrations() {
-    const watch = { changed: new Set<string>(), observed: new Set<string>() };
+    const watch = { changed: new Set<string>(), observedAt: new Map<string, number>() };
     this.registrationWatches.add(watch);
     return {
       changed: (id: string) => watch.changed.has(id),
-      observed: (id: string) => watch.observed.has(id),
+      observedAt: (id: string) => watch.observedAt.get(id),
       stop: () => { this.registrationWatches.delete(watch); },
     };
   }
@@ -219,11 +219,12 @@ export class DeviceRegistry {
     this.devices.set(device.id, device);
     if (!existing || existing.connectorInstanceId !== device.connectorInstanceId) {
       this.changeRegistration(device.id, true);
-    } else {
+    } else if (!event[OPTIMISTIC_ECHO]) {
+      // A local echo changes the displayed state, not the observation time.
+      // A real reading without a known time still makes comparison impossible.
       for (const watch of this.registrationWatches) {
-        // The flag belongs to the current state, even after several events.
-        if (event.timestampInferred) watch.observed.delete(device.id);
-        else watch.observed.add(device.id);
+        if (event.timestampInferred) watch.observedAt.delete(device.id);
+        else watch.observedAt.set(device.id, event.timestamp);
       }
     }
     if (device.integration === "mqtt" && device.topic) {

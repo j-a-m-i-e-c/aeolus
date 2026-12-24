@@ -545,22 +545,27 @@ describe("Production command-path composition (integration)", () => {
       { scenario: "unknown inventory time", inventory: 0, reading: NOW, skip: false },
       { scenario: "unknown reading time", inventory: NOW - 10000, reading: 0, skip: false },
       { scenario: "nonfinite poll time", inventory: NOW - 10000, reading: NaN, skip: false },
-      { scenario: "optimistic toggle", inventory: NOW - 10000, reading: NOW, skip: false, toggle: true },
+      { scenario: "optimistic toggle", inventory: NOW - 10000, reading: undefined, skip: false, toggle: true },
+      { scenario: "older sibling after toggle", inventory: NOW - 10000, reading: NOW - 5000, skip: true, toggle: true },
+      { scenario: "older target after toggle", inventory: NOW - 10000, reading: NOW - 5000, skip: true, toggle: true, target: true },
+      { scenario: "equal to reading before toggle", inventory: NOW - 5000, reading: NOW - 5000, skip: false, toggle: true },
+      { scenario: "newer than reading before toggle", inventory: NOW - 1000, reading: NOW - 5000, skip: false, toggle: true },
+      { scenario: "unknown after actual", inventory: NOW - 10000, reading: 0, skip: false, prior: NOW - 5000 },
       { scenario: "reading before discovery", inventory: NOW, reading: NOW + 5000, skip: false, before: true },
-    ])("filters only stale events during rename discovery: $scenario", async ({ inventory, reading, skip, target, before, toggle }) => {
+    ])("filters only stale events during rename discovery: $scenario", async ({ inventory, reading, skip, target, before, toggle, prior }) => {
       const owner = manager.getConnectorInstance(hueId)!;
       const light = { ...registry.getById("dev-hue")!, connectorInstanceId: hueId, lastSeen: inventory,
-        state: { brightness: 20 } };
+        state: { brightness: 20, on: false } };
       const sibling = { ...light, id: "second-light" };
       registry.registerDevice(light);
       registry.registerDevice(sibling);
       const watched = target ? light : sibling;
-      const report = async () => {
-        vi.mocked(owner.discoverDevices).mockResolvedValueOnce([{ ...watched, state: { brightness: 85 }, lastSeen: reading }]);
+      const report = async (timestamp: number) => {
+        vi.mocked(owner.discoverDevices).mockResolvedValueOnce([{ ...watched, state: { brightness: 85 }, lastSeen: timestamp }]);
         await manager.retry(hueId);
         expect(registry.getById(watched.id)?.state.brightness).toBe(85);
       };
-      if (before) await report();
+      if (before) await report(reading);
       const started = gate();
       const finish = gate();
       vi.mocked(owner.discoverDevices).mockImplementationOnce(async () => {
@@ -570,11 +575,12 @@ describe("Production command-path composition (integration)", () => {
       });
       const issued = manager.executeAction(light.id, { type: "rename", deviceId: light.id, params: { name: "Study" } });
       await started.promise;
+      if (prior !== undefined) await report(prior);
+      if (!before && reading !== undefined) await report(reading);
       if (toggle) {
-        await manager.executeAction(watched.id, { type: "toggle", deviceId: watched.id, params: {} });
+        const result = await manager.executeAction(watched.id, { type: "toggle", deviceId: watched.id, params: {} });
+        expect(result).toMatchObject({ success: true });
         expect(registry.getById(watched.id)?.state.on).toBe(true);
-      } else if (!before) {
-        await report();
       }
       const published: string[] = [];
       eventBus.on(DEVICE_STATE_CHANGE, event => published.push(event.deviceId));
@@ -582,7 +588,8 @@ describe("Production command-path composition (integration)", () => {
       expect(await issued).toMatchObject({ success: true });
       expect(published).toEqual([light.id, sibling.id].filter(id => !skip || id !== watched.id));
       expect(registry.getById(watched.id)?.state.brightness).toBe(skip ? 85 : 20);
-      if (skip) expect(registry.getById(watched.id)?.lastSeen).toBe(reading);
+      if (toggle) expect(registry.getById(watched.id)?.state.on).toBe(skip);
+      if (skip && !toggle) expect(registry.getById(watched.id)?.lastSeen).toBe(reading);
     });
 
     it.each(["removed", "replaced", "transferred", "newly registered", "transient"])(
