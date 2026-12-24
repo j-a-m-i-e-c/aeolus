@@ -305,8 +305,9 @@ it("invalidates an old scope's outstanding config and entries on an in-place gro
   state().selectSharedStateBucket("b");
   const pending = [state().fetchConfig(), state().fetchSharedStateEntries("b")];
   useAuthStore.setState({ user: { ...user, groupId: "new" } });
-  fresh({ enabled: false });
-  old({ enabled: true });
+  const limits = { maxStorageMb: 500, maxRecordsPerCollection: 100000, maxCollections: 50 };
+  fresh({ ...limits, enabled: false });
+  old({ ...limits, enabled: true });
   entries([entry("old", 1)]);
   await Promise.all(pending);
   expect(state()).toMatchObject({ config: { enabled: false }, selectedSharedStateBucket: null, sharedStateEntries: [] });

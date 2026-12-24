@@ -17,6 +17,29 @@ export interface DataStoreConfig {
   maxCollections: number;
 }
 
+export type StorageLimits = Omit<DataStoreConfig, "enabled">;
+type WriteResult = "confirmed" | "unknown" | "refused" | "forbidden";
+type PendingOrSettled = { status: "pending" | WriteResult; controller?: AbortController };
+type ConfigWrite = PendingOrSettled & { changes: Partial<StorageLimits> };
+
+// Mirror the server's config bounds on edits. An unconfigured installation
+// may report zero limits while history is off. Shared State still works there.
+export function validStorageLimits(limits: StorageLimits, allowZero = false): boolean {
+  const valid = (value: number, max: number) => Number.isFinite(value)
+    && (allowZero ? value >= 0 : value > 0) && value <= max;
+  return valid(limits.maxStorageMb, 10_000)
+    && Number.isInteger(limits.maxRecordsPerCollection) && valid(limits.maxRecordsPerCollection, 10_000_000)
+    && Number.isInteger(limits.maxCollections) && valid(limits.maxCollections, 1_000);
+}
+
+export function changedLimits(previous: StorageLimits, next: StorageLimits): Partial<StorageLimits> {
+  const changes: Partial<StorageLimits> = {};
+  for (const key of ["maxStorageMb", "maxRecordsPerCollection", "maxCollections"] as const) {
+    if (next[key] !== previous[key]) changes[key] = next[key];
+  }
+  return changes;
+}
+
 export interface DataStoreStats {
   totalRecords: number;
   totalBucketEntries: number;
@@ -38,12 +61,7 @@ export interface CollectionMetadata {
 }
 
 type CollectionChange = "delete" | { description?: string; retentionDays?: number | null };
-type CollectionWrite = {
-  action: "save" | "delete";
-  status: "pending" | "confirmed" | "refused" | "forbidden" | "unknown";
-  needsRefresh: boolean;
-  controller?: AbortController;
-};
+type CollectionWrite = PendingOrSettled & { action: "save" | "delete"; needsRefresh: boolean };
 
 export interface DataRecord {
   id: number;
@@ -131,14 +149,10 @@ function validCollection(row: CollectionMetadata) {
     && (row.retentionDays === null || Number.isFinite(row.retentionDays));
 }
 
-async function submitCollectionChange(name: string, change: CollectionChange, signal: AbortSignal): Promise<CollectionWrite["status"]> {
+/** The config and collection endpoints share a { success: true } receipt. */
+async function writeResult(send: () => Promise<Response>): Promise<WriteResult> {
   try {
-    const response = await authFetch(
-      `${API_URL}/api/data-store/collections/${encodeURIComponent(name)}`,
-      change === "delete"
-        ? { method: "DELETE", signal }
-        : { method: "PATCH", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) },
-    );
+    const response = await send();
     if (response.status === 403) return "forbidden";
     if (response.status >= 400 && response.status < 500 && response.status !== 408) return "refused";
     if (response.ok && (await response.json())?.success === true) return "confirmed";
@@ -194,6 +208,8 @@ interface DataStoreState {
 
   // Config & status
   config: DataStoreConfig | null;
+  configRead: "ready" | "loading" | "failed";
+  configWrite: ConfigWrite | null;
   enabled: boolean;
   stats: DataStoreStats | null;
 
@@ -236,6 +252,7 @@ interface DataStoreState {
 
   // Actions
   fetchConfig: () => Promise<void>;
+  saveConfig: (reviewed: DataStoreConfig, limits: StorageLimits) => Promise<void>;
   fetchCollections: () => Promise<void>;
   changeCollection: (target: CollectionMetadata, change: CollectionChange) => Promise<boolean>;
   fetchRecords: (collection: string, options?: QueryOptions) => Promise<void>;
@@ -288,6 +305,8 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   removedDuringList: null,
   paneInvalidation: null,
   config: null,
+  configRead: "ready",
+  configWrite: null,
   enabled: false,
   stats: null,
   collections: [],
@@ -303,13 +322,42 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   // ---- Actions ----
 
   fetchConfig: async () => {
-    const current = beginRead("config");
+    // Reads during a write cannot establish the resulting limits. The writer
+    // requests fresh settings once its reply arrives.
+    if (get().configWrite?.status === "pending") return;
+    const current = beginRead("config", { configRead: "loading" });
     try {
-      const config = await request<DataStoreConfig>("/api/data-store/config");
-      if (current()) set({ config, enabled: config.enabled });
+      const config = await request<DataStoreConfig>("/api/data-store/config", { cache: "no-store" });
+      if (!current()) return;
+      if (typeof config?.enabled !== "boolean" || !validStorageLimits(config, !config.enabled)) throw new Error("Invalid storage configuration");
+      set({ config, enabled: config.enabled, configRead: "ready" });
     } catch (err) {
-      if (current()) console.warn("[data-store-store] Failed to fetch config:", err);
+      if (!current()) return;
+      set({ configRead: "failed" });
+      console.warn("[data-store-store] Failed to fetch config:", err);
     }
+  },
+
+  saveConfig: async (reviewed, limits) => {
+    // Confirm only the diff against the snapshot the operator saw. A concurrent
+    // refresh or scope reset requires another review, even for the same user.
+    const { config, configRead, configWrite } = get();
+    if (!config?.enabled || reviewed !== config || configRead !== "ready" ||
+        configWrite?.status === "pending" || !validStorageLimits(limits)) return;
+    const changes = changedLimits(config, limits);
+    if (!Object.keys(changes).length) return;
+    const controller = new AbortController();
+    const pending: ConfigWrite = { status: "pending", changes, controller };
+    set({ configWrite: pending });
+
+    const status = await writeResult(() => authFetch(`${API_URL}/api/data-store/config`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(changes), signal: controller.signal,
+    }));
+    if (get().configWrite !== pending) return;
+    const refresh = status === "confirmed" || status === "unknown";
+    set({ configWrite: { status, changes }, configRead: refresh ? "loading" : "ready" });
+    if (refresh) await get().fetchConfig();
   },
 
   changeCollection: async ({ name, createdAt }, change) => {
@@ -324,7 +372,12 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
       action: change === "delete" ? "delete" : "save", status: "pending", needsRefresh: false, controller,
     };
     set({ collectionWrites: new Map(collectionWrites).set(name, pending) });
-    const status = await submitCollectionChange(name, change, controller.signal);
+    const status = await writeResult(() => authFetch(
+      `${API_URL}/api/data-store/collections/${encodeURIComponent(name)}`,
+      change === "delete"
+        ? { method: "DELETE", signal: controller.signal }
+        : { method: "PATCH", signal: controller.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) },
+    ));
     // A socket deletion, replacement or login change retires this exact attempt.
     if (get().collectionWrites.get(name) !== pending) return false;
     if (change === "delete" && status === "confirmed") {
@@ -649,6 +702,7 @@ useAuthStore.subscribe((next, prev) => {
   const changed = next.isAuthenticated !== prev.isAuthenticated || next.user?.id !== prev.user?.id
     || next.user?.role !== prev.user?.role || next.user?.groupId !== prev.user?.groupId;
   if (!changed) return;
+  useDataStoreStore.getState().configWrite?.controller?.abort();
   for (const write of useDataStoreStore.getState().collectionWrites.values()) write.controller?.abort();
   const hadConfigRead = useDataStoreStore.getState().reads.config !== undefined;
   // Emit on every scope change, even when the store still holds its initial object.
