@@ -203,12 +203,20 @@ describe("a handler that fails", () => {
     expect(logs.some((line) => line.includes('"too-large"'))).toBe(true);
   });
 
-  realIt("ends a handler that exhausts its memory, and the next request is served normally", async () => {
-    const { get } = serve({ sandbox: { memoryMb: 16, deadlineMs: 5000 } });
-    expect(await get("/hog")).toMatchObject({ status: 500, body: { error: "Handler failed" } });
-    expect(logs.some((line) => line.includes('"memory"'))).toBe(true);
+  realIt("classifies memory exhaustion and releases both single slots before the next request", async () => {
+    // Give V8 time to reach its memory limit independently of the short timeout cases.
+    const { get, limiter } = serve({ concurrent: 1, sandbox: { maxConcurrent: 1, memoryMb: 16, deadlineMs: 5000 } });
+    const result = await get("/hog");
+    // On a failure the mock reports the actual reason and elapsed time.
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 500, reason: "memory", durationMs: expect.any(Number) }),
+      "Project API request",
+    );
+    expect(result).toMatchObject({ status: 500, body: { error: "Handler failed" } });
+    expect(limiter.inFlight()).toBe(0);
+    expect(activeApiInvocations()).toBe(0);
     expect(await get("/level")).toMatchObject({ status: 200, body: { level: 42 } });
-  });
+  }, 10_000);
 
   realIt("releases its slot when the host's state reader fails before the isolate starts", async () => {
     const { get } = serve({ stateFor: () => { throw new Error("state store unavailable"); }, concurrent: 1 });
@@ -224,10 +232,17 @@ describe("a handler that fails", () => {
   });
 
   realIt("gives back every slot after a run of mixed failures with one concurrent slot", async () => {
-    const { get } = serve({ concurrent: 1, sandbox: { memoryMb: 16, deadlineMs: 400 } });
-    const statuses: number[] = [];
-    for (const route of ["/boom", "/spin", "/huge", "/hog", "/hang", "/recurse", "/nope", "/level"]) statuses.push((await get(route)).status);
-    expect(statuses).toEqual([500, 504, 500, 500, 504, 500, 404, 200]);
+    const { get, limiter } = serve({ concurrent: 1, sandbox: { maxConcurrent: 1, memoryMb: 16, deadlineMs: 400 } });
+    // Only the loop and unresolved promise should race this short deadline.
+    const cases = [
+      ["/boom", 500], ["/spin", 504], ["/huge", 500], ["/rejectlater", 500],
+      ["/hang", 504], ["/recurse", 500], ["/nope", 404], ["/level", 200],
+    ] as const;
+    for (const [route, status] of cases) {
+      expect((await get(route)).status, route).toBe(status);
+      expect(limiter.inFlight(), route).toBe(0);
+      expect(activeApiInvocations(), route).toBe(0);
+    }
   });
 });
 

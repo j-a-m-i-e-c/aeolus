@@ -5,7 +5,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { EventEmitter } from "node:events";
 import * as fc from "fast-check";
 import { ConnectorManager } from "./connector-manager.js";
-import type { CapabilityDescriptor } from "./connector.interface.js";
+import type { CapabilityDescriptor, Connector } from "./connector.interface.js";
 
 vi.mock("../logger.js", () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -26,7 +26,7 @@ function makeDevice(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function makeConnector(overrides: Record<string, unknown> = {}) {
+function makeConnector(overrides: Pick<Connector, "getActionCatalog"> = {}) {
   return {
     connect: vi.fn().mockResolvedValue(undefined),
     disconnect: vi.fn().mockResolvedValue(undefined),
@@ -39,7 +39,7 @@ function makeConnector(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function makeManager(deviceOverrides: Record<string, unknown> = {}, connectorOverrides: Record<string, unknown> = {}) {
+function makeManager(deviceOverrides: Record<string, unknown> = {}, connectorOverrides: Pick<Connector, "getActionCatalog"> = {}) {
   const eventBus = new EventEmitter();
   const device = makeDevice(deviceOverrides);
   const connector = makeConnector(connectorOverrides);
@@ -221,10 +221,8 @@ describe("Property 10: Pre-flight blocks connector call on invalid action type",
         async (unknownActionType) => {
           const { manager, connector } = makeManager(
             { capabilities: ["on/off"] },
-            {},
+            { getActionCatalog: () => fixedCatalog },
           );
-          // Override connector to provide a fixed catalog
-          connector.getActionCatalog = vi.fn().mockReturnValue(fixedCatalog);
           await manager.enable("mock", {});
 
           const result = await manager.executeAction("device-1", {

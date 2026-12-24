@@ -7,6 +7,7 @@ import type { CollectionOwnershipStore } from "../auth/collection-ownership-stor
 function storeReturning(tabs: string[]): CollectionOwnershipStore {
   return {
     getExposingTabs: vi.fn().mockReturnValue(tabs),
+    getCollectionsForTab: vi.fn(() => []),
     reconcileAll: vi.fn(),
   };
 }

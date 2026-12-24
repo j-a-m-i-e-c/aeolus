@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { gameMasterAutomation } from "../../demo/seed/tabs/escape-room/game-master.mjs";
-import { puzzleProgressAutomation } from "../../demo/seed/tabs/escape-room/puzzles.mjs";
-import { roomFxAutomation } from "../../demo/seed/tabs/escape-room/room-fx.mjs";
-import { attachSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
-// Authored source lives in demo/seed/projects/<projectDir>; expose it as
-// scriptSource/uiSource for the source-level assertions below.
-attachSeedProjectSource(gameMasterAutomation, puzzleProgressAutomation, roomFxAutomation);
+import { gameMasterAutomation as gameMasterManifest } from "../../demo/seed/tabs/escape-room/game-master.mjs";
+import { puzzleProgressAutomation as puzzleProgressManifest } from "../../demo/seed/tabs/escape-room/puzzles.mjs";
+import { roomFxAutomation as roomFxManifest } from "../../demo/seed/tabs/escape-room/room-fx.mjs";
+import { withSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
+
+const gameMasterAutomation = withSeedProjectSource(gameMasterManifest);
+const puzzleProgressAutomation = withSeedProjectSource(puzzleProgressManifest);
+const roomFxAutomation = withSeedProjectSource(roomFxManifest);
 
 const rules=[gameMasterAutomation,puzzleProgressAutomation,roomFxAutomation];
 describe("Escape Room showcase",()=>{

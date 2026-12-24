@@ -1,16 +1,18 @@
 // src/api/routes/automation.routes.test.ts — Unit tests for automation REST API routes
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, vi, type Mock } from "vitest";
 import express from "express";
 import { createAutomationRoutes, loadUiRules } from "./automation.routes.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { MachineAccessError } from "../../access/service.js";
 import type { AutomationEngine } from "../../automations/automation-engine.js";
 import type { DeviceRegistry } from "../../core/device-registry.js";
+import type { CommandHistoryStore } from "../../automations/command-history-store.js";
 import type { CommandService } from "../../automations/command-service.js";
 import type { ExecutionLog } from "../../automations/execution-log.js";
 import type { AutomationStateStore } from "../../automations/automation-state-store.js";
 import type { ConditionRegistry } from "../../automations/condition-registry.js";
+import type { ProjectApiStore } from "../../project-api/publication-store.js";
 import type Database from "better-sqlite3";
 
 // Mock logger
@@ -177,8 +179,8 @@ function createMockEngine() {
     listRules: vi.fn(() => []),
     register: vi.fn(),
     unregister: vi.fn(),
-    getRule: vi.fn(() => null),
-    fire: vi.fn().mockResolvedValue({ executionId: "mock-exec-id", success: true, commandResults: [] }),
+    getRule: vi.fn<AutomationEngine["getRule"]>(),
+    fire: vi.fn<AutomationEngine["fire"]>().mockResolvedValue({ executionId: "mock-exec-id", success: true, commandResults: [] }),
   };
 }
 
@@ -211,9 +213,10 @@ function createMockStateStore() {
   const store: Record<string, Record<string, unknown>> = {};
   return {
     getAll: vi.fn((ruleId: string) => store[ruleId] || {}),
-    set: vi.fn((ruleId: string, key: string, value: unknown) => {
+    set: vi.fn<AutomationStateStore["set"]>((ruleId, key, value) => {
       if (!store[ruleId]) store[ruleId] = {};
       store[ruleId][key] = value;
+      return true;
     }),
     delete: vi.fn((ruleId: string, key: string) => {
       if (store[ruleId]) delete store[ruleId][key];
@@ -246,7 +249,7 @@ describe("automation.routes", () => {
   let mockExecutionLog: ReturnType<typeof createMockExecutionLog>;
   let mockStateStore: ReturnType<typeof createMockStateStore>;
   let mockConditionRegistry: ReturnType<typeof createMockConditionRegistry>;
-  let mockCommandHistoryStore: { listForRule: ReturnType<typeof vi.fn> };
+  let mockCommandHistoryStore: { listForRule: Mock<CommandHistoryStore["listForRule"]> };
 
   beforeEach(() => {
     mockDb = createMockDb();
@@ -257,7 +260,7 @@ describe("automation.routes", () => {
     mockStateStore = createMockStateStore();
     mockConditionRegistry = createMockConditionRegistry();
     mockCommandHistoryStore = {
-      listForRule: vi.fn(() => []),
+      listForRule: vi.fn<CommandHistoryStore["listForRule"]>(() => []),
     };
 
     app = express();
@@ -339,6 +342,7 @@ describe("automation.routes", () => {
       mockCommandHistoryStore.listForRule.mockReturnValue([
         {
           commandId: "cmd-1",
+          sourceKind: "automation",
           ruleId: "rule-1",
           targetDeviceId: "pump-1",
           actionType: "device_action",
@@ -682,7 +686,11 @@ describe("automation.routes", () => {
         compiled_js: null, structured_metadata: null, ui_source: null, compiled_ui: null, trigger_type: "mqtt",
         cron_expression: null, enabled: 1, created_at: 1000, revision: 1, authored_unrestricted: 1,
       });
-      const projectApis = { deleteWithAutomation: vi.fn((_id: string, _ctx: unknown, deleteAutomation: () => unknown) => deleteAutomation()), disableAutomation: vi.fn() };
+      const projectApis: Pick<ProjectApiStore, "deleteWithAutomation" | "disableAutomation"> = {
+        deleteWithAutomation: (_id, _ctx, deleteAutomation) => deleteAutomation(),
+        disableAutomation: vi.fn(),
+      };
+      vi.spyOn(projectApis, "deleteWithAutomation");
       const withApis = express();
       withApis.use(express.json());
       withApis.use((req, _res, next) => { (req as any).user = { userId: "u-admin", username: "admin", role: "admin", groupId: null }; next(); });
@@ -847,7 +855,7 @@ describe("automation.routes", () => {
         compiled_js: null, structured_metadata: null, ui_source: null, compiled_ui: null, trigger_type: "mqtt",
         cron_expression: null, enabled: 1, created_at: 1000, revision: 1, authored_unrestricted: 1,
       };
-      function appWith(projectApis: { deleteWithAutomation: ReturnType<typeof vi.fn>; disableAutomation: ReturnType<typeof vi.fn> }) {
+      function appWith(projectApis: Pick<ProjectApiStore, "deleteWithAutomation" | "disableAutomation">) {
         const withApis = express();
         withApis.use(express.json());
         withApis.use((req, _res, next) => { (req as any).user = { userId: "u-admin", username: "admin", role: "admin", groupId: null }; next(); });
@@ -941,7 +949,6 @@ describe("automation.routes", () => {
       mockEngine.getRule.mockReturnValue({
         id: "fire-rule", topic: "sensors/temp", name: "Fire Me", action: vi.fn(),
       });
-      mockStateStore.set.mockReturnValue(true);
 
       const res = await request(app, "POST", "/api/automations/fire-rule/fire", {
         stateSet: { key: "mode", value: "auto" },
@@ -949,6 +956,7 @@ describe("automation.routes", () => {
 
       expect(res.status).toBe(200);
       expect(mockStateStore.set).toHaveBeenCalledWith("fire-rule", "mode", "auto");
+      expect(mockStateStore.getAll("fire-rule")).toEqual({ mode: "auto" });
       expect(mockEngine.fire).toHaveBeenCalledWith("fire-rule", expect.objectContaining({
         topic: "ui/fire-rule/state-set",
         deviceId: "ui-fire-rule",

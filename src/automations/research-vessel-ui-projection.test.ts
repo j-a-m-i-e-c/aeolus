@@ -2,18 +2,19 @@
 // The hero is read-only; the three science systems own their physical commands.
 
 import { describe, expect, it } from "vitest";
-import { missionOverviewAutomation } from "../../demo/seed/tabs/research-vessel/mission-overview.mjs";
-import { ctdAutomation } from "../../demo/seed/tabs/research-vessel/ctd.mjs";
-import { rovAutomation } from "../../demo/seed/tabs/research-vessel/rov.mjs";
-import { underwayAutomation } from "../../demo/seed/tabs/research-vessel/underway.mjs";
-import { attachSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
-// Authored source lives in demo/seed/projects/<projectDir>; expose it as
-// scriptSource/uiSource for the source-level assertions below.
-attachSeedProjectSource(missionOverviewAutomation, ctdAutomation, rovAutomation, underwayAutomation);
+import { missionOverviewAutomation as missionOverviewManifest } from "../../demo/seed/tabs/research-vessel/mission-overview.mjs";
+import { ctdAutomation as ctdManifest } from "../../demo/seed/tabs/research-vessel/ctd.mjs";
+import { rovAutomation as rovManifest } from "../../demo/seed/tabs/research-vessel/rov.mjs";
+import { underwayAutomation as underwayManifest } from "../../demo/seed/tabs/research-vessel/underway.mjs";
+import { withSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
 
-interface SeedAutomation { key: string; name: string; scriptSource: string; uiSource: string; demoAccess?: unknown }
-const commandAutomations: SeedAutomation[] = [ctdAutomation, rovAutomation, underwayAutomation] as SeedAutomation[];
-const allAutomations: SeedAutomation[] = [missionOverviewAutomation, ...commandAutomations] as SeedAutomation[];
+const missionOverviewAutomation = withSeedProjectSource(missionOverviewManifest);
+const ctdAutomation = withSeedProjectSource(ctdManifest);
+const rovAutomation = withSeedProjectSource(rovManifest);
+const underwayAutomation = withSeedProjectSource(underwayManifest);
+
+const commandAutomations = [ctdAutomation, rovAutomation, underwayAutomation];
+const allAutomations = [missionOverviewAutomation, ...commandAutomations];
 function readKeys(source: string): string[] { return [...source.matchAll(/aeolus\.read\(\s*["']([^"']+)["']/g)].map((m) => m[1]); }
 function setKeys(source: string): Set<string> { return new Set([...source.matchAll(/(?:state\.set|init)\(\s*["']([^"']+)["']/g)].map((m) => m[1])); }
 function actionTypes(source: string): string[] { return [...source.matchAll(/devices\.action\(\s*[^,]+,\s*["']([^"']+)["']/g)].map((m) => m[1]); }

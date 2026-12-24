@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { ExecutionLog, ExecutionLogEntry } from "./execution-log";
+import { ExecutionLog, type ExecutionLogEntry } from "./execution-log.js";
 
 function makeEntry(overrides: Partial<ExecutionLogEntry> = {}): ExecutionLogEntry {
   return {

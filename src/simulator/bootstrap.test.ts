@@ -55,6 +55,14 @@ const ackProfile = { acknowledgement: { supported: true }, qos: 1 };
 
 const silentOpts = { logger: { info: () => undefined, warn: () => undefined } };
 
+// The JavaScript seeder must reject malformed input at runtime, before touching a device.
+function configureMalformedSpec(
+  client: Parameters<typeof configureSimulatedCommandProfiles>[0],
+  spec: { stateTopic: string; profile?: never } | { profile: typeof ackProfile; stateTopic?: never },
+): ReturnType<typeof configureSimulatedCommandProfiles> {
+  return Reflect.apply(configureSimulatedCommandProfiles, undefined, [client, [spec], silentOpts]);
+}
+
 describe("profileMatches", () => {
   it("treats equal managed fields as a match regardless of key order", () => {
     expect(profileMatches({ qos: 1, acknowledgement: { supported: true } }, { acknowledgement: { supported: true }, qos: 1 })).toBe(true);
@@ -152,7 +160,7 @@ describe("configureSimulatedCommandProfiles", () => {
     const { client, set } = fakeClient([[{ id: PUMP_ID, integration: "mqtt", topic: PUMP_STATE }]]);
     const flattened = { stateTopic: PUMP_STATE, commandTopic: "switch/reference-water/transfer-pump/set", acknowledgement: { supported: true }, qos: 1 };
     await expect(
-      configureSimulatedCommandProfiles(client, [flattened], silentOpts),
+      configureMalformedSpec(client, flattened),
     ).rejects.toThrow(/missing its "profile"/i);
     expect(set).toHaveLength(0);
   });
@@ -160,7 +168,7 @@ describe("configureSimulatedCommandProfiles", () => {
   it("throws on a spec with no stateTopic", async () => {
     const { client } = fakeClient([[]]);
     await expect(
-      configureSimulatedCommandProfiles(client, [{ profile: ackProfile }], silentOpts),
+      configureMalformedSpec(client, { profile: ackProfile }),
     ).rejects.toThrow(/missing a "stateTopic"/i);
   });
 });

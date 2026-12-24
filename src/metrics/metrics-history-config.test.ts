@@ -3,8 +3,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { parseMetricsHistoryConfig, type ConfigLogger } from "./metrics-history-config.js";
 
-function createMockLogger(): ConfigLogger & { warn: ReturnType<typeof vi.fn> } {
-  return { warn: vi.fn() };
+function createMockLogger() {
+  return { warn: vi.fn<ConfigLogger["warn"]>() };
 }
 
 describe("parseMetricsHistoryConfig", () => {

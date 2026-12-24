@@ -19,7 +19,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, it, expect, beforeEach, afterAll, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterAll, vi, type Mock } from "vitest";
 import express from "express";
 import { createAutomationRoutes, loadUiRules } from "./automation.routes.js";
 import { errorHandler } from "../middleware/error-handler.js";
@@ -33,6 +33,7 @@ import { buildSnippetCatalog } from "../../automations/snippet-catalog.js";
 import { transpileUi } from "../../automations/transpiler.js";
 import type { AutomationEngine } from "../../automations/automation-engine.js";
 import type { DeviceRegistry } from "../../core/device-registry.js";
+import type { CommandHistoryStore } from "../../automations/command-history-store.js";
 import type { CommandService } from "../../automations/command-service.js";
 import type { ExecutionLog } from "../../automations/execution-log.js";
 import type { AutomationStateStore } from "../../automations/automation-state-store.js";
@@ -271,7 +272,7 @@ describe("automation.routes — decision paths", () => {
   let db: ReturnType<typeof createMockDb>;
   let engine: ReturnType<typeof createMockEngine>;
   let stateStore: ReturnType<typeof createMockStateStore>;
-  let commandHistoryStore: { listForRule: ReturnType<typeof vi.fn> };
+  let commandHistoryStore: { listForRule: Mock<CommandHistoryStore["listForRule"]> };
   let executionLog: { list: ReturnType<typeof vi.fn>; getByRuleId: ReturnType<typeof vi.fn> };
   let user: { userId: string; role: string } | undefined;
 
@@ -319,7 +320,7 @@ describe("automation.routes — decision paths", () => {
     db = createMockDb();
     engine = createMockEngine();
     stateStore = createMockStateStore();
-    commandHistoryStore = { listForRule: vi.fn(() => []) };
+    commandHistoryStore = { listForRule: vi.fn<CommandHistoryStore["listForRule"]>(() => []) };
     executionLog = {
       list: vi.fn(() => [
         { id: "log-1", ruleId: "rule-a", timestamp: 1000, status: "success" },
@@ -430,11 +431,11 @@ describe("automation.routes — decision paths", () => {
     it("returns compiler diagnostics when the project does not compile", async () => {
       db._rows.push(scriptRow());
       vi.mocked(compileAutomationProject).mockRejectedValueOnce(
-        new AutomationProjectCompileError([{ message: "bad syntax" }]),
+        new AutomationProjectCompileError([{ line: 1, column: 1, message: "bad syntax" }]),
       );
       const res = await request(buildApp(), "PUT", "/api/automations/rule-script/project", project);
       expect(res.status).toBe(400);
-      expect(res.body.details).toEqual([{ message: "bad syntax" }]);
+      expect(res.body.details).toEqual([{ line: 1, column: 1, message: "bad syntax" }]);
       expect(saveAutomationProject).not.toHaveBeenCalled();
     });
 
@@ -692,13 +693,13 @@ describe("automation.routes — decision paths", () => {
     it("returns compiler diagnostics and writes nothing when the project fails to compile", async () => {
       db._rows.push(scriptRow());
       vi.mocked(compileAutomationProject).mockRejectedValueOnce(
-        new AutomationProjectCompileError([{ message: "unexpected token" }]),
+        new AutomationProjectCompileError([{ line: 1, column: 1, message: "unexpected token" }]),
       );
       const res = await request(buildApp(), "PUT", "/api/automations/rule-script", {
         project: { files: [{ path: "logic/index.ts", content: "!!" }] },
       });
       expect(res.status).toBe(400);
-      expect(res.body.details).toEqual([{ message: "unexpected token" }]);
+      expect(res.body.details).toEqual([{ line: 1, column: 1, message: "unexpected token" }]);
       expect(db.lastRun("UPDATE automation_rules SET name")).toBeUndefined();
     });
 

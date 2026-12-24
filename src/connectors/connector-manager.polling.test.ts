@@ -13,17 +13,17 @@ vi.mock("../logger.js", () => ({
 
 const device = { id: "d1", name: "D1", type: "sensor", state: {}, integration: "mock", lastSeen: 1, capabilities: [] };
 
-function connector(overrides: Partial<Connector> = {}) {
+function connector({ discoverDevices, ...overrides }: Partial<Connector> = {}) {
   return {
     connect: vi.fn().mockResolvedValue(undefined),
     disconnect: vi.fn().mockResolvedValue(undefined),
     dispose: vi.fn().mockResolvedValue(undefined),
-    discoverDevices: vi.fn<(signal?: AbortSignal) => Promise<typeof device[]>>().mockResolvedValue([device]),
+    discoverDevices: vi.fn<Connector["discoverDevices"]>(discoverDevices ?? (async () => [device])),
     execute: vi.fn(),
     getHealthStatus: vi.fn().mockReturnValue({ status: "connected", lastSeen: 0 }),
     onConfigUpdate: vi.fn(),
     ...overrides,
-  };
+  } satisfies Connector;
 }
 
 function setup(instance: ReturnType<typeof connector>, schema = [{ id: "host", type: "text", required: false }, { id: "apiKey", type: "password", required: false }]) {
@@ -42,11 +42,11 @@ afterEach(() => vi.useRealTimers());
 
 describe("pollDelayMs", () => {
   it("defaults to 60 s and clamps a connector's request to the documented bounds", () => {
-    expect(pollDelayMs(connector() as never)).toBe(CONNECTOR_POLL_DEFAULT_MS);
-    expect(pollDelayMs(connector({ getPollIntervalMs: () => 1 }) as never)).toBe(CONNECTOR_POLL_MIN_MS);
-    expect(pollDelayMs(connector({ getPollIntervalMs: () => 1e12 }) as never)).toBe(CONNECTOR_POLL_MAX_MS);
-    expect(pollDelayMs(connector({ getPollIntervalMs: () => Number.NaN }) as never)).toBe(CONNECTOR_POLL_DEFAULT_MS);
-    expect(pollDelayMs(connector({ getPollIntervalMs: () => 12_345.6 }) as never)).toBe(12_346);
+    expect(pollDelayMs(connector())).toBe(CONNECTOR_POLL_DEFAULT_MS);
+    expect(pollDelayMs(connector({ getPollIntervalMs: () => 1 }))).toBe(CONNECTOR_POLL_MIN_MS);
+    expect(pollDelayMs(connector({ getPollIntervalMs: () => 1e12 }))).toBe(CONNECTOR_POLL_MAX_MS);
+    expect(pollDelayMs(connector({ getPollIntervalMs: () => Number.NaN }))).toBe(CONNECTOR_POLL_DEFAULT_MS);
+    expect(pollDelayMs(connector({ getPollIntervalMs: () => 12_345.6 }))).toBe(12_346);
   });
 });
 

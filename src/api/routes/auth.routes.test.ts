@@ -11,7 +11,7 @@ import { errorHandler } from "../middleware/error-handler.js";
 // ─── Mocks (hoisted) ────────────────────────────────────────────────────────
 
 const mocks = vi.hoisted(() => {
-  const mockAuthenticate = vi.fn((req: any, _res: any, next: any) => {
+  const mockAuthenticate = vi.fn<express.RequestHandler>((req, _res, next) => {
     req.user = {
       userId: "test-user-id",
       username: "testuser",
@@ -21,8 +21,8 @@ const mocks = vi.hoisted(() => {
     next();
   });
 
-  const mockRequireAdmin = vi.fn((_req: any, _res: any, next: any) => next());
-  const mockCreateSetupGuard = vi.fn(() => (_req: any, _res: any, next: any) => next());
+  const mockRequireAdmin = vi.fn<express.RequestHandler>((_req, _res, next) => next());
+  const mockCreateSetupGuard = vi.fn<(_needsSetup: () => boolean) => express.RequestHandler>(() => (_req, _res, next) => next());
 
   return {
     mockAuthenticate,
@@ -108,9 +108,9 @@ vi.mock("../../logger.js", () => ({
 }));
 
 vi.mock("../../auth/auth-middleware.js", () => ({
-  authenticate: (...args: any[]) => mocks.mockAuthenticate(...args),
-  requireAdmin: (...args: any[]) => mocks.mockRequireAdmin(...args),
-  createSetupGuard: (...args: any[]) => mocks.mockCreateSetupGuard(...args),
+  authenticate: mocks.mockAuthenticate,
+  requireAdmin: mocks.mockRequireAdmin,
+  createSetupGuard: mocks.mockCreateSetupGuard,
 }));
 
 vi.mock("../../auth/auth-service.js", () => ({
@@ -268,7 +268,7 @@ describe("auth.routes", () => {
       user: { id: "user-id", username: "testuser", role: "admin" },
     });
     mocks.refresh.mockReturnValue("new-access-token-xyz");
-    mocks.mockAuthenticate.mockImplementation((req: any, _res: any, next: any) => {
+    mocks.mockAuthenticate.mockImplementation((req, _res, next) => {
       req.user = {
         userId: "test-user-id",
         username: "testuser",
@@ -277,7 +277,7 @@ describe("auth.routes", () => {
       };
       next();
     });
-    mocks.mockRequireAdmin.mockImplementation((_req: any, _res: any, next: any) => next());
+    mocks.mockRequireAdmin.mockImplementation((_req, _res, next) => next());
     app = createApp();
   });
 

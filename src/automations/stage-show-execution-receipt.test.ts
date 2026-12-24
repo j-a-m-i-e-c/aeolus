@@ -17,7 +17,7 @@ import {
   fireOperatorEffect,
   projectStageState,
   stopPhysicalEffects,
-} from "../../demo/seed/projects/stage-show-sequencer/logic/show-control";
+} from "../../demo/seed/projects/stage-show-sequencer/logic/show-control.js";
 
 const DMX_TOPIC = "switch/stage/dmx/state";
 const FX_TOPIC = "switch/stage/fx/state";

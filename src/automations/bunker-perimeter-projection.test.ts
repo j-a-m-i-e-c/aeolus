@@ -17,13 +17,12 @@
 // stubbed sandbox APIs — no isolated-vm (unavailable on Windows dev) and no broker.
 
 import { describe, it, expect } from "vitest";
-import { bunkerPerimeterAutomation } from "../../demo/seed/tabs/off-grid-bunker/perimeter.mjs";
-import { attachSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
+import { bunkerPerimeterAutomation as bunkerPerimeterManifest } from "../../demo/seed/tabs/off-grid-bunker/perimeter.mjs";
+import { withSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
 import { loadProject } from "../../demo/seed/project-loader.mjs";
 import { compileAutomationProject } from "./automation-project.js";
-// Authored source lives in demo/seed/projects/<projectDir>; expose it as
-// scriptSource/uiSource for the source-level assertions below.
-attachSeedProjectSource(bunkerPerimeterAutomation);
+
+const bunkerPerimeterAutomation = withSeedProjectSource(bunkerPerimeterManifest);
 
 /**
  * Bundle this project's Logic once with the production compiler.

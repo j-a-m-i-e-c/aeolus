@@ -16,8 +16,9 @@ import { createTestDatabase, createTestDataStore } from "../__test-helpers__/ind
 import { SharedStateStore } from "../shared-state/shared-state-store.js";
 import { AutomationStateStore } from "../automations/automation-state-store.js";
 import { runInExecutionContext } from "../automations/execution-context.js";
+import type { ActionDescriptor } from "../automations/command-service.js";
 import type { DataStore } from "../data-store/data-store.js";
-import type { ActionDescriptor, ActionResult } from "../core/types.js";
+import type { ActionResult } from "../core/types.js";
 
 const outbound: string[] = [];
 vi.mock("../security/outbound-http.js", async (importOriginal) => {
@@ -150,7 +151,7 @@ describe("a deleted automation's execution in a real isolate (F2-T1, F2-T2)", ()
     expect(results).toMatchObject({ sharedSet: true, sharedDelete: true, dbSet: true, dbDelete: true, event: { published: true }, httpStatus: 200 });
     expect(shared.get("site", "level")).toBe(9);
     expect(shared.get("site", "kept")).toBeUndefined();
-    expect(dataStore.query("readings").records).toHaveLength(1);
+    expect(dataStore.query("readings")).toMatchObject({ records: [{ payload: { level: 9 } }], total: 1 });
     expect(dataStore.get("tank", "level")).toBe(9);
     expect(events.map((e) => e.name)).toEqual(["tank.level"]);
     expect(outbound).toEqual(["https://example.com/hook"]);
@@ -167,7 +168,7 @@ describe("a deleted automation's execution in a real isolate (F2-T1, F2-T2)", ()
     });
     expect(shared.get("site", "level")).toBeUndefined();
     expect(shared.get("site", "kept")).toBe(1);
-    expect(dataStore.query("readings").records ?? []).toHaveLength(0);
+    expect(dataStore.query("readings")).toMatchObject({ records: [], total: 0 });
     expect(dataStore.get("tank", "level")).toBeUndefined();
     expect(dataStore.get("tank", "kept")).toBe(1);
     expect(events).toEqual([]);

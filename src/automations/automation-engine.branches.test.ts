@@ -323,14 +323,14 @@ describe("AutomationEngine — refusals and provenance", () => {
 
     it("translates an API-sourced write into rest provenance, carrying the user id", async () => {
       const engine = new AutomationEngine(eventBus);
-      const action = vi.fn(async () => ({ success: true }));
+      const action = vi.fn<Rule["action"]>(async () => ({ success: true }));
       engine.register(makeRule({ topic: "bunker-summary/#", triggerType: "shared-state", action }));
 
       const source: SharedStateSource = { kind: "api", userId: "user-7" };
       eventBus.emit(SHARED_STATE_CHANGE, makeChange({ source }));
       await settle();
 
-      const context = action.mock.calls[0]![0] as EventContext;
+      const [context] = action.mock.calls[0];
       expect(context.meta?.source).toEqual({ kind: "rest", id: "user-7" });
       // The untranslated source stays available verbatim.
       expect(context.meta?.sharedState?.source).toEqual(source);
@@ -338,25 +338,25 @@ describe("AutomationEngine — refusals and provenance", () => {
 
     it("omits the id for an API-sourced write with no user attached", async () => {
       const engine = new AutomationEngine(eventBus);
-      const action = vi.fn(async () => ({ success: true }));
+      const action = vi.fn<Rule["action"]>(async () => ({ success: true }));
       engine.register(makeRule({ topic: "bunker-summary/#", triggerType: "shared-state", action }));
 
       eventBus.emit(SHARED_STATE_CHANGE, makeChange({ source: { kind: "api" } }));
       await settle();
 
-      const context = action.mock.calls[0]![0] as EventContext;
+      const [context] = action.mock.calls[0];
       expect(context.meta?.source).toEqual({ kind: "rest" });
     });
 
     it("translates a system-sourced write", async () => {
       const engine = new AutomationEngine(eventBus);
-      const action = vi.fn(async () => ({ success: true }));
+      const action = vi.fn<Rule["action"]>(async () => ({ success: true }));
       engine.register(makeRule({ topic: "bunker-summary/#", triggerType: "shared-state", action }));
 
       eventBus.emit(SHARED_STATE_CHANGE, makeChange({ source: { kind: "system", id: "retention" } }));
       await settle();
 
-      const context = action.mock.calls[0]![0] as EventContext;
+      const [context] = action.mock.calls[0];
       expect(context.meta?.source).toEqual({ kind: "system", id: "retention" });
     });
   });
@@ -372,7 +372,7 @@ describe("AutomationEngine — refusals and provenance", () => {
       const meta = {
         eventId: "evt-device-1",
         timestamp: 1000,
-        source: { kind: "mqtt" as const },
+        source: { kind: "mqtt-device" as const },
         depth: 0,
       };
       eventBus.emit(DEVICE_STATE_CHANGE, makeEvent({ meta }));
@@ -389,7 +389,7 @@ describe("AutomationEngine — refusals and provenance", () => {
       eventBus.emit(
         DEVICE_STATE_CHANGE,
         makeEvent({
-          meta: { eventId: "evt-cause", timestamp: 1000, source: { kind: "mqtt" as const }, depth: 0 },
+          meta: { eventId: "evt-cause", timestamp: 1000, source: { kind: "mqtt-device" as const }, depth: 0 },
         }),
       );
       await settle();

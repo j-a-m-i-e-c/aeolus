@@ -170,9 +170,23 @@ Frontend thresholds from `frontend/vite.config.ts` are 90% for lines, statements
 
 ## Common commands
 
+Use `npm run typecheck:tests` to check backend TypeScript including the tests.
+This separate check inherits strict production settings and emits no files.
+It infers the exports of JavaScript demo fixtures imported by tests.
+It does not type-check the JavaScript implementation or replace the checks
+for the frontend, browser tests or sandbox projects.
+
+The showcase typography test reads authored UI files from each seed project.
+It reports new inline sizes below 11 and SVG sizes below 10. Existing small
+sizes are listed by project in the test so they can be removed as the layouts
+are updated. This check reads literal sizes and cannot measure rendered text.
+
 ```bash
 # Backend tests
 npm test
+
+# Backend TypeScript with tests included
+npm run typecheck:tests
 
 # Backend coverage, everything including the Docker-gated suites
 npm run test:coverage

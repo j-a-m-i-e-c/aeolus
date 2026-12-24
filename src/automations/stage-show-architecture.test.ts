@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { showSequencerAutomation } from "../../demo/seed/tabs/stage-show/sequencer.mjs";
-import { attachSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
-// Authored source lives in demo/seed/projects/<projectDir>; expose it as
-// scriptSource/uiSource for the source-level assertions below.
-attachSeedProjectSource(showSequencerAutomation);
+import { showSequencerAutomation as showSequencerManifest } from "../../demo/seed/tabs/stage-show/sequencer.mjs";
+import { withSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
+
+const showSequencerAutomation = withSeedProjectSource(showSequencerManifest);
 
 describe("Stage & Show showcase", () => {
   it("uses one coherent Show Control automation instead of splitting one console into artificial silos", () => {

@@ -40,11 +40,11 @@ import { errorHandler } from "../api/middleware/error-handler.js";
 import { AUTOMATION_EVENT_SCHEMA } from "../automations/automation-event-service.js";
 import type { AutomationEngine } from "../automations/automation-engine.js";
 import type { AutomationStateStore } from "../automations/automation-state-store.js";
-import type { CommandService } from "../automations/command-service.js";
+import type { ActionDescriptor, CommandService } from "../automations/command-service.js";
 import type { DeviceRegistry } from "../core/device-registry.js";
 import type { ActivationService } from "../project-deployments/activation-service.js";
 import type { TrustedEventDispatcher } from "../automations/trusted-event-dispatcher.js";
-import type { ActionDescriptor, ActionResult } from "../core/types.js";
+import type { ActionResult } from "../core/types.js";
 import { createEventSubscriptionStore } from "../event-subscriptions/subscription-store.js";
 import { activeEventContracts, reconcileEventSubscriptions } from "../event-subscriptions/re-evaluation.js";
 
@@ -601,7 +601,8 @@ describe("trusted causal depth", () => {
     approve(consumer, producer);
     ingest("aeolus/events/someone/forged", JSON.stringify({ schema: AUTOMATION_EVENT_SCHEMA, name: "forged", payload: { level: 2 },
       meta: newEventMetadata({ kind: "automation", id: "someone" }, { depth: forgedDepth }) }));
-    await until(() => got(consumer).length === 1, "the delivery");
+    // Delivery can run before the producer records the result of events.emit().
+    await until(() => got(consumer).length === 1 && emits(producer).length === 1, "the delivery and the producer's emit result");
     expect(emits(producer)[0]).toMatchObject({ published: true, dispatched: 1 });
     expect(got(consumer)[0]!.event).toMatchObject({ depth: 1, cause: { provenance: "mqtt", path: "broker-event" } });
   });

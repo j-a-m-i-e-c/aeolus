@@ -30,7 +30,7 @@ import { runMigrations } from "../db/migration-runner.js";
 import { migrations } from "../db/migrations/index.js";
 import { AutomationEngine } from "../automations/automation-engine.js";
 import { AutomationEventService, AUTOMATION_EVENT_SCHEMA, type AutomationEventEnvelopeV1 } from "../automations/automation-event-service.js";
-import { CommandService, type CommandServiceDeps } from "../automations/command-service.js";
+import { CommandService, type ActionDescriptor, type CommandServiceDeps } from "../automations/command-service.js";
 import { CommandHistoryStore } from "../automations/command-history-store.js";
 import { currentExecutionContext, runInExecutionContext } from "../automations/execution-context.js";
 import type { AuthorizationScope } from "../automations/automation-scope-resolver.js";
@@ -39,7 +39,7 @@ import { evaluatePublish } from "../mqtt/publish-policy.js";
 import { MosquittoConfigWriter } from "../mqtt/mosquitto-config-writer.js";
 import { DEVICE_STATE_CHANGE } from "../core/event-bus.js";
 import { newEventMetadata } from "../core/event-metadata.js";
-import type { ActionDescriptor, Device, NormalizedEvent, Rule } from "../core/types.js";
+import type { Device, NormalizedEvent, Rule } from "../core/types.js";
 
 vi.mock("../logger.js", () => ({
   default: {

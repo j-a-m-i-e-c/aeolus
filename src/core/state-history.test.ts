@@ -1,6 +1,6 @@
 // src/core/state-history.test.ts — Unit tests for StateHistory service
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
 import { StateHistory } from "./state-history.js";

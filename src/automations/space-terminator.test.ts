@@ -13,17 +13,14 @@ import { describe, it, expect } from "vitest";
 import { transformSync } from "esbuild";
 import { pickDeclaration } from "../__test-helpers__/pick-source-declaration.js";
 import spaceTab from "../../demo/seed/tabs/space.mjs";
-import { attachSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
-// Authored source lives in demo/seed/projects/space; expose it as
-// scriptSource/uiSource for the source-level extraction below.
-attachSeedProjectSource(...spaceTab.automations);
+import { withSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
 
 const RAD = Math.PI / 180;
 
 interface Subsolar { lat: number; lon: number }
 interface NightShape { area: string; line: string }
 
-const uiSource: string = (spaceTab.automations[0] as { uiSource: string }).uiSource;
+const { uiSource } = withSeedProjectSource(spaceTab.automations[0]);
 
 /**
  * Compile the two geometry helpers out of the UI source and hand them back as real

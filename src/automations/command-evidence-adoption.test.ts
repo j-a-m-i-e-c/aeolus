@@ -15,20 +15,18 @@ import { ventilationAutomation } from "../../demo/seed/tabs/underground-mining/v
 import { dewateringAutomation } from "../../demo/seed/tabs/underground-mining/dewatering.mjs";
 import { roomFxAutomation } from "../../demo/seed/tabs/escape-room/room-fx.mjs";
 import { bunkerPerimeterAutomation } from "../../demo/seed/tabs/off-grid-bunker/perimeter.mjs";
-import { attachSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
+import { withSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
 
 const adopters = [
-  ["Agriculture", waterAutomation],
-  ["Stage & Show", showSequencerAutomation],
-  ["Wildlife", predatorResponseAutomation],
-  ["Research Vessel", ctdAutomation],
-  ["Underground Mining · ventilation", ventilationAutomation],
-  ["Underground Mining · dewatering", dewateringAutomation],
-  ["Escape Room", roomFxAutomation],
-  ["Off-grid Bunker", bunkerPerimeterAutomation],
+  ["Agriculture", withSeedProjectSource(waterAutomation)],
+  ["Stage & Show", withSeedProjectSource(showSequencerAutomation)],
+  ["Wildlife", withSeedProjectSource(predatorResponseAutomation)],
+  ["Research Vessel", withSeedProjectSource(ctdAutomation)],
+  ["Underground Mining · ventilation", withSeedProjectSource(ventilationAutomation)],
+  ["Underground Mining · dewatering", withSeedProjectSource(dewateringAutomation)],
+  ["Escape Room", withSeedProjectSource(roomFxAutomation)],
+  ["Off-grid Bunker", withSeedProjectSource(bunkerPerimeterAutomation)],
 ] as const;
-
-attachSeedProjectSource(...adopters.map(([, automation]) => automation));
 
 describe("command evidence adoption across the showcase", () => {
   it("covers every showcase tab that issues a physical command", () => {

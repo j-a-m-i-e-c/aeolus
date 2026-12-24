@@ -15,31 +15,26 @@
 // migrations that will follow the same pattern.
 
 import { describe, it, expect } from "vitest";
-import { waterAutomation } from "../../demo/seed/tabs/agriculture/water.mjs";
-import { livestockAutomation } from "../../demo/seed/tabs/agriculture/livestock.mjs";
-import { troughAutomation } from "../../demo/seed/tabs/agriculture/troughs.mjs";
-import { energyAutomation } from "../../demo/seed/tabs/agriculture/energy.mjs";
-import { attachSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
-// Authored source lives in demo/seed/projects/<projectDir>; expose it as
-// scriptSource/uiSource for the source-level assertions below.
-attachSeedProjectSource(waterAutomation, livestockAutomation, troughAutomation, energyAutomation);
+import { waterAutomation as waterManifest } from "../../demo/seed/tabs/agriculture/water.mjs";
+import { livestockAutomation as livestockManifest } from "../../demo/seed/tabs/agriculture/livestock.mjs";
+import { troughAutomation as troughManifest } from "../../demo/seed/tabs/agriculture/troughs.mjs";
+import { energyAutomation as energyManifest } from "../../demo/seed/tabs/agriculture/energy.mjs";
+import { withSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
 
-interface SeedAutomation {
-  key: string;
-  name: string;
-  scriptSource: string;
-  uiSource: string;
-}
+const waterAutomation = withSeedProjectSource(waterManifest);
+const livestockAutomation = withSeedProjectSource(livestockManifest);
+const troughAutomation = withSeedProjectSource(troughManifest);
+const energyAutomation = withSeedProjectSource(energyManifest);
 
 /** Every Agriculture world now owns at least one real actuator command path. */
-const commandAutomations: SeedAutomation[] = [
-  waterAutomation as SeedAutomation,
-  livestockAutomation as SeedAutomation,
-  troughAutomation as SeedAutomation,
-  energyAutomation as SeedAutomation,
+const commandAutomations = [
+  waterAutomation,
+  livestockAutomation,
+  troughAutomation,
+  energyAutomation,
 ];
 
-const allAutomations: SeedAutomation[] = [...commandAutomations];
+const allAutomations = [...commandAutomations];
 
 /** Keys the UI reads via aeolus.read("key"). */
 function readKeys(uiSource: string): string[] {
@@ -93,7 +88,6 @@ describe("Agriculture demo UI projection contract", () => {
       }
     },
   );
-
 
   it.each(allAutomations.map((a) => [a.name, a] as const))(
     "%s visually separates real operator controls from demo-world injection",

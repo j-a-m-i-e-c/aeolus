@@ -118,7 +118,7 @@ describe("Portable Automation Projects: export, inspect and the inert Library", 
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     return { id: res.body.id as string, revision: res.body.revision as number };
   }
-  const putMetadata = (id: string, revision: number | null, body: unknown = METADATA, auth = admin()) => {
+  const putMetadata = (id: string, revision: number | null, body: Record<string, unknown> = METADATA, auth = admin()) => {
     const req = request(app).put(`/api/automations/${id}/package-metadata`).set("Authorization", auth);
     return (revision === null ? req : req.set("If-Match", `"${revision}"`)).send(body);
   };

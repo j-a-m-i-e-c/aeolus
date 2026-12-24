@@ -23,8 +23,26 @@ import {
 } from "../../demo/seed/layouts/index.mjs";
 import { tabModules } from "../../demo/seed/tabs/index.mjs";
 
+interface LivePane {
+  tabId: string;
+  paneType: string;
+  config: { ruleId?: string; ruleName?: string };
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+function paneRef(pane: object) {
+  if (!("ref" in pane) || typeof pane.ref !== "string") throw new Error("Missing automation reference");
+  return pane.ref;
+}
+
 /** A minimal showcase: one tab, two automations the ledger owns. */
-function showcase() {
+function showcase(): Omit<Parameters<typeof deriveCapturedLayout>[0], "livePanes" | "tabModules"> & {
+  livePanes: LivePane[];
+  tabModules: { tab: { id: string; name?: string; icon?: string }; automations: { key: string }[] }[];
+} {
   return {
     tabModules: [
       {
@@ -101,7 +119,7 @@ describe("showcase layout capture", () => {
 
     const { tabs } = deriveCapturedLayout(input);
 
-    expect(tabs["tab-agriculture"].map((p) => p.ref)).toEqual(["farm-water", "farm-livestock"]);
+    expect(tabs["tab-agriculture"].map(paneRef)).toEqual(["farm-water", "farm-livestock"]);
   });
 
   it("skips a pane type the showcase does not use", () => {
@@ -128,7 +146,7 @@ describe("showcase layout capture", () => {
 
     const { tabs, skipped } = deriveCapturedLayout(input);
 
-    expect(tabs["tab-agriculture"].map((p) => p.ref)).toEqual(["farm-water", "farm-livestock"]);
+    expect(tabs["tab-agriculture"].map(paneRef)).toEqual(["farm-water", "farm-livestock"]);
     expect(skipped.join(" ")).toMatch(/declared on tab-wildlife/);
   });
 
@@ -206,7 +224,7 @@ describe("showcase layout capture", () => {
 
     const { tabs } = deriveCapturedLayout(input);
 
-    expect(tabs["tab-agriculture"].map((p) => p.ref)).toEqual(["farm-water", "farm-livestock"]);
+    expect(tabs["tab-agriculture"].map(paneRef)).toEqual(["farm-water", "farm-livestock"]);
   });
 });
 

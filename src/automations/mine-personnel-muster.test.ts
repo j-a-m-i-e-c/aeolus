@@ -10,11 +10,15 @@
 // asked. That is a proof that cannot fail, which is worse than no proof at all, so the
 // command is refused instead.
 
-import { describe, expect, it, beforeEach } from "vitest";
-import {
-  commandMuster,
-  projectPersonnelState,
-} from "../../demo/seed/projects/mine-personnel/logic/personnel-muster";
+import { describe, expect, it, beforeEach, vi } from "vitest";
+import { z } from "zod";
+
+// This Logic runs with the sandbox globals installed below. Validate its
+// entry points at the boundary with the separately compiled demo project.
+const { projectPersonnelState, commandMuster } = z.object({
+  projectPersonnelState: z.function({ input: [], output: z.void() }),
+  commandMuster: z.function({ input: [z.boolean()], output: z.promise(z.void()) }),
+}).parse(await vi.importActual("../../demo/seed/projects/mine-personnel/logic/personnel-muster.ts"));
 
 const PERSONNEL_TOPIC = "sensor/mine/personnel";
 const MUSTER_TOPIC = "switch/mine/muster/state";
