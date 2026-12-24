@@ -2,6 +2,7 @@
 
 import { useMemo, useCallback, useRef, useState, useEffect } from "react";
 import { ResponsiveGridLayout, verticalCompactor } from "react-grid-layout";
+import { findOrGenerateResponsiveLayout } from "react-grid-layout/core";
 import type { LayoutItem, Layout, ResponsiveLayouts } from "react-grid-layout";
 import "react-grid-layout/css/styles.css";
 import "react-resizable/css/styles.css";
@@ -14,6 +15,9 @@ import { motion } from "framer-motion";
 import { useTabPermission } from "../hooks/useTabPermission";
 import { PUBLIC_DEMO } from "../lib/env";
 import { CAPTURE_MODE } from "../lib/capture-mode";
+
+const GRID_BREAKPOINTS = { lg: 1200, md: 996, sm: 768, xs: 480, xxs: 0 };
+const GRID_COLUMNS = { lg: 12, md: 12, sm: 6, xs: 1, xxs: 1 };
 
 interface TabLayoutProps {
   tabId: string;
@@ -60,7 +64,8 @@ export function TabLayout({ tabId }: TabLayoutProps) {
     return () => ro.disconnect();
   }, []);
 
-  const isMobile = containerWidth < 768;
+  // react-grid-layout uses a strict greater-than check for each breakpoint.
+  const isMobile = containerWidth <= GRID_BREAKPOINTS.sm;
   // Deliberately NOT gated on capture mode: hiding the scenario blocks changes how
   // much room each pane needs, so capture mode is exactly where panes get sized.
   const canArrangeLayout = (isAdmin || PUBLIC_DEMO) && !isMobile;
@@ -80,23 +85,49 @@ export function TabLayout({ tabId }: TabLayoutProps) {
       minW: 1,
       minH: 2,
     }));
-    return { lg };
+    // Derive narrow rows directly from storage. Otherwise the grid can first
+    // compact the desktop rows on mount, losing the saved stacking order.
+    const sm = findOrGenerateResponsiveLayout({ lg }, GRID_BREAKPOINTS, "sm", "lg", GRID_COLUMNS.sm, "vertical");
+    return { lg, sm };
   }, [tabPanes]);
 
-  const handleLayoutChange = useCallback(
+  // The grid also emits onLayoutChange on mount and at breakpoints. Those
+  // projections (e.g. a 12-column pane displayed in 6 columns) are local only.
+  // Copy the displayed geometry before the grid mutates it during a gesture.
+  const editStart = useRef<Map<string, LayoutItem> | null>(null);
+  const beginEdit = useCallback((layout: Layout) => {
+    editStart.current = new Map(layout.map((item) => [item.i, { ...item }]));
+  }, []);
+
+  const finishEdit = useCallback(
     (layout: Layout) => {
+      const before = editStart.current;
+      editStart.current = null;
+      if (!canArrangeLayout || !before) return;
+
+      // Moving or widening a pane can also create collisions at desktop width.
+      // Save the preview's full row order, including neighbours that stayed put.
+      const saveRows = layout.some((item) => {
+        const start = before.get(item.i);
+        return start && (item.y !== start.y || item.x !== start.x || item.w !== start.w);
+      });
+      const stored = new Map(tabPanes.map((pane) => [pane.id, pane]));
       for (const item of layout) {
-        const pane = tabPanes.find((p) => p.id === item.i);
-        if (!pane) continue;
-        if (pane.x !== item.x || pane.y !== item.y) {
-          updatePanePosition(item.i, item.x, item.y);
-        }
-        if (pane.w !== item.w || pane.h !== item.h) {
-          updatePaneSize(item.i, item.w, item.h);
-        }
+        const start = before.get(item.i);
+        const pane = stored.get(item.i);
+        if (!start || !pane) continue;
+        const w = item.w === start.w ? pane.w : item.w;
+        const h = item.h === start.h ? pane.h : item.h;
+        // Clamp only horizontal edits. Leave unrelated legacy geometry intact.
+        const x = item.x !== start.x || item.w !== start.w
+          ? Math.max(0, Math.min(item.x, GRID_COLUMNS.lg - w))
+          : pane.x;
+        const y = saveRows ? item.y : pane.y;
+        if (pane.x !== x || pane.y !== y) updatePanePosition(item.i, x, y);
+        if (pane.w !== w || pane.h !== h) updatePaneSize(item.i, w, h);
       }
     },
-    [tabPanes, updatePanePosition, updatePaneSize],
+    [canArrangeLayout, tabPanes, updatePanePosition, updatePaneSize],
   );
 
   const configPane = configPaneId ? tabPanes.find((p) => p.id === configPaneId) : null;
@@ -158,10 +189,14 @@ export function TabLayout({ tabId }: TabLayoutProps) {
         className="layout"
         width={containerWidth}
         layouts={layouts}
-        breakpoints={{ lg: 1200, md: 996, sm: 768, xs: 480, xxs: 0 }}
-        cols={{ lg: 12, md: 12, sm: 6, xs: 1, xxs: 1 }}
+        breakpoints={GRID_BREAKPOINTS}
+        cols={GRID_COLUMNS}
         rowHeight={60}
-        onLayoutChange={(layout) => { if (!isMobile) handleLayoutChange(layout); }}
+        onBreakpointChange={() => { editStart.current = null; }}
+        onDragStart={beginEdit}
+        onDragStop={finishEdit}
+        onResizeStart={beginEdit}
+        onResizeStop={finishEdit}
         dragConfig={{ enabled: canArrangeLayout, handle: ".pane-drag-handle" }}
         resizeConfig={{ enabled: canArrangeLayout, handles: ["se"] }}
         compactor={verticalCompactor}

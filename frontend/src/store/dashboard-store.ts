@@ -200,7 +200,14 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
       createdAt: Date.now(),
     };
     set((state) => {
-      if (paneType !== "automation") return { panes: [...state.panes, newPane] };
+      if (paneType !== "automation") {
+        // Append below the panes sharing the new pane's columns. A responsive
+        // projection no longer writes the grid's collision corrections back.
+        const y = state.panes.reduce((row, pane) =>
+          pane.tabId === tabId && pane.x < newPane.w ? Math.max(row, pane.y + pane.h) : row,
+        0);
+        return { panes: [...state.panes, { ...newPane, y }] };
+      }
 
       // New automations are the primary creative act on a custom tab. Put the
       // fresh editor first instead of letting grid collision resolution bury it
