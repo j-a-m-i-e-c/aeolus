@@ -5,12 +5,12 @@ import { useDeviceStore } from "../store/device-store";
 import { useAuthStore } from "../store/auth-store";
 import { Radio, Trash2, ChevronDown, ChevronUp, Send, Lock, LockOpen, ShieldOff, Plus } from "lucide-react";
 import {
-  publishMqtt,
   fetchPrivateTopics,
   addPrivateTopic,
   removePrivateTopic,
   type PrivateTopic,
 } from "../lib/api-client";
+import { useManualPublish } from "../hooks/useManualPublish";
 import { matchesAnyFilter, isValidTopicFilter } from "../lib/topic-filter";
 
 export function MqttInspector() {
@@ -21,7 +21,7 @@ export function MqttInspector() {
   const [filter, setFilter] = useState("");
   const [pubTopic, setPubTopic] = useState("");
   const [pubPayload, setPubPayload] = useState("");
-  const [publishing, setPublishing] = useState(false);
+  const { publish, publishing, edited, warning } = useManualPublish();
 
   // Private topic filters (admin only).
   const [privateTopics, setPrivateTopics] = useState<PrivateTopic[]>([]);
@@ -52,17 +52,8 @@ export function MqttInspector() {
     ? messages.filter((m) => m.topic.toLowerCase().includes(filter.toLowerCase()))
     : messages;
 
-  const handlePublish = async () => {
-    if (!pubTopic.trim()) return;
-    setPublishing(true);
-    try {
-      await publishMqtt(pubTopic.trim(), pubPayload);
-      setPubPayload("");
-    } catch (err) {
-      console.error("Publish failed:", err);
-    } finally {
-      setPublishing(false);
-    }
+  const handlePublish = () => {
+    void publish(pubTopic.trim(), pubPayload, () => setPubPayload(""));
   };
 
   const handleAddPattern = async (pattern: string) => {
@@ -235,23 +226,27 @@ export function MqttInspector() {
             type="text"
             placeholder="Topic (e.g. sensor/kitchen/temp)"
             value={pubTopic}
-            onChange={(e) => setPubTopic(e.target.value)}
+            aria-label="MQTT topic"
+            onChange={(e) => { edited(); setPubTopic(e.target.value); }}
             className="flex-1 text-xs bg-background border border-[#2A3441] rounded px-2 py-1.5 text-[#E6EDF3] placeholder-[#6B7785] font-mono focus:outline-none focus:border-primary"
           />
           <input
             type="text"
             placeholder="Payload (e.g. 22.5)"
             value={pubPayload}
-            onChange={(e) => setPubPayload(e.target.value)}
+            aria-label="MQTT payload"
+            onChange={(e) => { edited(); setPubPayload(e.target.value); }}
             className="w-40 text-xs bg-background border border-[#2A3441] rounded px-2 py-1.5 text-[#E6EDF3] placeholder-[#6B7785] font-mono focus:outline-none focus:border-primary"
             onKeyDown={(e) => {
-              if (e.key === "Enter" && pubTopic.trim()) {
+              if (e.key === "Enter" && !e.repeat && !e.nativeEvent.isComposing) {
+                e.preventDefault();
                 handlePublish();
               }
             }}
           />
           <button
-            onClick={handlePublish}
+            onClick={event => { if (event.detail <= 1) handlePublish(); }}
+            onKeyDown={event => { if (event.repeat && event.key === "Enter") event.preventDefault(); }}
             disabled={!pubTopic.trim() || publishing}
             className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
@@ -260,6 +255,9 @@ export function MqttInspector() {
           </button>
         </div>
       )}
+
+      {expanded && publishing && <p role="status" className="px-4 py-2 text-xs text-muted">Publishing…</p>}
+      {expanded && warning && <p role="alert" className="px-4 py-2 text-sm text-amber-200">{warning}</p>}
 
       {/* Message feed */}
       {expanded && (

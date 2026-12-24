@@ -1,7 +1,7 @@
 // frontend/src/components/MqttInspector.test.tsx — live feed rendering, filter, publish, clear
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 
 const {
   deviceState,
@@ -98,7 +98,7 @@ describe("MqttInspector", () => {
   });
 
   it("publishes topic + payload and clears the payload on success", async () => {
-    mockPublishMqtt.mockResolvedValueOnce({ success: true });
+    mockPublishMqtt.mockResolvedValueOnce({ success: true, topic: "cmd/light" });
     render(<MqttInspector />);
     const payload = screen.getByPlaceholderText("Payload (e.g. 22.5)");
     fireEvent.change(screen.getByPlaceholderText("Topic (e.g. sensor/kitchen/temp)"), {
@@ -110,6 +110,78 @@ describe("MqttInspector", () => {
     await waitFor(() => expect((payload as HTMLInputElement).value).toBe(""));
   });
 
+  it("accepts one publish across Enter, key repeats and clicks and preserves the next draft", async () => {
+    let finish!: () => void;
+    mockPublishMqtt.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ success: true, topic: "one/light" }); }));
+    render(<MqttInspector />);
+    const payload = screen.getByPlaceholderText(/Payload /);
+    const topic = screen.getByPlaceholderText(/Topic /);
+    fireEvent.change(topic, { target: { value: "one/light" } });
+    fireEvent.change(payload, { target: { value: "on" } });
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+    fireEvent.keyDown(payload, { key: "Enter", repeat: true });
+    fireEvent.keyDown(payload, { key: "Enter" });
+    fireEvent.change(topic, { target: { value: "two/light" } });
+    fireEvent.change(payload, { target: { value: "off" } });
+    await act(async () => finish());
+    expect(mockPublishMqtt).toHaveBeenCalledTimes(1);
+    expect(payload).toHaveValue("off");
+  });
+
+  it("keeps an edited payload even when it returns to the same text before confirmation", async () => {
+    let finish!: () => void;
+    mockPublishMqtt.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ success: true, topic: "one/light" }); }));
+    render(<MqttInspector />);
+    const payload = screen.getByPlaceholderText(/Payload /);
+    fireEvent.change(screen.getByPlaceholderText(/Topic /), { target: { value: "one/light" } });
+    fireEvent.change(payload, { target: { value: "on" } });
+    fireEvent.keyDown(payload, { key: "Enter" });
+    fireEvent.change(payload, { target: { value: "off" } });
+    fireEvent.change(payload, { target: { value: "on" } });
+    await act(async () => finish());
+    expect(payload).toHaveValue("on");
+  });
+
+  it.each(["offline", "invalid", "wrong topic"])("keeps the payload and reports unconfirmed delivery on %s", async failure => {
+    if (failure === "offline") mockPublishMqtt.mockRejectedValueOnce(new Error("private"));
+    else mockPublishMqtt.mockResolvedValueOnce({ success: failure !== "invalid", topic: failure === "invalid" ? "cmd" : "other" });
+    render(<MqttInspector />);
+    const payload = screen.getByPlaceholderText(/Payload /);
+    fireEvent.change(screen.getByPlaceholderText(/Topic /), { target: { value: "cmd" } });
+    fireEvent.change(payload, { target: { value: "private" } });
+    fireEvent.keyDown(payload, { key: "Enter" });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/could not confirm/i);
+    expect(alert).not.toHaveTextContent("private");
+    expect(payload).toHaveValue("private");
+    expect(mockPublishMqtt).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not send a keyboard repeat or a composition confirmation", () => {
+    render(<MqttInspector />);
+    fireEvent.change(screen.getByPlaceholderText(/Topic /), { target: { value: "cmd" } });
+    const payload = screen.getByPlaceholderText(/Payload /);
+    fireEvent.keyDown(payload, { key: "Enter", repeat: true });
+    fireEvent.keyDown(payload, { key: "Enter", isComposing: true });
+    expect(mockPublishMqtt).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("ignores the second click of one gesture after a fast reply (%s)", async success => {
+    mockPublishMqtt.mockResolvedValue({ success, topic: "one/light" });
+    render(<MqttInspector />);
+    fireEvent.change(screen.getByLabelText("MQTT topic"), { target: { value: "one/light" } });
+    fireEvent.change(screen.getByLabelText("MQTT payload"), { target: { value: "on" } });
+    const button = screen.getByRole("button", { name: "Publish" });
+    fireEvent.click(button, { detail: 1 });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button, { detail: 2 });
+    expect(mockPublishMqtt).toHaveBeenCalledTimes(1);
+    fireEvent.click(button, { detail: 1 });
+    expect(mockPublishMqtt).toHaveBeenLastCalledWith("one/light", success ? "" : "on");
+    expect(mockPublishMqtt).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(button).toBeEnabled());
+  });
+
   it("does not publish when the topic is empty", () => {
     render(<MqttInspector />);
     fireEvent.click(screen.getByRole("button", { name: /Publish/i }));
@@ -117,7 +189,7 @@ describe("MqttInspector", () => {
   });
 
   it("publishes on Enter in the payload field", async () => {
-    mockPublishMqtt.mockResolvedValueOnce({ success: true });
+    mockPublishMqtt.mockResolvedValueOnce({ success: true, topic: "cmd/fan" });
     render(<MqttInspector />);
     fireEvent.change(screen.getByPlaceholderText("Topic (e.g. sensor/kitchen/temp)"), {
       target: { value: "cmd/fan" },
