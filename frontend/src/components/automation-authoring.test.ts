@@ -5,20 +5,36 @@ import {
   describeAutomationTrigger,
   describeSharedStatePatternProblem,
   isAutomationTriggerType,
-  parseAuthoringErrors,
+  parseSaveRefusal,
+  requireSaveRefusal,
   triggerCarriesPattern,
   triggerIsConfigured,
 } from "./automation-authoring";
 
 describe("automation authoring contract", () => {
-  it("keeps field validation paths separate from compiler filenames", () => {
+  it("keeps field validation paths separate from compiler filenames on a 400", () => {
     const issue = { message: "File name too long", path: ["project", "files", 0, "path"] };
     const build = { message: "Syntax error", path: "aeolus-project:logic/index.ts", line: 3, column: 2 };
-    expect(parseAuthoringErrors([issue, build])).toEqual([
+    const validation = requireSaveRefusal(400);
+    expect(parseSaveRefusal(validation, { details: [issue, build] }).diagnostics).toEqual([
       { message: issue.message, path: undefined, line: 0, column: 0 }, build,
     ]);
-    expect(parseAuthoringErrors([build, null])).toEqual([]);
-    expect(parseAuthoringErrors({ message: "unrecognised" })).toEqual([]);
+    expect(parseSaveRefusal(validation, { details: [build, null] }).diagnostics).toEqual([]);
+    expect(parseSaveRefusal(validation, { details: { message: "unrecognised" } }).diagnostics).toEqual([]);
+  });
+
+  it.each([[403, "forbidden"], [409, "conflict"]] as const)(
+    "keeps a %i refusal separate from project diagnostics", (status, reason) => {
+      const refusal = requireSaveRefusal(status);
+      expect(refusal).toBe(reason);
+      const data = { error: "Save refused", details: [{ message: "Not a compiler error" }] };
+      expect(parseSaveRefusal(refusal, data)).toEqual({ message: data.error, diagnostics: [] });
+      expect(parseSaveRefusal(refusal, { error: {} }).message).toBeUndefined();
+    },
+  );
+
+  it.each([401, 404, 408, 429, 500, 503])("does not infer a refusal from HTTP %i", status => {
+    expect(() => requireSaveRefusal(status)).toThrow("Save outcome unknown");
   });
 
   it("uses one Project scaffold with the public EventContext type", () => {

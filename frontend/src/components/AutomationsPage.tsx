@@ -39,7 +39,8 @@ import {
   triggerCarriesPattern,
   triggerIsConfigured,
   type AutomationTriggerType,
-  parseAuthoringErrors,
+  parseSaveRefusal,
+  requireSaveRefusal,
   type TranspileError,
 } from "./automation-authoring";
 import { reserveDraftKey, useAutomationDraft } from "../hooks/useAutomationDraft";
@@ -369,17 +370,14 @@ export function AutomationsPage() {
       });
 
       if (!res.ok) {
-        if (![400, 403, 409].includes(res.status)) throw new Error("Save outcome unknown");
-        const data = await res.json();
+        const reason = requireSaveRefusal(res.status);
+        const data: unknown = await res.json();
         if (!owner.current() || session !== useAuthStore.getState().session) return;
-        if (res.status === 409) {
-          setProjectLoadError(typeof data?.error === "string" && data.error
-            ? data.error : "This automation changed on the server. Your browser draft is retained. Reload and reconcile before saving.");
-        } else {
-          const diagnostics = res.status === 400 ? parseAuthoringErrors(data?.details) : [];
-          if (diagnostics.length) setTranspileErrors(diagnostics);
-          else setProjectLoadError("Save refused. Check your access and the current automation.");
-        }
+        const { diagnostics, message } = parseSaveRefusal(reason, data);
+        if (diagnostics.length) setTranspileErrors(diagnostics);
+        else if (reason === "conflict") {
+          setProjectLoadError(message || "This automation changed on the server. Your browser draft is retained. Reload and reconcile before saving.");
+        } else setProjectLoadError("Save refused. Check your access and the current automation.");
         return;
       }
 

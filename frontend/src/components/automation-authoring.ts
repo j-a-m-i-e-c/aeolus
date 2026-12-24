@@ -16,9 +16,29 @@ export interface TranspileError {
   message: string;
 }
 
+type SaveRefusal = "validation" | "forbidden" | "conflict";
+
+// Only these responses establish that the write was refused. A timeout or
+// server error can follow a committed write, even if it includes diagnostics.
+export function requireSaveRefusal(status: number): SaveRefusal {
+  switch (status) {
+    case 400: return "validation";
+    case 403: return "forbidden";
+    case 409: return "conflict";
+    default: throw new Error("Save outcome unknown");
+  }
+}
+
+export function parseSaveRefusal(reason: SaveRefusal, data: unknown) {
+  const body = data && typeof data === "object" ? data : {};
+  const message = "error" in body && typeof body.error === "string" ? body.error : undefined;
+  const diagnostics = reason === "validation" && "details" in body ? parseAuthoringErrors(body.details) : [];
+  return { diagnostics, message };
+}
+
 // Schema errors locate a request field with an array. Only compiler diagnostics
 // identify a source file and line that the project editor can show.
-export function parseAuthoringErrors(details: unknown): TranspileError[] {
+function parseAuthoringErrors(details: unknown): TranspileError[] {
   if (!Array.isArray(details)) return [];
   const errors: TranspileError[] = [];
   for (const item of details) {
