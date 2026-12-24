@@ -76,9 +76,9 @@ describe("GroupManagementPage — refusals and assignments", () => {
       const outcome = h.writeOutcome;
       switch (outcome.kind) {
         case "error-body":
-          return { ok: false, json: async () => ({ error: outcome.message }) };
+          return { ok: false, status: 409, json: async () => ({ error: outcome.message }) };
         case "unreadable-body":
-          return { ok: false, json: async () => { throw new Error("not json"); } };
+          return { ok: false, status: 409, json: async () => { throw new Error("not json"); } };
         case "throws":
           throw outcome.value;
         default:
@@ -123,12 +123,13 @@ describe("GroupManagementPage — refusals and assignments", () => {
       expect(await screen.findByText("Failed to create group")).toBeInTheDocument();
     });
 
-    it("reports a request that never reached the server", async () => {
+    it("reports an unconfirmed write without exposing raw transport details", async () => {
       h.writeOutcome = { kind: "throws", value: new Error("network down") };
       await openCreateForm();
       fireEvent.click(screen.getByRole("button", { name: "Create" }));
 
-      expect(await screen.findByText("network down")).toBeInTheDocument();
+      expect(await screen.findByRole("alert")).toHaveTextContent(/could not confirm create.*Guests/i);
+      expect(screen.queryByText("network down")).not.toBeInTheDocument();
     });
 
     it("falls back to a generic message when the failure is not an Error", async () => {
@@ -136,7 +137,7 @@ describe("GroupManagementPage — refusals and assignments", () => {
       await openCreateForm();
       fireEvent.click(screen.getByRole("button", { name: "Create" }));
 
-      expect(await screen.findByText("Failed to create group")).toBeInTheDocument();
+      expect(await screen.findByRole("alert")).toHaveTextContent(/could not confirm create/i);
     });
 
     it("keeps the form open after a failure so the entry is not lost", async () => {
@@ -182,7 +183,7 @@ describe("GroupManagementPage — refusals and assignments", () => {
       await openEditModal();
       fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
 
-      expect(await screen.findByText("Failed to update group")).toBeInTheDocument();
+      expect(await screen.findByRole("alert")).toHaveTextContent(/could not confirm update/i);
     });
 
     it("sends the trimmed name and the current assignments", async () => {
@@ -231,7 +232,7 @@ describe("GroupManagementPage — refusals and assignments", () => {
       await openDeleteModal();
       fireEvent.click(screen.getByRole("button", { name: "Delete" }));
 
-      expect(await screen.findByText("Failed to delete group")).toBeInTheDocument();
+      expect(await screen.findByRole("alert")).toHaveTextContent(/could not confirm delete/i);
     });
 
     it("warns how many members would lose their access, in the plural", async () => {
@@ -349,7 +350,7 @@ describe("GroupManagementPage — refusals and assignments", () => {
     it("keeps working when the user list cannot be fetched", async () => {
       h.groups = [sampleGroup];
       h.authFetch.mockImplementation(async (url: string) => {
-        if (url.endsWith("/api/auth/users")) return { ok: false, json: async () => ({}) };
+        if (url.endsWith("/api/auth/users")) return { ok: false, status: 409, json: async () => ({}) };
         return { ok: true, json: async () => h.groups };
       });
 
@@ -379,7 +380,8 @@ describe("GroupManagementPage — refusals and assignments", () => {
       });
 
       render(<GroupManagementPage />);
-      expect(await screen.findByText("gateway timeout")).toBeInTheDocument();
+      expect(await screen.findByRole("alert")).toHaveTextContent("Failed to fetch groups");
+      expect(screen.queryByText(/No groups created yet/)).not.toBeInTheDocument();
     });
   });
 });

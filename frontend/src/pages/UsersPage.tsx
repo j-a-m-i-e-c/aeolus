@@ -1,5 +1,6 @@
 // frontend/src/pages/UsersPage.tsx — Dedicated admin page for user and group management
 
+import { useState } from "react";
 import { useAuthStore } from "../store/auth-store";
 import { GroupManagementPage } from "./GroupManagementPage";
 import { UserManagementPage } from "./UserManagementPage";
@@ -23,8 +24,19 @@ export function UsersPage() {
         <p className="text-sm text-[#6B7785]">Manage user accounts and permission groups</p>
       </div>
 
-      <GroupManagementPage />
-      <UserManagementPage />
+      <AccountManagement />
     </div>
+  );
+}
+
+// Refresh related metadata in place. Remounting an editor loses its draft.
+export function AccountManagement() {
+  const [groupsVersion, setGroupsVersion] = useState(0);
+  const [usersVersion, setUsersVersion] = useState(0);
+  return (
+    <>
+      <GroupManagementPage usersVersion={usersVersion} onGroupsChanged={() => setGroupsVersion(v => v + 1)} />
+      <UserManagementPage groupsVersion={groupsVersion} onUsersChanged={() => setUsersVersion(v => v + 1)} />
+    </>
   );
 }
