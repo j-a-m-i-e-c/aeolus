@@ -28,7 +28,7 @@ function isSelected(name: string, createdAt: number, generation?: number) {
 export function useCollectionExport({ name, createdAt, generation }: CollectionMetadata) {
   const session = useAuthStore(state => state.session);
   const pending = useRef<AbortController | null>(null);
-  const [status, setStatus] = useState<"idle" | "pending" | "error">("idle");
+  const [status, setStatus] = useState<"idle" | "pending" | "busy" | "error">("idle");
 
   useEffect(() => {
     function cancel() {
@@ -65,6 +65,14 @@ export function useCollectionExport({ name, createdAt, generation }: CollectionM
       });
       if (signal.aborted) return;
       const type = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+      if (response.status === 503 && type === "application/json") {
+        const problem: unknown = await response.json();
+        if (signal.aborted) return;
+        if (problem && typeof problem === "object" && "code" in problem && problem.code === "CSV_EXPORT_BUSY") {
+          setStatus("busy");
+          return;
+        }
+      }
       if (response.status !== 200 || type !== "text/csv") throw new Error("Expected a CSV download");
       const blob = await response.blob();
       if (signal.aborted) return;

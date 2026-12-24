@@ -295,6 +295,21 @@ describe("CollectionDetail", () => {
       expect(mockAuthFetch).not.toHaveBeenCalled();
     });
 
+    it("announces a busy export without retrying and clears it on a manual attempt", async () => {
+      mockAuthFetch.mockResolvedValueOnce(Response.json({ code: "CSV_EXPORT_BUSY" }, { status: 503 }));
+      render(<CollectionDetail />);
+      click("Export CSV");
+      expect(await screen.findByRole("alert")).toHaveTextContent("Another CSV export is in progress.");
+      expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+      expect(create).not.toHaveBeenCalled();
+      mockAuthFetch.mockResolvedValueOnce(Response.json({ error: "Service unavailable" }, { status: 503 }));
+      click("Export CSV");
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(await screen.findByRole("alert")).toHaveTextContent(/could not export/i);
+      expect(mockAuthFetch).toHaveBeenCalledTimes(2);
+      expect(create).not.toHaveBeenCalled();
+    });
+
     it.each(["forbidden", "html", "network"])("reports a %s failure and allows another attempt without downloading", async kind => {
       if (kind === "network") mockAuthFetch.mockRejectedValueOnce(new Error("Disconnected"));
       else mockAuthFetch.mockResolvedValueOnce(kind === "forbidden"

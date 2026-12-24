@@ -169,6 +169,9 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
         )}
       </div>
 
+      {!readOnly && exportStatus === "busy" && (
+        <p role="alert" className="text-xs text-amber-400">Another CSV export is in progress. Try again when it finishes.</p>
+      )}
       {!readOnly && exportStatus === "error" && (
         <p role="alert" className="text-xs text-red-400">Could not export CSV. Try again.</p>
       )}

@@ -10,6 +10,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { Database as DatabaseType } from "better-sqlite3";
 import { EventEmitter } from "node:events";
 import request from "supertest";
+import * as csv from "../api/routes/collection-csv.js";
 import type { Express } from "express";
 import {
   createTestDatabase,
@@ -259,6 +260,40 @@ describe("Data Store access control (integration)", () => {
         .get("/api/data-store/collections/temps/export")
         .set("Authorization", `Bearer ${userToken()}`);
       expect(csv.status).toBe(200);
+    });
+
+    it("holds one export across collections until transfer finishes, after checking access", async () => {
+      let resume!: () => void;
+      const paused = new Promise<void>(resolve => { resume = resolve; });
+      let started!: () => void;
+      const transferring = new Promise<void>(resolve => { started = resolve; });
+      const stream = vi.spyOn(csv, "collectionCsv").mockImplementationOnce(async function* () {
+        yield "timestamp\n";
+        started();
+        await paused;
+      });
+      const path = "/api/data-store/collections";
+      const first = request(app).get(path + "/temps/export").set("Authorization", `Bearer ${userToken()}`)
+        .then(response => response);
+      try {
+        await transferring;
+        const hidden = await request(app).get(path + "/secret/export").set("Authorization", `Bearer ${userToken()}`);
+        expect(hidden.status).toBe(403);
+        const admin = `Bearer ${adminToken()}`;
+        const busy = await request(app).get(path + "/secret/export").set("Authorization", admin);
+        expect(busy.status).toBe(503);
+        expect(busy.body).toEqual({ code: "CSV_EXPORT_BUSY", error: "Another CSV export is in progress." });
+        expect(busy.headers["content-disposition"]).toBeUndefined();
+        await request(app).post(path + "/secret/records").set("Authorization", admin).send({ payload: { x: 1 } }).expect(201);
+        await request(app).get(path + "/secret/records").set("Authorization", admin).expect(200);
+        expect(stream).toHaveBeenCalledTimes(1);
+      } finally {
+        resume();
+        stream.mockRestore();
+        await first;
+      }
+      expect((await first).text).toBe("timestamp\n");
+      await request(app).get(path + "/secret/export").set("Authorization", `Bearer ${adminToken()}`).expect(200);
     });
 
     it.each(["secret", "unassigned"])("denies CSV export for a hidden collection (%s)", async name => {

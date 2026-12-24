@@ -281,6 +281,11 @@ generates CSV in chunks as the client reads. The dashboard receives the whole
 file before saving it. A collection with many distinct field names can produce
 a large file even when most records have few values.
 
+Each server handles one CSV export at a time, including the download. A second
+authorised export receives HTTP 503 with code `CSV_EXPORT_BUSY`, even for a
+different collection. The dashboard shows the busy message and leaves retrying
+to the operator. Normal reads and writes can continue during an export.
+
 The two queries are also bounded differently, because they answer different
 questions. A table page wants the newest rows, so it uses `limit` and `offset`. A
 chart wants the shape of an interval, so it asks for `maxPoints` and the store
