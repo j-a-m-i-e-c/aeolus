@@ -1,6 +1,6 @@
 // frontend/src/components/StateHistoryChart.tsx — SVG line chart for device state history
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { HistoryEntry } from "../lib/api-client";
 import { detectNumericFields } from "../lib/series";
 
@@ -32,8 +32,8 @@ interface TooltipData {
 /** Compute nice round tick values for a given data range */
 function niceScale(min: number, max: number, targetTicks: number = 5): number[] {
   if (min === max) {
-    const v = min;
-    return [v - 1, v, v + 1];
+    const padding = Math.max(1, Math.abs(min) * Number.EPSILON);
+    return [min - padding, min, min + padding].filter(Number.isFinite);
   }
 
   const range = max - min;
@@ -50,9 +50,15 @@ function niceScale(min: number, max: number, targetTicks: number = 5): number[] 
   const niceMin = Math.floor(min / niceStep) * niceStep;
   const niceMax = Math.ceil(max / niceStep) * niceStep;
 
+  // At large offsets adding a small step can leave a float unchanged.
+  // Iterate by index and use the actual endpoints if rounding loses precision.
+  const count = Math.round((niceMax - niceMin) / niceStep) + 1;
+  if (!Number.isFinite(count) || count < 2 || count > 2 * targetTicks) return [min, max];
   const ticks: number[] = [];
-  for (let v = niceMin; v <= niceMax + niceStep * 0.5; v += niceStep) {
-    ticks.push(parseFloat(v.toPrecision(12)));
+  for (let i = 0; i < count; i++) {
+    const tick = parseFloat((niceMin + i * niceStep).toPrecision(12));
+    if (i > 0 && tick <= ticks[i - 1]) return [min, max];
+    ticks.push(tick);
   }
   return ticks;
 }
@@ -215,7 +221,11 @@ export function StateHistoryChart({ data, fields, height = 280 }: StateHistoryCh
   const mapY = useCallback(
     (val: number) => {
       if (yMax === yMin) return PADDING.top + chartH / 2;
-      return PADDING.top + chartH - ((val - yMin) / (yMax - yMin)) * chartH;
+      const span = yMax - yMin;
+      const fraction = Number.isFinite(span)
+        ? (val - yMin) / span
+        : (val / 2 - yMin / 2) / (yMax / 2 - yMin / 2);
+      return PADDING.top + chartH - fraction * chartH;
     },
     [yMin, yMax, chartH],
   );
@@ -232,6 +242,9 @@ export function StateHistoryChart({ data, fields, height = 280 }: StateHistoryCh
     return labels;
   }, [xMin, xMax, chartW, mapX]);
 
+  // A readout belongs to one set of readings and one plotting area.
+  useLayoutEffect(() => setTooltip(null), [series, width, height]);
+
   // ── Hover handler ──
   const handleMouseMove = useCallback(
     (e: React.MouseEvent<SVGSVGElement>) => {
@@ -243,35 +256,24 @@ export function StateHistoryChart({ data, fields, height = 280 }: StateHistoryCh
       // Convert mouseX to timestamp
       const ts = xMin + ((mouseX - PADDING.left) / chartW) * (xMax - xMin);
 
-      // Find closest data point for each series
-      const values: TooltipData["values"] = [];
-      for (const s of series) {
-        if (s.points.length === 0) continue;
-        let closest = s.points[0];
-        let minDist = Math.abs(s.points[0].timestamp - ts);
-        for (const p of s.points) {
-          const dist = Math.abs(p.timestamp - ts);
-          if (dist < minDist) {
-            minDist = dist;
-            closest = p;
-          }
+      // Resolve one history timestamp across every series so missing fields
+      // cannot borrow readings from neighbouring samples.
+      let timestamp = ts;
+      let minDist = Infinity;
+      for (const entry of sorted) {
+        const dist = Math.abs(entry.timestamp - ts);
+        if (dist < minDist) {
+          minDist = dist;
+          timestamp = entry.timestamp;
         }
-        values.push({ field: s.field, value: closest.value, color: s.color });
       }
 
-      if (values.length > 0) {
-        // Find the closest timestamp across all series
-        let closestTs = sorted[0]?.timestamp ?? ts;
-        let minDist = Infinity;
-        for (const entry of sorted) {
-          const dist = Math.abs(entry.timestamp - ts);
-          if (dist < minDist) {
-            minDist = dist;
-            closestTs = entry.timestamp;
-          }
-        }
-        setTooltip({ x: mouseX, y: mouseY, values, timestamp: closestTs });
+      const values: TooltipData["values"] = [];
+      for (const { field, color, points } of series) {
+        const point = points.find((p) => p.timestamp === timestamp);
+        if (point) values.push({ field, value: point.value, color });
       }
+      setTooltip(values.length ? { x: mouseX, y: mouseY, values, timestamp } : null);
     },
     [xMin, xMax, chartW, series, sorted],
   );

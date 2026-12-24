@@ -16,6 +16,17 @@ export interface TranspileError {
   message: string;
 }
 
+/** The list supplies metadata and the project supplies source. Only a
+ * matching snapshot is safe to submit under the same If-Match revision. */
+export function matchingAutomationProject(
+  rule: { id: string; revision: number },
+  loaded: AutomationProjectSource & { automationId: string; revision: number },
+): AutomationProjectSource | null {
+  const { automationId, revision, ...project } = loaded;
+  if (automationId !== rule.id || !Number.isInteger(revision) || revision !== rule.revision) return null;
+  return project;
+}
+
 /** One canonical scaffold for every new Automation Project authoring surface. */
 export function createDefaultAutomationProject(): AutomationProjectSource {
   return {

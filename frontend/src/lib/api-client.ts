@@ -205,9 +205,9 @@ export interface HistoryEntry {
   timestamp: number;
 }
 
-export async function fetchDeviceHistory(deviceId: string, limit?: number): Promise<HistoryEntry[]> {
+export async function fetchDeviceHistory(deviceId: string, limit?: number, signal?: AbortSignal): Promise<HistoryEntry[]> {
   const params = limit ? `?limit=${limit}` : '';
-  return request<HistoryEntry[]>(`${devicePath(deviceId)}/history${params}`);
+  return request<HistoryEntry[]>(`${devicePath(deviceId)}/history${params}`, { signal });
 }
 
 export async function clearDeviceHistory(deviceId: string): Promise<{ success: boolean; deleted: number }> {

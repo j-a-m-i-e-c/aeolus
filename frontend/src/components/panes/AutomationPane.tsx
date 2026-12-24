@@ -1,6 +1,6 @@
 // frontend/src/components/panes/AutomationPane.tsx — Self-contained automation pane (setup / status / editing)
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import {
   Power,
   PowerOff,
@@ -24,7 +24,7 @@ import { CommandEvidenceInspector } from "../CommandEvidenceInspector";
 import { ActivationDialog } from "../packages/ActivationDialog";
 import { DeploymentHistoryDialog } from "../deployments/DeploymentHistoryDialog";
 import type { RuntimeStatus } from "../../lib/deployment-api";
-import { createDefaultAutomationProject, describeAutomationTrigger, isAutomationTriggerType, triggerCarriesPattern, triggerIsConfigured, type AutomationTriggerType, type TranspileError } from "../automation-authoring";
+import { createDefaultAutomationProject, describeAutomationTrigger, isAutomationTriggerType, matchingAutomationProject, triggerCarriesPattern, triggerIsConfigured, type AutomationTriggerType, type TranspileError } from "../automation-authoring";
 import { SandboxHost } from "../../sandbox/SandboxHost";
 import type { PropsPayload } from "../../sandbox/rpc-types";
 import type { ExecutionEntry } from "./custom/types";
@@ -78,8 +78,13 @@ interface Props {
   paneId?: string;
 }
 
-export function AutomationPane({ config, paneId }: Props) {
-  const ruleId = (config.ruleId as string) || "";
+export function AutomationPane(props: Props) {
+  const ruleId = (props.config.ruleId as string) || "";
+  // A new binding owns its own editor, draft, dialogs and pending reads.
+  return <AutomationPaneSession key={ruleId} {...props} ruleId={ruleId} />;
+}
+
+function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: string }) {
   const updatePaneConfig = useDashboardStore((s) => s.updatePaneConfig);
   const panes = useDashboardStore((s) => s.panes);
   const activeTabId = useDashboardStore((s) => s.activeTabId);
@@ -129,6 +134,7 @@ export function AutomationPane({ config, paneId }: Props) {
   const [toggling, setToggling] = useState(false);
   const [lastFired, setLastFired] = useState<number | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [projectLoadError, setProjectLoadError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [executionHistory, setExecutionHistory] = useState<ExecutionEntry[]>([]);
   const [draftSavedAt, setDraftSavedAt] = useState<number | null>(null);
@@ -149,14 +155,17 @@ export function AutomationPane({ config, paneId }: Props) {
     },
   });
 
-  // Track ruleId changes to switch modes
-  useEffect(() => {
-    if (ruleId) {
-      setMode("status");
-    } else {
-      setMode("setup");
-    }
-  }, [ruleId]);
+  // A status refresh supersedes an in-flight Edit, even when the old
+  // response arrives after the fetch was aborted.
+  const currentRead = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => currentRead.current?.abort(), []);
+
+  const startRead = useCallback(() => {
+    currentRead.current?.abort();
+    currentRead.current = new AbortController();
+    setLoading(true);
+    return currentRead.current.signal;
+  }, []);
 
   // Device store for custom component props
   const devices = useDeviceStore((s) => s.devices);
@@ -173,13 +182,14 @@ export function AutomationPane({ config, paneId }: Props) {
   // ── Fetch rule data for status mode ──
   const fetchRule = useCallback(async () => {
     if (!ruleId) return;
-    setLoading(true);
+    const signal = startRead();
     setFetchError(null);
     setNotFound(false);
     try {
-      const res = await authFetch(`${API_URL}/api/automations`);
+      const res = await authFetch(`${API_URL}/api/automations`, { signal });
       if (!res.ok) throw new Error("Failed to load automations");
       const rules: AutomationRule[] = await res.json();
+      if (signal.aborted) return;
       const found = rules.find((r) => r.id === ruleId);
       if (found) {
         setRule(found);
@@ -187,11 +197,11 @@ export function AutomationPane({ config, paneId }: Props) {
         setNotFound(true);
       }
     } catch (_err) {
-      setFetchError("Failed to load automation");
+      if (!signal.aborted) setFetchError("Failed to load automation");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [ruleId]);
+  }, [ruleId, startRead]);
 
   useEffect(() => {
     const change = automationInvalidation;
@@ -224,20 +234,24 @@ export function AutomationPane({ config, paneId }: Props) {
       return;
     }
 
+    const request = new AbortController();
     void (async () => {
       try {
-        const response = await authFetch(`${API_URL}/api/automations/${ruleId}/project`);
+        const response = await authFetch(`${API_URL}/api/automations/${ruleId}/project`, { signal: request.signal });
+        if (request.signal.aborted) return;
         if (response.status === 404) {
           setErrors([{ line: 0, column: 0, message: "This automation was deleted or is no longer available. Your local draft is retained." }]);
           return;
         }
         if (!response.ok) return;
         const latest = await response.json() as { revision?: number };
+        if (request.signal.aborted) return;
         if (Number.isInteger(latest.revision) && serverRevisionAtOpen.current != null && latest.revision! > serverRevisionAtOpen.current) {
           setErrors([{ line: 0, column: 0, message: "This automation changed while this browser was disconnected. Your local draft is retained; reload and reconcile before saving." }]);
         }
       } catch {}
     })();
+    return () => request.abort();
   }, [reconcileSequence, ruleId, mode, fetchRule]);
 
   // Fetch initial last fired timestamp
@@ -280,9 +294,9 @@ export function AutomationPane({ config, paneId }: Props) {
 
   useEffect(() => {
     if (mode === "status" && ruleId) {
-      fetchRule();
-      fetchLastFired();
-      fetchExecutionHistory();
+      void fetchRule();
+      void fetchLastFired();
+      void fetchExecutionHistory();
     }
   }, [mode, ruleId, fetchRule, fetchLastFired, fetchExecutionHistory]);
 
@@ -305,6 +319,15 @@ export function AutomationPane({ config, paneId }: Props) {
     }, 10_000);
     return () => clearInterval(interval);
   }, [mode, ruleId]);
+
+  // A confirmed save can outlive the tab. Only update the original binding,
+  // and merge into its current config so unrelated layout changes survive.
+  const updateSavedBinding = useCallback((patch: PaneConfig) => {
+    if (!paneId) return;
+    const current = useDashboardStore.getState().panes.find((pane) => pane.id === paneId);
+    if (current?.paneType !== "automation" || (current.config.ruleId || "") !== ruleId) return;
+    updatePaneConfig(paneId, { ...current.config, ...patch });
+  }, [paneId, ruleId, updatePaneConfig]);
 
   // ── Save handler (setup mode) ──
   const handleSave = useCallback(async () => {
@@ -360,9 +383,7 @@ export function AutomationPane({ config, paneId }: Props) {
         setErrors([{ line: 0, column: 0, message: "The submitted version was saved, but newer edits were retained as a local recovery draft. Reopen the editor to recover them." }]);
       }
       // Success — store ruleId and name, then transition
-      if (paneId) {
-        updatePaneConfig(paneId, { ...config, ruleId: data.id, ruleName: name.trim() });
-      }
+      updateSavedBinding({ ruleId: data.id, ruleName: name.trim() });
     } catch {
       // Network error — could add toast here
     } finally {
@@ -374,7 +395,7 @@ export function AutomationPane({ config, paneId }: Props) {
   // triggerTopic, triggerType, cronExpression, projectSource) are already
   // dependencies, so the callback still invalidates when the content changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [name, triggerTopic, triggerType, cronExpression, triggerValid, projectSource, saving, paneId, config, updatePaneConfig, panes, activeTabId, isAdmin, isDemoDraft]);
+  }, [name, triggerTopic, triggerType, cronExpression, triggerValid, projectSource, saving, paneId, config, updatePaneConfig, updateSavedBinding, panes, activeTabId, isAdmin, isDemoDraft]);
 
   // ── Update handler (editing mode) ──
   const handleUpdate = useCallback(async () => {
@@ -424,11 +445,8 @@ export function AutomationPane({ config, paneId }: Props) {
       }
       // Success — refresh and go back to status
       setMode("status");
-      fetchRule();
       // Update pane header with new name
-      if (paneId) {
-        updatePaneConfig(paneId, { ...config, ruleName: name.trim() });
-      }
+      updateSavedBinding({ ruleName: name.trim() });
     } catch {
       // Network error
     } finally {
@@ -438,7 +456,7 @@ export function AutomationPane({ config, paneId }: Props) {
   // both are per-render objects, and the values they are built from are already
   // listed here.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [name, triggerTopic, triggerType, cronExpression, triggerValid, projectSource, rule, saving, ruleId, fetchRule, paneId, config, updatePaneConfig, isPublicVisitor]);
+  }, [name, triggerTopic, triggerType, cronExpression, triggerValid, projectSource, rule, saving, ruleId, updateSavedBinding, isPublicVisitor]);
 
   // ── Toggle handler ──
   // Enabling an automation that carries a package goes through the activation screen.
@@ -473,36 +491,37 @@ export function AutomationPane({ config, paneId }: Props) {
 
   // ── Enter editing mode ──
   const handleEdit = useCallback(async () => {
-    if (!rule) return;
-    setName(rule.name);
-    setTriggerTopic(rule.topic);
-    setTriggerType(rule.triggerType || "mqtt");
-    setCronExpression(rule.cronExpression || "");
-    setErrors([]);
-
-    if (rule.ruleType === "script") {
-      try {
-        // The project endpoint projects legacy single-file automations into the
-        // same source-tree shape, so upgraded installations and the demo share
-        // one editor. Saving persists the projected tree as a real project.
-        const response = await authFetch(`${API_URL}/api/automations/${rule.id}/project`);
-        if (!response.ok) throw new Error("Failed to load Automation Project");
-        const loaded = await response.json() as AutomationProjectSource & { revision: number };
-        const { revision, ...project } = loaded;
-        serverRevisionAtOpen.current = revision;
-        savedProjectJson.current = JSON.stringify(project);
-        setProjectSource(project);
-      } catch {
-        setErrors([{ line: 0, column: 0, message: "Failed to load Automation Project source" }]);
+    if (loading || saving || rule?.ruleType !== "script") return;
+    const signal = startRead();
+    setProjectLoadError(null);
+    try {
+      // The project endpoint also projects legacy single-file automations.
+      const response = await authFetch(`${API_URL}/api/automations/${rule.id}/project`, { signal });
+      if (!response.ok) throw new Error("Failed to load Automation Project");
+      const loaded = await response.json() as AutomationProjectSource & { automationId: string; revision: number };
+      if (signal.aborted) return;
+      const project = matchingAutomationProject(rule, loaded);
+      if (!project) {
+        setProjectLoadError("The automation changed while loading. Select Edit again after the list refreshes.");
+        void fetchRule();
         return;
       }
-    } else {
-      // Historical form rules still run, toggle and render, but are no longer a
-      // second authoring product. They can be recreated as an Automation Project.
-      return;
+      serverRevisionAtOpen.current = rule.revision;
+      savedProjectJson.current = JSON.stringify(project);
+      setProjectSource(project);
+      setName(rule.name);
+      setTriggerTopic(rule.topic);
+      setTriggerType(rule.triggerType || "mqtt");
+      setCronExpression(rule.cronExpression || "");
+      setTriggerValid(true);
+      setErrors([]);
+      setMode("editing");
+    } catch {
+      if (!signal.aborted) setProjectLoadError("Failed to load Automation Project source");
+    } finally {
+      if (!signal.aborted) setLoading(false);
     }
-    setMode("editing");
-  }, [rule]);
+  }, [rule, loading, saving, startRead, fetchRule]);
 
   // ── Reset pane (rule not found) ──
   const handleReset = useCallback(() => {
@@ -572,7 +591,7 @@ export function AutomationPane({ config, paneId }: Props) {
           <AlertTriangle size={24} className="text-[#EF4444]" />
           <div className="text-sm text-[#E6EDF3]">{fetchError}</div>
           <button
-            onClick={fetchRule}
+            onClick={() => { void fetchRule(); }}
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors"
           >
             <RotateCcw size={12} />
@@ -628,7 +647,8 @@ export function AutomationPane({ config, paneId }: Props) {
             )}
             {rule.ruleType === "script" && (
               <button
-                onClick={handleEdit}
+                onClick={() => { void handleEdit(); }}
+                disabled={loading || saving}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg text-[#9AA6B2] hover:text-[#E6EDF3] hover:bg-elevated/50 border border-[#2A3441] transition-colors"
               >
                 <Pencil size={12} />
@@ -638,6 +658,9 @@ export function AutomationPane({ config, paneId }: Props) {
           </div>
         </div>
 
+        {projectLoadError && (
+          <div role="alert" className="text-xs text-[#FCA5A5]">{projectLoadError}</div>
+        )}
         {rule.runtime?.state === "not-running" && (
           <div role="alert" className="flex items-start gap-2 rounded-lg border border-[#EF4444]/30 bg-[#EF4444]/10 px-3 py-2">
             <AlertTriangle size={14} className="mt-0.5 shrink-0 text-[#EF4444]" />
