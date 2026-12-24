@@ -1,32 +1,24 @@
 // frontend/src/pages/data-store/CollectionDetail.test.tsx — detail view: header actions, edit, delete
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-
-const { mockState, mockAuthFetch } = vi.hoisted(() => ({
-  mockState: {} as any,
-  mockAuthFetch: vi.fn(),
-}));
-
-// The real module is kept for its query-bound constants; only the hook is faked,
-// so the test asserts against the same bounds the component uses.
-vi.mock("../../store/data-store-store", async () => {
-  const actual =
-    await vi.importActual<typeof import("../../store/data-store-store")>(
-      "../../store/data-store-store",
-    );
-  return {
-    ...actual,
-    useDataStoreStore: (selector: (s: any) => unknown) => selector(mockState),
-  };
-});
-
-vi.mock("../../lib/auth-fetch", () => ({
-  authFetch: mockAuthFetch,
-}));
-
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { CollectionDetail } from "./CollectionDetail";
-import { CHART_MAX_POINTS } from "../../store/data-store-store";
+import { CHART_MAX_POINTS, useDataStoreStore } from "../../store/data-store-store";
+
+const mockAuthFetch = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/auth-fetch", () => ({ authFetch: mockAuthFetch }));
+
+const state = useDataStoreStore.getState;
+const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+const change = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
+const writes = () => mockAuthFetch.mock.calls.filter(([, init]) => init?.method);
+const success = () => Response.json({ success: true });
+
+function holdWrite() {
+  let finish!: (result: Response) => void;
+  mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+  return async (result: Response) => act(async () => finish(result));
+}
 
 // jsdom lacks ResizeObserver, which TimeSeriesChart relies on.
 class ResizeObserverStub {
@@ -43,7 +35,7 @@ function makeCollection(overrides: Record<string, unknown> = {}) {
     recordCount: 1200,
     oldestRecord: null,
     newestRecord: Date.now(),
-    createdAt: Date.now(),
+    createdAt: 100,
     updatedAt: Date.now(),
     ...overrides,
   };
@@ -53,41 +45,26 @@ function record(id: number, payload: Record<string, unknown>, timestamp = id) {
   return { id, collection: "energy-daily", payload, tags: {}, timestamp };
 }
 
-function resetState() {
-  Object.assign(mockState, {
-    selectedCollection: "energy-daily",
-    collections: [makeCollection()],
-    selectCollection: vi.fn(),
-    fetchCollections: vi.fn().mockResolvedValue(undefined),
-    fetchRecords: vi.fn().mockResolvedValue(undefined),
-    fetchChartRecords: vi.fn().mockResolvedValue(undefined),
-    records: [],
-    recordsTotal: 0,
-    recordsLoading: false,
-    recordsPage: 0,
-    setRecordsPage: vi.fn(),
-    chartRecords: [],
-    chartTotal: 0,
-    chartSampling: null,
-    chartLoading: false,
-    timeRange: "24h",
-    setTimeRange: vi.fn(),
-  });
-}
-
 describe("CollectionDetail", () => {
   beforeEach(() => {
-    (globalThis as any).ResizeObserver = ResizeObserverStub;
-    resetState();
+    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+    useDataStoreStore.setState({
+      ...useDataStoreStore.getInitialState(),
+      selectedCollection: "energy-daily",
+      collections: [makeCollection()],
+      fetchRecords: vi.fn().mockResolvedValue(undefined),
+      fetchChartRecords: vi.fn().mockResolvedValue(undefined),
+    }, true);
     mockAuthFetch.mockReset();
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
   it("renders nothing when no collection is selected", () => {
-    mockState.selectedCollection = null;
+    state().selectCollection(null);
     const { container } = render(<CollectionDetail />);
     expect(container).toBeEmptyDOMElement();
   });
@@ -96,7 +73,7 @@ describe("CollectionDetail", () => {
     render(<CollectionDetail />);
     expect(screen.getByText("energy-daily")).toBeInTheDocument();
     expect(screen.getByText("Daily energy usage")).toBeInTheDocument();
-    expect(mockState.fetchRecords).toHaveBeenCalledWith("energy-daily", {
+    expect(state().fetchRecords).toHaveBeenCalledWith("energy-daily", {
       from: "24h",
       limit: 50,
       offset: 0,
@@ -105,45 +82,43 @@ describe("CollectionDetail", () => {
 
   it("queries the chart over the whole range, not the table's page", () => {
     render(<CollectionDetail />);
-    expect(mockState.fetchChartRecords).toHaveBeenCalledWith("energy-daily", {
+    expect(state().fetchChartRecords).toHaveBeenCalledWith("energy-daily", {
       from: "24h",
       maxPoints: CHART_MAX_POINTS,
     });
     // An offset would tie the graph to a table page — the bug this separation fixes.
-    expect(mockState.fetchChartRecords.mock.calls[0][1]).not.toHaveProperty("offset");
+    expect(vi.mocked(state().fetchChartRecords).mock.calls[0][1]).not.toHaveProperty("offset");
     // A limit would cluster the points at the newest edge of the range instead of
     // spreading them across it.
-    expect(mockState.fetchChartRecords.mock.calls[0][1]).not.toHaveProperty("limit");
+    expect(vi.mocked(state().fetchChartRecords).mock.calls[0][1]).not.toHaveProperty("limit");
   });
 
   it("does not re-query the chart when the table changes page", () => {
-    const { rerender } = render(<CollectionDetail />);
-    expect(mockState.fetchChartRecords).toHaveBeenCalledTimes(1);
-    expect(mockState.fetchRecords).toHaveBeenCalledTimes(1);
+    render(<CollectionDetail />);
+    expect(state().fetchChartRecords).toHaveBeenCalledTimes(1);
+    expect(state().fetchRecords).toHaveBeenCalledTimes(1);
 
-    mockState.recordsPage = 2;
-    rerender(<CollectionDetail />);
+    act(() => state().setRecordsPage(2));
 
     // The table advances to the next window; the graph's dataset is untouched.
-    expect(mockState.fetchRecords).toHaveBeenCalledTimes(2);
-    expect(mockState.fetchRecords).toHaveBeenLastCalledWith("energy-daily", {
+    expect(state().fetchRecords).toHaveBeenCalledTimes(2);
+    expect(state().fetchRecords).toHaveBeenLastCalledWith("energy-daily", {
       from: "24h",
       limit: 50,
       offset: 100,
     });
-    expect(mockState.fetchChartRecords).toHaveBeenCalledTimes(1);
+    expect(state().fetchChartRecords).toHaveBeenCalledTimes(1);
   });
 
   it("re-queries both datasets when the time range changes", () => {
-    const { rerender } = render(<CollectionDetail />);
-    mockState.timeRange = "30d";
-    rerender(<CollectionDetail />);
+    render(<CollectionDetail />);
+    act(() => state().setTimeRange("30d"));
 
-    expect(mockState.fetchChartRecords).toHaveBeenLastCalledWith("energy-daily", {
+    expect(state().fetchChartRecords).toHaveBeenLastCalledWith("energy-daily", {
       from: "30d",
       maxPoints: CHART_MAX_POINTS,
     });
-    expect(mockState.fetchRecords).toHaveBeenLastCalledWith("energy-daily", {
+    expect(state().fetchRecords).toHaveBeenLastCalledWith("energy-daily", {
       from: "30d",
       limit: 50,
       offset: 0,
@@ -152,12 +127,11 @@ describe("CollectionDetail", () => {
 
   it("charts the chart dataset rather than the table page", () => {
     // Distinct datasets: only the chart's records may reach the graph.
-    mockState.records = [record(1, { fromTable: 5 })];
-    mockState.chartRecords = [
-      record(2, { fromChart: 10 }),
-      record(3, { fromChart: 12 }),
-    ];
-    mockState.chartTotal = 8421;
+    useDataStoreStore.setState({
+      records: [record(1, { fromTable: 5 })],
+      chartRecords: [record(2, { fromChart: 10 }), record(3, { fromChart: 12 })],
+      chartTotal: 8421,
+    });
 
     render(<CollectionDetail />);
 
@@ -166,8 +140,10 @@ describe("CollectionDetail", () => {
   });
 
   it("states how much of the range the chart is drawing", () => {
-    mockState.chartRecords = [record(2, { header: 10 }), record(3, { header: 12 })];
-    mockState.chartTotal = 8421;
+    useDataStoreStore.setState({
+      chartRecords: [record(2, { header: 10 }), record(3, { header: 12 })],
+      chartTotal: 8421,
+    });
     render(<CollectionDetail />);
     expect(
       screen.getByText("Showing 2 of 8,421 observations over 24 hours"),
@@ -178,10 +154,12 @@ describe("CollectionDetail", () => {
   // represented the 30 days, when they were the most recent 1,000 of them. A sampled
   // series has to say that it is sampled, and at what spacing.
   it("says a sampled series is sampled, and at what spacing", () => {
-    mockState.chartRecords = [record(2, { header: 10 }), record(3, { header: 12 })];
-    mockState.chartTotal = 8640;
-    mockState.timeRange = "30d";
-    mockState.chartSampling = { bucketMs: 2_592_000, from: 1, to: 2 };
+    useDataStoreStore.setState({
+      chartRecords: [record(2, { header: 10 }), record(3, { header: 12 })],
+      chartTotal: 8640,
+      timeRange: "30d",
+      chartSampling: { bucketMs: 2_592_000, from: 1, to: 2 },
+    });
     render(<CollectionDetail />);
     expect(
       screen.getByText(
@@ -193,7 +171,7 @@ describe("CollectionDetail", () => {
   it("navigates back via a labelled control that clears the selected collection", () => {
     render(<CollectionDetail />);
     fireEvent.click(screen.getByRole("button", { name: /All collections/i }));
-    expect(mockState.selectCollection).toHaveBeenCalledWith(null);
+    expect(state().selectedCollection).toBeNull();
   });
 
   it("opens a new tab for CSV export", () => {
@@ -207,21 +185,27 @@ describe("CollectionDetail", () => {
   });
 
   it("toggles the edit panel and saves changes via PATCH", async () => {
-    mockAuthFetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+    mockAuthFetch.mockResolvedValueOnce(success());
     render(<CollectionDetail />);
     fireEvent.click(screen.getByRole("button", { name: /^Edit$/i }));
     expect(screen.getByText("Edit Collection")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
-    await waitFor(() => expect(mockAuthFetch).toHaveBeenCalledTimes(1));
-    const [url, options] = mockAuthFetch.mock.calls[0];
+    change(screen.getByRole("textbox"), "  ");
+    change(screen.getByRole("spinbutton"), "");
+    mockAuthFetch.mockResolvedValueOnce(Response.json([makeCollection({ description: "", retentionDays: null })]));
+    click("Save");
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    const [url, options] = writes()[0];
     expect(String(url)).toMatch(/\/api\/data-store\/collections\/energy-daily$/);
     expect(options.method).toBe("PATCH");
-    await waitFor(() => expect(mockState.fetchCollections).toHaveBeenCalled());
+    expect(JSON.parse(options.body)).toEqual({ description: "", retentionDays: null });
+    await waitFor(() => expect(state().collections[0].description).toBe(""));
+    expect(mockAuthFetch.mock.calls[1][0]).toMatch(/collections$/);
+    expect(screen.queryByText("Edit Collection")).not.toBeInTheDocument();
   });
 
   it("confirms and deletes the collection via DELETE", async () => {
-    mockAuthFetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+    mockAuthFetch.mockResolvedValueOnce(success());
     render(<CollectionDetail />);
     fireEvent.click(screen.getByRole("button", { name: /^Delete$/i }));
     expect(
@@ -229,13 +213,12 @@ describe("CollectionDetail", () => {
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Delete Forever/i }));
-    await waitFor(() => expect(mockAuthFetch).toHaveBeenCalledTimes(1));
-    const [url, options] = mockAuthFetch.mock.calls[0];
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    const [url, options] = writes()[0];
     expect(String(url)).toMatch(/\/api\/data-store\/collections\/energy-daily$/);
     expect(options.method).toBe("DELETE");
-    await waitFor(() =>
-      expect(mockState.selectCollection).toHaveBeenCalledWith(null),
-    );
+    await waitFor(() => expect(state().selectedCollection).toBeNull());
+    expect(state().collections).toEqual([]);
   });
 
   it("dismisses the delete confirmation on Cancel", () => {
@@ -245,5 +228,196 @@ describe("CollectionDetail", () => {
     expect(
       screen.queryByText(/Are you sure you want to delete/i),
     ).not.toBeInTheDocument();
+  });
+
+  it("keeps both edited fields through live records and a refreshed collection list", async () => {
+    render(<CollectionDetail />);
+    click("Edit");
+    change(screen.getByRole("textbox"), "Draft");
+    change(screen.getByRole("spinbutton"), "7");
+    act(() => state().addRealtimeRecord("energy-daily", record(7, { kWh: 10 })));
+    expect(screen.getByRole("textbox")).toHaveValue("Draft");
+    mockAuthFetch.mockResolvedValueOnce(Response.json([makeCollection({ recordCount: 1201 })]));
+    await act(() => state().fetchCollections());
+    expect(screen.getByRole("textbox")).toHaveValue("Draft");
+    expect(screen.getByRole("spinbutton")).toHaveValue(7);
+  });
+
+  it("sends only an edited description when retention changes during editing", async () => {
+    render(<CollectionDetail />);
+    click("Edit");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    change(screen.getByRole("textbox"), "New description");
+    mockAuthFetch.mockResolvedValueOnce(Response.json([makeCollection({ retentionDays: 365 })]));
+    await act(() => state().fetchCollections());
+    expect(screen.getByRole("spinbutton")).toHaveValue(365);
+    mockAuthFetch.mockResolvedValueOnce(success())
+      .mockResolvedValueOnce(Response.json([makeCollection({ description: "New description", retentionDays: 365 })]));
+    click("Save");
+    await screen.findByText("New description");
+    expect(JSON.parse(writes()[0][1].body)).toEqual({ description: "New description" });
+  });
+
+  it("clears retention without resending a reverted description", async () => {
+    render(<CollectionDetail />);
+    click("Edit");
+    change(screen.getByRole("textbox"), "Scratch");
+    change(screen.getByRole("textbox"), "Daily energy usage");
+    change(screen.getByRole("spinbutton"), "");
+    mockAuthFetch.mockResolvedValueOnce(Response.json([makeCollection({ description: "Updated elsewhere" })]));
+    await act(() => state().fetchCollections());
+    expect(screen.getByRole("textbox")).toHaveValue("Updated elsewhere");
+    mockAuthFetch.mockResolvedValueOnce(success())
+      .mockResolvedValueOnce(Response.json([makeCollection({ description: "Updated elsewhere", retentionDays: null })]));
+    click("Save");
+    await waitFor(() => expect(state().collections[0].retentionDays).toBeNull());
+    expect(JSON.parse(writes()[0][1].body)).toEqual({ retentionDays: null });
+  });
+
+  it.each(["save", "delete"])("shows a refused %s without leaking response text", async action => {
+    mockAuthFetch.mockResolvedValueOnce(Response.json({ error: "raw detail" }, { status: 403 }));
+    render(<CollectionDetail />);
+    click("Edit");
+    change(screen.getByRole("textbox"), "Draft");
+    if (action === "delete") click("Delete");
+    click(action === "save" ? "Save" : "Delete Forever");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/permission/i);
+    expect(screen.queryByText(/raw detail/)).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox")).toHaveValue("Draft");
+    expect(screen.queryByText("Delete Forever")).not.toBeInTheDocument();
+    expect(writes()).toHaveLength(1);
+  });
+
+  it("rejects nested saves and conflicting deletes, including on re-entry", async () => {
+    render(<CollectionDetail />);
+    click("Edit");
+    change(screen.getByRole("textbox"), "Draft");
+    const save = screen.getByRole("button", { name: "Save" });
+    mockAuthFetch.mockImplementationOnce(() => {
+      fireEvent.click(save);
+      return Response.json({ error: "Refused" }, { status: 400 });
+    });
+    click("Save");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/save/i);
+    expect(writes()).toHaveLength(1);
+
+    const finish = holdWrite();
+    click("Save");
+    expect(screen.getByRole("textbox")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
+    click("All collections");
+    act(() => state().selectCollection("energy-daily"));
+    expect(screen.getByRole("button", { name: "Edit" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
+    await finish(Response.json({}, { status: 403 }));
+    expect(screen.getByRole("button", { name: "Edit" })).toBeEnabled();
+    expect(writes()).toHaveLength(2);
+  });
+
+  it.each(["save", "delete"])("isolates a delayed %s from the next collection's draft", async action => {
+    const water = makeCollection({ name: "water", description: "Rainfall" });
+    useDataStoreStore.setState({ collections: [makeCollection(), water] });
+    const finish = holdWrite();
+    render(<CollectionDetail />);
+    click(action === "save" ? "Edit" : "Delete");
+    if (action === "save") change(screen.getByRole("textbox"), "Daily consumption");
+    click(action === "save" ? "Save" : "Delete Forever");
+    act(() => state().selectCollection("water"));
+    expect(screen.queryByText("Delete Forever")).not.toBeInTheDocument();
+    expect(screen.queryByText("Edit Collection")).not.toBeInTheDocument();
+    click("Edit");
+    change(screen.getByRole("textbox"), "New draft");
+    mockAuthFetch.mockResolvedValueOnce(Response.json(action === "save" ? [makeCollection(), water] : [water]));
+    await finish(success());
+    expect(state().selectedCollection).toBe("water");
+    expect(screen.getByRole("textbox")).toHaveValue("New draft");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(writes()).toHaveLength(1);
+  });
+
+  it("ignores an old delete receipt after a socket removal and same-name replacement", async () => {
+    const finish = holdWrite();
+    render(<CollectionDetail />);
+    click("Delete");
+    click("Delete Forever");
+    act(() => {
+      state().removeCollection("energy-daily");
+      useDataStoreStore.setState({ collections: [makeCollection({ createdAt: 200, description: "Replacement" })] });
+      state().selectCollection("energy-daily");
+    });
+    await finish(success());
+    expect(screen.getByText("Replacement")).toBeInTheDocument();
+    expect(state().selectedCollection).toBe("energy-daily");
+    expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["lost", "malformed", "server error"])("preserves an unconfirmed edit on %s and recovers with GET only", async outcome => {
+    if (outcome === "lost") mockAuthFetch.mockRejectedValueOnce(new Error("raw transport"));
+    else mockAuthFetch.mockResolvedValueOnce(Response.json({}, { status: outcome === "malformed" ? 200 : 503 }));
+    mockAuthFetch.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    render(<CollectionDetail />);
+    click("Edit");
+    change(screen.getByRole("textbox"), "My draft");
+    click("Save");
+    const refresh = await screen.findByRole("button", { name: "Refresh collections" });
+    expect(screen.getByRole("alert")).toHaveTextContent(/could not confirm.*save/i);
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.getByRole("textbox")).toHaveValue("My draft");
+    expect(screen.queryByText(/raw transport/)).not.toBeInTheDocument();
+    mockAuthFetch.mockResolvedValueOnce(Response.json([makeCollection({ description: "Stored", retentionDays: 9 })]));
+    fireEvent.click(refresh);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+    expect(screen.getByRole("alert")).toHaveTextContent(/could not confirm.*save/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(/Stored.*9 days/);
+    expect(screen.getByRole("spinbutton")).toHaveValue(9);
+    expect(screen.getByRole("textbox")).toHaveValue("My draft");
+    expect(mockAuthFetch.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["PATCH", "GET", "GET"]);
+  });
+
+  it("keeps Save disabled when a lost reply is followed by matching metadata", async () => {
+    mockAuthFetch.mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(Response.json([makeCollection({ description: "Current" })]));
+    render(<CollectionDetail />);
+    click("Edit");
+    change(screen.getByRole("textbox"), "Current");
+    click("Save");
+    await screen.findByText(/Last server values.*Current/);
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    change(screen.getByRole("spinbutton"), "14");
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    expect(writes()).toHaveLength(1);
+  });
+
+  it("distinguishes a confirmed save from an unusable refresh", async () => {
+    mockAuthFetch.mockResolvedValueOnce(success()).mockResolvedValueOnce(Response.json([null]));
+    render(<CollectionDetail />);
+    click("Edit");
+    change(screen.getByRole("textbox"), "Saved name");
+    click("Save");
+    const refresh = await screen.findByRole("button", { name: "Refresh collections" });
+    expect(screen.getByRole("alert")).toHaveTextContent(/saved.*refresh/i);
+    expect(screen.getByRole("button", { name: "Edit" })).toBeDisabled();
+    mockAuthFetch.mockResolvedValueOnce(Response.json([makeCollection({ description: "Saved name" })]));
+    fireEvent.click(refresh);
+    await screen.findByText("Saved name");
+    expect(screen.getByRole("button", { name: "Edit" })).toBeEnabled();
+    expect(writes()).toHaveLength(1);
+  });
+
+  it.each([true, false])("checks for the collection once after a lost delete (still listed: %s)", async listed => {
+    mockAuthFetch.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(Response.json(listed ? [makeCollection()] : []));
+    state().addRealtimeRecord("energy-daily", record(1, {}));
+    render(<CollectionDetail />);
+    click("Delete");
+    click("Delete Forever");
+    if (listed) {
+      expect(await screen.findByRole("alert")).toHaveTextContent(/could not confirm.*delet/i);
+      expect(screen.queryByText("Delete Forever")).not.toBeInTheDocument();
+    } else {
+      await waitFor(() => expect(state().selectedCollection).toBeNull());
+      expect(state().collections).toEqual([]);
+      expect(state().latestRecordByCollection["energy-daily"]).toBeUndefined();
+    }
+    expect(mockAuthFetch.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["DELETE", "GET"]);
   });
 });

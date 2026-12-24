@@ -313,19 +313,86 @@ it("invalidates an old scope's outstanding config and entries on an in-place gro
 });
 
 it.each([true, false])("retains unrelated collections during deletion (snapshot includes removed name: %s)", async (included) => {
+  const entry = (name: string) => ({
+    name, description: null, retentionDays: null, recordCount: 0, createdAt: 1,
+    oldestRecord: null, newestRecord: null, updatedAt: 1,
+  });
   const reply = deferredResponse();
   const pending = state().fetchCollections();
   state().removeCollection("removed");
-  reply(included ? [{ name: "removed" }, { name: "kept" }] : [{ name: "kept" }]);
+  reply(included ? [entry("removed"), entry("kept")] : [entry("kept")]);
   await pending;
   expect(state().collections.map(c => c.name)).toEqual(["kept"]);
 
   // A later read may legitimately include a newly created collection of the same name.
   const refreshed = deferredResponse();
   const next = state().fetchCollections();
-  refreshed([{ name: "kept" }, { name: "removed" }]);
+  refreshed([entry("kept"), entry("removed")]);
   await next;
   expect(state().collections.map(c => c.name)).toEqual(["kept", "removed"]);
+});
+
+describe("collection writes during token renewal", () => {
+  const target = {
+    name: "energy", description: null, retentionDays: 30, recordCount: 0, createdAt: 1,
+    oldestRecord: null, newestRecord: null, updatedAt: 1,
+  };
+  const user = { id: "1", username: "operator", role: "admin" as const, groupId: null };
+  const token = `header.${btoa(JSON.stringify({ ...user, userId: user.id }))}.signature`;
+  beforeEach(() => {
+    useAuthStore.setState({ user, loading: false, isAuthenticated: true, accessToken: "old" });
+    useDataStoreStore.setState({ collections: [target], selectedCollection: target.name });
+  });
+
+  it.each(["PATCH", "DELETE"])("never retries %s against a same-name replacement", async method => {
+    const denied = deferredResponse();
+    const renew = deferredResponse();
+    const pending = state().changeCollection(target, method === "DELETE" ? "delete" : { retentionDays: 3 });
+    denied({}, 401);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(fetch).mock.calls[1][0]).toMatch(/auth\/refresh$/);
+
+    // Removal may arrive live or via the next metadata read.
+    if (method === "DELETE") state().removeCollection(target.name);
+    const replacement = { ...target, createdAt: 2 };
+    const list = deferredResponse();
+    const read = state().fetchCollections();
+    list([replacement]);
+    await read;
+    state().selectCollection(target.name);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ success: true }));
+    renew({ accessToken: token });
+    expect(await pending).toBe(false);
+    expect(useAuthStore.getState().accessToken).toBe(token);
+    expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === method)).toHaveLength(1);
+    expect(state().collections).toEqual([replacement]);
+    expect(state().collectionWrites.size).toBe(0);
+  });
+
+  it("retains the normal same-session retry when only the selection changes", async () => {
+    const denied = deferredResponse();
+    const renew = deferredResponse();
+    const pending = state().changeCollection(target, "delete");
+    denied({}, 401);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    state().selectCollection(null);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ success: true }));
+    renew({ accessToken: token });
+    expect(await pending).toBe(true);
+    expect(vi.mocked(fetch).mock.calls.map(([, init]) => init?.method)).toEqual(["DELETE", "POST", "DELETE"]);
+    expect(state().collections).toEqual([]);
+  });
+
+  it("retires a pending collection write when permissions change", async () => {
+    const reply = deferredResponse();
+    const pending = state().changeCollection(target, "delete");
+    const signal = vi.mocked(fetch).mock.calls[0][1]?.signal;
+    useAuthStore.setState({ user: { ...user, role: "user" } });
+    reply({ success: true });
+    expect(await pending).toBe(false);
+    expect(signal?.aborted).toBe(true);
+    expect(state().collectionWrites.size).toBe(0);
+  });
 });
 
 it("counts a live edit of an existing key once when the expanded bucket loads", async () => {
