@@ -118,7 +118,7 @@ describe("connector multi-instance ownership (integration)", () => {
     db.close();
   });
 
-  it("keeps two instances of one type independent through a disable", async () => {
+  it.each([1, 2])("keeps two siblings independent through %i concurrent disable request(s)", async (requests) => {
     // Enable two Hue bridges.
     const idA = await manager.enable("hue", { bridge: "a" });
     const idB = await manager.enable("hue", { bridge: "b" });
@@ -139,7 +139,10 @@ describe("connector multi-instance ownership (integration)", () => {
     expect(connectorsByInstanceConfig.get("a")!.execute).not.toHaveBeenCalled();
 
     // Disable bridge A.
-    await manager.disable(idA);
+    await Promise.all(Array.from({ length: requests }, () => manager.disable(idA)));
+    expect(store.disable).toHaveBeenCalledExactlyOnceWith(idA);
+    expect(connectorsByInstanceConfig.get("a")!.disconnect).toHaveBeenCalledTimes(1);
+    expect(conditionRegistry.conditions.has("hue.reachable")).toBe(true);
 
     // A's device is gone; B's device survives.
     expect(registry.getById("hue-a-light")).toBeUndefined();

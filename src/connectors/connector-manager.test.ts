@@ -3,6 +3,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { ConnectorManager } from "./connector-manager.js";
+import { CommandService } from "../automations/command-service.js";
+import { ConditionRegistry } from "../automations/condition-registry.js";
+import { MqttService } from "../mqtt/mqtt-service.js";
+import logger from "../logger.js";
 import type { Connector } from "./connector.interface.js";
 import { DEVICE_STATE_CHANGE, CONNECTOR_POLL, CONNECTOR_ERROR } from "../core/event-bus.js";
 
@@ -154,6 +158,91 @@ describe("ConnectorManager", () => {
   });
 
   describe("disable", () => {
+    async function enableSiblings() {
+      const commands = new CommandService({
+        connectorManager: manager, logger,
+        mqttService: new MqttService({ brokerUrl: "mqtt://test.invalid", topics: [] }, eventBus),
+      });
+      const conditions = new ConditionRegistry();
+      const addHandler = vi.spyOn(commands, "registerHandler");
+      const removeHandler = vi.spyOn(commands, "unregisterHandler");
+      const removeCondition = vi.spyOn(conditions, "unregisterCondition");
+      manager.setRegistries(commands, conditions);
+      const sibling = createMockConnector();
+      sibling.discoverDevices.mockResolvedValue([]);
+      mockRegistry.getModule.mockReturnValue({
+        metadata: { displayName: "Test", icon: "plug", multiInstance: true },
+        configSchema: [],
+        createConnector: vi.fn().mockReturnValueOnce(mockConnector).mockReturnValueOnce(sibling),
+        actionHandlers: { custom_action: { handler: vi.fn(), physical: false } },
+        conditions: { custom_condition: () => () => true },
+      });
+      const first = await manager.enable("mock", {});
+      const second = await manager.enable("mock", {});
+      expect(addHandler).toHaveBeenCalledExactlyOnceWith("custom_action", expect.any(Function), { physical: false });
+
+      async function checkSibling() {
+        expect(sibling.disconnect).not.toHaveBeenCalled();
+        expect(removeHandler).not.toHaveBeenCalled();
+        expect(removeCondition).not.toHaveBeenCalled();
+        expect(conditions.buildCondition("custom_condition", "value")).toBeDefined();
+        await manager.disable(second);
+        expect(removeHandler).toHaveBeenCalledExactlyOnceWith("custom_action");
+        expect(removeCondition).toHaveBeenCalledExactlyOnceWith("custom_condition");
+      }
+      return { first, checkSibling };
+    }
+
+    it("waits for the same teardown when two callers disable one of two siblings", async () => {
+      const { first, checkSibling } = await enableSiblings();
+      let release!: () => void;
+      mockConnector.disconnect.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+      const settled = vi.fn();
+      const calls = [manager.disable(first).then(settled), manager.disable(first).then(settled)];
+      await vi.advanceTimersByTimeAsync(0);
+      const earlyCompletions = settled.mock.calls.length;
+      release();
+      await Promise.all(calls);
+      expect(earlyCompletions).toBe(0);
+      expect(settled).toHaveBeenCalledTimes(2);
+      expect(mockConnector.disconnect).toHaveBeenCalledTimes(1);
+      expect(mockConnector.dispose).toHaveBeenCalledTimes(1);
+      expect(mockStore.disable).toHaveBeenCalledExactlyOnceWith(first);
+      await checkSibling();
+    });
+
+    it("retries only persistence after a failed disable without releasing the sibling's handlers", async () => {
+      const { first, checkSibling } = await enableSiblings();
+      mockStore.disable.mockImplementationOnce(() => { throw new Error("store unavailable"); });
+      const attempts = await Promise.allSettled([manager.disable(first), manager.disable(first)]);
+      expect(attempts).toEqual(Array(2).fill({ status: "rejected", reason: new Error("store unavailable") }));
+      const status = manager.getStatus(first);
+      expect(status?.health).toMatchObject({ status: "disconnected", errorMessage: expect.stringContaining("retry") });
+      expect(manager.listEnabled()).toContainEqual(status);
+      expect(manager.getSetupSteps(first)).toEqual([]);
+      expect(manager.getConnectorInstance(first)).toBeUndefined();
+      await expect(manager.retry(first)).rejects.toThrow("disable");
+      await expect(manager.updateConfig(first, {})).rejects.toThrow("disable");
+      await expect(manager.executeSetupStep(first, "pair", {})).rejects.toThrow("disable");
+      expect(mockConnector.connect).toHaveBeenCalledTimes(1);
+      expect(mockConnector.onConfigUpdate).not.toHaveBeenCalled();
+      expect(mockConnector.executeSetupStep).not.toHaveBeenCalled();
+
+      await manager.disable(first);
+      expect(mockStore.disable.mock.calls).toEqual([[first], [first]]);
+      expect(mockConnector.disconnect).toHaveBeenCalledTimes(1);
+      expect(mockConnector.dispose).toHaveBeenCalledTimes(1);
+      await checkSibling();
+    });
+
+    it("shares a close with shutdown without disabling the other instance in storage", async () => {
+      const { first } = await enableSiblings();
+      await Promise.all([manager.disable(first), manager.disposeAll()]);
+      expect(mockConnector.disconnect).toHaveBeenCalledTimes(1);
+      expect(mockConnector.dispose).toHaveBeenCalledTimes(1);
+      expect(mockStore.disable).toHaveBeenCalledExactlyOnceWith(first);
+    });
+
     it("stops polling, disconnects, disposes, and updates store", async () => {
       const id = await manager.enable("mock", {});
       await manager.disable(id);

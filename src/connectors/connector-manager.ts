@@ -48,6 +48,16 @@ export interface ManagedInstance {
   record: ConnectorRecord;
   poll: PollSchedule;
   devices: Set<string>;
+  /** Closing the connector is irreversible, even if a subsequent store write fails. */
+  closing?: Promise<void>;
+  /** Concurrent disable callers share one attempt to remove the instance. */
+  disabling?: Promise<void>;
+}
+
+export class ConnectorClosingError extends Error {
+  constructor() {
+    super("Connector disable has started. If it failed, retry Disable to finish removing the connector.");
+  }
 }
 
 /** The delay before an instance's next poll, clamped to the manager's bounds. */
@@ -251,33 +261,43 @@ export class ConnectorManager {
       throw new Error(`Connector instance '${instanceId}' not found`);
     }
 
-    // Stop polling and cancel a poll still in flight, before its result can
-    // re-register a device this disable is about to remove.
+    if (instance.disabling) return instance.disabling;
+
+    // Publish the attempt before aborting a poll. An abort listener can call back
+    // into the manager synchronously. A failed write permits an explicit retry.
+    instance.disabling = this.closeConnector(instanceId, instance, "disable")
+      .then(() => this.removeDisabledInstance(instanceId, instance))
+      .finally(() => { instance.disabling = undefined; });
     this.stopPolling(instance);
+    return instance.disabling;
+  }
 
-    // Tear down contributed handlers only if this is the last instance of the type
-    const mod = this.registry.getModule(instance.record.connectorType);
-    if (mod) {
-      this.unregisterContributions(instance.record.connectorType, mod);
-    }
+  /** Share the physical close with shutdown. Only explicit disable releases a live registration. */
+  private closeConnector(instanceId: string, instance: ManagedInstance, reason: "disable" | "shutdown"): Promise<void> {
+    instance.closing ??= Promise.resolve().then(async () => {
+      if (reason === "disable") {
+        const mod = this.registry.getModule(instance.record.connectorType);
+        if (mod) this.unregisterContributions(instance.record.connectorType, mod);
+      }
 
-    // Disconnect and dispose
-    try {
-      await instance.connector.disconnect();
-    } catch (err) {
-      logger.error(
-        { instanceId, error: (err as Error).message },
-        "Error during connector disconnect",
-      );
-    }
+      try {
+        await instance.connector.disconnect();
+      } catch (err) {
+        logger.error({ instanceId, error: (err as Error).message }, "Error during connector disconnect");
+      }
+      try {
+        await instance.connector.dispose();
+      } catch (err) {
+        logger.error({ instanceId, error: (err as Error).message }, "Error during connector dispose");
+      }
+    });
+    return instance.closing;
+  }
 
-    try {
-      await instance.connector.dispose();
-    } catch (err) {
-      logger.error(
-        { instanceId, error: (err as Error).message },
-        "Error during connector dispose",
-      );
+  private removeDisabledInstance(instanceId: string, instance: ManagedInstance): void {
+    // A delayed close must never delete a newer registration for the same id.
+    if (this.instances.get(instanceId) !== instance) {
+      throw new Error(`Connector instance '${instanceId}' changed during disable`);
     }
 
     // Remove only the devices this instance owns — never a sibling instance's.
@@ -300,6 +320,15 @@ export class ConnectorManager {
     logger.info({ instanceId, connectorType }, "Connector disabled");
   }
 
+  private requireActiveInstance(instanceId: string): ManagedInstance {
+    const instance = this.instances.get(instanceId);
+    if (!instance) {
+      throw new Error(`Connector instance '${instanceId}' not found`);
+    }
+    if (instance.closing) throw new ConnectorClosingError();
+    return instance;
+  }
+
   /**
    * Update configuration on a running connector instance.
    */
@@ -307,10 +336,7 @@ export class ConnectorManager {
     instanceId: string,
     config: Record<string, unknown>,
   ): Promise<void> {
-    const instance = this.instances.get(instanceId);
-    if (!instance) {
-      throw new Error(`Connector instance '${instanceId}' not found`);
-    }
+    const instance = this.requireActiveInstance(instanceId);
 
     const mod = this.registry.getModule(instance.record.connectorType);
     if (!mod) {
@@ -340,10 +366,7 @@ export class ConnectorManager {
    * Retry connection for a disconnected connector, then re-discover devices.
    */
   async retry(instanceId: string): Promise<void> {
-    const instance = this.instances.get(instanceId);
-    if (!instance) {
-      throw new Error(`Connector instance '${instanceId}' not found`);
-    }
+    const instance = this.requireActiveInstance(instanceId);
 
     try {
       await instance.connector.connect();
@@ -375,10 +398,7 @@ export class ConnectorManager {
     stepId: string,
     params: Record<string, unknown>,
   ): Promise<SetupStepResult> {
-    const instance = this.instances.get(instanceId);
-    if (!instance) {
-      throw new Error(`Connector instance '${instanceId}' not found`);
-    }
+    const instance = this.requireActiveInstance(instanceId);
 
     if (!instance.connector.executeSetupStep) {
       throw new Error(
@@ -398,7 +418,7 @@ export class ConnectorManager {
     if (!instance) {
       throw new Error(`Connector instance '${instanceId}' not found`);
     }
-    return instance.connector.getSetupSteps?.() ?? [];
+    return instance.closing ? [] : instance.connector.getSetupSteps?.() ?? [];
   }
 
   /**
@@ -458,22 +478,9 @@ export class ConnectorManager {
   listEnabled(): ConnectorInstanceInfo[] {
     const result: ConnectorInstanceInfo[] = [];
 
-    for (const [id, instance] of this.instances) {
-      const mod = this.registry.getModule(instance.record.connectorType);
-      const health = instance.connector.getHealthStatus();
-
-      result.push({
-        id,
-        connectorType: instance.record.connectorType,
-        displayName: mod?.metadata.displayName ?? instance.record.connectorType,
-        icon: mod?.metadata.icon ?? "plug",
-        config: instance.record.config,
-        health,
-        deviceCount: instance.devices.size,
-        enabled: true,
-      });
+    for (const instance of this.instances.values()) {
+      result.push(this.describeInstance(instance));
     }
-
     return result;
   }
 
@@ -482,7 +489,8 @@ export class ConnectorManager {
    * Used by routes that need to call connector-specific methods (e.g. searchForNewLights).
    */
   getConnectorInstance(instanceId: string): Connector | undefined {
-    return this.instances.get(instanceId)?.connector;
+    const instance = this.instances.get(instanceId);
+    return instance?.closing ? undefined : instance?.connector;
   }
 
   /**
@@ -490,13 +498,19 @@ export class ConnectorManager {
    */
   getStatus(instanceId: string): ConnectorInstanceInfo | undefined {
     const instance = this.instances.get(instanceId);
-    if (!instance) return undefined;
+    return instance && this.describeInstance(instance);
+  }
 
+  private describeInstance(instance: ManagedInstance): ConnectorInstanceInfo {
     const mod = this.registry.getModule(instance.record.connectorType);
-    const health = instance.connector.getHealthStatus();
+    // Keep failed disables visible for manual recovery without calling a disposed connector.
+    const health: ConnectorInstanceInfo["health"] = instance.closing
+      ? { status: "disconnected", lastSeen: 0, errorMessage: instance.disabling
+        ? "Disabling connector…" : "Disable did not finish. Select Disable to retry." }
+      : instance.connector.getHealthStatus();
 
     return {
-      id: instanceId,
+      id: instance.record.id,
       connectorType: instance.record.connectorType,
       displayName: mod?.metadata.displayName ?? instance.record.connectorType,
       icon: mod?.metadata.icon ?? "plug",
@@ -572,25 +586,9 @@ export class ConnectorManager {
    */
   async disposeAll(): Promise<void> {
     for (const [instanceId, instance] of this.instances) {
+      const closing = this.closeConnector(instanceId, instance, "shutdown");
       this.stopPolling(instance);
-
-      try {
-        await instance.connector.disconnect();
-      } catch (err) {
-        logger.error(
-          { instanceId, error: (err as Error).message },
-          "Error during connector disconnect in disposeAll",
-        );
-      }
-
-      try {
-        await instance.connector.dispose();
-      } catch (err) {
-        logger.error(
-          { instanceId, error: (err as Error).message },
-          "Error during connector dispose in disposeAll",
-        );
-      }
+      await closing;
     }
 
     this.instances.clear();
