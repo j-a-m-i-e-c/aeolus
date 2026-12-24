@@ -70,7 +70,8 @@ function watchButton(
 }
 
 export function useConnectorSetup(
-  connectorId: string, steps: Step[], signal: AbortSignal, onFinish: (discard: boolean) => void,
+  connectorId: string, steps: Step[], signal: AbortSignal,
+  onSaved: () => void, onFinish: (discard: boolean, confirmed?: Record<string, unknown>[]) => void,
 ) {
   const [currentStepIdx, setCurrentStepIdx] = useState(0);
   const [stepParams, setStepParams] = useState<Config>({});
@@ -87,20 +88,20 @@ export function useConnectorSetup(
     if (signal.aborted) return;
     setPhase("connecting");
     setMessage("Configuration saved. Checking the connection…");
-    let connected = false;
+    let confirmed: Record<string, unknown>[] | undefined;
     try {
       const result = await retryConnector(connectorId);
       // Retry can acknowledge the request even if the connector failed to connect.
       if (!signal.aborted && result.success === true) {
         const list = await fetchEnabledConnectors();
         const instance = list.find(row => row.id === connectorId);
-        connected = (instance?.health as { status?: string } | undefined)?.status === "connected";
+        if ((instance?.health as { status?: string } | undefined)?.status === "connected") confirmed = list;
       }
     } catch {
       // Keep the saved configuration available even if health could not be read.
     }
     if (signal.aborted) return;
-    if (connected) onFinish(false);
+    if (confirmed) onFinish(false, confirmed);
     else {
       setPhase("connectionFailed");
       setMessage("Configuration saved. Could not confirm the connection. Retry the connection or close setup.");
@@ -120,8 +121,9 @@ export function useConnectorSetup(
       return;
     }
     saved.current = true;
+    onSaved();
     await connect();
-  }, [connect, connectorId, signal]);
+  }, [connect, connectorId, onSaved, signal]);
 
   useEffect(() => {
     if (!polling || signal.aborted) return;

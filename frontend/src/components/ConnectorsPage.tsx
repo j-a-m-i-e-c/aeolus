@@ -218,17 +218,18 @@ interface SetupSession {
   steps: SetupStep[];
   controller: AbortController;
   version: number;
+  onSaved: () => void;
 }
 
 function SetupWizard({ session, onFinish }: {
   session: SetupSession;
-  onFinish: (discard: boolean) => void;
+  onFinish: (discard: boolean, confirmed?: Record<string, unknown>[]) => void;
 }) {
   const { steps, connectorId, controller } = session;
   const {
     currentStepIdx, stepParams, setStepParams, accumulatedConfig, phase, message, close,
     isButtonPressStep, polling, pollSeconds, executeStep,
-  } = useConnectorSetup(connectorId, steps, controller.signal, onFinish);
+  } = useConnectorSetup(connectorId, steps, controller.signal, session.onSaved, onFinish);
   const currentStep = steps[currentStepIdx];
   if (!currentStep) return null;
 
@@ -394,11 +395,14 @@ export function ConnectorsPage() {
   // Setup wizard state
   const [setup, setSetup] = useState<SetupSession | null>(null);
   const setupConnectorId = setup?.connectorId;
-  const activeSetup = useRef<AbortController | null>(null);
+  const activeSetup = useRef<{ type: string; controller: AbortController } | null>(null);
+  const [setupType, setSetupType] = useState<string | null>(null);
+  const [savedIds, setSavedIds] = useState<Set<string>>(() => new Set());
   const setupVersion = useRef(0);
   const refreshVersion = useRef(0);
   useLayoutEffect(() => () => {
-    activeSetup.current?.abort();
+    activeSetup.current?.controller.abort();
+    activeSetup.current = null;
     refreshVersion.current++;
   }, []);
 
@@ -450,7 +454,7 @@ export function ConnectorsPage() {
     // For connectors that require setup, normal installs enable the connector
     // first and then enter its real setup wizard.
     if (connType.metadata.requiresSetup) {
-      handleEnableWithSetup(connType.metadata.id);
+      void startSetup(connType.metadata.id);
       return;
     }
     setConfiguringType(connType.metadata.id);
@@ -459,61 +463,82 @@ export function ConnectorsPage() {
   };
 
   // Invalidate immediately, including while an exit animation still holds the old wizard.
-  const beginSetup = () => {
-    activeSetup.current?.abort();
+  const beginSetup = (type: string) => {
+    if (activeSetup.current?.type === type) return null;
+    activeSetup.current?.controller.abort();
     setSetup(null);
     const controller = new AbortController();
-    activeSetup.current = controller;
+    activeSetup.current = { type, controller };
+    setSetupType(type);
     return controller;
   };
 
-  const openSetup = async (connectorId: string, controller: AbortController) => {
-    if (controller.signal.aborted) return;
-    const steps = await fetchSetupSteps(connectorId) as unknown as SetupStep[];
-    if (controller.signal.aborted || !steps.length) return;
-    setSetup({ connectorId, steps, controller, version: ++setupVersion.current });
-  };
+  const releaseSetup = useCallback((controller: AbortController) => {
+    if (activeSetup.current?.controller !== controller) return;
+    activeSetup.current = null;
+    setSetupType(null);
+  }, []);
 
-  const finishSetup = useCallback(async (discard: boolean) => {
+  const finishSetup = useCallback(async (discard: boolean, confirmed?: Record<string, unknown>[]) => {
     if (!setup || setup.controller.signal.aborted) return;
     setup.controller.abort();
     setSetup(null);
     if (discard) {
       try { await disableConnector(setup.connectorId); } catch {}
     }
-    await refresh();
-  }, [setup, refresh]);
+    if (confirmed) {
+      // Reuse the response that confirmed this connection and invalidate
+      // any list request from before pairing.
+      refreshVersion.current++;
+      setEnabled(confirmed as unknown as EnabledConnector[]);
+    } else {
+      await refresh();
+    }
+    releaseSetup(setup.controller);
+  }, [setup, refresh, releaseSetup]);
 
-  const handleEnableWithSetup = async (connectorTypeId: string) => {
-    const controller = beginSetup();
-    setActionLoading(connectorTypeId);
+  // An enable creates a new instance on every POST. Own the type from the
+  // first click through the wizard and the final status read.
+  const startSetup = async (type: string, existingId?: string) => {
+    const controller = beginSetup(type);
+    if (!controller) return;
+    let opened = false;
     try {
-      const result = await enableConnector(connectorTypeId, {});
-      if (result.success && result.id) {
-        try { await openSetup(result.id, controller); } catch {}
+      let connectorId = existingId;
+      if (!connectorId) {
+        const result = await enableConnector(type, {});
+        if (!result.success || !result.id) return;
+        connectorId = result.id;
       }
-      if (!controller.signal.aborted) await refresh();
-    } catch {}
-    if (activeSetup.current === controller) setActionLoading(null);
+      if (controller.signal.aborted) return;
+      const steps = await fetchSetupSteps(connectorId) as unknown as SetupStep[];
+      if (controller.signal.aborted || !steps.length) return;
+      // Remember the save immediately, even if a different wizard replaces
+      // this one during connection verification. Never retain submitted values.
+      const id = connectorId;
+      setSetup({
+        connectorId, steps, controller, version: ++setupVersion.current,
+        onSaved: () => setSavedIds(previous => new Set(previous).add(id)),
+      });
+      opened = true;
+    } catch {
+      // A created instance can be resumed from its card after refresh.
+    } finally {
+      if (!controller.signal.aborted && !existingId) await refresh();
+      if (!opened) releaseSetup(controller);
+    }
   };
 
   const handleEnableSubmit = async () => {
-    if (!configuringType) return;
+    if (!configuringType || readOnly) return;
     setActionLoading(configuringType);
-    const connType = available.find((a) => a.metadata.id === configuringType);
-    const controller = connType?.metadata.requiresSetup ? beginSetup() : null;
     try {
-      const result = await enableConnector(configuringType, configValues);
-      if (controller && result.success && result.id) {
-        try { await openSetup(result.id, controller); } catch {}
-      }
-
+      await enableConnector(configuringType, configValues);
       setConfiguringType(null);
       setConfigValues({});
       setEnableError(null);
       await refresh();
     } catch (err) {
-      // The backend lists what is wrong (never echoing a secret).
       setEnableError(errorText(err));
     }
     setActionLoading(null);
@@ -544,6 +569,11 @@ export function ConnectorsPage() {
     setActionLoading(id);
     try {
       await disableConnector(id);
+      setSavedIds(previous => {
+        const next = new Set(previous);
+        next.delete(id);
+        return next;
+      });
       await refresh();
     } catch {}
     setActionLoading(null);
@@ -557,6 +587,15 @@ export function ConnectorsPage() {
     } catch {}
     setActionLoading(null);
   };
+
+  const incomplete = (conn: EnabledConnector) =>
+    !savedIds.has(conn.id) && conn.health.status === "disconnected" && conn.deviceCount === 0
+    && !Object.values(conn.config).some(value => value && value !== PASSWORD_MASK);
+  const visible = enabled.filter(conn => {
+    if (conn.id === setupConnectorId) return false;
+    const type = available.find(item => item.metadata.id === conn.connectorType);
+    return !type?.metadata.requiresSetup || !incomplete(conn);
+  });
 
   if (loading) {
     return <div className="text-center py-12 text-[#6B7785]">Loading connectors...</div>;
@@ -602,29 +641,11 @@ export function ConnectorsPage() {
       </AnimatePresence>
 
       {/* Enabled connectors — hide connectors mid-setup or with incomplete setup */}
-      {enabled.filter((conn) => {
-        // Hide the connector currently going through the setup wizard
-        if (conn.id === setupConnectorId) return false;
-        // Hide requiresSetup connectors that never completed setup (disconnected, 0 devices, no config)
-        const meta = available.find((a) => a.metadata.id === conn.connectorType);
-        if (meta?.metadata.requiresSetup && conn.health.status === "disconnected" && conn.deviceCount === 0) {
-          const hasConfig = Object.keys(conn.config).some((k) => conn.config[k] && conn.config[k] !== "********");
-          if (!hasConfig) return false;
-        }
-        return true;
-      }).length > 0 && (
+      {visible.length > 0 && (
         <div className="space-y-3">
           <h2 className="text-xs font-semibold text-[#9AA6B2] uppercase tracking-wider">Active Connectors</h2>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {enabled.filter((conn) => {
-              if (conn.id === setupConnectorId) return false;
-              const meta = available.find((a) => a.metadata.id === conn.connectorType);
-              if (meta?.metadata.requiresSetup && conn.health.status === "disconnected" && conn.deviceCount === 0) {
-                const hasConfig = Object.keys(conn.config).some((k) => conn.config[k] && conn.config[k] !== "********");
-                if (!hasConfig) return false;
-              }
-              return true;
-            }).map((conn) => (
+            {visible.map((conn) => (
               <div key={conn.id} className="bg-surface border border-[#2A3441] rounded-xl p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-3">
@@ -739,17 +760,8 @@ export function ConnectorsPage() {
 
             // Check if this is a requiresSetup connector with incomplete setup (ghost record)
             const enabledInstance = enabled.find((e) => e.connectorType === connType.metadata.id);
-            const isIncompleteSetup = isEnabled && connType.metadata.requiresSetup && enabledInstance
-              && enabledInstance.health.status === "disconnected" && enabledInstance.deviceCount === 0
-              && !Object.keys(enabledInstance.config).some((k) => enabledInstance.config[k] && enabledInstance.config[k] !== "********");
-
-            const handleResumeSetup = async () => {
-              if (!enabledInstance) return;
-              const controller = beginSetup();
-              setActionLoading(connType.metadata.id);
-              try { await openSetup(enabledInstance.id, controller); } catch {}
-              if (activeSetup.current === controller) setActionLoading(null);
-            };
+            const isIncompleteSetup = isEnabled && connType.metadata.requiresSetup
+              && enabledInstance && incomplete(enabledInstance);
 
             return (
               <div key={connType.metadata.id} className="bg-surface border border-[#2A3441] rounded-xl p-5 space-y-4">
@@ -772,9 +784,11 @@ export function ConnectorsPage() {
                       <ChevronRight size={12} />
                       {isConfiguring ? "Close" : connType.metadata.requiresSetup ? "Explore setup" : "Explore config"}
                     </button>
+                  ) : setupType === connType.metadata.id ? (
+                    <span className="text-xs text-[#9AA6B2]">Setup in progress</span>
                   ) : isIncompleteSetup ? (
                     <button
-                      onClick={handleResumeSetup}
+                      onClick={() => void startSetup(connType.metadata.id, enabledInstance.id)}
                       disabled={actionLoading === connType.metadata.id}
                       className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/30 hover:bg-[#F59E0B]/30 transition-colors disabled:opacity-50"
                     >

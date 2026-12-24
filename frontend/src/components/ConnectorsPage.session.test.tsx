@@ -59,6 +59,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
   api.enableConnector.mockReset();
+  api.fetchAvailableConnectors.mockReset();
   api.fetchEnabledConnectors.mockReset().mockImplementation(async () => api.retryConnector.mock.calls.length ? [bridge] : []);
   api.executeConnectorSetupStep.mockReset().mockResolvedValue(paired);
   api.patchConnectorConfig.mockReset().mockResolvedValue({ success: true });
@@ -74,7 +75,7 @@ it("serializes button checks and finishes just once under StrictMode", async () 
   const first = hold();
   api.executeConnectorSetupStep.mockResolvedValueOnce(first.promise);
   await open([button], true);
-  api.fetchAvailableConnectors.mockClear();
+  api.fetchEnabledConnectors.mockClear();
   await advance(6_000);
   expect(api.executeConnectorSetupStep).toHaveBeenCalledTimes(1);
   expect(api.executeConnectorSetupStep.mock.calls[0][3]).toMatchObject({ aborted: false });
@@ -87,7 +88,7 @@ it("serializes button checks and finishes just once under StrictMode", async () 
   expect(api.patchConnectorConfig).toHaveBeenCalledExactlyOnceWith("bridge", paired.data);
   expect(api.retryConnector).toHaveBeenCalledExactlyOnceWith("bridge");
   expect(screen.queryByText("Setup Required")).not.toBeInTheDocument();
-  expect(api.fetchAvailableConnectors).toHaveBeenCalledTimes(1);
+  expect(api.fetchEnabledConnectors).toHaveBeenCalledTimes(1);
 });
 
 it("expires a stalled check after 30 seconds and ignores its reply during a new attempt", async () => {
@@ -130,9 +131,14 @@ it.each(["Cancel", "Close setup", "unmount"])("ignores a pairing response after 
 it("ignores the previous connector's reply when a replacement uses the same step", async () => {
   const old = hold();
   const next = hold();
+  const [type] = await api.fetchAvailableConnectors();
+  const other = { ...type, metadata: { ...type.metadata, id: "other" } };
+  api.fetchAvailableConnectors.mockResolvedValueOnce([type, other]).mockResolvedValueOnce([type, other]);
   api.enableConnector.mockResolvedValueOnce({ success: true, id: "old" });
   api.executeConnectorSetupStep.mockResolvedValueOnce(old.promise).mockResolvedValueOnce(next.promise);
-  await open();
+  api.fetchSetupSteps.mockResolvedValue([button]);
+  await act(async () => { render(<ConnectorsPage />); });
+  await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "Enable" })[1]); });
   await click("Enable");
   expect(api.executeConnectorSetupStep).toHaveBeenLastCalledWith("bridge", "press-button", {}, expect.any(AbortSignal));
   await old.resolve({ ...paired, data: { apiKey: "stale" } });
@@ -234,4 +240,65 @@ it.each(["Close", "Close setup"])("keeps a saved connector on %s if connection f
   await click(exit);
   expect(api.disableConnector).not.toHaveBeenCalled();
   expect(screen.queryByText("Setup Required")).not.toBeInTheDocument();
+});
+
+it("submits only one enable before the server returns an instance", async () => {
+  const pending = hold();
+  api.enableConnector.mockReturnValueOnce(pending.promise as ReturnType<typeof api.enableConnector>);
+  api.executeConnectorSetupStep.mockResolvedValue(waiting);
+  await open();
+  const trigger = screen.queryByRole("button", { name: "Enable" });
+  if (trigger) fireEvent.click(trigger);
+  await pending.resolve({ success: true, id: "bridge" });
+  expect(api.enableConnector).toHaveBeenCalledTimes(1);
+  expect(api.fetchSetupSteps).toHaveBeenCalledExactlyOnceWith("bridge");
+  expect(screen.getByText("Setup Required")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Enable" })).toBeNull();
+});
+
+it.each([true, false])("cannot reopen an already saved bridge from its stale card (connected %s)", async connected => {
+  const held = hold();
+  const unsaved = { ...bridge, health: { status: "disconnected", lastSeen: 0 }, deviceCount: 0 };
+  api.fetchEnabledConnectors
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([unsaved])
+    .mockResolvedValueOnce([connected ? bridge : unsaved])
+    .mockReturnValueOnce(held.promise);
+  await open([discover, button]);
+  expect(screen.queryByRole("button", { name: "Setup" })).toBeNull();
+  api.executeConnectorSetupStep.mockResolvedValueOnce({ success: true, complete: false });
+  await click("Continue");
+  expect(api.patchConnectorConfig).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("button", { name: "Setup" })).toBeNull();
+  if (!connected) await click("Close");
+  expect(screen.queryByText("Setup Required")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Setup" })).toBeNull();
+  if (connected) expect(screen.getByText("connected")).toBeInTheDocument();
+  if (!connected) await held.resolve([unsaved]);
+  expect(screen.queryByRole("button", { name: "Setup" })).toBeNull();
+  expect(api.disableConnector).not.toHaveBeenCalled();
+});
+
+it("releases the enable action after a rejected request", async () => {
+  api.enableConnector.mockRejectedValueOnce(new Error("busy"));
+  api.executeConnectorSetupStep.mockResolvedValue(waiting);
+  await open();
+  expect(screen.queryByText("Setup Required")).toBeNull();
+  await click("Enable");
+  expect(api.enableConnector).toHaveBeenCalledTimes(2);
+  expect(api.fetchSetupSteps).toHaveBeenCalledExactlyOnceWith("bridge");
+  expect(screen.getByText("Setup Required")).toBeInTheDocument();
+});
+
+it("does not offer another setup while an existing instance is being resumed", async () => {
+  const pending = hold();
+  api.fetchEnabledConnectors.mockResolvedValue([{ ...bridge, health: { status: "disconnected" }, deviceCount: 0 }]);
+  api.fetchSetupSteps.mockReturnValueOnce(pending.promise);
+  await act(async () => { render(<ConnectorsPage />); });
+  await click("Setup");
+  expect(screen.queryByRole("button", { name: "Setup" })).toBeNull();
+  await pending.resolve([discover]);
+  expect(screen.getByText("Setup Required")).toBeInTheDocument();
+  expect(api.fetchSetupSteps).toHaveBeenCalledExactlyOnceWith("bridge");
+  expect(api.enableConnector).not.toHaveBeenCalled();
 });
