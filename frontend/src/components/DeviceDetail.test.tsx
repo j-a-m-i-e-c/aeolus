@@ -1,7 +1,7 @@
 // frontend/src/components/DeviceDetail.test.tsx — Expanded device detail view
 
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 
 vi.mock("framer-motion", () => {
   const cache = new Map<string, React.FC<Record<string, unknown> & { children?: React.ReactNode }>>();
@@ -52,9 +52,13 @@ describe("DeviceDetail", () => {
     expect(screen.getByText("toggle")).toBeInTheDocument();
   });
 
-  it("calls sendAction on toggle", () => {
+  it("calls sendAction on toggle", async () => {
     render(<DeviceDetail deviceId="d1" onClose={() => {}} />);
-    fireEvent.click(screen.getByText("Turn Off"));
+    const toggle = screen.getByText("Turn Off");
+    fireEvent.click(toggle);
+    expect(toggle).toBeDisabled();
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(screen.queryByText(/Could not confirm toggle/)).not.toBeInTheDocument();
     expect(mockSendAction).toHaveBeenCalledWith("d1", "toggle");
   });
 

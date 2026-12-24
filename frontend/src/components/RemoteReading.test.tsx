@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useDeviceStore, type Device } from "../store/device-store";
 import { DeviceDetail } from "./DeviceDetail";
@@ -25,6 +25,7 @@ beforeEach(() => {
   useDeviceStore.setState({ wsConnected: true, snapshotReady: true, devices: {} });
 });
 afterEach(() => {
+  cleanup();
   vi.useRealTimers();
   useDeviceStore.setState({ wsConnected: false, snapshotReady: false, devices: {} });
 });

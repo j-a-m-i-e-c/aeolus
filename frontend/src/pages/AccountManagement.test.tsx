@@ -179,6 +179,7 @@ describe("Account management request ownership", () => {
     expect(api.mock.calls.at(-1)?.[0]).toMatch(/users$/);
     fireEvent.click(screen.getAllByTitle("Edit user")[0]);
     expect(screen.getByPlaceholderText("Leave blank to keep current")).toHaveValue("");
+    await waitFor(() => expect(screen.getByLabelText("Group assignment")).toBeEnabled());
     expect(writes()).toHaveLength(1);
   });
 
