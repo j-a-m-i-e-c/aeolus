@@ -1,12 +1,11 @@
 // frontend/src/pages/SecurityPage.tsx — Unified Security page with section tabs
 
-import { useState, useCallback } from "react";
+import { useState } from "react";
 import { Shield, Users } from "lucide-react";
 import { useAuthStore } from "../store/auth-store";
 import { PUBLIC_DEMO } from "../lib/env";
 import MqttSecurityPage from "./MqttSecurityPage";
-import { GroupManagementPage } from "./GroupManagementPage";
-import { UserManagementPage } from "./UserManagementPage";
+import { AccountManagement } from "./UsersPage";
 
 type SecuritySection = "mqtt" | "users";
 
@@ -19,11 +18,6 @@ export default function SecurityPage() {
   const user = useAuthStore((s) => s.user);
   const isAdmin = user?.role === "admin";
   const [activeSection, setActiveSection] = useState<SecuritySection>("users");
-  const [groupVersion, setGroupVersion] = useState(0);
-
-  const onGroupsChanged = useCallback(() => {
-    setGroupVersion((v) => v + 1);
-  }, []);
 
   // Public-demo sessions get a read-only view of the security model; the
   // underlying pages render without mutating controls (useReadOnlyDemo) and the
@@ -70,8 +64,7 @@ export default function SecurityPage() {
       {activeSection === "mqtt" && <MqttSecurityPage />}
       {activeSection === "users" && (
         <div className="space-y-8">
-          <GroupManagementPage onGroupsChanged={onGroupsChanged} />
-          <UserManagementPage key={groupVersion} />
+          <AccountManagement />
         </div>
       )}
     </div>

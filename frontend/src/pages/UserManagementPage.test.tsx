@@ -25,7 +25,7 @@ vi.mock("../hooks/useReadOnlyDemo", () => ({ useReadOnlyDemo: () => h.demoState.
 import { UserManagementPage } from "./UserManagementPage";
 
 function jsonRes(data: unknown, ok = true) {
-  return { ok, json: async () => data } as Response;
+  return { ok, status: ok ? 200 : 409, json: async () => data } as Response;
 }
 
 const sampleUsers: UserRecord[] = [

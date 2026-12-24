@@ -66,7 +66,6 @@ export default defineConfig({
         "src/components/TabLayout.tsx", // drag-and-drop pane layout (DnD API not in jsdom)
         "src/components/Sidebar.tsx", // nav + tab DnD (DnD API not in jsdom)
         "src/components/panes/HueControlPane.tsx", // color picker + sliders
-        "src/pages/UserManagementPage.tsx", // admin CRUD modals
         "src/pages/data-store/SettingsPanel.tsx", // config forms
         "src/pages/data-store/SetupWizard.tsx", // multi-step wizard
         "src/pages/data-store/CollectionDetail.tsx", // chart + query interaction
