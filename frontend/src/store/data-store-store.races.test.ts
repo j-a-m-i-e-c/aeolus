@@ -425,3 +425,101 @@ it.each([0, 7])("retains a newly seen live bucket and prefers a server count whe
   await listing;
   expect(state().sharedStateBuckets).toEqual([{ bucket: "b", keyCount: count || 1 }]);
 });
+
+it("does not count an edit as a new key if expansion is cancelled mid-read", async () => {
+  const original = [{ bucket: "b", keyCount: 1 }];
+  useDataStoreStore.setState({ sharedStateBuckets: original });
+  const list = deferredResponse();
+  const entries = deferredResponse();
+  const listing = state().fetchSharedStateBuckets();
+  state().selectSharedStateBucket("b");
+  const reading = state().fetchSharedStateEntries("b");
+  state().applySharedStateChange({ bucket: "b", key: "k", value: 2, timestamp: 2, deleted: false });
+  state().selectSharedStateBucket(null);
+  list(original);
+  entries([entry("k", 1)]);
+  await Promise.all([listing, reading]);
+  expect(state().sharedStateBuckets).toEqual(original);
+});
+
+it.each([
+  { name: "first sighting and deletion with other keys", initial: 0, write: true, final: 6 },
+  { name: "replacement in a collapsed bucket", initial: 1, write: true, final: 1 },
+  { name: "deletion during the first list read", initial: 0, write: false, final: 0 },
+])("checks a count once after $name", async ({ initial, write, final }) => {
+  const bucket = (keyCount: number) => keyCount ? [{ bucket: "b", keyCount }] : [];
+  useDataStoreStore.setState({ sharedStateBuckets: bucket(initial) });
+  const list = deferredResponse();
+  const check = deferredResponse();
+  const listing = state().fetchSharedStateBuckets();
+  if (write) state().applySharedStateChange({ bucket: "b", key: "k", value: 2, timestamp: 2, deleted: false });
+  state().applySharedStateChange({ bucket: "b", key: initial ? "old" : "k", timestamp: 3, deleted: true });
+  list(bucket(final || 1));
+  check(bucket(final));
+  await listing;
+  expect(state().sharedStateBuckets).toEqual(bucket(final));
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("preserves server name order when an expanded count changes", async () => {
+  useDataStoreStore.setState({ sharedStateBuckets: [{ bucket: "Z", keyCount: 1 }, { bucket: "a", keyCount: 1 }] });
+  state().selectSharedStateBucket("a");
+  const entries = deferredResponse();
+  const reading = state().fetchSharedStateEntries("a");
+  entries([entry("Z", 3), entry("a", 4)]);
+  await reading;
+  expect(state().sharedStateBuckets).toEqual([{ bucket: "Z", keyCount: 1 }, { bucket: "a", keyCount: 2 }]);
+});
+
+it("retains only live arrivals for the active query if its snapshots fail", async () => {
+  const table = deferredResponse();
+  const chart = deferredResponse();
+  const entries = deferredResponse();
+  state().selectCollection("a");
+  state().selectSharedStateBucket("b");
+  state().addRealtimeRecord("a", row("a", 1));
+  const pending = [
+    state().fetchRecords("a", { from: 2 }),
+    state().fetchChartRecords("a", { from: 2 }),
+    state().fetchSharedStateEntries("b"),
+  ];
+  state().addRealtimeRecord("a", row("a", 2));
+  state().applySharedStateChange({ bucket: "b", key: "k", value: 2, timestamp: 2, deleted: false });
+  for (const send of [table, chart, entries]) send({ error: "unavailable" }, 503);
+  await Promise.all(pending);
+  expect(state()).toMatchObject({
+    records: [row("a", 2)], recordsTotal: 1, recordsLoading: false,
+    chartRecords: [row("a", 2)], chartTotal: 1, chartLoading: false,
+    sharedStateEntries: [entry("k", 2)],
+  });
+});
+
+it("discards a count correction when a newer list has already won", async () => {
+  const list = deferredResponse();
+  const check = deferredResponse();
+  const fresh = deferredResponse();
+  const listing = state().fetchSharedStateBuckets();
+  state().applySharedStateChange({ bucket: "b", key: "k", timestamp: 3, deleted: true });
+  list([{ bucket: "b", keyCount: 1 }]);
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  const newer = state().fetchSharedStateBuckets();
+  fresh([{ bucket: "new", keyCount: 1 }]);
+  await newer;
+  check([]);
+  await listing;
+  expect(state().sharedStateBuckets).toEqual([{ bucket: "new", keyCount: 1 }]);
+});
+
+it("retains the server counts and later arrivals if the single correction fails", async () => {
+  const list = deferredResponse();
+  const check = deferredResponse();
+  const listing = state().fetchSharedStateBuckets();
+  state().applySharedStateChange({ bucket: "b", key: "k", timestamp: 3, deleted: true });
+  list([{ bucket: "b", keyCount: 5 }]);
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  state().applySharedStateChange({ bucket: "new", key: "k", timestamp: 4, deleted: false, value: 1 });
+  check({ error: "offline" }, 503);
+  await listing;
+  expect(state().sharedStateBuckets).toEqual([{ bucket: "b", keyCount: 5 }, { bucket: "new", keyCount: 1 }]);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

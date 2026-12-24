@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { useAuthStore } from "./auth-store";
 import {
-  acceptsRecord, insertChartPoint, insertRecord, liveQuery, mergeBuckets, mergeEntries, mergeRecords, withBucketCount,
+  type BucketChange, acceptsRecord, compareNames, insertChartPoint, insertRecord, liveQuery, mergeBuckets, mergeEntries, mergeRecords, withBucketCount,
 } from "./data-store-snapshot";
 import { API_URL } from "../lib/env";
 import { authFetch } from "../lib/auth-fetch";
@@ -147,7 +147,7 @@ interface DataStoreState {
   tableArrivals: DataRecord[];
   chartArrivals: DataRecord[];
   changedKeys: Map<string, number> | null;
-  changedBuckets: Set<string> | null;
+  changedBuckets: Map<string, BucketChange> | null;
   removedDuringList: Set<string> | null;
 
   // Config & status
@@ -298,7 +298,9 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
     } catch (err) {
       if (!current()) return;
       console.warn("[data-store-store] Failed to fetch records:", err);
-      set({ records: [], recordsTotal: 0, recordsLoading: false, tableArrivals: [] });
+      const arrivals = get().tableArrivals;
+      const records = arrivals.slice(0, tableQuery.limit ?? RECORDS_PAGE_SIZE);
+      set({ records, recordsTotal: arrivals.length, recordsLoading: false, tableArrivals: [] });
     }
   },
 
@@ -326,7 +328,9 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
     } catch (err) {
       if (!current()) return;
       console.warn("[data-store-store] Failed to fetch chart records:", err);
-      set({ chartRecords: [], chartTotal: 0, chartSampling: null, chartLoading: false, chartArrivals: [] });
+      const arrivals = get().chartArrivals;
+      const chartRecords = arrivals.slice(0, chartQuery.maxPoints ?? CHART_MAX_POINTS);
+      set({ chartRecords, chartTotal: arrivals.length, chartSampling: null, chartLoading: false, chartArrivals: [] });
     }
   },
 
@@ -334,14 +338,25 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   // /api/data-store/buckets aliases: Shared State is a core facility, so its API
   // must not read as a corner of historical storage (ADR-0016).
   fetchSharedStateBuckets: async () => {
-    const initial = get().sharedStateBuckets;
-    const current = beginRead("buckets", { changedBuckets: new Set() });
+    const current = beginRead("buckets", { changedBuckets: new Map() });
     try {
-      const snapshot = await request<SharedStateBucket[]>("/api/shared-state");
+      let snapshot = await request<SharedStateBucket[]>("/api/shared-state");
       if (!current()) return;
+      const changes = get().changedBuckets;
+      if (snapshot.some(row => changes?.get(row.bucket) === "uncertain")) {
+        // An ambiguous delete cannot tell us how many other keys survived.
+        // Reconcile once, even if more events arrive during that request.
+        const fallback = mergeBuckets(snapshot, get().sharedStateBuckets, changes);
+        set({ changedBuckets: new Map() });
+        try {
+          snapshot = await request<SharedStateBucket[]>("/api/shared-state");
+        } catch {
+          snapshot = fallback;
+        }
+        if (!current()) return;
+      }
       const { changedBuckets, sharedStateBuckets: live } = get();
-      const sharedStateBuckets = mergeBuckets(snapshot, initial, live, changedBuckets);
-      set({ sharedStateBuckets, changedBuckets: null });
+      set({ sharedStateBuckets: mergeBuckets(snapshot, live, changedBuckets), changedBuckets: null });
     } catch (err) {
       if (!current()) return;
       set({ changedBuckets: null });
@@ -363,13 +378,14 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
       set({
         sharedStateEntries: entries,
         sharedStateBuckets: withBucketCount(sharedStateBuckets, bucket, entries.length),
-        changedBuckets: changedBuckets && new Set(changedBuckets).add(bucket),
+        changedBuckets: changedBuckets && new Map(changedBuckets).set(bucket, "counted"),
         changedKeys: null,
       });
     } catch (err) {
       if (!current()) return;
       console.warn("[data-store-store] Failed to fetch Shared State entries:", err);
-      set({ sharedStateEntries: [], changedKeys: null });
+      const { changedKeys, sharedStateEntries } = get();
+      set({ sharedStateEntries: sharedStateEntries.filter(row => changedKeys?.has(row.key)), changedKeys: null });
     }
   },
 
@@ -416,15 +432,16 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
             // Keep the list key-ordered, matching how the server returns it, so a
             // new key does not appear in an arbitrary position.
             : [...prev.sharedStateEntries, { key, value, updatedAt: timestamp }].sort((a, b) =>
-                a.key.localeCompare(b.key),
+                compareNames(a.key, b.key),
               );
 
       // The key count only moves when a key appears or disappears, not when a
       // value is overwritten. Without the expanded entries to compare against, a
       // write to a collapsed bucket cannot be told apart from a create — so the
       // count is left alone and corrected by the next fetch, rather than guessed.
-      const keyDelta = deleted ? -1 : isExpanded && !existing ? 1 : 0;
-      const known = prev.sharedStateBuckets.some((b) => b.bucket === bucket);
+      const known = prev.sharedStateBuckets.find(b => b.bucket === bucket);
+      const complete = isExpanded && !prev.changedKeys && known?.keyCount === prev.sharedStateEntries.length;
+      const keyDelta = deleted ? -1 : complete && !existing ? 1 : 0;
 
       let sharedStateBuckets = prev.sharedStateBuckets;
       if (keyDelta !== 0 && known) {
@@ -434,16 +451,22 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
           .filter((b) => b.keyCount > 0);
       } else if (!known && !deleted) {
         sharedStateBuckets = [...prev.sharedStateBuckets, { bucket, keyCount: 1 }].sort((a, b) =>
-          a.bucket.localeCompare(b.bucket),
+          compareNames(a.bucket, b.bucket),
         );
       }
 
       const changedKeys = isExpanded && prev.changedKeys
         ? new Map(prev.changedKeys).set(key, timestamp)
         : prev.changedKeys;
-      const changedBuckets = prev.changedBuckets && known && keyDelta !== 0
-        ? new Set(prev.changedBuckets).add(bucket)
-        : prev.changedBuckets;
+      let changedBuckets = prev.changedBuckets;
+      if (changedBuckets) {
+        const previous = changedBuckets.get(bucket);
+        const reliable = known && previous !== "written" && previous !== "uncertain";
+        const change = deleted
+          ? reliable ? "counted" : "uncertain"
+          : reliable && complete ? "counted" : "written";
+        changedBuckets = new Map(changedBuckets).set(bucket, change);
+      }
       return { sharedStateEntries, sharedStateBuckets, changedKeys, changedBuckets };
     });
   },

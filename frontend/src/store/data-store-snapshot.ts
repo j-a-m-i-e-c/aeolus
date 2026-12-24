@@ -43,28 +43,37 @@ export function mergeEntries(
     if (row) merged.set(key, row);
     else merged.delete(key);
   }
-  return [...merged.values()].sort((a, b) => a.key.localeCompare(b.key));
+  return [...merged.values()].sort((a, b) => compareNames(a.key, b.key));
 }
 
-/** Keep counts learned during a list read, including the loss of a final key. */
+// Match the server's case-sensitive order when updating a list locally.
+export function compareNames(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// A socket write can be either a create or an edit. A delete after such
+// a write (or without a starting count) needs a fresh count from the server.
+export type BucketChange = "counted" | "written" | "uncertain";
+
 export function mergeBuckets(
   snapshot: SharedStateBucket[],
-  initial: SharedStateBucket[],
   live: SharedStateBucket[],
-  changed: ReadonlySet<string> | null,
+  changed: ReadonlyMap<string, BucketChange> | null,
 ): SharedStateBucket[] {
-  if (initial === live && !changed?.size) return snapshot;
-  const known = new Set(initial.map(row => row.bucket));
+  if (!changed?.size) return snapshot;
   const merged = new Map(snapshot.map(row => [row.bucket, row]));
-  for (const name of changed ?? []) merged.delete(name);
-  for (const row of live) {
-    // A first sighting on the socket proves existence but gives only a lower
-    // bound on the key count. Prefer the list's exact count when available.
-    if (changed?.has(row.bucket) || (!known.has(row.bucket) && !merged.has(row.bucket))) {
-      merged.set(row.bucket, row);
+  const current = new Map(live.map(row => [row.bucket, row]));
+  for (const [name, change] of changed) {
+    const row = current.get(name);
+    if (change === "counted") {
+      if (row) merged.set(name, row);
+      else merged.delete(name);
+    } else if (row && !merged.has(name) && change === "written") {
+      // A first sighting proves existence, but cannot override a server count.
+      merged.set(name, row);
     }
   }
-  return [...merged.values()].sort((a, b) => a.bucket.localeCompare(b.bucket));
+  return [...merged.values()].sort((a, b) => compareNames(a.bucket, b.bucket));
 }
 
 /** The expanded bucket response contains every key, including concurrent edits after merging. */
@@ -73,7 +82,7 @@ export function withBucketCount(
 ): SharedStateBucket[] {
   const others = buckets.filter(item => item.bucket !== bucket);
   if (!keyCount) return others;
-  return [...others, { bucket, keyCount }].sort((a, b) => a.bucket.localeCompare(b.bucket));
+  return [...others, { bucket, keyCount }].sort((a, b) => compareNames(a.bucket, b.bucket));
 }
 
 /** Add one live row in timestamp order. A device can backfill an older reading. */
