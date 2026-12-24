@@ -4,11 +4,12 @@
 // the Automation Pane chrome means every automation gets the same truthful history
 // without asking each custom UI to spend space re-rendering Aeolus infrastructure.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, RefreshCw, ShieldCheck, X } from "lucide-react";
 import { authFetch } from "../lib/auth-fetch";
 import { API_URL } from "../lib/env";
+import { useDeviceStore } from "../store/device-store";
 import {
   CommandExecutionCard,
   CommandProofCard,
@@ -88,6 +89,10 @@ function mergeEvidence(history: EvidenceRecord[], live: CommandActivity[]): Evid
   for (const activity of live) {
     const existing = byId.get(activity.commandId);
     if (existing) {
+      // A terminal record is final. Cached activity from before a restart must
+      // neither reopen it nor add stages absent from the durable evidence.
+      if (Number.isFinite(existing.terminalAt)) continue;
+
       // Durable history owns identity/context (intent, device names, capability
       // snapshot and the true requestedAt). The live feed is deliberately smaller,
       // so only let it advance lifecycle fields rather than spreading it over the
@@ -158,65 +163,117 @@ function formatWhen(timestamp: number): string {
   });
 }
 
-export function CommandEvidenceInspector({ open, ruleId, ruleName, onClose }: Props) {
+export function CommandEvidenceInspector(props: Props) {
+  if (!props.open || typeof document === "undefined") return null;
+  // Never show another rule's history while the new request is in flight.
+  return <EvidencePanel key={props.ruleId} {...props} />;
+}
+
+function EvidencePanel({ ruleId, ruleName, onClose }: Props) {
+  const snapshotVersion = useDeviceStore((state) => state.snapshotVersion);
+  const request = useRef<{ controller: AbortController; refreshAfter: boolean } | null>(null);
+  const liveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const liveActivity = useCommandActivityStore(
     (state) => state.activityByRule[ruleId] ?? EMPTY_ACTIVITY,
   );
   const [history, setHistory] = useState<EvidenceRecord[]>([]);
+  const [pendingBackfill, setPendingBackfill] = useState<CommandActivity[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchHistory = useCallback(async () => {
+  // A terminal event is emitted after commit. A disconnect resets the shared
+  // feed, but cannot undo a result already seen in this panel. Retain only
+  // recent results that still lack a final history row, scoped to this rule.
+  useEffect(() => {
+    const recorded = new Set(history.filter((row) => Number.isFinite(row.terminalAt)).map((row) => row.commandId));
+    setPendingBackfill((earlier) => {
+      const recent = new Map<string, CommandActivity>();
+      for (const event of [...liveActivity, ...earlier]) {
+        if (Number.isFinite(event.terminalAt) && !recorded.has(event.commandId) && !recent.has(event.commandId)) {
+          recent.set(event.commandId, event);
+        }
+      }
+      const next = [...recent.values()].slice(0, HISTORY_LIMIT);
+      return next.length === earlier.length && next.every((event, i) => event === earlier[i]) ? earlier : next;
+    });
+  }, [history, liveActivity]);
+
+  const fetchHistory = useCallback(async function refresh() {
     if (!ruleId) return;
+    // Let a slow response finish even under sustained command traffic. At most
+    // one follow-up read is needed for changes since the request began.
+    if (request.current) {
+      request.current.refreshAfter = true;
+      return;
+    }
+    const active = { controller: new AbortController(), refreshAfter: false };
+    request.current = active;
+    const { signal } = active.controller;
     setLoading(true);
-    setError(null);
     try {
       const response = await authFetch(
         `${API_URL}/api/automations/${encodeURIComponent(ruleId)}/command-evidence?limit=${HISTORY_LIMIT}`,
+        { signal },
       );
       if (!response.ok) throw new Error(`Command evidence request failed (${response.status})`);
       const body = await response.json() as { commands?: unknown };
       const commands = Array.isArray(body.commands)
         ? body.commands.filter((entry): entry is EvidenceRecord => recordId(entry) !== "")
         : [];
+      if (signal.aborted) return;
       setHistory(commands);
+      setError(null);
     } catch (err) {
+      if (signal.aborted) return;
       setError(err instanceof Error ? err.message : "Failed to load command evidence");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) {
+        request.current = null;
+        if (active.refreshAfter) void refresh();
+        else setLoading(false);
+      }
     }
   }, [ruleId]);
 
+  // A restart can settle commands before the socket reconnects, with no live
+  // transition for this browser. Refresh once on each authenticated snapshot.
   useEffect(() => {
-    if (!open) return;
     void fetchHistory();
-  }, [open, fetchHistory]);
+    return () => {
+      request.current?.controller.abort();
+      request.current = null;
+      clearTimeout(liveTimer.current);
+      liveTimer.current = undefined;
+    };
+  }, [snapshotVersion, fetchHistory]);
 
   // A lifecycle WebSocket event is emitted only after the durable write commits.
   // Refresh shortly afterwards so a brand-new live command picks up its intent,
   // capability snapshot and hardware names without waiting for the inspector to close.
   useEffect(() => {
-    if (!open || liveActivity.length === 0) return;
-    const timer = setTimeout(() => void fetchHistory(), 120);
-    return () => clearTimeout(timer);
-  }, [open, liveActivity, fetchHistory]);
+    if (liveActivity.length === 0 || liveTimer.current !== undefined) return;
+    liveTimer.current = setTimeout(() => {
+      liveTimer.current = undefined;
+      void fetchHistory();
+    }, 120);
+  }, [liveActivity, fetchHistory]);
 
   useEffect(() => {
-    if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [onClose]);
 
   const commands = useMemo(
-    () => mergeEvidence(history, liveActivity),
-    [history, liveActivity],
+    () => mergeEvidence(history, [...pendingBackfill, ...liveActivity]),
+    [history, pendingBackfill, liveActivity],
   );
   const groups = useMemo(() => groupByExecution(commands), [commands]);
-
-  if (!open || typeof document === "undefined") return null;
+  const liveInProgress = liveActivity.some((activity) =>
+    commands.some((command) => command.commandId === activity.commandId && !Number.isFinite(command.terminalAt)),
+  );
 
   return createPortal(
     <div className="fixed inset-0 z-[120] flex justify-end" role="presentation">
@@ -271,7 +328,7 @@ export function CommandEvidenceInspector({ open, ruleId, ruleName, onClose }: Pr
           <span>
             {commands.length === 0 ? "No physical commands" : `${commands.length} recent physical command${commands.length === 1 ? "" : "s"}`}
           </span>
-          {liveActivity.some((command) => command.terminalAt === undefined) && (
+          {liveInProgress && !error && (
             <span className="flex items-center gap-1.5 text-[#F59E0B]">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#F59E0B]" />
               Live command in progress
@@ -280,7 +337,12 @@ export function CommandEvidenceInspector({ open, ruleId, ruleName, onClose }: Pr
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 pb-8 pt-2">
-          {loading && history.length === 0 ? (
+          {error && commands.length > 0 && (
+            <div role="status" className="mt-3 text-xs text-[#F59E0B]">
+              History refresh failed. Displayed evidence may be out of date.
+            </div>
+          )}
+          {loading && commands.length === 0 && !error ? (
             <div className="flex h-48 items-center justify-center gap-2 text-xs text-[#6B7785]">
               <Loader2 size={15} className="animate-spin" />
               Loading command history…

@@ -54,7 +54,7 @@ export interface CommandExecutionProof {
   headline: string;
   /** Single-character status glyph, safe in any font. */
   mark: string;
-  /** Wall time from the first request to the last settlement, or `null` if unsettled. */
+  /** Wall time from the first request to the last settlement, or `null` if unsettled or interrupted. */
   durationMs: number | null;
   /** `"3 commands · 2.1 s"`, or `"3 commands"` when it has not settled. */
   summary: string;
@@ -146,12 +146,15 @@ export function commandExecutionProof(evidence: unknown): CommandExecutionProof 
 
   const provenCount = commands.filter((proof) => proof.proven).length;
   const proven = allSettled && provenCount === commands.length;
+  const interrupted = commands.some((proof) => proof.interruptionNote);
+  const failed = commands.some((proof) => proof.settled && !proof.proven && !proof.interruptionNote);
 
   // Duration spans the whole group, first request to last settlement — the elapsed
   // time of the operation, which is what an operator is judging. Only claimed once
   // everything has settled; a partial span would understate a group still running.
+  // A restart timestamp includes downtime and cannot establish operation duration.
   const durationMs =
-    allSettled && firstRequestedAt !== null && lastTerminalAt !== null
+    allSettled && !interrupted && firstRequestedAt !== null && lastTerminalAt !== null
       ? Math.max(0, lastTerminalAt - firstRequestedAt)
       : null;
 
@@ -178,7 +181,7 @@ export function commandExecutionProof(evidence: unknown): CommandExecutionProof 
     proven,
     provenCount,
     headline: !allSettled ? "IN FLIGHT" : `${provenCount} OF ${commands.length} PROVEN`,
-    mark: !allSettled ? "○" : proven ? "✓" : "✕",
+    mark: !allSettled ? "○" : proven ? "✓" : failed ? "✕" : "?",
     durationMs,
     summary,
   };

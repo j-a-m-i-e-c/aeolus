@@ -102,6 +102,12 @@ export function CommandProofCard({ evidence, label = "Last command", defaultExpa
         <div style={{ color: tokens.color.textSecondary, fontSize: 10.5, marginTop: 2 }}>{proof.chain}</div>
       )}
 
+      {proof.interruptionNote && (
+        <div style={{ color: tokens.color.warning, fontSize: 10.5, marginTop: 3 }}>
+          {proof.interruptionNote}
+        </div>
+      )}
+
       {proof.clampNote !== "" && (
         <div style={{ color: tokens.color.warning, fontSize: 10.5, marginTop: 3 }}>{proof.clampNote}</div>
       )}

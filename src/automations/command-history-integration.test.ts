@@ -182,7 +182,17 @@ describe("command outcome when durable recording fails", () => {
     expect(tracker.size).toBe(0);
     // Existing restart policy is unchanged. It cannot recover the unsaved observation.
     expect(store.reconcileInterrupted(Date.now())).toBe(1);
-    expect(store.get(commandId)).toMatchObject({ lifecycleState: "FAILED", failureKind: "interrupted" });
+    const recovered = store.get(commandId)!;
+    expect(recovered).toMatchObject({
+      lifecycleState: "FAILED", failureKind: "interrupted", success: false,
+      error: "Aeolus restarted with no final outcome recorded for this command",
+    });
+    expect(recovered.transitions.slice(0, -1)).toEqual(record.transitions);
+    expect(recovered.transitions.at(-1)).toMatchObject({
+      fromState: "ACKNOWLEDGED", toState: "FAILED",
+      details: { reason: "The final outcome was not recorded before restart. Aeolus did not replay the command." },
+    });
+    expect(store.reconcileInterrupted(Date.now())).toBe(0);
     expect(executeActionMock).toHaveBeenCalledOnce();
   });
 

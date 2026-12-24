@@ -113,13 +113,20 @@ export function connectWebSocket(): void {
   socket.onclose = () => {
     if (ws !== socket) return;
     ws = null;
-    useDeviceStore.getState().setWsConnected(false);
+    endLiveSession();
     scheduleReconnect();
   };
 
   socket.onerror = () => {
     socket.close();
   };
+}
+
+function endLiveSession(): void {
+  // The next connection may miss the final transition. Do not carry a stale
+  // in-progress signal across sessions. Saved history is fetched separately.
+  useCommandActivityStore.setState({ activityByRule: {} });
+  useDeviceStore.getState().setWsConnected(false);
 }
 
 function scheduleReconnect(): void {
@@ -139,5 +146,5 @@ export function disconnectWebSocket(): void {
   ws = null;
   socket?.close();
   useDeviceStore.getState().setDataWriteWarning(false);
-  useDeviceStore.getState().setWsConnected(false);
+  endLiveSession();
 }

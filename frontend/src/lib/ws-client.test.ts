@@ -26,6 +26,7 @@ vi.mock("../store/configuration-invalidation-store", () => ({
 
 import { connectWebSocket, disconnectWebSocket } from "./ws-client";
 import { useDeviceStore, type Device } from "../store/device-store";
+import { useCommandActivityStore } from "../store/command-activity-store";
 import { useAutomationStateStore } from "../store/automation-state-store";
 import { clearRememberedMutations, rememberLocalMutation } from "./mutation-id";
 
@@ -73,6 +74,7 @@ describe("ws-client", () => {
     (globalThis as unknown as { WebSocket: unknown }).WebSocket = MockWebSocket;
     useDeviceStore.setState({ devices: {}, wsConnected: false, mqttMessages: [], automationEvents: [], deviceHistory: {} });
     useAutomationStateStore.setState({ stateByRule: {} });
+    useCommandActivityStore.setState({ activityByRule: {} });
   });
 
   afterEach(() => {
@@ -133,6 +135,33 @@ describe("ws-client", () => {
     store().setDevices(cached, { initialVersion });
     expect(store().devices).toEqual({});
     disconnectWebSocket();
+  });
+
+  it("stops showing stale command activity when a connection ends and ignores late socket events", () => {
+    const activity = () => useCommandActivityStore.getState().activityByRule;
+    const message = {
+      type: "command-lifecycle",
+      data: {
+        ruleId: "r1", commandId: "old", targetDeviceId: "pump", actionType: "start",
+        effectiveTier: "observed", state: "ACKNOWLEDGED", timestamp: 1000, terminal: false,
+      },
+    };
+    connectWebSocket();
+    const old = latest();
+    old.open();
+    old.message(message);
+    expect(activity().r1?.[0]?.lifecycleState).toBe("ACKNOWLEDGED");
+    old.fireClose();
+    expect(activity()).toEqual({});
+
+    vi.advanceTimersByTime(3000);
+    latest().open();
+    latest().message({ ...message, data: { ...message.data, commandId: "new" } });
+    old.message(message);
+    old.fireClose();
+    expect(activity().r1?.map((command) => command.commandId)).toEqual(["new"]);
+    disconnectWebSocket();
+    expect(activity()).toEqual({});
   });
 
   it("applies a snapshot message to the device store", () => {

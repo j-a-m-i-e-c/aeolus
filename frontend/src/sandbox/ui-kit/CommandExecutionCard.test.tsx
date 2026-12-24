@@ -158,6 +158,39 @@ describe("CommandExecutionCard", () => {
     expect(screen.getByText("exec-cue")).toBeTruthy();
   });
 
+  it("shows an interrupted member in both views and excludes downtime from the summary", () => {
+    const interrupted = lightingCommand({
+      lifecycleState: "FAILED", success: false, failureKind: "interrupted",
+      transitions: [...lightingCommand().transitions.slice(0, 3), transition("FAILED", 2_400)],
+    });
+    render(<CommandExecutionCard evidence={cue({ commands: [interrupted, effectCommand()] })} />);
+
+    expect(screen.getByText("? 1 OF 2 PROVEN")).toBeInTheDocument();
+    expect(screen.getByText("2 commands")).toBeInTheDocument();
+    expect(screen.getByText("? INTERRUPTED")).toBeInTheDocument();
+    expect(screen.getByText(/Final outcome unknown after restart/)).toHaveTextContent("ACKNOWLEDGED");
+
+    fireEvent.click(screen.getByRole("button", { name: "View proof" }));
+    expect(screen.getByText(/Final outcome unknown after restart/)).toBeInTheDocument();
+    expect(screen.getByText("Lighting Desk acknowledged the command")).toBeInTheDocument();
+    expect(screen.queryByText("Never proven")).toBeNull();
+  });
+
+  it("keeps a genuine failure visible alongside an interruption", () => {
+    const interrupted = lightingCommand({
+      lifecycleState: "FAILED", success: false, failureKind: "interrupted",
+      transitions: [transition("REQUESTED", 1_000), transition("FAILED", 2_400)],
+    });
+    const failed = effectCommand({
+      lifecycleState: "FAILED", success: false, failureKind: "dispatch",
+      transitions: [transition("REQUESTED", 2_500), transition("FAILED", 3_100)],
+    });
+    render(<CommandExecutionCard evidence={cue({ commands: [interrupted, failed] })} />);
+    expect(screen.getByText("✕ 0 OF 2 PROVEN")).toBeInTheDocument();
+    expect(screen.getByText("? INTERRUPTED")).toBeInTheDocument();
+    expect(screen.getByText("Dispatch failed")).toBeInTheDocument();
+  });
+
   it("reports a partial cue as partial", () => {
     const failed = effectCommand({
       lifecycleState: "TIMED_OUT",

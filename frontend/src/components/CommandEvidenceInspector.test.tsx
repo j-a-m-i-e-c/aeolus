@@ -52,6 +52,7 @@ vi.mock("../sandbox/ui-kit", () => ({
 }));
 
 import { CommandEvidenceInspector } from "./CommandEvidenceInspector";
+import { useDeviceStore } from "../store/device-store";
 import { useCommandActivityStore, type CommandActivity } from "../store/command-activity-store";
 
 /** A durable REST record, rich in the context the live feed does not carry. */
@@ -113,9 +114,19 @@ function renderInspector(props: Partial<React.ComponentProps<typeof CommandEvide
 /** Attributes of the rendered proof cards, in render order. */
 const proofCards = () => screen.queryAllByTestId("proof-card");
 
+// Live cards are visible before the first history response. Wait for a field
+// available only in the saved record before checking the merged result.
+async function waitForRecordedCommand() {
+  await waitFor(() => {
+    expect(proofCards()).toHaveLength(1);
+    expect(proofCards()[0]!.dataset.intent).toBe("Open the header valve");
+  });
+}
+
 describe("CommandEvidenceInspector", () => {
   beforeEach(() => {
     mockAuthFetch.mockReset();
+    useDeviceStore.setState({ snapshotVersion: 0 });
     useCommandActivityStore.setState({ activityByRule: {} });
   });
 
@@ -188,6 +199,119 @@ describe("CommandEvidenceInspector", () => {
       await waitFor(() => expect(mockAuthFetch).toHaveBeenCalledTimes(2));
       expect(proofCards()).toHaveLength(1);
       expect(screen.queryByText("bridge down")).not.toBeInTheDocument();
+      expect(await screen.findByText(/evidence may be out of date/i)).toBeInTheDocument();
+    });
+
+    it("refreshes on a new socket snapshot and ignores an older response delivered afterwards", async () => {
+      let finish!: (response: unknown) => void;
+      mockAuthFetch.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+      renderInspector();
+      await waitFor(() => expect(mockAuthFetch).toHaveBeenCalledTimes(1));
+
+      respondWith([durable({
+        lifecycleState: "FAILED", failureKind: "interrupted", terminalAt: 3_000, success: false,
+      })]);
+      act(() => useDeviceStore.getState().setDevices({}, "snapshot"));
+      await waitFor(() => expect(proofCards()[0]?.dataset.failureKind).toBe("interrupted"));
+
+      await act(async () => {
+        finish({ ok: true, json: async () => ({ commands: [durable()] }) });
+      });
+      expect(proofCards()[0]?.dataset.failureKind).toBe("interrupted");
+      expect(mockAuthFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("finishes a slow reconnect refresh during sustained activity and combines follow-up requests", async () => {
+      vi.useFakeTimers();
+      respondWith([durable({ lifecycleState: "ACKNOWLEDGED" })]);
+      renderInspector();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(proofCards()[0]?.dataset.lifecycle).toBe("ACKNOWLEDGED");
+
+      const interrupted = durable({
+        lifecycleState: "FAILED", terminalAt: 3_000, success: false, failureKind: "interrupted",
+      });
+      mockAuthFetch.mockImplementation(() => new Promise((resolve) => {
+        setTimeout(() => resolve({ ok: true, json: async () => ({ commands: [interrupted] }) }), 370);
+      }));
+      act(() => useDeviceStore.getState().setDevices({}, "snapshot"));
+      for (let i = 0; i < 2; i++) {
+        setLive([live({ commandId: `new-${i}`, executionId: "new-run" })]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      }
+
+      const original = proofCards().find((card) => card.dataset.command === "cmd-1");
+      expect(original?.dataset.failureKind).toBe("interrupted");
+      expect(mockAuthFetch).toHaveBeenCalledTimes(3); // initial, reconnect, one follow-up
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(mockAuthFetch).toHaveBeenCalledTimes(3);
+      expect(screen.getByLabelText("Refresh command evidence")).toBeEnabled();
+    });
+
+    it("refreshes during a burst even if events arrive faster than the delay", async () => {
+      vi.useFakeTimers();
+      respondWith([durable()]);
+      renderInspector();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      for (let i = 0; i < 4; i++) {
+        setLive([live({ commandId: `new-${i}` })]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(40); });
+      }
+      expect(mockAuthFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it("retains a live terminal result across disconnect and failed refresh until history confirms it", async () => {
+      vi.useFakeTimers();
+      respondWith([durable({ lifecycleState: "ACKNOWLEDGED" })]);
+      renderInspector();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      setLive([live({ lifecycleState: "OBSERVED", terminalAt: 2_000, success: true })]);
+      expect(proofCards()[0]?.dataset.lifecycle).toBe("OBSERVED");
+      mockAuthFetch.mockRejectedValue(new Error("connection lost"));
+      setLive([]);
+      expect(proofCards()[0]?.dataset.lifecycle).toBe("OBSERVED");
+
+      act(() => useDeviceStore.getState().setDevices({}, "snapshot"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText(/evidence may be out of date/i)).toBeInTheDocument();
+      expect(proofCards()[0]?.dataset.lifecycle).toBe("OBSERVED");
+      expect(proofCards()[0]?.dataset.intent).toBe("Open the header valve");
+      expect(proofCards()[0]?.dataset.success).toBe("true");
+
+      respondWith([durable({
+        lifecycleState: "OBSERVED", terminalAt: 2_000, success: true, intent: "Final saved intent",
+        transitions: [{ toState: "OBSERVED", timestamp: 2_000, detail: "meter reading" }],
+      })]);
+      fireEvent.click(screen.getByLabelText("Refresh command evidence"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(proofCards()[0]?.dataset.intent).toBe("Final saved intent");
+      expect(proofCards()[0]?.dataset.transitions).toContain("meter reading");
+      expect(screen.queryByText(/evidence may be out of date/i)).toBeNull();
+    });
+
+    it("displays live evidence during overlapping failed reads even without any saved rows", async () => {
+      vi.useFakeTimers();
+      mockAuthFetch.mockImplementation(() => new Promise((_, reject) => {
+        setTimeout(() => reject(new Error("history unavailable")), 370);
+      }));
+      renderInspector();
+      for (let i = 0; i < 3; i++) {
+        setLive([live({ commandId: `done-${i}`, executionId: `exec-${i}`, terminalAt: 2_000, success: true })]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      }
+      expect(screen.getByText(/evidence may be out of date/i)).toBeInTheDocument();
+      expect(screen.queryByText(/Loading command history/)).toBeNull();
+      expect(proofCards().some((card) => card.dataset.command === "done-2")).toBe(true);
+    });
+
+    it("clears the previous rule's evidence while loading the next one", async () => {
+      respondWith([durable()]);
+      const { rerender } = renderInspector();
+      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      mockAuthFetch.mockReturnValue(new Promise(() => {}));
+      rerender(<CommandEvidenceInspector open ruleId="rule-2" ruleName="Other" onClose={vi.fn()} />);
+      expect(proofCards()).toHaveLength(0);
     });
 
     it("re-fetches when the refresh control is used", async () => {
@@ -252,6 +376,43 @@ describe("CommandEvidenceInspector", () => {
   });
 
   describe("merging the live feed over the durable snapshot", () => {
+    it("keeps the restart verdict and recorded stages despite stale live activity", async () => {
+      const transitions = [
+        { toState: "REQUESTED", timestamp: 1_000 },
+        { toState: "DISPATCHED", timestamp: 1_050 },
+        { toState: "FAILED", timestamp: 3_000 },
+      ];
+      respondWith([durable({
+        lifecycleState: "FAILED", terminalAt: 3_000, success: false, failureKind: "interrupted", transitions,
+      })]);
+      setLive([live({
+        lifecycleState: "ACKNOWLEDGED",
+        transitions: [{ toState: "ACKNOWLEDGED", timestamp: 2_000 }],
+      })]);
+      renderInspector();
+
+      await waitFor(() => expect(proofCards()[0]?.dataset.terminal).toBe("3000"));
+      const card = proofCards()[0]!;
+      expect(card.dataset.lifecycle).toBe("FAILED");
+      expect(card.dataset.failureKind).toBe("interrupted");
+      expect(card.dataset.transitions).toBe(JSON.stringify(transitions));
+      expect(screen.queryByText("Live command in progress")).not.toBeInTheDocument();
+    });
+
+    it("keeps terminal REST success when a conflicting live failure arrives", async () => {
+      respondWith([durable({ lifecycleState: "OBSERVED", terminalAt: 2_000, success: true })]);
+      renderInspector();
+      await waitFor(() => expect(proofCards()[0]?.dataset.terminal).toBe("2000"));
+      setLive([live({
+        lifecycleState: "FAILED", terminalAt: 3_000, success: false, failureKind: "not-observed",
+      })]);
+
+      const card = proofCards()[0]!;
+      expect(card.dataset.lifecycle).toBe("OBSERVED");
+      expect(card.dataset.success).toBe("true");
+      expect(card.dataset.failureKind).toBe("");
+    });
+
     it("advances lifecycle fields without discarding recorded intent", async () => {
       respondWith([durable()]);
       setLive([
@@ -263,7 +424,7 @@ describe("CommandEvidenceInspector", () => {
       ]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       const card = proofCards()[0]!;
       expect(card.dataset.lifecycle).toBe("OBSERVED");
       expect(card.dataset.terminal).toBe("2500");
@@ -285,7 +446,7 @@ describe("CommandEvidenceInspector", () => {
       ]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       const card = proofCards()[0]!;
       expect(card.dataset.failureKind).toBe("not-observed");
       expect(card.dataset.error).toBe("tachometer never reached speed");
@@ -321,7 +482,7 @@ describe("CommandEvidenceInspector", () => {
       setLive([live({ executionId: "exec-live" })]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       expect(proofCards()[0]!.dataset.execution).toBe("exec-live");
     });
 
@@ -330,7 +491,7 @@ describe("CommandEvidenceInspector", () => {
       setLive([live({ executionId: "exec-live" })]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       expect(proofCards()[0]!.dataset.execution).toBe("exec-durable");
     });
 
@@ -360,7 +521,7 @@ describe("CommandEvidenceInspector", () => {
       ]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       const transitions = JSON.parse(proofCards()[0]!.dataset.transitions!);
       expect(transitions).toHaveLength(2);
       // The repeat did not erase the richer durable copy.
@@ -375,7 +536,7 @@ describe("CommandEvidenceInspector", () => {
       setLive([live({ transitions: [{ toState: "ACKNOWLEDGED", timestamp: 2_000 }] })]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       const transitions = JSON.parse(proofCards()[0]!.dataset.transitions!);
       expect(transitions.map((t: { toState: string }) => t.toState)).toEqual([
         "ACKNOWLEDGED",
@@ -398,7 +559,7 @@ describe("CommandEvidenceInspector", () => {
       setLive([live({ transitions: [] })]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       const transitions = JSON.parse(proofCards()[0]!.dataset.transitions!);
       expect(transitions).toHaveLength(1);
     });
@@ -408,7 +569,7 @@ describe("CommandEvidenceInspector", () => {
       setLive([live({ transitions: [{ toState: "OBSERVED", timestamp: 2_000 }] })]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       const transitions = JSON.parse(proofCards()[0]!.dataset.transitions!);
       expect(transitions).toEqual([{ toState: "OBSERVED", timestamp: 2_000 }]);
     });
@@ -427,7 +588,7 @@ describe("CommandEvidenceInspector", () => {
       setLive([live({ transitions: [] })]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       const transitions = JSON.parse(proofCards()[0]!.dataset.transitions!);
       expect(transitions[0].toState).toBe("REQUESTED");
     });
