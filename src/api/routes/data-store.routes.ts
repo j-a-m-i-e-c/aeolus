@@ -365,6 +365,10 @@ export function createDataStoreRoutes(
 
   // ─── Export Endpoints ──────────────────────────────────────────────────────
 
+  // One router per server. Keep the slot through transfer, while the snapshot
+  // is still in memory. Never reveal activity to a caller without read access.
+  let exportActive = false;
+
   /** GET /collections/:name/export — export all records as CSV (requires collection read access) */
   router.get("/collections/:name/export", asyncHandler(async (req, res) => {
     const name = req.params.name as string;
@@ -373,10 +377,15 @@ export function createDataStoreRoutes(
       return;
     }
 
+    if (exportActive) {
+      res.status(503).json({ code: "CSV_EXPORT_BUSY", error: "Another CSV export is in progress." });
+      return;
+    }
     const client = new AbortController();
     const signal = shutdown ? AbortSignal.any([shutdown, client.signal]) : client.signal;
     const disconnect = () => { if (!res.writableFinished) client.abort(); };
     res.once("close", disconnect);
+    exportActive = true;
     try {
       const snapshot = await dataStore.exportSnapshot(name, signal);
       signal.throwIfAborted();
@@ -392,6 +401,7 @@ export function createDataStoreRoutes(
       if (signal.aborted || res.headersSent || res.destroyed) res.destroy();
       else throw error;
     } finally {
+      exportActive = false;
       res.off("close", disconnect);
     }
   }));

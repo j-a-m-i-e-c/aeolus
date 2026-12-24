@@ -589,6 +589,7 @@ describe("data-store.routes", () => {
       expect(res.status).toBe(500);
       expect(res.headers["content-disposition"]).toBeUndefined();
       expect(res.headers["content-type"]).toContain("application/json");
+      expect((await request(app, "GET", "/api/data-store/collections/sensors/export")).status).toBe(200);
     });
 
     it.each(["disconnect", "shutdown"])("stops a pending scan on %s before headers", async reason => {
@@ -616,10 +617,16 @@ describe("data-store.routes", () => {
           signal: client.signal,
         });
         const scan = await started;
+        const busy = await request(exporting, "GET", "/api/data-store/collections/sensors/export");
         if (reason === "disconnect") client.abort();
         else shutdown.abort();
         await expect(pending).rejects.toThrow();
         await vi.waitFor(() => expect(scan.aborted).toBe(true));
+        expect(busy.status).toBe(503);
+        expect(mockDataStore.exportSnapshot).toHaveBeenCalledTimes(1);
+        if (reason === "disconnect") {
+          expect((await request(exporting, "GET", "/api/data-store/collections/sensors/export")).status).toBe(200);
+        }
       } finally {
         server.close();
         server.closeAllConnections();
