@@ -15,9 +15,6 @@ import "@fontsource/jetbrains-mono/500.css";
 // the host CSP allows font-src 'self', and @fontsource emits woff2 into /assets.
 import "@fontsource/manrope/700.css";
 import "./index.css";
-// Configure Monaco to load from the bundled package (no CDN) — must run before
-// any editor mounts.
-import "./lib/monaco-setup";
 
 // Register external dependencies as globals so dynamically loaded UI modules
 // can resolve React imports without bundling their own copy.

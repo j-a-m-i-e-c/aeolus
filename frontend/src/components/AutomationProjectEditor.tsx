@@ -25,6 +25,8 @@ import { API_URL } from "../lib/env";
 import { eventLibFor, eventTypes, runtimeAliases } from "../lib/event-types";
 import { automationProjectModelUri } from "../lib/automation-project-model";
 import { revealReportedPosition } from "../lib/monaco-reveal";
+// Configure the self-hosted loader and workers before the first editor mounts.
+// Keep this import here so dashboard and status views never load Monaco.
 import "../lib/monaco-setup";
 import type { TranspileError } from "./automation-authoring";
 import { SnippetPicker } from "./SnippetPicker";

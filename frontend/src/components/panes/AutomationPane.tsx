@@ -1,6 +1,6 @@
 // frontend/src/components/panes/AutomationPane.tsx — Self-contained automation pane (setup / status / editing)
 
-import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   Power,
   PowerOff,
@@ -14,7 +14,7 @@ import {
   History,
 } from "lucide-react";
 import { authFetch } from "../../lib/auth-fetch";
-const AutomationProjectEditor = lazy(() => import("../AutomationProjectEditor").then(m => ({ default: m.AutomationProjectEditor })));
+import { DeferredProjectEditor } from "../DeferredProjectEditor";
 import type { AutomationProjectSource } from "../AutomationProjectEditor";
 import { bindingsFor } from "../events/bindings-access";
 import { FlowDiagram } from "../FlowDiagram";
@@ -762,31 +762,29 @@ export function AutomationPane({ config, paneId }: Props) {
         {draft.savedAt && !draft.recovery && <div role="status" className="text-[10px] text-[#73D99A]">Local recovery draft saved {new Date(draft.savedAt).toLocaleTimeString()}</div>}
         {draft.storageError && <div role="alert" className="text-xs text-amber-400">Local draft storage unavailable. Save or copy your changes before leaving.</div>}
         <div className="flex-1 min-h-0">
-          <Suspense fallback={<div className="h-full flex items-center justify-center text-xs text-[#6B7785]">Loading project editor…</div>}>
-            <AutomationProjectEditor
-              eventTrigger={triggerType === "events"}
-              project={projectSource}
-              projectKey={rule?.id || ruleId || paneId || "new-automation"}
-              onChange={setProjectSource}
-              onSave={isPublicVisitor && !isDemoDraft ? undefined : mode === "setup" ? handleSave : handleUpdate}
-              errors={errors}
-              readOnly={isPublicVisitor && !isDemoDraft}
-              liveState={ruleState}
-              // Admin-only, and never in the public demo, where the server refuses
-              // every Project API management route to every session.
-              endpoints={mode === "editing" && rule?.id && isAdmin && !PUBLIC_DEMO ? {
-                automationId: rule.id,
-                savedRevision: serverRevisionAtOpen.current,
-                unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
-              } : undefined}
-              // The same boundary: a saved automation, a real admin, never the public demo.
-              bindings={bindingsFor(mode === "editing" ? rule?.id : null, {
-                isAdmin,
-                publicDemo: PUBLIC_DEMO,
-                unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
-              })}
-            />
-          </Suspense>
+          <DeferredProjectEditor
+            eventTrigger={triggerType === "events"}
+            project={projectSource}
+            projectKey={rule?.id || ruleId || paneId || "new-automation"}
+            onChange={setProjectSource}
+            onSave={isPublicVisitor && !isDemoDraft ? undefined : mode === "setup" ? handleSave : handleUpdate}
+            errors={errors}
+            readOnly={isPublicVisitor && !isDemoDraft}
+            liveState={ruleState}
+            // Admin-only, and never in the public demo, where the server refuses
+            // every Project API management route to every session.
+            endpoints={mode === "editing" && rule?.id && isAdmin && !PUBLIC_DEMO ? {
+              automationId: rule.id,
+              savedRevision: serverRevisionAtOpen.current,
+              unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
+            } : undefined}
+            // The same boundary: a saved automation, a real admin, never the public demo.
+            bindings={bindingsFor(mode === "editing" ? rule?.id : null, {
+              isAdmin,
+              publicDemo: PUBLIC_DEMO,
+              unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
+            })}
+          />
         </div>
 
         <div className="flex items-center justify-end gap-2 shrink-0">

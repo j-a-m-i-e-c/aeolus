@@ -12,7 +12,7 @@
 // device. A tier is chosen per call in Logic via `devices.action(..., { tier })`, or
 // omitted so each device resolves to the strongest level it can actually prove.
 
-import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { motion } from "framer-motion";
 import {
   Plus,
@@ -26,7 +26,7 @@ import {
   Download,
   PackageCheck,
 } from "lucide-react";
-const AutomationProjectEditor = lazy(() => import("./AutomationProjectEditor").then(m => ({ default: m.AutomationProjectEditor })));
+import { DeferredProjectEditor } from "./DeferredProjectEditor";
 import type { AutomationProjectSource } from "./AutomationProjectEditor";
 import { bindingsFor } from "./events/bindings-access";
 import { AutomationAuthoringFields } from "./AutomationAuthoringFields";
@@ -503,28 +503,26 @@ export function AutomationsPage() {
               />
             </div>
 
-            <Suspense fallback={<div className="flex items-center justify-center h-64 text-neutral-500">Loading editor...</div>}>
-              <div className="h-[420px]">
-                <AutomationProjectEditor
-                  eventTrigger={triggerType === "events"}
-                  project={projectSource}
-                  projectKey={editingRuleId || `new-automation-${newProjectSession}`}
-                  onChange={setProjectSource}
-                  onSave={saveScript}
-                  errors={transpileErrors}
-                  endpoints={editingRuleId && isAdmin && !PUBLIC_DEMO ? {
-                    automationId: editingRuleId,
-                    savedRevision: serverRevisionAtOpen.current,
-                    unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
-                  } : undefined}
-                  bindings={bindingsFor(editingRuleId, {
-                    isAdmin,
-                    publicDemo: PUBLIC_DEMO,
-                    unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
-                  })}
-                />
-              </div>
-            </Suspense>
+            <div className="h-[420px]">
+              <DeferredProjectEditor
+                eventTrigger={triggerType === "events"}
+                project={projectSource}
+                projectKey={editingRuleId || `new-automation-${newProjectSession}`}
+                onChange={setProjectSource}
+                onSave={saveScript}
+                errors={transpileErrors}
+                endpoints={editingRuleId && isAdmin && !PUBLIC_DEMO ? {
+                  automationId: editingRuleId,
+                  savedRevision: serverRevisionAtOpen.current,
+                  unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
+                } : undefined}
+                bindings={bindingsFor(editingRuleId, {
+                  isAdmin,
+                  publicDemo: PUBLIC_DEMO,
+                  unsavedChanges: savedProjectJson.current !== null && JSON.stringify(projectSource) !== savedProjectJson.current,
+                })}
+              />
+            </div>
 
             {transpileErrors.length > 0 && (
               <div className="bg-[#EF4444]/10 border border-[#EF4444]/30 rounded-lg p-3 space-y-1">
