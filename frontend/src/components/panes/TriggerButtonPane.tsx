@@ -11,12 +11,27 @@ interface Props {
   config: PaneConfig;
 }
 
-export function TriggerButtonPane({ config }: Props) {
-  const triggerName = (config.triggerName as string) || "my-trigger";
-  return <TriggerButton key={triggerName} triggerName={triggerName} config={config} />;
+// Dot segments are normalised by the URL parser even when percent encoded.
+// Reject unrepresentable names before a click can reach a different route.
+function triggerUrl(name: string): string | undefined {
+  if (!name.trim() || name === "." || name === "..") return;
+  try {
+    return `${API_URL}/api/automations/trigger/${encodeURIComponent(name)}`;
+  } catch {
+    return; // A lone UTF-16 surrogate cannot be sent as a URL segment.
+  }
 }
 
-function TriggerButton({ triggerName, config }: Props & { triggerName: string }) {
+export function TriggerButtonPane({ config }: Props) {
+  const { triggerName = "my-trigger" } = config;
+  const url = typeof triggerName === "string" ? triggerUrl(triggerName) : undefined;
+  if (!url || typeof triggerName !== "string") {
+    return <p role="alert" className="p-4 text-sm text-amber-300">Invalid trigger name. Check the button configuration.</p>;
+  }
+  return <TriggerButton key={triggerName} triggerName={triggerName} url={url} config={config} />;
+}
+
+function TriggerButton({ triggerName, url, config }: Props & { triggerName: string; url: string }) {
   const label = (config.label as string) || triggerName;
   const color = (config.color as string) || "primary";
   const payload = config.payload as Record<string, unknown> | undefined;
@@ -35,13 +50,13 @@ function TriggerButton({ triggerName, config }: Props & { triggerName: string })
     setStatus("pending");
     setFailed(false);
     try {
-      const response = await authFetch(`${API_URL}/api/automations/trigger/${triggerName}`, {
+      const response = await authFetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload ?? {}),
       });
       const result = response.ok ? await response.json() : null;
-      if (result?.success === true) setLastFired(Date.now());
+      if (result?.success === true && result.trigger === triggerName) setLastFired(Date.now());
       else setFailed(true);
     } catch {
       setFailed(true);
