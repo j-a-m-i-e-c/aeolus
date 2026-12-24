@@ -1,7 +1,7 @@
 // frontend/src/components/CommandPalette.test.tsx — Unit tests for command palette
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 
 vi.mock("../store/device-store", () => ({
   useDeviceStore: (selector: (s: { devices: Record<string, unknown> }) => unknown) =>
@@ -36,7 +36,7 @@ describe("CommandPalette", () => {
   beforeEach(() => {
     onSelectDevice.mockReset();
     mockPublishMqtt.mockReset();
-    mockPublishMqtt.mockResolvedValue({ success: true });
+    mockPublishMqtt.mockResolvedValue({ success: true, topic: "home/test" });
   });
 
   function openPalette() {
@@ -124,6 +124,69 @@ describe("CommandPalette", () => {
     fireEvent.click(screen.getByText("Publish to home/test"));
     await waitFor(() => expect(mockPublishMqtt).toHaveBeenCalledWith("home/test", "test-payload"));
     vi.restoreAllMocks();
+  });
+
+  it("keeps a reopened search when a previous publish settles and blocks duplicate prompts", async () => {
+    const prompt = vi.spyOn(window, "prompt").mockReturnValue("payload");
+    let finish!: () => void;
+    mockPublishMqtt.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ success: true, topic: "home/test" }); }));
+    render(<CommandPalette onSelectDevice={onSelectDevice} />);
+    openPalette();
+    const input = screen.getByPlaceholderText(/search devices/i);
+    fireEvent.change(input, { target: { value: "home/test" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "Enter", repeat: true });
+    fireEvent.click(screen.getByText("Publish to home/test"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    openPalette();
+    fireEvent.change(screen.getByPlaceholderText(/search devices/i), { target: { value: "Bedroom" } });
+    await act(async () => finish());
+    expect(mockPublishMqtt).toHaveBeenCalledTimes(1);
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(screen.getByPlaceholderText(/search devices/i)).toHaveValue("Bedroom");
+    prompt.mockRestore();
+  });
+
+  it("does not treat an invalid receipt as success or discard the query", async () => {
+    const prompt = vi.spyOn(window, "prompt").mockReturnValue("private");
+    mockPublishMqtt.mockResolvedValueOnce({ success: false });
+    render(<CommandPalette onSelectDevice={onSelectDevice} />);
+    openPalette();
+    const input = screen.getByPlaceholderText(/search devices/i);
+    fireEvent.change(input, { target: { value: "home/test" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not confirm/i);
+    expect(input).toHaveValue("home/test");
+    expect(mockPublishMqtt).toHaveBeenCalledTimes(1);
+    prompt.mockRestore();
+  });
+
+  it("handles rejection without displaying the payload and releases the control for a deliberate retry", async () => {
+    const prompt = vi.spyOn(window, "prompt").mockReturnValue("private");
+    mockPublishMqtt.mockRejectedValueOnce(new Error("private"));
+    render(<CommandPalette onSelectDevice={onSelectDevice} />);
+    openPalette();
+    const input = screen.getByPlaceholderText(/search devices/i);
+    fireEvent.change(input, { target: { value: "home/test" } });
+    fireEvent.keyDown(input, { key: "Enter", repeat: true });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(prompt).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Publish to home/ }));
+    expect(await screen.findByRole("alert")).not.toHaveTextContent("private");
+    expect(mockPublishMqtt).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: /Publish to home/ }));
+    await waitFor(() => expect(screen.queryByPlaceholderText(/search devices/i)).not.toBeInTheDocument());
+    expect(mockPublishMqtt).toHaveBeenCalledTimes(2);
+    prompt.mockRestore();
+  });
+
+  it("ignores a reentrant Enter while closing for a device selection", () => {
+    render(<CommandPalette onSelectDevice={onSelectDevice} />);
+    openPalette();
+    const input = screen.getByPlaceholderText(/search devices/i);
+    onSelectDevice.mockImplementationOnce(() => fireEvent.keyDown(input, { key: "Enter" }));
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSelectDevice).toHaveBeenCalledTimes(1);
   });
 
   it("does not publish when prompt is cancelled", async () => {

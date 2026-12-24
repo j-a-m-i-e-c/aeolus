@@ -70,7 +70,7 @@ export async function sendAction(deviceId: string, type: string, params?: Record
 }
 
 export async function publishMqtt(topic: string, payload: string) {
-  return request<{ success: boolean }>("/api/mqtt/publish", {
+  return request<{ success: boolean; topic: string }>("/api/mqtt/publish", {
     method: "POST",
     body: JSON.stringify({ topic, payload }),
   });
