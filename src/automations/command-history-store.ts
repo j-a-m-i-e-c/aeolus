@@ -12,7 +12,7 @@ import type { Database as DatabaseType } from "better-sqlite3";
 import type { CommandLifecycleState, CommandFailureKind } from "../core/types.js";
 import { buildCommandEvidence, canTransition, describeRung } from "./command-lifecycle.js";
 import type { PendingCommandTransition } from "./pending-command-tracker.js";
-import type { CommandEvidence, ConfirmationTier } from "./command-lifecycle.js";
+import type { CommandEvidence, CommandReceiptTiming, ConfirmationTier } from "./command-lifecycle.js";
 import logger from "../logger.js";
 
 /** Origin kind of a Verified Command; mirrors {@link CommandSource} in command-service. */
@@ -120,6 +120,8 @@ export interface CommandRecordWithTransitions extends CommandRecord {
  * authenticated observer. The composition layer forwards it to the event bus.
  */
 export interface CommandLifecycleTransitionEvent {
+  /** Only timing is broadcast. Conditions and other stored evidence stay private. */
+  details?: CommandReceiptTiming | { dispatchInferred: true };
   commandId: string;
   correlationId?: string;
   targetDeviceId: string;
@@ -142,6 +144,15 @@ export interface CommandLifecycleTransitionEvent {
   failureKind?: CommandFailureReason;
   /** The device's or runtime's account of a failure, when there is one. */
   error?: string;
+}
+
+function liveTiming(evidence?: CommandEvidence): CommandLifecycleTransitionEvent["details"] {
+  if (evidence?.dispatchInferred) return { dispatchInferred: true };
+  if (evidence?.evidenceReceivedAt === undefined || evidence.dispatchPhaseAtReceipt === undefined) return undefined;
+  return {
+    evidenceReceivedAt: evidence.evidenceReceivedAt,
+    dispatchPhaseAtReceipt: evidence.dispatchPhaseAtReceipt,
+  };
 }
 
 /** Filters for a bounded recent-command listing. */
@@ -347,12 +358,13 @@ export class CommandHistoryStore {
   recordIntermediate(event: PendingCommandTransition): void {
     const { commandId, timestamp, toState } = event;
     if (!commandId) return;
-    // An ACK can arrive before the handler returns. In that case it proves the
-    // dispatch too. Keep the original inference visible in the timeline.
+    // An ACK can arrive before handler success. Preserve the inferred lifecycle
+    // step without claiming to know when the transport sent the command.
     if (this.currentState(commandId) === "REQUESTED") {
       const dispatched = this.transition({
         commandId, timestamp, toState: "DISPATCHED", terminal: false,
         details: buildCommandEvidence({
+          dispatchInferred: true,
           reason: "Inferred from the device's reply, which arrived before the dispatch was recorded",
         }),
       });
@@ -360,7 +372,7 @@ export class CommandHistoryStore {
     }
     const recorded = this.transition({
       commandId, timestamp, toState, terminal: false,
-      details: buildCommandEvidence({ reason: describeRung(toState) }),
+      details: buildCommandEvidence({ reason: describeRung(toState), ...event.receipt }),
     });
     if (!recorded) throw new Error("Intermediate command transition was not recorded");
   }
@@ -565,7 +577,9 @@ export class CommandHistoryStore {
 
       if (updated.changes !== 1) throw new Error("Command summary update did not take effect");
 
+      const details = liveTiming(input.details);
       recorded = {
+        ...(details ? { details } : {}),
         commandId: input.commandId,
         ...(current.correlation_id !== null ? { correlationId: current.correlation_id } : {}),
         targetDeviceId: current.target_device_id,

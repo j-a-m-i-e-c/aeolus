@@ -224,3 +224,18 @@ describe("CommandExecutionCard", () => {
     expect(screen.getByRole("button", { name: "Hide proof" })).toBeTruthy();
   });
 });
+
+it("shows inferred dispatch and receipt ordering at the same timestamp in a group", () => {
+  const commands = [lightingCommand({
+    transitions: [
+      transition("DISPATCHED", 1_100, { dispatchInferred: true }),
+      transition("ACKNOWLEDGED", 1_100, { evidenceReceivedAt: 1_100, dispatchPhaseAtReceipt: "pending" }),
+      transition("OBSERVED", 1_100, { evidenceReceivedAt: 1_100, dispatchPhaseAtReceipt: "completed" }),
+    ],
+  }), effectCommand()];
+  render(<CommandExecutionCard evidence={cue({ commands })} defaultExpanded />);
+  expect(screen.getByText(/Dispatch inferred from a reply/)).toBeInTheDocument();
+  expect(screen.getByText(/Acknowledgement received .*while Aeolus was awaiting the dispatch result/)).toBeInTheDocument();
+  expect(screen.getByText(/Reading received .*after Aeolus processed a successful dispatch result/)).toBeInTheDocument();
+  expect(screen.getByText(/Acknowledgement receipt time unknown/)).toBeInTheDocument();
+});

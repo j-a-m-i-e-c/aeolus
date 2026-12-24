@@ -36,6 +36,7 @@ export interface CommandLifecycleMessage {
   state: string;
   timestamp: number;
   terminal: boolean;
+  details?: CommandActivityTransition["details"];
   ruleId?: string;
   executionId?: string;
   correlationId?: string;
@@ -49,6 +50,11 @@ export interface CommandLifecycleMessage {
 export interface CommandActivityTransition {
   toState: string;
   timestamp: number;
+  details?: {
+    evidenceReceivedAt?: number;
+    dispatchPhaseAtReceipt?: "pending" | "completed";
+    dispatchInferred?: true;
+  };
   fromState?: string;
 }
 
@@ -107,6 +113,7 @@ interface CommandActivityState {
 function fold(existing: CommandActivity | undefined, message: CommandLifecycleMessage): CommandActivity {
   const transition: CommandActivityTransition = {
     toState: message.state,
+    ...(message.details ? { details: message.details } : {}),
     timestamp: message.timestamp,
     ...(message.fromState !== undefined ? { fromState: message.fromState } : {}),
   };

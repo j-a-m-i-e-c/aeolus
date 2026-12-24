@@ -509,3 +509,30 @@ describe("describeCondition", () => {
     expect(describeCondition({ all: [] })).toBe("");
   });
 });
+
+describe("receipt timing", () => {
+  it.each([undefined, NaN, Infinity, 9e15, null, "3000"])("does not infer receipt from a recorded transition with %s", time => {
+    const result = commandProof(fullyObserved({ transitions: [
+      transition("OBSERVED", 3_000, { evidenceReceivedAt: time, dispatchPhaseAtReceipt: "pending" }),
+    ] }));
+    expect(result?.timing?.lines).toContain("Reading receipt time unknown.");
+    expect(result?.timing?.early).toBe(false);
+    expect(result?.stages[3].at).toBe(3_000);
+  });
+
+  it("does not assume a late receipt if the phase was not recorded", () => {
+    const result = commandProof(fullyObserved({ transitions: [
+      transition("ACKNOWLEDGED", 4_001, { evidenceReceivedAt: 4_000 }),
+    ] }));
+    expect(result?.timing?.lines.join(" ")).toMatch(/04\.000 UTC.*dispatch order unknown/);
+  });
+
+  it("keeps rejection evidence distinct from a timeout with no reply", () => {
+    const timing = (state: string, details?: Record<string, unknown>) => commandProof(fullyObserved({
+      lifecycleState: state, success: false, transitions: [transition(state, 3_001, details)],
+    }))?.timing;
+    expect(timing("FAILED", { evidenceReceivedAt: 3_000, dispatchPhaseAtReceipt: "completed" })?.lines.join(" "))
+      .toMatch(/Evidence received .*03\.000 UTC.*after Aeolus processed a successful dispatch result/);
+    expect(timing("TIMED_OUT")).toBeUndefined();
+  });
+});

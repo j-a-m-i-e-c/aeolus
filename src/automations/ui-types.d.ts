@@ -326,6 +326,8 @@ declare module "@aeolus/ui" {
     chain: string;
     /** Exactly four stages, REQUESTED first. */
     stages: CommandProofStage[];
+    /** Host receipt timing when available, separate from stage recording times. */
+    timing?: { early: boolean; lines: string[] };
     tier: string;
     /** The highest tier the command could have proven, or `""` when not recorded. */
     ceiling: string;

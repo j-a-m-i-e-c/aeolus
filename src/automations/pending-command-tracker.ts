@@ -1,7 +1,7 @@
 // src/automations/pending-command-tracker.ts — Correlates MQTT acks/observations back to dispatched commands
 
 import type { CommandLifecycleState } from "../core/types.js";
-import { canTransition } from "./command-lifecycle.js";
+import { canTransition, type CommandReceiptTiming } from "./command-lifecycle.js";
 
 /**
  * A correlated message a device published in reply to a dispatched command.
@@ -48,7 +48,7 @@ export interface AckMessage {
 /** The confirmation tier a pending command must reach to resolve as success. */
 export type RequiredTier = "acknowledged" | "observed";
 
-/** A dispatched command awaiting acknowledgement and/or observation. */
+/** A command awaiting acknowledgement and/or observation. */
 export interface PendingCommand {
   /**
    * Stable Aeolus command identity (phase-1). Carried from `CommandService` so
@@ -58,6 +58,8 @@ export interface PendingCommand {
   commandId?: string;
   /** Let this command's caller know if the intermediate transition sink failed. */
   onTransitionError?: (toState: CommandLifecycleState) => void;
+  /** Per-command flag owned by the service. Read once at ingress, before any predicate. */
+  dispatchProgress?: Readonly<{ completed: boolean }>;
   correlationId: string;
   targetDeviceId: string;
   /** Device whose state is inspected for observation (may differ from target). */
@@ -82,6 +84,7 @@ export interface PendingCommand {
 
 /** The completion resolution of a pending command at its configured tier. */
 export interface PendingResolution {
+  receipt?: CommandReceiptTiming;
   lifecycleState: CommandLifecycleState;
   success: boolean;
   error?: string;
@@ -94,6 +97,7 @@ export interface PendingResolution {
  * decision 7). The tracker itself never touches the database.
  */
 export interface PendingCommandTransition {
+  receipt?: CommandReceiptTiming;
   commandId?: string;
   correlationId: string;
   targetDeviceId: string;
@@ -124,11 +128,17 @@ interface TrackedEntry {
   resolve: (resolution: PendingResolution) => void;
 }
 
+function captureReceipt(entry: TrackedEntry, evidenceReceivedAt: number): CommandReceiptTiming | undefined {
+  const progress = entry.command.dispatchProgress;
+  if (!progress) return undefined;
+  return { evidenceReceivedAt, dispatchPhaseAtReceipt: progress.completed ? "completed" : "pending" };
+}
+
 /**
  * In-memory registry of outstanding commands, keyed by correlation id.
  *
  * The tracker owns the wiring between MQTT acknowledgement ingestion and the CommandService:
- * `register()` is called by the CommandService after dispatch, and `route()` /
+ * `register()` is called by the CommandService before dispatch, and `route()` /
  * `observeState()` are driven by the MQTT ingestion path. All transitions are
  * idempotent (guarded by the central lifecycle transition table), so duplicate
  * or late messages never re-resolve a command.
@@ -147,7 +157,7 @@ export class PendingCommandTracker {
   }
 
   /**
-   * Register a dispatched command awaiting ack/observation.
+   * Register before calling the handler so a fast reply cannot be lost.
    *
    * Returns a promise that resolves exactly once with the configured completion resolution
    * and never rejects. Starts the command in the DISPATCHED state and arms the
@@ -183,6 +193,7 @@ export class PendingCommandTracker {
       return;
     }
 
+    const receipt = captureReceipt(entry, Date.now());
     // A device can explicitly reject a command using the documented response
     // envelope. This must win over any accompanying status or state payload:
     // a failed command cannot become acknowledged or observed successfully.
@@ -192,6 +203,7 @@ export class PendingCommandTracker {
         "FAILED",
         false,
         message.error || "Device reported command failure",
+        receipt,
       );
       return;
     }
@@ -206,7 +218,7 @@ export class PendingCommandTracker {
         // ACKNOWLEDGED completes an ack-tier wait; the CommandService records it
         // from the awaited resolution, so no intermediate emission. It is not a
         // lifecycle-final state in the shared transition vocabulary.
-        this.finalize(entry, "ACKNOWLEDGED", true);
+        this.finalize(entry, "ACKNOWLEDGED", true, undefined, receipt);
         return;
       }
       // Observed-tier: ACK is an intermediate milestone before observation.
@@ -221,6 +233,7 @@ export class PendingCommandTracker {
             fromState: "DISPATCHED",
             toState: "ACKNOWLEDGED",
             timestamp: Date.now(),
+            ...(receipt ? { receipt } : {}),
           });
         } catch {
           // The same reply can still prove the observed condition.
@@ -236,7 +249,7 @@ export class PendingCommandTracker {
       entry.command.requiredTier === "observed" &&
       entry.command.observedDeviceId === entry.command.targetDeviceId
     ) {
-      this.evaluateObservation(entry, message.state, /* settled */ true);
+      this.evaluateObservation(entry, message.state, /* settled */ true, receipt);
     }
   }
 
@@ -249,11 +262,13 @@ export class PendingCommandTracker {
    */
   observeState(deviceId: string, state: Record<string, unknown>): void {
     const receivedAt = performance.now();
+    // One reading can settle multiple waits. All share the original ingress time.
+    const wallTime = Date.now();
     for (const entry of this.pending.values()) {
       if (entry.command.requiredTier !== "observed") continue;
       if (entry.command.observedDeviceId !== deviceId) continue;
       if (this.expireIfDue(entry, receivedAt)) continue;
-      this.evaluateObservation(entry, state, /* settled */ false);
+      this.evaluateObservation(entry, state, /* settled */ false, captureReceipt(entry, wallTime));
     }
   }
 
@@ -307,6 +322,7 @@ export class PendingCommandTracker {
     entry: TrackedEntry,
     state: Record<string, unknown>,
     settled: boolean,
+    receipt?: CommandReceiptTiming,
   ): void {
     const condition = entry.command.condition;
     if (!condition) return;
@@ -315,17 +331,17 @@ export class PendingCommandTracker {
     try {
       satisfied = condition(state);
     } catch (err) {
-      this.finalize(entry, "FAILED", false, (err as Error).message);
+      this.finalize(entry, "FAILED", false, (err as Error).message, receipt);
       return;
     }
 
     if (satisfied) {
-      this.finalize(entry, "OBSERVED", true);
+      this.finalize(entry, "OBSERVED", true, undefined, receipt);
       return;
     }
 
     if (settled) {
-      this.finalize(entry, "STATE_MISMATCH", false);
+      this.finalize(entry, "STATE_MISMATCH", false, undefined, receipt);
     }
     // Ambient non-matching state — ignore until a matching state or the timeout.
   }
@@ -367,6 +383,7 @@ export class PendingCommandTracker {
     to: CommandLifecycleState,
     success: boolean,
     error?: string,
+    receipt?: CommandReceiptTiming,
   ): void {
     // Only transition when allowed; otherwise treat as a no-op idempotently.
     if (entry.state !== to && !canTransition(entry.state, to)) return;
@@ -375,7 +392,9 @@ export class PendingCommandTracker {
     entry.state = to;
     this.pending.delete(entry.command.correlationId);
 
-    const resolution: PendingResolution = { lifecycleState: to, success, ...(error ? { error } : {}) };
+    const resolution: PendingResolution = {
+      lifecycleState: to, success, ...(error ? { error } : {}), ...(receipt ? { receipt } : {}),
+    };
     this.deps.onResolve?.(entry.command.correlationId, resolution, entry.command.targetDeviceId);
     entry.resolve(resolution);
   }

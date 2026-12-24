@@ -92,6 +92,12 @@ type DeviceCondition =
  * happened.
  */
 interface CommandRungEvidence {
+  /** Epoch ms at the Aeolus tracker, distinct from the device's sample time. */
+  evidenceReceivedAt?: number;
+  /** Pending means Aeolus was still awaiting handler success. Transport send time is unknown. */
+  dispatchPhaseAtReceipt?: "pending" | "completed";
+  /** A device reply supplied the dispatch record before normal recording. */
+  dispatchInferred?: true;
   /** The completion tier this command must reach to count as proven. */
   tier?: "dispatch" | "acknowledged" | "observed";
   /** Device whose observed state settles the question, when not the target. */
@@ -108,7 +114,7 @@ interface CommandRungEvidence {
 interface CommandRungRecord {
   fromState?: CommandLifecycleState;
   toState: CommandLifecycleState;
-  /** Epoch ms the rung was reached. */
+  /** Epoch ms when Aeolus recorded this rung. */
   timestamp: number;
   details?: CommandRungEvidence;
 }
