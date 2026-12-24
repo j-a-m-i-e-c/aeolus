@@ -261,6 +261,14 @@ describe("Data Store access control (integration)", () => {
       expect(csv.status).toBe(200);
     });
 
+    it.each(["secret", "unassigned"])("denies CSV export for a hidden collection (%s)", async name => {
+      const res = await request(app)
+        .get(`/api/data-store/collections/${name}/export`)
+        .set("Authorization", `Bearer ${userToken()}`);
+      expect(res.status).toBe(403);
+      expect(res.headers["content-disposition"]).toBeUndefined();
+    });
+
     it("denies a non-admin reading a collection surfaced only by an unreachable tab", async () => {
       const res = await request(app)
         .get("/api/data-store/collections/secret/records")

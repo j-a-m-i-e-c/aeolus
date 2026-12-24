@@ -10,6 +10,7 @@ import type { EventEmitter } from "node:events";
 import logger from "../logger.js";
 import { DATA_STORE_COLLECTION_DELETED, DATA_STORE_QUERY, DATA_STORE_WRITE } from "../core/event-bus.js";
 import { SharedStateStore } from "../shared-state/shared-state-store.js";
+import { readExportSnapshot, type ExportSnapshot } from "./export-snapshot.js";
 import { parseDuration } from "./duration.js";
 
 // ─── Interfaces ──────────────────────────────────────────────────────────────
@@ -404,6 +405,13 @@ export class DataStore {
     } catch {
       logger.error({ event, recordId: payload.record?.id }, "Data Store notification failed after commit");
     }
+  }
+
+  async exportSnapshot(collection: string, signal: AbortSignal): Promise<ExportSnapshot> {
+    const start = Date.now();
+    const snapshot = await readExportSnapshot(this.db, collection, start, signal);
+    this.eventBus.emit(DATA_STORE_QUERY, { collection, durationMs: Date.now() - start });
+    return snapshot;
   }
 
   query(collection: string, options?: QueryOptions): QueryResult {
