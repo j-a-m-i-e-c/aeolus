@@ -14,6 +14,9 @@ export interface ExecutionEntry {
   actions: Array<{ type: string; target: string; success: boolean; error?: string }>;
   duration: number;
   timestamp: number;
+  /** Logic can fail even when no individual action fails. */
+  success?: boolean;
+  failureReason?: string;
 }
 
 export interface CustomComponentProps {
