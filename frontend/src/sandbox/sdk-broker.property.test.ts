@@ -270,15 +270,15 @@ describe("Feature: custom-ui-sandboxing, Property 3: Invalid messages are reject
   );
 
   it("malformed messages produce zero BrokerDeps effects", () => {
-    fc.assert(
-      fc.property(arbMalformed, arbEntityType, arbId, (message, entityType, entityId) => {
+    return fc.assert(
+      fc.asyncProperty(arbMalformed, arbEntityType, arbId, async (message, entityType, entityId) => {
         const deps = createSpyDeps();
         const broker = new SdkBroker(deps);
         const port = createFakePort();
         const grant: FrameGrant = { frameId: "f1", entityType, entityId, port };
         broker.register(grant);
 
-        broker.handleMessage(grant, message);
+        await broker.handleMessage(grant, message);
 
         // No privileged effect should have been triggered
         expect(deps.calls.length).toBe(0);
@@ -303,8 +303,8 @@ describe("Feature: custom-ui-sandboxing, Property 3: Invalid messages are reject
       fc.record({ op: fc.constant("publish" as SdkOp), params: fc.constant({ topic: "t", payload: 42 }) }),
     );
 
-    fc.assert(
-      fc.property(arbBadParams, arbEntityType, arbId, ({ op, params }, entityType, entityId) => {
+    return fc.assert(
+      fc.asyncProperty(arbBadParams, arbEntityType, arbId, async ({ op, params }, entityType, entityId) => {
         const deps = createSpyDeps();
         const broker = new SdkBroker(deps);
         const port = createFakePort();
@@ -319,7 +319,7 @@ describe("Feature: custom-ui-sandboxing, Property 3: Invalid messages are reject
           params,
         };
 
-        broker.handleMessage(grant, request);
+        await broker.handleMessage(grant, request);
 
         // No privileged effect
         expect(deps.calls.length).toBe(0);
@@ -345,33 +345,31 @@ describe("Feature: custom-ui-sandboxing, Property 3: Invalid messages are reject
 
 describe("Feature: custom-ui-sandboxing, Property 4: Every well-formed request yields exactly one correlated response", () => {
   it("each request gets exactly one response with matching id", () => {
-    fc.assert(
+    return fc.assert(
       fc.asyncProperty(
-        fc.array(
+        fc.uniqueArray(
           fc.record({
             op: arbSdkOp,
             id: fc.uuid(),
             shouldThrow: fc.boolean(),
           }),
-          { minLength: 1, maxLength: 15 },
+          { minLength: 1, maxLength: 15, selector: r => r.id },
         ),
         arbEntityType,
         arbId,
         async (requests, entityType, entityId) => {
           const deps = createSpyDeps();
 
-          // Make control throw randomly based on shouldThrow
-          let callIndex = 0;
+          // Use each control request's id as its fake device id. Reads and
+          // other operations must not shift which controls fail.
           const throwSet = new Set(
             requests
               .filter((r) => r.shouldThrow && r.op === "control")
               .map((r) => r.id),
           );
 
-          deps.control = vi.fn(async () => {
-            const currentId = requests[callIndex]?.id;
-            callIndex++;
-            if (throwSet.has(currentId)) {
+          deps.control = vi.fn(async (_entityId: string, deviceId: string) => {
+            if (throwSet.has(deviceId)) {
               throw new Error("Device unreachable");
             }
             return { success: true };
@@ -383,14 +381,15 @@ describe("Feature: custom-ui-sandboxing, Property 4: Every well-formed request y
           broker.register(grant);
 
           // Send all requests
-          callIndex = 0;
           const promises = requests.map((r) => {
             const msg = {
               channel: RPC_CHANNEL,
               kind: "request",
               id: r.id,
               op: r.op,
-              params: validParamsForOp(r.op),
+              params: r.op === "control"
+                ? { ...validParamsForOp(r.op), deviceId: r.id }
+                : validParamsForOp(r.op),
             };
             return broker.handleMessage(grant, msg);
           });
@@ -408,12 +407,12 @@ describe("Feature: custom-ui-sandboxing, Property 4: Every well-formed request y
             expect(msg.kind).toBe("response");
             expect(typeof msg.id).toBe("string");
             expect(msg.id.length).toBeGreaterThan(0);
-            expect(typeof msg.ok).toBe("boolean");
+            expect(msg.ok).toBe(!throwSet.has(msg.id));
             if (msg.ok) {
               expect(msg.error).toBeUndefined();
             } else {
               expect(msg.error).toBeDefined();
-              expect(typeof msg.error.code).toBe("string");
+              expect(msg.error.code).toBe("OP_FAILED");
               expect(typeof msg.error.message).toBe("string");
             }
             responseIds.add(msg.id);
@@ -425,7 +424,14 @@ describe("Feature: custom-ui-sandboxing, Property 4: Every well-formed request y
           }
         },
       ),
-      { numRuns: 100 },
+      {
+        numRuns: 101, // One fixed mixed batch plus 100 generated batches.
+        examples: [[[
+          { op: "read", id: "first", shouldThrow: false },
+          { op: "control", id: "failed", shouldThrow: true },
+          { op: "control", id: "accepted", shouldThrow: false },
+        ], "automation", "rule-1"]],
+      },
     );
   });
 });

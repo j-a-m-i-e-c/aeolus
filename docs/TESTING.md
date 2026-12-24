@@ -185,8 +185,9 @@ exclusions as the relevant component and browser tests evolve.
 Run `make check` for all four TypeScript checks. The root `npm run typecheck`
 checks the production backend, backend with tests, and Playwright (including
 its config). The frontend uses its own dependencies and includes component tests.
-The Playwright files also use type-aware ESLint rules to catch missing awaits,
-promises passed to synchronous callbacks and awaits on non-promises.
+Backend, dashboard, Vitest and Playwright files use type-aware ESLint rules
+to catch missing awaits, promises passed to synchronous callbacks and
+awaits on non-promises.
 
 Use `npm run typecheck:tests` to check backend TypeScript including the tests.
 This separate check inherits strict production settings and emits no files.
@@ -244,7 +245,7 @@ make e2e-down
 
 ### Pushes and pull requests
 
-- repository-wide ESLint with zero warnings, including type-aware checks in Playwright
+- repository-wide ESLint with zero warnings, including typed promise checks in application code, Vitest and Playwright
 - production backend, backend tests, Playwright and frontend TypeScript checks
 - parallel backend coverage with the native sandbox, SQLite and other in-process integration tests
 - radar, E2E artifact scanner and validation harness tests

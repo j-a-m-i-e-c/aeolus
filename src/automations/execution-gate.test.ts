@@ -17,6 +17,16 @@ function makeRequest(overrides: Partial<ExecutionRequest> = {}): ExecutionReques
   };
 }
 
+// The public hooks are void callbacks, but a JavaScript observer can return
+// a rejected promise. Pass the actual result through to notifySafely for it to await.
+function failingObserver(mode: "throw" | "reject", message: string) {
+  return vi.fn((): unknown => {
+    const error = new Error(message);
+    if (mode === "throw") throw error;
+    return Promise.reject(error);
+  });
+}
+
 describe("ExecutionGate", () => {
   describe("submit — admission", () => {
     it("admits immediately when below maxActive", () => {
@@ -130,12 +140,8 @@ describe("ExecutionGate", () => {
   });
 
   describe("submit — drop on overflow", () => {
-    it.each(["throw", "reject"])("keeps decisions intact when observers %s", async mode => {
-      const fail = vi.fn(() => {
-        const error = new Error("observer failed");
-        if (mode === "throw") throw error;
-        return Promise.reject(error);
-      });
+    it.each(["throw", "reject"] as const)("keeps decisions intact when observers %s", async mode => {
+      const fail = failingObserver(mode, "observer failed");
       const gate = new ExecutionGate({ maxActive: 1, maxQueuePerRule: 1 }, { onDrop: fail, onSuppress: fail });
       gate.submit(makeRequest({ coalesceKey: "k" }));
       gate.submit(makeRequest({ deviceId: "queued" }));
@@ -228,7 +234,7 @@ describe("ExecutionGate", () => {
     });
 
     it("drains the next request even when failure hooks throw or reject", async () => {
-      const report = vi.fn(async () => { throw new Error("logging failed"); });
+      const report = failingObserver("reject", "logging failed");
       const settle = vi.fn(() => { throw new Error("caller failed"); });
       const gate = new ExecutionGate({ maxActive: 1 }, { onError: report });
       const complete = vi.spyOn(gate, "complete");

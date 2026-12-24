@@ -65,6 +65,13 @@ export default tseslint.config(
     },
     rules: promiseRules,
   },
+  {
+    files: ["src/**/*.test.ts"],
+    languageOptions: {
+      parserOptions: { project: "./tsconfig.tests.json", tsconfigRootDir: import.meta.dirname },
+    },
+    rules: promiseRules,
+  },
   // Playwright assertions and actions return promises. Catch missing awaits
   // even when the browser suite itself runs only on the daily schedule.
   {
@@ -77,7 +84,7 @@ export default tseslint.config(
   // Use the dashboard project for its own React, router and editor types.
   {
     files: ["frontend/src/**/*.{ts,tsx}"],
-    ignores: ["frontend/src/**/*.test.{ts,tsx}", "frontend/src/**/*.d.ts"],
+    ignores: ["frontend/src/**/*.d.ts"],
     languageOptions: {
       parserOptions: { project: "./frontend/tsconfig.json", tsconfigRootDir: import.meta.dirname },
     },

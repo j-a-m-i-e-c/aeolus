@@ -1,6 +1,7 @@
 // src/connectors/kasa/index.test.ts — Unit tests for Kasa connector module exports
 
 import { describe, it, expect, vi } from "vitest";
+import logger from "../../logger.js";
 import { metadata, configSchema, createConnector, snippets, actionHandlers, conditions } from "./index.js";
 
 vi.mock("../../logger.js", () => ({
@@ -80,15 +81,18 @@ describe("kasa/index module exports", () => {
       expect(typeof actionHandlers.kasa_energy_report.handler).toBe("function");
     });
 
-    it("kasa_energy_report logs energy data", () => {
+    it("kasa_energy_report logs energy data", async () => {
       const mockDeps = {
-        logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-        connectorManager: { executeAction: vi.fn() },
+        logger,
+        get mqttService(): never { throw new Error("Reporting must not use MQTT"); },
+        get connectorManager(): never { throw new Error("Reporting must not dispatch a device action"); },
       };
-      const action = { target: "kasa-plug-1", params: { energy: { power: 100 } } };
+      const action = { type: "kasa_energy_report", target: "kasa-plug-1", params: { energy: { power: 100 } } };
 
-      actionHandlers.kasa_energy_report.handler(action as any, "rule-1", mockDeps as any);
-      expect(mockDeps.logger.info).toHaveBeenCalled();
+      await actionHandlers.kasa_energy_report.handler(action, "rule-1", mockDeps);
+      expect(logger.info).toHaveBeenCalledWith(
+        { ruleId: "rule-1", deviceId: "kasa-plug-1", energy: { power: 100 } }, expect.any(String),
+      );
     });
   });
 

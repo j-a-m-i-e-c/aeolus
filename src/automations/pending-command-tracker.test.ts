@@ -332,12 +332,13 @@ describe("PendingCommandTracker branch coverage", () => {
         requiredTier: "acknowledged",
         timeoutMs: 5000,
       };
-      tracker.register(cmd);
+      const completion = tracker.register(cmd);
       expect(tracker.size).toBe(1);
       expect(tracker.has("c1")).toBe(true);
 
       tracker.route({ correlationId: "c1", status: "done" });
       await vi.advanceTimersByTimeAsync(0);
+      await expect(completion).resolves.toMatchObject({ lifecycleState: "ACKNOWLEDGED", success: true });
       expect(tracker.size).toBe(0);
       expect(tracker.has("c1")).toBe(false);
     });
