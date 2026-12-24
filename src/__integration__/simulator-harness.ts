@@ -34,15 +34,7 @@ import { loadSimulatorConfig } from "../simulator/config.js";
 import { createSimulatorLogger } from "../simulator/logger.js";
 import { createReferenceWaterScenario, AEOLUS_DEVICE_IDS, STATE_TOPICS, INITIAL_STATE } from "../simulator/scenarios/reference-water.js";
 
-/** True when a Docker daemon is reachable (tests skip otherwise). */
-export function dockerAvailable(): boolean {
-  try {
-    execFileSync("docker", ["version"], { stdio: "pipe", timeout: 10_000 });
-    return true;
-  } catch {
-    return false;
-  }
-}
+export { dockerAvailable } from "../__test-helpers__/docker-available.js";
 
 export interface SimulatorE2E {
   db: DatabaseType;

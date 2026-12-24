@@ -35,23 +35,13 @@ jobs:
 
       - run: npm ci
 
-      - name: TypeScript check
-        run: npx tsc --noEmit
+      - name: Check backend, test fixtures and Playwright types
+        run: npm run typecheck
 
       - name: Run tests with coverage
-        # Excludes ONLY the seven Docker-gated suites, which have their own serial
-        # `integration` job below. They were running twice, and the parallel copy is
-        # the one that breaks: with ~214 files in flight plus v8 coverage
-        # instrumentation, the per-test `createSimulatorE2E` hook gets starved of CPU
-        # and its MQTT client connects blow the 30s budget (run #637 on adad06a failed
-        # exactly this way while the serial job passed the same commit). It is CPU
-        # starvation, not container startup — the mosquitto container itself is started
-        # once per file in `beforeAll` on a 120s budget.
-        #
-        # The other 17 __integration__ suites are broker-free (Express routes, SQLite,
-        # Data Store, metrics history, isolated-vm) and MUST stay in this pass: they
-        # carry the branch coverage the global 90% threshold depends on. The exclusion
-        # list lives in package.json so it cannot drift from release-validation.yml.
+        # Serial integration owns Docker. Parallel container startup under
+        # coverage can starve MQTT clients of CPU and exhaust their deadlines.
+        # Keep SQLite and other non-Docker cases even in mixed test files.
         run: npm run test:coverage:no-broker
 
       - name: Radar collector tests
@@ -88,8 +78,8 @@ jobs:
         run: npm run test:coverage
 
   # Broker-backed integration + vertical E2E tests. These require a real MQTT 5
-  # broker (a throwaway eclipse-mosquitto:2 container) and self-skip anywhere
-  # Docker is unavailable — which is every normal (often Windows) dev machine.
+  # broker (a throwaway eclipse-mosquitto:2 container). A missing daemon fails
+  # this job. Local test runs can still skip container tests without Docker.
   # Running them here as an explicit, named check means the most valuable
   # end-to-end proof (stimulus -> AutomationEngine -> CommandService -> simulator
   # -> ACK + observed lifecycle) is continuously exercised rather than relying on
@@ -118,7 +108,7 @@ jobs:
         #
         # Runs the WHOLE __integration__ directory, including the broker-free suites
         # already covered in the backend job. That overlap is cheap and deliberate:
-        # this job is the only place the Docker-gated files run.
+        # this job is the only place the Docker cases run.
         run: npm run test:integration
 
   # Runs on every trigger (pushes to main included): work lands on main directly.

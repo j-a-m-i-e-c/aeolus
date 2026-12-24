@@ -49,6 +49,19 @@ export default tseslint.config(
       "consistent-return": "off",
     },
   },
+  // Playwright assertions and actions return promises. Catch missing awaits
+  // even when the browser suite itself runs only on the daily schedule.
+  {
+    files: ["e2e/**/*.ts", "playwright.config.ts"],
+    languageOptions: {
+      parserOptions: { project: "./e2e/tsconfig.json", tsconfigRootDir: import.meta.dirname },
+    },
+    rules: {
+      "@typescript-eslint/no-floating-promises": "error",
+      "@typescript-eslint/no-misused-promises": "error",
+      "@typescript-eslint/await-thenable": "error",
+    },
+  },
   // Frontend (React + TSX) — adds JSX/hooks coverage the backend config lacked
   {
     files: ["frontend/src/**/*.{ts,tsx}"],
