@@ -258,7 +258,8 @@ export async function exportPackage(automationId: string, revision: number): Pro
   return { text, filename, revision: Number.isInteger(etag) && etag > 0 ? etag : revision };
 }
 
-export const fetchActivation = (automationId: string) => call<ActivationReview>(`/api/automations/${id(automationId)}/activation`);
+export const fetchActivation = (automationId: string, signal?: AbortSignal) =>
+  call<ActivationReview>(`/api/automations/${id(automationId)}/activation`, { signal });
 
 export const saveRoleBindings = (automationId: string, revision: number, bindings: Record<string, string | null>) =>
   call<{ automationId: string; revision: number; bindings: RoleBindingView[]; activation: Activation }>(`/api/automations/${id(automationId)}/role-bindings`, {

@@ -2,7 +2,8 @@
 // shows the server's trust notice and readiness, needs a deliberate confirmation,
 // enables exactly the reviewed revision, and recovers from the server's refusals.
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 
 const api = vi.hoisted(() => ({
   fetchActivation: vi.fn(),
@@ -41,14 +42,20 @@ const READY = () => review({ activation: { ready: true, problems: [] } }, { devi
 function open(props: Partial<Parameters<typeof ActivationDialog>[0]> = {}) {
   const onClose = vi.fn();
   const onEnabled = vi.fn();
-  render(<ActivationDialog automationId="a1" onClose={onClose} onEnabled={onEnabled} {...props} />);
-  return { onClose, onEnabled };
+  const view = render(<ActivationDialog automationId="a1" onClose={onClose} onEnabled={onEnabled} {...props} />);
+  return { ...view, onClose, onEnabled };
 }
 /** The project endpoint's answer for one revision. */
 const project = (revision: number | undefined, files: Array<{ path: string; content: string }>) =>
-  new Response(JSON.stringify({ revision, files, logicEntry: "logic/index.ts", uiEntry: null }), { status: 200 });
+  new Response(JSON.stringify({ automationId: "a1", revision, files, logicEntry: "logic/index.ts", uiEntry: null }), { status: 200 });
 const enableButton = () =>  screen.getByRole("button", { name: "Enable project" });
 const confirmBox = () => screen.getByRole("checkbox", { name: CONFIRMATION_LABEL });
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(finish => { resolve = finish; });
+  return { promise, resolve };
+}
 
 beforeEach(() => {
   api.fetchActivation.mockReset();
@@ -109,6 +116,13 @@ describe("ActivationDialog", () => {
     fireEvent.click(enableButton());
     expect(await screen.findByText(/changed after you reviewed it, so it was not enabled/)).toBeInTheDocument();
     expect(screen.getByText("offline")).toBeInTheDocument();
+    expect(confirmBox()).not.toBeChecked();
+    expect(enableButton()).toBeDisabled();
+    api.fetchActivation.mockResolvedValueOnce({ ...READY(), revision: 4 });
+    fireEvent.click(screen.getByRole("button", { name: "Reload the review" }));
+    await screen.findByText(/Enables revision 4/);
+    expect(enableButton()).toBeDisabled();
+    expect(api.enableReviewed).toHaveBeenCalledOnce();
   });
 
   it("shows the server's binding problems when enabling is refused for bindings", async () => {
@@ -134,12 +148,14 @@ describe("ActivationDialog", () => {
     fireEvent.click(enableButton());
     expect(await screen.findByText("Forbidden")).toBeInTheDocument();
     fireEvent.click(enableButton());
-    expect(await screen.findByText("The project could not be enabled")).toBeInTheDocument();
+    expect(await screen.findByText(/could not confirm.*enabled/i)).toBeInTheDocument();
+    expect(enableButton()).toBeDisabled();
   });
 
   it("binds a device against the reviewed revision, then needs confirming again", async () => {
-    api.fetchActivation.mockResolvedValueOnce(review()).mockResolvedValueOnce({ ...READY(), revision: 4 });
-    api.saveRoleBindings.mockResolvedValue({});
+    const saved = review({ revision: 4, activation: { ready: true, problems: [] } }, { deviceId: "pump-b", status: "bound" });
+    api.fetchActivation.mockResolvedValueOnce(review()).mockResolvedValueOnce(saved);
+    api.saveRoleBindings.mockResolvedValue(saved);
     open();
     await screen.findByText(/not bound to a device/);
     fireEvent.change(screen.getByLabelText("pump"), { target: { value: "pump-b" } });
@@ -154,34 +170,183 @@ describe("ActivationDialog", () => {
     expect(confirmBox()).not.toBeChecked();
   });
 
-  it("clears a binding with null and recovers from refused or stale binding saves", async () => {
-    api.fetchActivation.mockResolvedValue(READY());
+  it("keeps an unsaved clear visible after refusals until explicitly reloading", async () => {
+    api.fetchActivation.mockResolvedValueOnce(READY()).mockResolvedValueOnce({ ...READY(), revision: 4 });
     api.saveRoleBindings
       .mockRejectedValueOnce(new PackageRequestError(422, "refused", "invalid-bindings", [{ role: "pump", message: "No such device" }]))
-      .mockRejectedValueOnce(new PackageRequestError(409, "changed", "revision-changed"))
-      .mockRejectedValueOnce(new Error("network down"))
-      .mockRejectedValueOnce(42)
-      .mockResolvedValueOnce({});
-    api.fetchActivation.mockResolvedValue(READY());
+      .mockRejectedValueOnce(new PackageRequestError(409, "changed", "revision-changed"));
     open();
-    await screen.findByText(/Every required role is bound/);
-    const change = () => {
-      fireEvent.change(screen.getByLabelText("pump"), { target: { value: "" } });
-      fireEvent.click(screen.getByRole("button", { name: "Save bindings" }));
-    };
-    change();
+    const pump = await screen.findByLabelText("pump");
+    fireEvent.change(pump, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save bindings" }));
     expect(await screen.findByText("The server refused these bindings.")).toBeInTheDocument();
     expect(screen.getByText("No such device")).toBeInTheDocument();
     expect(api.saveRoleBindings).toHaveBeenLastCalledWith("a1", 3, { pump: null });
     fireEvent.click(screen.getByRole("button", { name: "Save bindings" }));
     expect(await screen.findByText(/changes were not saved/)).toBeInTheDocument();
-    change();
-    expect(await screen.findByText("network down")).toBeInTheDocument();
+    expect(pump).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Save bindings" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /discard changes and reload/i }));
+    await screen.findByText(/Enables revision 4/);
+    expect(screen.getByLabelText("pump")).toHaveValue("pump-a");
+    expect(api.saveRoleBindings).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores the first StrictMode read even when it resolves after a new selection", async () => {
+    const old = deferred<ActivationReview>();
+    api.fetchActivation.mockReturnValueOnce(old.promise).mockResolvedValueOnce({ ...READY(), revision: 4 });
+    render(<StrictMode><ActivationDialog automationId="a1" onClose={vi.fn()} onEnabled={vi.fn()} /></StrictMode>);
+    await screen.findByText(/Enables revision 4/);
+    fireEvent.change(screen.getByLabelText("pump"), { target: { value: "pump-b" } });
+    await act(async () => old.resolve(READY()));
+    expect(screen.getByLabelText("pump")).toHaveValue("pump-b");
+    expect(screen.getByText(/Enables revision 4/)).toBeInTheDocument();
+  });
+
+  it("does not borrow confirmation or close a new review when an older enable finishes", async () => {
+    const next = deferred<ActivationReview>();
+    const old = deferred<{ success: boolean; enabled: boolean }>();
+    api.fetchActivation.mockResolvedValueOnce(READY()).mockReturnValueOnce(next.promise);
+    api.enableReviewed.mockReturnValue(old.promise);
+    const { onClose, onEnabled, rerender } = open();
+    fireEvent.click(await screen.findByRole("checkbox"));
+    const enable = enableButton();
+    act(() => { enable.click(); enable.click(); });
+    expect(api.enableReviewed).toHaveBeenCalledOnce();
+    rerender(<ActivationDialog automationId="a2" onClose={onClose} onEnabled={onEnabled} />);
+    expect(screen.queryByText(TRUST)).toBeNull();
+    await act(async () => next.resolve({ ...READY(), automationId: "a2" }));
+    await act(async () => old.resolve({ success: true, enabled: true }));
+    expect(onEnabled).not.toHaveBeenCalled();
+    expect(confirmBox()).not.toBeChecked();
+    expect(enableButton()).toBeDisabled();
+  });
+
+  it("does not start an old binding refresh after the dialog closes", async () => {
+    api.fetchActivation.mockResolvedValue(READY());
+    const reply = deferred<ActivationReview>();
+    api.saveRoleBindings.mockReturnValue(reply.promise);
+    const { unmount } = open();
+    fireEvent.change(await screen.findByLabelText("pump"), { target: { value: "" } });
+    const save = screen.getByRole("button", { name: "Save bindings" });
+    act(() => { save.click(); save.click(); });
+    expect(api.saveRoleBindings).toHaveBeenCalledOnce();
+    unmount();
+    await act(async () => reply.resolve(review({ revision: 4 })));
+    expect(api.fetchActivation).toHaveBeenCalledOnce();
+  });
+
+  it.each(["lost", "refused receipt", "server failure", "timeout"])("requires a fresh read after an unconfirmed enable (%s)", async failure => {
+    api.fetchActivation.mockResolvedValueOnce(READY()).mockResolvedValueOnce({ ...READY(), enabled: true });
+    if (failure === "lost") api.enableReviewed.mockRejectedValue(new Error("transport detail"));
+    else if (failure === "timeout") api.enableReviewed.mockRejectedValue(new PackageRequestError(408, "transport detail"));
+    else if (failure === "server failure") api.enableReviewed.mockRejectedValue(new PackageRequestError(500, "transport detail"));
+    else api.enableReviewed.mockResolvedValue({ success: true, enabled: false });
+    const { onEnabled } = open();
+    fireEvent.click(await screen.findByRole("checkbox"));
+    fireEvent.click(enableButton());
+    await screen.findByText(/could not confirm.*enabled/i);
+    expect(screen.queryByText("transport detail")).toBeNull();
+    expect(enableButton()).toBeDisabled();
+    expect(confirmBox()).not.toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Reload the review" }));
+    await screen.findByText("Already enabled.");
+    expect(onEnabled).not.toHaveBeenCalled();
+    expect(api.enableReviewed).toHaveBeenCalledOnce();
+  });
+
+  it.each(["lost", "timeout", "wrong project", "wrong device", "old revision", "invalid status"])("does not replay a binding save (%s)", async failure => {
+    const saved = review({ revision: 4 });
+    api.fetchActivation.mockResolvedValueOnce(READY()).mockResolvedValueOnce(saved);
+    if (failure === "lost") api.saveRoleBindings.mockRejectedValue(new Error("transport detail"));
+    else if (failure === "timeout") api.saveRoleBindings.mockRejectedValue(new PackageRequestError(408, "transport detail"));
+    else if (failure === "invalid status") api.saveRoleBindings.mockResolvedValue(review({ revision: 4 }, { status: "bound", deviceId: null }));
+    else api.saveRoleBindings.mockResolvedValue(failure === "wrong project" ? { ...saved, automationId: "a2" }
+      : failure === "wrong device" ? { ...READY(), revision: 4 } : review());
+    open();
+    fireEvent.change(await screen.findByLabelText("pump"), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Save bindings" }));
-    expect(await screen.findByText("The bindings could not be saved")).toBeInTheDocument();
-    api.fetchActivation.mockRejectedValueOnce(new Error("gone"));
+    await screen.findByText(/could not confirm.*bindings/i);
+    expect(screen.getByRole("button", { name: "Save bindings" })).toBeDisabled();
+    expect(screen.queryByText("transport detail")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /discard changes and reload/i }));
+    await screen.findByText(/Enables revision 4/);
+    expect(screen.getByLabelText("pump")).toHaveValue("");
+    expect(api.saveRoleBindings).toHaveBeenCalledOnce();
+  });
+
+  it("preserves the confirmed revision when refresh fails and refuses an older snapshot on retry", async () => {
+    api.fetchActivation.mockResolvedValueOnce(READY()).mockRejectedValueOnce(new Error("gone"))
+      .mockResolvedValueOnce(READY()).mockResolvedValueOnce(review({ revision: 4 }));
+    api.saveRoleBindings.mockResolvedValue(review({ revision: 4 }));
+    open();
+    fireEvent.change(await screen.findByLabelText("pump"), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Save bindings" }));
-    expect(await screen.findByText("Bindings saved.")).toBeInTheDocument();
+    await screen.findByText("gone");
+    expect(screen.getByText(/Bindings saved.*revision 4/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save bindings" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Reload the review" }));
+    await screen.findByText(/could not be loaded/);
+    expect(screen.getByText(/Bindings saved.*revision 4/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Reload the review" }));
+    await screen.findByText(/Enables revision 4/);
+    expect(api.saveRoleBindings).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a review that contradicts the saved binding at the same revision", async () => {
+    api.fetchActivation.mockResolvedValueOnce(READY()).mockResolvedValueOnce({ ...READY(), revision: 4 })
+      .mockResolvedValueOnce(review({ revision: 4 }));
+    api.saveRoleBindings.mockResolvedValue(review({ revision: 4 }));
+    open();
+    fireEvent.change(await screen.findByLabelText("pump"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save bindings" }));
+    await screen.findByText(/could not be loaded/);
+    expect(screen.queryByText(/Every required role is bound/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Reload the review" }));
+    await screen.findByText(/Enables revision 4/);
+    expect(screen.getByLabelText("pump")).toHaveValue("");
+    expect(enableButton()).toBeDisabled();
+    expect(api.saveRoleBindings).toHaveBeenCalledOnce();
+  });
+
+  it("distinguishes the saved bindings revision from an intervening edit", async () => {
+    api.fetchActivation.mockResolvedValueOnce(READY()).mockResolvedValueOnce({ ...READY(), revision: 5 });
+    api.saveRoleBindings.mockResolvedValue(review({ revision: 4 }));
+    open();
+    fireEvent.change(await screen.findByLabelText("pump"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save bindings" }));
+    await screen.findByText(/Bindings saved.*revision 4.*revision 5/);
+    expect(screen.getByLabelText("pump")).toHaveValue("pump-a");
+    expect(confirmBox()).not.toBeChecked();
+  });
+
+  it.each(["wrong automation", "no notice", "invalid revision"])("rejects an unsafe review (%s)", async problem => {
+    api.fetchActivation.mockResolvedValue({ ...READY(), ...(problem === "wrong automation" ? { automationId: "a2" }
+      : problem === "no notice" ? { trustNotice: null } : { revision: 0 }) });
+    open();
+    await screen.findByText(/could not be loaded/);
+    expect(screen.queryByRole("button", { name: "Enable project" })).toBeNull();
+    expect(api.enableReviewed).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["required role missing from problems", review({ activation: { ready: true, problems: [] } })],
+    ["wrong problem role", review({ activation: { ready: false, problems: [{ role: "level", message: "Missing" }] } })],
+    ["bound without a device", review({ activation: { ready: true, problems: [] } }, { status: "bound" })],
+    ["unbound with a device", review({}, { deviceId: "pump-a" })],
+    ["malformed optional flag", review({ activation: { ready: true, problems: [] } }, { optional: undefined })],
+    ["fewer candidates than shown", review({}, { candidateCount: 1 })],
+  ])("withholds a contradictory activation review (%s) until a valid reload", async (_label, invalid) => {
+    api.fetchActivation.mockResolvedValueOnce(invalid).mockResolvedValueOnce(READY());
+    open();
+    await screen.findByText(/could not be loaded/);
+    expect(screen.queryByRole("button", { name: "Enable project" })).toBeNull();
+    expect(screen.queryByText(/Every required role is bound/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Reload the review" }));
+    await screen.findByText(/Every required role is bound/);
+    expect(confirmBox()).not.toBeChecked();
+    expect(enableButton()).toBeDisabled();
+    expect(api.enableReviewed).not.toHaveBeenCalled();
   });
 
   it("enables an automation authored here without the imported-code confirmation", async () => {
@@ -270,10 +435,55 @@ describe("ActivationDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review source" }));
     expect(await screen.findByText(/it is now revision 5\), so this is not the source of revision 3/)).toBeInTheDocument();
     expect(screen.queryByText("const newer = 5;")).toBeNull();
+    expect(enableButton()).toBeDisabled();
+    expect(confirmBox()).not.toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Hide source" }));
+    expect(enableButton()).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Reload the review" }));
+    await screen.findByText(/Enables revision 5/);
+    fireEvent.click(screen.getByRole("button", { name: "Review source" }));
     expect(await screen.findByText("const newer = 5;")).toBeInTheDocument();
     expect(screen.getByText(/Enables revision 5/)).toBeInTheDocument();
     expect(confirmBox()).not.toBeChecked();
+  });
+
+  it("keeps unsaved selections while stale and blocks an out-of-date reload", async () => {
+    api.fetchActivation.mockResolvedValueOnce(READY()).mockResolvedValueOnce({ ...READY(), revision: 4 });
+    mockAuthFetch.mockResolvedValueOnce(project(5, []));
+    open();
+    fireEvent.change(await screen.findByLabelText("pump"), { target: { value: "pump-b" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review source" }));
+    await screen.findByText(/it is now revision 5/);
+    expect(screen.getByRole("button", { name: "Save bindings" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /discard changes and reload/i }));
+    await screen.findByText(/could not be loaded/);
+    expect(screen.getByLabelText("pump")).toHaveValue("pump-b");
+    expect(enableButton()).toBeDisabled();
+  });
+
+  it("waits for an open source review and ignores a delayed reply after closing it", async () => {
+    api.fetchActivation.mockResolvedValue(READY());
+    const old = deferred<Response>();
+    mockAuthFetch.mockReturnValueOnce(old.promise);
+    open();
+    fireEvent.click(await screen.findByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Review source" }));
+    expect(enableButton()).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Hide source" }));
+    await act(async () => old.resolve(project(5, [])));
+    expect(enableButton()).toBeEnabled();
+    expect(api.enableReviewed).not.toHaveBeenCalled();
+  });
+
+  it("withholds source from another automation at the same revision", async () => {
+    api.fetchActivation.mockResolvedValue(READY());
+    mockAuthFetch.mockResolvedValue(Response.json({ automationId: "a2", revision: 3, files: [{ path: "logic/index.ts", content: "wrong project" }] }));
+    open();
+    fireEvent.click(await screen.findByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Review source" }));
+    await screen.findByRole("button", { name: "Reload the review" });
+    expect(screen.queryByText("wrong project")).toBeNull();
+    expect(enableButton()).toBeDisabled();
   });
 
   it("withholds source the server sends without a revision", async () => {
