@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useDataStoreStore } from "../../store/data-store-store";
+import { useDataStoreStore, type DataStoreConfig } from "../../store/data-store-store";
 import { useMetricsHistoryStore } from "../../store/metrics-history-store";
 import { MetricsChartsPane } from "./MetricsChartsPane";
 
@@ -14,8 +14,11 @@ function endpoints(name: string) {
 }
 
 async function mount(read: (url: string) => Response | Promise<Response>) {
+  const config: DataStoreConfig = {
+    enabled: true, maxStorageMb: 500, maxRecordsPerCollection: 100_000, maxCollections: 50,
+  };
   vi.stubGlobal("fetch", async (url: string) =>
-    url.endsWith("/config") ? Response.json({ enabled: true }) : read(url));
+    url.endsWith("/config") ? Response.json(config) : read(url));
   await act(async () => { render(<MetricsChartsPane config={{}} />); });
 }
 
