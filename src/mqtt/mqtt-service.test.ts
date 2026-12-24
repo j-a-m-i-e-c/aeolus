@@ -348,6 +348,63 @@ describe("MqttService", () => {
   });
 
   describe("connectWithRetry — initial-connection failure enters the reconnection loop", () => {
+    it("honours a disconnect from the connecting event before opening the socket", async () => {
+      eventBus.once(MQTT_CONNECTION_STATE, () => { void service.disconnect(); });
+      const start = service.connectWithRetry();
+      mockClient.emit("connect");
+      await start;
+      expect(mockConnect).not.toHaveBeenCalled();
+      expect(service.getConnectionState()).toBe("disconnected");
+    });
+
+    it("does not subscribe a replacement client from the previous connected event", async () => {
+      const replacement = createMockMqttClientInstance();
+      const start = service.connectWithRetry();
+      mockConnect.mockReturnValue(replacement);
+      let next!: Promise<void>;
+      eventBus.once(MQTT_CONNECTION_STATE, () => { next = service.connect(); });
+      mockClient.emit("connect");
+      await start;
+      expect(replacement.subscribe).not.toHaveBeenCalled();
+      replacement.emit("connect");
+      await next;
+      expect(replacement.subscribe).toHaveBeenCalledTimes(2);
+      expect(mockClient.listenerCount("message")).toBe(0);
+    });
+
+    it("does not queue a retry after a waiting_retry listener disconnects", async () => {
+      eventBus.on(MQTT_CONNECTION_STATE, ({ current }) => {
+        if (current === "waiting_retry") void service.disconnect();
+      });
+      const start = service.connectWithRetry();
+      mockClient.emit("close");
+      await start;
+      expect(service.getConnectionState()).toBe("disconnected");
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("reports a retry observer exception without losing the next attempt", async () => {
+      const start = service.connectWithRetry();
+      mockClient.emit("close");
+      await start;
+      const failure = new Error("retry observer failed");
+      eventBus.on(MQTT_CONNECTION_STATE, ({ current }) => {
+        if (current === "waiting_retry") throw failure;
+      });
+      const retry = createMockMqttClientInstance();
+      mockConnect.mockReturnValue(retry);
+      await vi.advanceTimersByTimeAsync(1000);
+      retry.emit("close");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(logger.error).toHaveBeenCalledWith({ err: failure }, "Unexpected MQTT retry failure");
+      const next = createMockMqttClientInstance();
+      mockConnect.mockReturnValue(next);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(mockConnect).toHaveBeenCalledTimes(3);
+      next.emit("connect");
+      expect(service.isConnected()).toBe(true);
+    });
+
     it("retries exactly once after a close before the broker acknowledges the connection", async () => {
       let started = false;
       const start = service.connectWithRetry().then(() => { started = true; });
@@ -702,15 +759,62 @@ describe("MqttService", () => {
   });
 
   describe("reconnectWithCredentials", () => {
-    it("disconnects first then reconnects", async () => {
-      const connectPromise = service.connect();
-      mockClient.emit("connect");
-      await connectPromise;
-      expect(service.isConnected()).toBe(true);
-
-      // After disconnect, state should be disconnected
+    it("cannot reconnect or install stale credentials after an immediate stop", async () => {
+      service.setCredentials({ username: "original" });
+      const pending = service.reconnectWithCredentials({ username: "stale" });
+      const cancelled = expect(pending).rejects.toThrow("MQTT connection attempt cancelled");
       await service.disconnect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockConnect).not.toHaveBeenCalled();
+      await cancelled;
+      expect(service.getConnectionState()).toBe("disconnected");
+
+      const start = service.connect();
+      expect(mockConnect).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ username: "original" }));
+      mockClient.emit("connect");
+      await start;
+    });
+
+    it("settles a stopped reconnect even while the old client waits for acknowledgements", async () => {
+      const start = service.connect();
+      mockClient.emit("connect");
+      await start;
+
+      mockClient.end.mockImplementationOnce(() => mockClient);
+      const pending = service.reconnectWithCredentials({ username: "earlier" });
+      const cancelled = expect(pending).rejects.toThrow("MQTT connection attempt cancelled");
+      await service.disconnect();
+      await cancelled;
+      expect(mockConnect).toHaveBeenCalledTimes(1);
       expect(service.isConnected()).toBe(false);
+    });
+
+    it("keeps the newest credentials when an earlier graceful close finishes last", async () => {
+      const start = service.connect();
+      mockClient.emit("connect");
+      await start;
+
+      // mqtt.js calls a second end() callback immediately while already disconnecting.
+      let finishClose!: () => void;
+      mockClient.end.mockImplementationOnce((_force, done) => { finishClose = done; });
+      const replacement = createMockMqttClientInstance();
+      mockConnect.mockReturnValue(replacement);
+      const first = service.reconnectWithCredentials({ username: "earlier" });
+      const cancelled = expect(first).rejects.toThrow("MQTT connection attempt cancelled");
+      expect(mockClient.end).toHaveBeenCalledWith(false, expect.any(Function));
+      expect(mockConnect).toHaveBeenCalledTimes(1);
+      const second = service.reconnectWithCredentials({ username: "later" });
+      await vi.advanceTimersByTimeAsync(0);
+      replacement.emit("connect");
+      await second;
+      // The earlier client's final PUBACK can be delayed indefinitely.
+      await cancelled;
+      finishClose();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockConnect).toHaveBeenCalledTimes(2);
+      expect(mockConnect).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ username: "later" }));
+      expect(replacement.end).not.toHaveBeenCalled();
+      expect(service.isConnected()).toBe(true);
     });
   });
 

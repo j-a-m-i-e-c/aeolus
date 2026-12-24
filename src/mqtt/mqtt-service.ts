@@ -153,12 +153,18 @@ export class MqttService {
     this.ackRouter = deps?.ackRouter;
   }
 
-  private beginSession(): AbortSignal {
-    this.session.abort();
+  private cancelSession(): void {
+    this.session.abort(new Error("MQTT connection attempt cancelled"));
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
-    this.client?.end(true);
-    this.client = null;
+  }
+
+  private beginSession({ forceClose = true } = {}): AbortSignal {
+    this.cancelSession();
+    if (forceClose) {
+      this.client?.end(true);
+      this.client = null;
+    }
     this.session = new AbortController();
     this.reconnectAttempt = 0;
     return this.session.signal;
@@ -193,6 +199,8 @@ export class MqttService {
 
   private attemptConnection(signal: AbortSignal): Promise<void> {
     this.setConnectionState("connecting");
+    // State listeners run synchronously and may stop or replace this session.
+    signal.throwIfAborted();
 
     return new Promise<void>((resolve, reject) => {
       const connectOptions: mqtt.IClientOptions = {
@@ -212,6 +220,10 @@ export class MqttService {
         cleanup();
         this.reconnectAttempt = 0;
         this.setConnectionState("connected");
+        if (signal.aborted) {
+          reject(signal.reason);
+          return;
+        }
         this.subscribeToTopics();
         this.setupMessageHandler(client, signal);
         this.setupDisconnectHandler(client, signal);
@@ -237,7 +249,7 @@ export class MqttService {
       const onClose = () => onError(new Error("MQTT connection closed before acknowledgement"));
       const onCancel = () => {
         cleanup();
-        reject(new Error("MQTT connection attempt cancelled"));
+        reject(signal.reason);
       };
       const cleanup = () => {
         signal.removeEventListener("abort", onCancel);
@@ -263,34 +275,40 @@ export class MqttService {
       this.config.maxBackoffMs
     );
 
+    // Arm the retry before synchronous listeners run. A stop can clear it,
+    // and a failed observer cannot leave a live session without a timer.
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (signal.aborted) return;
+      void this.retryConnection(signal).catch((err) => {
+        logger.error({ err }, "Unexpected MQTT retry failure");
+      });
+    }, delay);
     this.setConnectionState("waiting_retry");
+    if (signal.aborted) return;
     logger.warn(
       { attempt: this.reconnectAttempt, delayMs: delay },
       `MQTT reconnection attempt ${this.reconnectAttempt} scheduled in ${delay}ms`
     );
+  }
 
-    this.reconnectTimer = setTimeout(async () => {
-      this.reconnectTimer = null;
-
+  private async retryConnection(signal: AbortSignal): Promise<void> {
+    try {
+      await this.attemptConnection(signal);
+    } catch (err) {
       if (signal.aborted) return;
-
-      try {
-        await this.attemptConnection(signal);
-        if (signal.aborted) return;
-        logger.info(
-          { attempt: this.reconnectAttempt, broker: redactBrokerUrl(this.config.brokerUrl) },
-          "MQTT reconnection successful"
-        );
-      } catch (err) {
-        if (signal.aborted) return;
-        logger.error(
-          { attempt: this.reconnectAttempt, error: (err as Error).message },
-          `MQTT reconnection attempt ${this.reconnectAttempt} failed`
-        );
-        // Schedule next attempt (indefinite retries)
-        this.startReconnectionLoop(signal);
-      }
-    }, delay);
+      logger.error(
+        { attempt: this.reconnectAttempt, error: (err as Error).message },
+        `MQTT reconnection attempt ${this.reconnectAttempt} failed`
+      );
+      this.startReconnectionLoop(signal);
+      return;
+    }
+    if (signal.aborted) return;
+    logger.info(
+      { attempt: this.reconnectAttempt, broker: redactBrokerUrl(this.config.brokerUrl) },
+      "MQTT reconnection successful"
+    );
   }
 
   private subscribeToTopics(): void {
@@ -521,23 +539,25 @@ export class MqttService {
     this.ackRouter.route(message);
   }
 
-  async disconnect(): Promise<void> {
-    this.session.abort();
+  disconnect(): Promise<void> {
+    this.cancelSession();
+    return this.closeClient();
+  }
 
-    // Cancel any pending reconnection timer
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-
-    return new Promise<void>((resolve) => {
+  private closeClient(signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
       if (!this.client) {
         this.setConnectionState("disconnected");
         resolve();
         return;
       }
       const client = this.client;
+      // The original end callback may be waiting indefinitely for PUBACK.
+      // A superseding session releases its caller without forcing that close.
+      const cancel = () => reject(signal?.reason);
+      signal?.addEventListener("abort", cancel, { once: true });
       client.end(false, () => {
+        signal?.removeEventListener("abort", cancel);
         if (this.client !== client) {
           resolve();
           return;
@@ -561,9 +581,13 @@ export class MqttService {
 
   /** Update connection credentials and reconnect to the broker. Pass null to connect without auth (open mode). */
   async reconnectWithCredentials(credentials: { username?: string; password?: string } | null): Promise<void> {
-    await this.disconnect();
+    // Own the graceful close too. A later stop or reconnect must win even
+    // when the previous client takes longer to drain than its replacement.
+    const signal = this.beginSession({ forceClose: false });
+    await this.closeClient(signal);
+    signal.throwIfAborted();
     this.credentials = credentials;
-    await this.connect();
+    await this.attemptConnection(signal);
   }
 
   isConnected(): boolean {
