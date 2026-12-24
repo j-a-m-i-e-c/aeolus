@@ -20,7 +20,7 @@ export interface DataStoreConfig {
 export type StorageLimits = Omit<DataStoreConfig, "enabled">;
 type WriteResult = "confirmed" | "unknown" | "refused" | "forbidden";
 type PendingOrSettled = { status: "pending" | WriteResult; controller?: AbortController };
-type ConfigWrite = PendingOrSettled & { changes: Partial<StorageLimits> };
+type ConfigWrite = PendingOrSettled & { operation: "enable" | "save"; changes: Partial<StorageLimits> };
 
 // Mirror the server's config bounds on edits. An unconfigured installation
 // may report zero limits while history is off. Shared State still works there.
@@ -203,6 +203,7 @@ interface DataStoreState {
   changedKeys: Map<string, number> | null;
   changedBuckets: Map<string, BucketChange> | null;
   removedDuringList: Set<string> | null;
+  collectionsRead: "ready" | "loading" | "failed";
   // A pane can own a snapshot even when the shared store has never loaded.
   paneInvalidation: { type: "deleted"; collection: string } | { type: "reset" } | null;
 
@@ -252,7 +253,7 @@ interface DataStoreState {
 
   // Actions
   fetchConfig: () => Promise<void>;
-  saveConfig: (reviewed: DataStoreConfig, limits: StorageLimits) => Promise<void>;
+  saveConfig: (reviewed: DataStoreConfig, limits: StorageLimits, operation?: ConfigWrite["operation"]) => Promise<void>;
   fetchCollections: () => Promise<void>;
   changeCollection: (target: CollectionMetadata, change: CollectionChange) => Promise<boolean>;
   fetchRecords: (collection: string, options?: QueryOptions) => Promise<void>;
@@ -303,6 +304,7 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   changedKeys: null,
   changedBuckets: null,
   removedDuringList: null,
+  collectionsRead: "ready",
   paneInvalidation: null,
   config: null,
   configRead: "ready",
@@ -330,7 +332,12 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
       const config = await request<DataStoreConfig>("/api/data-store/config", { cache: "no-store" });
       if (!current()) return;
       if (typeof config?.enabled !== "boolean" || !validStorageLimits(config, !config.enabled)) throw new Error("Invalid storage configuration");
-      set({ config, enabled: config.enabled, configRead: "ready" });
+      const write = get().configWrite;
+      // If another admin enabled storage, a refused setup must never prefill
+      // the settings editor with the old wizard's limits.
+      const refused = write?.status === "forbidden" || write?.status === "refused";
+      const retireSetup = config.enabled && write?.operation === "enable" && refused;
+      set({ config, enabled: config.enabled, configRead: "ready", configWrite: retireSetup ? null : write });
     } catch (err) {
       if (!current()) return;
       set({ configRead: "failed" });
@@ -338,25 +345,28 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
     }
   },
 
-  saveConfig: async (reviewed, limits) => {
-    // Confirm only the diff against the snapshot the operator saw. A concurrent
-    // refresh or scope reset requires another review, even for the same user.
+  saveConfig: async (reviewed, limits, operation = "save") => {
+    // Both forms share the lock through the receipt and verification read.
+    // Initial setup sends all the limits. Later edits apply only the reviewed diff.
     const { config, configRead, configWrite } = get();
-    if (!config?.enabled || reviewed !== config || configRead !== "ready" ||
+    const enabling = operation === "enable";
+    if (!config || config.enabled === enabling || reviewed !== config || configRead !== "ready" ||
         configWrite?.status === "pending" || !validStorageLimits(limits)) return;
-    const changes = changedLimits(config, limits);
+    const { maxStorageMb, maxRecordsPerCollection, maxCollections } = limits;
+    const changes = enabling ? { maxStorageMb, maxRecordsPerCollection, maxCollections } : changedLimits(config, limits);
     if (!Object.keys(changes).length) return;
     const controller = new AbortController();
-    const pending: ConfigWrite = { status: "pending", changes, controller };
+    const pending: ConfigWrite = { operation, status: "pending", changes, controller };
     set({ configWrite: pending });
 
-    const status = await writeResult(() => authFetch(`${API_URL}/api/data-store/config`, {
-      method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(changes), signal: controller.signal,
+    const endpoint = enabling ? "enable" : "config";
+    const status = await writeResult(() => authFetch(`${API_URL}/api/data-store/${endpoint}`, {
+      method: enabling ? "POST" : "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(enabling ? { enabled: true, ...changes } : changes), signal: controller.signal,
     }));
     if (get().configWrite !== pending) return;
     const refresh = status === "confirmed" || status === "unknown";
-    set({ configWrite: { status, changes }, configRead: refresh ? "loading" : "ready" });
+    set({ configWrite: { operation, status, changes }, configRead: refresh ? "loading" : "ready" });
     if (refresh) await get().fetchConfig();
   },
 
@@ -392,7 +402,7 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   },
 
   fetchCollections: async () => {
-    const current = beginRead("collections", { removedDuringList: new Set() });
+    const current = beginRead("collections", { removedDuringList: new Set(), collectionsRead: "loading" });
     try {
       const rows = await request<CollectionMetadata[]>("/api/data-store/collections");
       if (!current()) return;
@@ -417,10 +427,10 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
         if (write.status === "confirmed") collectionWrites.delete(name);
         else if (write.needsRefresh) collectionWrites.set(name, { ...write, needsRefresh: false });
       }
-      set({ collections, collectionWrites, removedDuringList: null });
+      set({ collections, collectionWrites, removedDuringList: null, collectionsRead: "ready" });
     } catch (err) {
       if (!current()) return;
-      set({ removedDuringList: null });
+      set({ removedDuringList: null, collectionsRead: "failed" });
       console.warn("[data-store-store] Failed to fetch collections:", err);
     }
   },

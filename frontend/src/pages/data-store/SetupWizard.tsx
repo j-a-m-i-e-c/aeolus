@@ -1,8 +1,10 @@
 // frontend/src/pages/data-store/SetupWizard.tsx — Setup wizard for enabling the Data Store
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useId } from "react";
 import { Database, HardDrive, Settings, Check, Info, Cpu, Share2 } from "lucide-react";
-import { useDataStoreStore } from "../../store/data-store-store";
+import { useDataStoreStore, validStorageLimits, type StorageLimits } from "../../store/data-store-store";
+import { useReadOnlyDemo } from "../../hooks/useReadOnlyDemo";
+import { API_URL } from "../../lib/env";
 import { authFetch } from "../../lib/auth-fetch";
 
 // ---- Types ----
@@ -13,15 +15,9 @@ interface SystemInfo {
   currentDbSizeMb: number;
 }
 
-interface ConfigFormValues {
-  maxStorageMb: number;
-  maxRecordsPerCollection: number;
-  maxCollections: number;
-}
-
 // ---- Tier-based defaults ----
 
-function getRecommendedDefaults(diskGb: number): ConfigFormValues {
+function getRecommendedDefaults(diskGb: number): StorageLimits {
   if (diskGb < 8) {
     return { maxStorageMb: 200, maxRecordsPerCollection: 50000, maxCollections: 50 };
   }
@@ -37,33 +33,17 @@ function getTierLabel(diskGb: number): string {
   return "Generous (> 32 GB free)";
 }
 
-// ---- API helper (same pattern as the store) ----
-
-const API_URL =
-  import.meta.env.VITE_API_URL ||
-  `http://${window.location.hostname}:3001`;
-
-async function enableDataStore(config: ConfigFormValues): Promise<void> {
-  const res = await authFetch(`${API_URL}/api/data-store/enable`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      enabled: true,
-      maxStorageMb: config.maxStorageMb,
-      maxRecordsPerCollection: config.maxRecordsPerCollection,
-      maxCollections: config.maxCollections,
-    }),
-  });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(body.error || `Failed to enable Data Store: ${res.status}`);
-  }
-}
-
-// ---- Component ----
-
 export function SetupWizard() {
-  const fetchConfig = useDataStoreStore((s) => s.fetchConfig);
+  const id = useId();
+  const readOnly = useReadOnlyDemo();
+  const current = useDataStoreStore(s => s.config);
+  const read = useDataStoreStore(s => s.configRead);
+  const write = useDataStoreStore(s => s.configWrite);
+  const saveConfig = useDataStoreStore(s => s.saveConfig);
+  const fetchConfig = useDataStoreStore(s => s.fetchConfig);
+  const setup = write?.operation === "enable" ? write : null;
+  const enabling = setup?.status === "pending";
+  const locked = !current || current.enabled || read !== "ready" || write?.status === "pending";
 
   // System info — fetched from stats or use placeholders
   const [systemInfo, setSystemInfo] = useState<SystemInfo>({
@@ -72,22 +52,21 @@ export function SetupWizard() {
     currentDbSizeMb: 12,
   });
 
-  // Config form state
-  const [config, setConfig] = useState<ConfigFormValues>(() =>
-    getRecommendedDefaults(16),
-  );
-
-  const [enabling, setEnabling] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [config, setConfig] = useState<StorageLimits>(() => ({
+    ...getRecommendedDefaults(systemInfo.diskAvailableGb),
+    ...setup?.changes,
+  }));
+  const valid = validStorageLimits(config);
 
   // Try to fetch system info from stats endpoint on mount
   useEffect(() => {
+    const controller = new AbortController();
     async function loadSystemInfo() {
       try {
-        const res = await authFetch(`${API_URL}/api/data-store/stats`);
+        const res = await authFetch(`${API_URL}/api/data-store/stats`, { signal: controller.signal });
         if (res.ok) {
           const stats = await res.json();
-          if (stats.estimatedStorageMb !== undefined) {
+          if (!controller.signal.aborted && Number.isFinite(stats?.estimatedStorageMb)) {
             setSystemInfo((prev) => ({
               ...prev,
               currentDbSizeMb: stats.estimatedStorageMb,
@@ -98,26 +77,13 @@ export function SetupWizard() {
         // Stats endpoint may not be available yet — use placeholders
       }
     }
-    loadSystemInfo();
+    void loadSystemInfo();
+    return () => controller.abort();
   }, []);
 
-  // Update config when system info changes
-  useEffect(() => {
-    const defaults = getRecommendedDefaults(systemInfo.diskAvailableGb);
-    setConfig(defaults);
-  }, [systemInfo.diskAvailableGb]);
-
-  const handleEnable = async () => {
-    setEnabling(true);
-    setError(null);
-    try {
-      await enableDataStore(config);
-      await fetchConfig();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to enable Data Store");
-    } finally {
-      setEnabling(false);
-    }
+  const handleEnable = () => {
+    if (!current || readOnly || locked || !valid) return;
+    void saveConfig(current, config, "enable");
   };
 
   const tierLabel = getTierLabel(systemInfo.diskAvailableGb);
@@ -202,6 +168,7 @@ export function SetupWizard() {
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-[#E6EDF3]">Storage Configuration</h2>
           <button
+            disabled={locked}
             onClick={() => setConfig(getRecommendedDefaults(systemInfo.diskAvailableGb))}
             className="text-[10px] text-primary hover:text-primary/80 transition-colors"
           >
@@ -212,12 +179,15 @@ export function SetupWizard() {
         <div className="space-y-4">
           {/* Max Storage */}
           <div className="space-y-1.5">
-            <label className="text-[10px] text-[#6B7785] uppercase tracking-wider block">
+            <label htmlFor={`${id}-maxStorageMb`} className="text-[10px] text-[#6B7785] uppercase tracking-wider block">
               Maximum Storage (MB)
             </label>
             <input
+              id={`${id}-maxStorageMb`}
+              disabled={locked}
               type="number"
-              min={50}
+              min={0}
+              step="any"
               max={10000}
               value={config.maxStorageMb}
               onChange={(e) =>
@@ -226,18 +196,20 @@ export function SetupWizard() {
               className="w-full text-sm bg-[#0D1117] border border-[#30363D] rounded-lg px-3 py-2 text-[#E6EDF3] font-mono focus:outline-none focus:border-primary transition-colors"
             />
             <p className="text-[10px] text-[#6B7785]">
-              Total disk space historical records can use. Writes are rejected when this limit is reached.
+              Approximate disk budget for history. As it fills, the oldest records are evicted across collections.
             </p>
           </div>
 
           {/* Max Records Per Collection */}
           <div className="space-y-1.5">
-            <label className="text-[10px] text-[#6B7785] uppercase tracking-wider block">
+            <label htmlFor={`${id}-maxRecordsPerCollection`} className="text-[10px] text-[#6B7785] uppercase tracking-wider block">
               Max Records Per Collection
             </label>
             <input
+              id={`${id}-maxRecordsPerCollection`}
+              disabled={locked}
               type="number"
-              min={1000}
+              min={1}
               max={10000000}
               value={config.maxRecordsPerCollection}
               onChange={(e) =>
@@ -255,13 +227,15 @@ export function SetupWizard() {
 
           {/* Max Collections */}
           <div className="space-y-1.5">
-            <label className="text-[10px] text-[#6B7785] uppercase tracking-wider block">
+            <label htmlFor={`${id}-maxCollections`} className="text-[10px] text-[#6B7785] uppercase tracking-wider block">
               Max Collections
             </label>
             <input
+              id={`${id}-maxCollections`}
+              disabled={locked}
               type="number"
-              min={5}
-              max={500}
+              min={1}
+              max={1000}
               value={config.maxCollections}
               onChange={(e) =>
                 setConfig((prev) => ({ ...prev, maxCollections: Number(e.target.value) || 0 }))
@@ -275,17 +249,32 @@ export function SetupWizard() {
         </div>
       </div>
 
-      {/* Error message */}
-      {error && (
-        <div className="bg-[#EF4444]/10 border border-[#EF4444]/20 rounded-lg px-4 py-3">
-          <p className="text-xs text-[#EF4444]">{error}</p>
-        </div>
+      {readOnly && <p className="text-xs text-[#72B7E6]">Public demo. You can explore storage settings without enabling history.</p>}
+      {!valid && <p role="alert" className="text-xs text-amber-300">
+        Enter a positive storage limit up to 10,000 MB, 1 to 10,000,000 whole records per collection and 1 to 1,000 whole collections.
+      </p>}
+      {read === "loading" && <p role="status">Refreshing configuration…</p>}
+      {read === "failed" && (
+        <p role="alert" className="text-xs text-amber-300">
+          {setup?.status === "confirmed" && "Historical Collections enabled. "}
+          {setup?.status === "unknown" && "Could not confirm whether historical Collections were enabled. "}
+          Could not refresh the configuration. Check the current settings before making another change.{" "}
+          <button className="underline" onClick={() => { void fetchConfig(); }}>Refresh configuration</button>
+        </p>
+      )}
+      {read === "ready" && setup && !enabling && !current?.enabled && (
+        <p role="alert" className="text-xs text-amber-300">
+          {setup.status === "forbidden" && "You do not have permission to enable historical Collections."}
+          {setup.status === "refused" && "The server refused to enable historical Collections."}
+          {setup.status === "unknown" && "Could not confirm the change. The current configuration shows history is disabled."}
+          {setup.status === "confirmed" && "The server accepted setup, but the current configuration shows history is disabled."}
+        </p>
       )}
 
       {/* Enable button */}
       <button
         onClick={handleEnable}
-        disabled={enabling || config.maxStorageMb <= 0 || config.maxRecordsPerCollection <= 0 || config.maxCollections <= 0}
+        disabled={locked || !valid || readOnly}
         className="w-full flex items-center justify-center gap-2 bg-primary hover:bg-primary/90 text-white rounded-lg px-4 py-3 text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
       >
         {enabling ? (

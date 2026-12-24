@@ -26,6 +26,28 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("only a current successful collection read can clear a failed verification", async () => {
+  const old = deferredResponse();
+  const latest = deferredResponse();
+  const one = state().fetchCollections();
+  const two = state().fetchCollections();
+  expect(state().collectionsRead).toBe("loading");
+  latest({ error: "unavailable" }, 503);
+  await two;
+  expect(state().collectionsRead).toBe("failed");
+  old([]);
+  await one;
+  expect(state().collectionsRead).toBe("failed");
+
+  const retry = deferredResponse();
+  const pending = state().fetchCollections();
+  expect(state().collectionsRead).toBe("loading");
+  retry([]);
+  await pending;
+  expect(state().collectionsRead).toBe("ready");
+  expect(vi.mocked(fetch).mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["GET", "GET", "GET"]);
+});
+
 describe.each([
   ["fetchRecords", "records", "recordsTotal", "recordsLoading"],
   ["fetchChartRecords", "chartRecords", "chartTotal", "chartLoading"],

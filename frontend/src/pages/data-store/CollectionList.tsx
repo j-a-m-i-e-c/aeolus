@@ -1,6 +1,6 @@
 // frontend/src/pages/data-store/CollectionList.tsx — Card grid of collections with creation form
 
-import { useState, useMemo } from "react";
+import { useMemo } from "react";
 import {
   Plus,
   Clock,
@@ -11,15 +11,11 @@ import {
   Activity,
 } from "lucide-react";
 import { useDataStoreStore } from "../../store/data-store-store";
-import { authFetch } from "../../lib/auth-fetch";
+import { createBlocked, useCollectionCreateStore } from "../../store/collection-create-store";
 import { useReadOnlyDemo } from "../../hooks/useReadOnlyDemo";
 
 /** Collections with this prefix are system/internal (observability) */
 const SYSTEM_COLLECTION_PREFIX = "_metrics:";
-
-const API_URL =
-  import.meta.env.VITE_API_URL ||
-  `http://${window.location.hostname}:3001`;
 
 /**
  * Format retention days into a human-readable string.
@@ -41,9 +37,16 @@ export function CollectionList() {
   const selectCollection = useDataStoreStore((s) => s.selectCollection);
   const fetchCollections = useDataStoreStore((s) => s.fetchCollections);
 
-  const [showCreate, setShowCreate] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const listRead = useDataStoreStore((s) => s.collectionsRead);
+  const { draft, attempt, open, close, edit, submit, dismiss } = useCollectionCreateStore();
+  const creating = attempt?.status === "pending";
+  const name = draft?.name.trim() ?? "";
+  const duplicate = collections.some(row => row.name === name);
+  const refreshButton = (
+    <button className="text-[#5CE1E6]" disabled={listRead === "loading"} onClick={() => { void fetchCollections(); }}>
+      Refresh collections
+    </button>
+  );
 
   // Split collections into user and system (observability)
   const { userCollections, systemCollections } = useMemo(() => {
@@ -58,41 +61,6 @@ export function CollectionList() {
       systemCollections: systemCols,
     };
   }, [collections]);
-
-  // Form state
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [retentionDays, setRetentionDays] = useState<string>("");
-
-  const handleCreate = async () => {
-    if (!name.trim()) return;
-    setCreating(true);
-    setError(null);
-    try {
-      const res = await authFetch(`${API_URL}/api/data-store/collections`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: name.trim(),
-          description: description.trim() || undefined,
-          retentionDays: retentionDays ? Number(retentionDays) : undefined,
-        }),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({ error: res.statusText }));
-        throw new Error(body.error || `Failed: ${res.status}`);
-      }
-      setName("");
-      setDescription("");
-      setRetentionDays("");
-      setShowCreate(false);
-      await fetchCollections();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create collection");
-    } finally {
-      setCreating(false);
-    }
-  };
 
   function formatTimestamp(ts: number | null): string {
     if (!ts) return "—";
@@ -127,7 +95,7 @@ export function CollectionList() {
         </p>
         {!readOnly && (
           <button
-            onClick={() => setShowCreate(true)}
+            onClick={open}
             className="flex items-center gap-1.5 bg-primary hover:bg-primary/90 text-white rounded-lg px-3 py-1.5 text-xs font-medium transition-colors"
           >
             <Plus size={14} />
@@ -136,15 +104,44 @@ export function CollectionList() {
         )}
       </div>
 
+      {listRead === "failed" && (
+        <div role="alert" className="space-y-2 text-xs text-[#E6EDF3]">
+          <p>Could not refresh collections. The list may be outdated.</p>
+          {refreshButton}
+        </div>
+      )}
+
+      {!readOnly && attempt && (
+        <div className="space-y-2 text-xs text-[#E6EDF3]">
+          {creating && <p role="status">Creating “{attempt.name}”…</p>}
+          {attempt.status === "confirmed" && <p role="status">Created “{attempt.name}”.</p>}
+          {attempt.status === "refused" && (
+            <p role="alert">Could not create “{attempt.name}”. <span>{attempt.message}</span></p>
+          )}
+          {attempt.status === "unknown" && (
+            <p role="alert">Could not confirm creation of “{attempt.name}”. Check the collection list before trying again.</p>
+          )}
+          {!creating && (
+            <div className="flex gap-4 text-[#5CE1E6]">
+              {attempt.status !== "refused" && listRead !== "failed" && refreshButton}
+              <button disabled={listRead !== "ready" && attempt.status !== "refused"} onClick={dismiss}>
+                {attempt.status === "unknown" ? "I’ve checked the list" : "Dismiss"}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Creation form */}
-      {showCreate && (
+      {!readOnly && draft && (
         <div className="bg-[#161B22] border border-[#30363D] rounded-xl p-5 space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-[#E6EDF3]">
               Create Collection
             </h3>
             <button
-              onClick={() => { setShowCreate(false); setError(null); }}
+              aria-label="Close collection form"
+              onClick={close}
               className="text-[#6B7785] hover:text-[#E6EDF3] transition-colors"
             >
               <X size={16} />
@@ -153,39 +150,42 @@ export function CollectionList() {
 
           <div className="space-y-3">
             <div className="space-y-1.5">
-              <label className="text-[10px] text-[#6B7785] uppercase tracking-wider block">
+              <label htmlFor="collection-name" className="text-[10px] text-[#6B7785] uppercase tracking-wider block">
                 Name
               </label>
               <input
                 type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
+                id="collection-name"
+                value={draft.name}
+                onChange={(e) => edit("name", e.target.value)}
                 placeholder="e.g. energy-daily"
                 className="w-full text-sm bg-[#0D1117] border border-[#30363D] rounded-lg px-3 py-2 text-[#E6EDF3] placeholder:text-[#6B7785] focus:outline-none focus:border-primary transition-colors"
               />
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-[10px] text-[#6B7785] uppercase tracking-wider block">
+              <label htmlFor="collection-description" className="text-[10px] text-[#6B7785] uppercase tracking-wider block">
                 Description (optional)
               </label>
               <input
                 type="text"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
+                id="collection-description"
+                value={draft.description}
+                onChange={(e) => edit("description", e.target.value)}
                 placeholder="What this collection stores"
                 className="w-full text-sm bg-[#0D1117] border border-[#30363D] rounded-lg px-3 py-2 text-[#E6EDF3] placeholder:text-[#6B7785] focus:outline-none focus:border-primary transition-colors"
               />
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-[10px] text-[#6B7785] uppercase tracking-wider block">
+              <label htmlFor="collection-retentionDays" className="text-[10px] text-[#6B7785] uppercase tracking-wider block">
                 Retention (days, leave empty for forever)
               </label>
               <input
                 type="number"
-                value={retentionDays}
-                onChange={(e) => setRetentionDays(e.target.value)}
+                id="collection-retentionDays"
+                value={draft.retentionDays}
+                onChange={(e) => edit("retentionDays", e.target.value)}
                 placeholder="e.g. 30"
                 min={1}
                 className="w-full text-sm bg-[#0D1117] border border-[#30363D] rounded-lg px-3 py-2 text-[#E6EDF3] placeholder:text-[#6B7785] focus:outline-none focus:border-primary transition-colors"
@@ -193,15 +193,15 @@ export function CollectionList() {
             </div>
           </div>
 
-          {error && (
-            <div className="bg-[#EF4444]/10 border border-[#EF4444]/20 rounded-lg px-3 py-2">
-              <p className="text-xs text-[#EF4444]">{error}</p>
-            </div>
+          {duplicate && (
+            <p className="text-xs text-[#9AA6B2]">
+              That name is already in the collection list.{" "}
+              {listRead !== "failed" && (!attempt || attempt.status === "refused") && refreshButton}
+            </p>
           )}
-
           <button
-            onClick={handleCreate}
-            disabled={creating || !name.trim()}
+            onClick={() => { void submit(); }}
+            disabled={duplicate || createBlocked(attempt, name)}
             className="flex items-center gap-1.5 bg-primary hover:bg-primary/90 text-white rounded-lg px-4 py-2 text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {creating ? (
@@ -215,11 +215,13 @@ export function CollectionList() {
       )}
 
       {/* ─── User Collections ─────────────────────────────────────────────── */}
-      {userCollections.length === 0 ? (
+      {userCollections.length === 0 ? listRead === "ready" && (
         <div className="bg-[#161B22] border border-[#30363D] rounded-xl p-8 text-center">
           <Database size={32} className="text-[#6B7785] mx-auto mb-3" />
           <p className="text-sm text-[#6B7785]">
-            No collections yet. Create one to start storing time-series data.
+            {attempt && attempt.status !== "refused"
+              ? "No user collections are currently listed."
+              : "No collections yet. Create one to start storing time-series data."}
           </p>
         </div>
       ) : (
