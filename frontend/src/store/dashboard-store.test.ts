@@ -134,6 +134,15 @@ describe("dashboard-store", () => {
       expect(pane.config).toMatchObject({ title: "Lights" });
     });
 
+    it("appends full-width panes to unoccupied rows on their own tab", () => {
+      d().addPane("other", "hue-control");
+      for (let i = 0; i < 3; i++) d().addPane("tab-1", "hue-control");
+      expect(d().panes.map((pane) => pane.y)).toEqual([0, 0, 6, 12]);
+      d().removePane(d().panes[2].id);
+      d().addPane("tab-1", "hue-control");
+      expect(d().panes.map((pane) => pane.y)).toEqual([0, 0, 12, 18]);
+    });
+
     it("addPane falls back to a default size for unknown pane types", () => {
       d().addPane("tab-1", "mystery-pane");
       expect(d().panes[0].w).toBe(6);

@@ -2,6 +2,7 @@
 
 import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
+import type { ResponsiveGridLayoutProps } from "react-grid-layout";
 
 const { mockDashState, permState, mockGetPaneEntry, mockAuthFetch } = vi.hoisted(() => ({
   mockDashState: {
@@ -16,12 +17,13 @@ const { mockDashState, permState, mockGetPaneEntry, mockAuthFetch } = vi.hoisted
   mockAuthFetch: vi.fn(),
 }));
 
-// react-grid-layout has heavy DOM/measurement behaviour; replace it with a plain
-// container that simply renders the pane children.
+// Exercise callbacks directly here. The browser spec drives the real grid.
+let grid: ResponsiveGridLayoutProps;
 vi.mock("react-grid-layout", () => ({
-  ResponsiveGridLayout: ({ children }: { children: React.ReactNode }) => (
-    <div data-testid="grid">{children}</div>
-  ),
+  ResponsiveGridLayout: (props: ResponsiveGridLayoutProps) => {
+    grid = props;
+    return <div data-testid="grid">{props.children}</div>;
+  },
   verticalCompactor: {},
 }));
 
@@ -80,6 +82,8 @@ describe("TabLayout", () => {
 
   beforeEach(() => {
     mockDashState.panes = [pane()];
+    mockDashState.updatePanePosition.mockReset();
+    mockDashState.updatePaneSize.mockReset();
     mockDashState.removePane.mockReset();
     mockDashState.addPane.mockReset();
     mockGetPaneEntry.mockReset();
@@ -106,8 +110,61 @@ describe("TabLayout", () => {
     render(<TabLayout tabId="tab1" />);
     expect(screen.queryByText("New Automation")).not.toBeInTheDocument();
     expect(screen.queryByText("Browse Panes")).not.toBeInTheDocument();
+    expect(grid.dragConfig?.enabled).toBe(false);
+    expect(grid.resizeConfig?.enabled).toBe(false);
     // Content is still rendered
     expect(screen.getByTestId("pane-body")).toBeInTheDocument();
+  });
+
+  it("discards a gesture interrupted by a breakpoint change", () => {
+    mockDashState.panes = [pane({ w: 12 })];
+    render(<TabLayout tabId="tab1" />);
+    const wide = { i: "p1", x: 0, y: 0, w: 12, h: 4 };
+    const narrow = { ...wide, x: 1, w: 5 };
+    grid.onDragStart!([wide], wide, wide, null, new MouseEvent("mousedown"), null);
+    grid.onBreakpointChange!("sm", 6);
+    grid.onDragStop!([narrow], wide, narrow, null, new MouseEvent("mouseup"), null);
+    expect(mockDashState.updatePanePosition).not.toHaveBeenCalled();
+    expect(mockDashState.updatePaneSize).not.toHaveBeenCalled();
+  });
+
+  it("commits a resize and its compacted neighbour without saving projected widths", () => {
+    mockDashState.panes = [pane({ w: 12 }), pane({ id: "p2", w: 12, y: 4 })];
+    render(<TabLayout tabId="tab1" />);
+    const first = { i: "p1", x: 0, y: 0, w: 6, h: 4 };
+    const second = { ...first, i: "p2", y: 4 };
+    grid.onResizeStart!([first, second], first, first, null, new MouseEvent("mousedown"), null);
+    first.h = 5;
+    second.y = 5;
+    grid.onResizeStop!([first, second], first, first, null, new MouseEvent("mouseup"), null);
+    expect(mockDashState.updatePaneSize).toHaveBeenCalledExactlyOnceWith("p1", 12, 5);
+    expect(mockDashState.updatePanePosition).toHaveBeenCalledExactlyOnceWith("p2", 0, 5);
+  });
+
+  it("leaves a legacy oversized pane alone on no-op and unrelated gestures", () => {
+    mockDashState.panes = [pane({ w: 13 }), pane({ id: "p2", y: 4 })];
+    render(<TabLayout tabId="tab1" />);
+    const first = { i: "p1", x: 0, y: 0, w: 6, h: 4 };
+    const second = { ...first, i: "p2", y: 4 };
+    for (const h of [4, 5]) {
+      grid.onResizeStart!([first, second], second, second, null, new MouseEvent("mousedown"), null);
+      const resized = { ...second, h };
+      grid.onResizeStop!([first, resized], second, resized, null, new MouseEvent("mouseup"), null);
+    }
+    expect(mockDashState.updatePanePosition).not.toHaveBeenCalled();
+    expect(mockDashState.updatePaneSize).toHaveBeenCalledExactlyOnceWith("p2", 6, 5);
+  });
+
+  it("keeps the preview position when a right-hand pane is resized in a stack", () => {
+    mockDashState.panes = [pane(), pane({ id: "p2", x: 6 })];
+    render(<TabLayout tabId="tab1" />);
+    const first = { i: "p1", x: 0, y: 0, w: 6, h: 4 };
+    const second = { ...first, i: "p2", y: 4 };
+    const resized = { ...second, w: 4 };
+    grid.onResizeStart!([first, second], second, second, null, new MouseEvent("mousedown"), null);
+    grid.onResizeStop!([first, resized], second, resized, null, new MouseEvent("mouseup"), null);
+    expect(mockDashState.updatePanePosition).toHaveBeenCalledExactlyOnceWith("p2", 0, 4);
+    expect(mockDashState.updatePaneSize).toHaveBeenCalledExactlyOnceWith("p2", 4, 4);
   });
 
   it("opens the pane picker when 'Browse Panes' is clicked", () => {
