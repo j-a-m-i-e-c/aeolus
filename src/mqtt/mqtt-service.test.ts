@@ -3,7 +3,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { EventEmitter } from "node:events";
-import { DEVICE_STATE_CHANGE, MQTT_RAW_MESSAGE, MQTT_CONNECTION_STATE } from "../core/event-bus.js";
+import { DEVICE_STATE_CHANGE, MQTT_RAW_MESSAGE, MQTT_CONNECTION_STATE, MQTT_MESSAGE_PUBLISHED } from "../core/event-bus.js";
 import { PendingCommandTracker } from "../automations/pending-command-tracker.js";
 import type { NormalizedEvent } from "../core/types.js";
 
@@ -24,6 +24,7 @@ function createMockMqttClientInstance() {
     subscribe: ReturnType<typeof vi.fn>;
     publish: ReturnType<typeof vi.fn>;
     end: ReturnType<typeof vi.fn>;
+    disconnecting?: boolean;
   };
   mock.subscribe = vi.fn((_topic: string, cb?: (err: Error | null) => void) => {
     if (cb) cb(null);
@@ -680,6 +681,52 @@ describe("MqttService", () => {
       expect(() => service.publish("test/topic", "hello")).toThrow("not connected");
     });
 
+    it.each(["disconnect", "reconnect"])("rejects new work while %s drains an earlier publish", async (action) => {
+      const start = service.connect();
+      mockClient.emit("connect");
+      await start;
+
+      const published = vi.fn();
+      eventBus.on(MQTT_MESSAGE_PUBLISHED, published);
+      let acknowledge!: () => void;
+      mockClient.publish.mockImplementationOnce((_topic, _payload, _opts, done) => { acknowledge = done; });
+      service.publish("test/earlier", "first", { qos: 1 });
+
+      // MQTT.js stops accepting publishes as soon as end(false) begins,
+      // before the last PUBACK allows the close callback to run.
+      let finishClose!: () => void;
+      mockClient.end.mockImplementationOnce((_force, done) => {
+        mockClient.disconnecting = true;
+        finishClose = done;
+      });
+      const replacement = createMockMqttClientInstance();
+      mockConnect.mockReturnValue(replacement);
+      const closing = action === "disconnect" ? service.disconnect() : service.reconnectWithCredentials(null);
+      expect(mockClient.end).toHaveBeenCalledWith(false, expect.any(Function));
+      expect(service.isConnected()).toBe(false);
+      expect(() => service.publish("test/late", "second")).toThrow("MQTT client not connected");
+      expect(mockClient.publish).toHaveBeenCalledTimes(1);
+      expect(published).not.toHaveBeenCalled();
+
+      acknowledge();
+      expect(published).toHaveBeenCalledExactlyOnceWith({ topic: "test/earlier" });
+      mockClient.emit("close");
+      finishClose();
+      await vi.advanceTimersByTimeAsync(0);
+      if (action === "reconnect") replacement.emit("connect");
+      await closing;
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(mockConnect).toHaveBeenCalledTimes(action === "disconnect" ? 1 : 2);
+      expect(mockClient.publish).toHaveBeenCalledTimes(1);
+      expect(replacement.publish).not.toHaveBeenCalled();
+      expect(service.isConnected()).toBe(action === "reconnect");
+      if (action === "reconnect") {
+        service.publish("test/fresh", "third");
+        expect(replacement.publish).toHaveBeenCalledTimes(1);
+      }
+    });
+
     it("publishes message with default expiry when connected", async () => {
       const connectPromise = service.connect();
       mockClient.emit("connect");
@@ -748,7 +795,6 @@ describe("MqttService", () => {
       mockClient.emit("connect");
       await connectPromise;
 
-      const { MQTT_MESSAGE_PUBLISHED } = await import("../core/event-bus.js");
       const published: unknown[] = [];
       eventBus.on(MQTT_MESSAGE_PUBLISHED, (e) => published.push(e));
 

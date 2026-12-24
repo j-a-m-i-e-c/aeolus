@@ -591,7 +591,8 @@ export class MqttService {
   }
 
   isConnected(): boolean {
-    return this.connectionState === "connected";
+    // MQTT.js rejects new publishes while a graceful close waits for acknowledgements.
+    return this.connectionState === "connected" && this.client !== null && !this.client.disconnecting;
   }
 
   getConnectionState(): MqttConnectionState {
@@ -616,7 +617,7 @@ export class MqttService {
       qos?: 0 | 1 | 2;
     },
   ): void {
-    if (!this.client || this.connectionState !== "connected") {
+    if (!this.client || !this.isConnected()) {
       throw new Error("MQTT client not connected");
     }
     const properties: mqtt.IClientPublishOptions["properties"] = {
