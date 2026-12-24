@@ -1,13 +1,14 @@
 // frontend/src/pages/data-store/TimeSeriesChart.tsx — SVG time-series chart with time range picker and legend
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useChartInspection } from "../../hooks/useChartInspection";
+import { HistoryTooltip } from "../../components/HistoryTooltip";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useDataStoreStore, type DataRecord, type RangeSampling } from "../../store/data-store-store";
 import { detectNumericFields, measurementFraction, measurementTicks } from "../../lib/series";
 
 // ── Palette ──
 const SERIES_COLORS = ["#3BA4FF", "#5CE1E6", "#22C55E", "#F59E0B", "#A855F7", "#EF4444"];
 const GRID_COLOR = "#2A3441";
-const TEXT_PRIMARY = "#E6EDF3";
 const TEXT_SECONDARY = "#9AA6B2";
 const TEXT_MUTED = "#6B7785";
 const BG_DARK = "#0B0F14";
@@ -33,13 +34,6 @@ interface TimeSeriesChartProps {
   /** How the server bucketed the range, when it had to sample it. */
   sampling?: RangeSampling | null;
   loading?: boolean;
-}
-
-interface TooltipData {
-  x: number;
-  y: number;
-  values: { field: string; value: number; color: string }[];
-  timestamp: number;
 }
 
 /** Render a bucket width in the coarsest unit that still reads exactly. */
@@ -169,7 +163,7 @@ function smoothPath(points: { x: number; y: number }[], tension: number = 0.3): 
 export function TimeSeriesChart({ records, total, sampling, loading }: TimeSeriesChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(600);
-  const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
+  const coverageId = useId();
   const [hiddenFields, setHiddenFields] = useState<Set<string>>(new Set());
 
   const timeRange = useDataStoreStore((s) => s.timeRange);
@@ -191,11 +185,10 @@ export function TimeSeriesChart({ records, total, sampling, loading }: TimeSerie
     [sorted],
   );
 
-  // The chart container mounts only after a numeric observation arrives.
   const hasMeasurements = allFields.length > 0;
   useEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
+    if (!el || !hasMeasurements) return;
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
         setWidth(entry.contentRect.width);
@@ -282,37 +275,9 @@ export function TimeSeriesChart({ records, total, sampling, loading }: TimeSerie
     return labels;
   }, [xMin, xMax, chartW, mapX]);
 
-  const handleMouseMove = (event: React.MouseEvent<SVGSVGElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    setHover({ x: event.clientX - rect.left, y: event.clientY - rect.top });
-  };
-
-  // One tooltip has one timestamp. Pick the nearest visible observation first,
-  // then include only fields actually observed at that time. Store just the
-  // pointer so a live refresh or legend change cannot retain old readings.
-  const tooltip = useMemo<TooltipData | null>(() => {
-    if (!hover || loading || chartW <= 0) return null;
-    const target = xMin + ((hover.x - PADDING.left) / chartW) * (xMax - xMin);
-    let timestamp: number | undefined;
-    let nearest = Infinity;
-    for (const { points } of series) {
-      for (const point of points) {
-        const distance = Math.abs(point.timestamp - target);
-        if (distance < nearest) {
-          timestamp = point.timestamp;
-          nearest = distance;
-        }
-      }
-    }
-    if (timestamp === undefined) return null;
-
-    const values: TooltipData["values"] = [];
-    for (const { field, color, points } of series) {
-      const sample = points.find(point => point.timestamp === timestamp);
-      if (sample) values.push({ field, color, value: sample.value });
-    }
-    return { ...hover, timestamp, values };
-  }, [hover, loading, xMin, xMax, chartW, series]);
+  const { controls, tooltip } = useChartInspection(series, {
+    label: "Collection readings", mapX, loading,
+  });
 
   const toggleField = (field: string) => {
     setHiddenFields((prev) => {
@@ -326,56 +291,20 @@ export function TimeSeriesChart({ records, total, sampling, loading }: TimeSerie
     });
   };
 
-  // Empty state
-  if (!hasMeasurements) {
-    return (
-      <div className="bg-[#161B22] border border-[#30363D] rounded-xl p-5 space-y-3">
-        {/* Time range picker */}
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1">
-            {TIME_RANGES.map((tr) => (
-              <button
-                key={tr.value}
-                onClick={() => setTimeRange(tr.value)}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
-                  timeRange === tr.value
-                    ? "bg-primary text-white"
-                    : "text-[#9AA6B2] hover:text-[#E6EDF3] hover:bg-[#0D1117]"
-                }`}
-              >
-                {tr.label}
-              </button>
-            ))}
-          </div>
-          <p className="text-[10px] text-[#6B7785]">
-            {loading ? "Loading observations…" : coverage}
-          </p>
-        </div>
-        <div
-          className="flex items-center justify-center rounded-xl"
-          style={{ height: CHART_HEIGHT, background: BG_DARK }}
-        >
-          <span className="text-sm text-[#6B7785]">
-            No numeric data to chart
-          </span>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="bg-[#161B22] border border-[#30363D] rounded-xl p-5 space-y-3">
       {/* Time range picker + Legend */}
       <div className="flex items-start justify-between flex-wrap gap-2">
         <div className="space-y-1.5">
-          <div className="flex items-center gap-1">
+          <div role="group" aria-label="Time range" className="flex flex-wrap items-center gap-1">
             {TIME_RANGES.map((tr) => (
               <button
                 key={tr.value}
+                aria-pressed={timeRange === tr.value}
                 onClick={() => setTimeRange(tr.value)}
                 className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
                   timeRange === tr.value
-                    ? "bg-primary text-white"
+                    ? "bg-primary text-[#0B0F14]"
                     : "text-[#9AA6B2] hover:text-[#E6EDF3] hover:bg-[#0D1117]"
                 }`}
               >
@@ -385,28 +314,29 @@ export function TimeSeriesChart({ records, total, sampling, loading }: TimeSerie
           </div>
           {/* What the chart is drawing, so a bounded window over a long range is
               never mistaken for the full range. */}
-          <p className="text-[10px] text-[#6B7785]">
+          <p id={coverageId} className="text-xs text-[#A7B6C5]">
             {loading ? "Loading observations…" : coverage}
           </p>
         </div>
 
         {/* Legend */}
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {allFields.map((field, idx) => (
             <button
               key={field}
+              aria-pressed={!hiddenFields.has(field)}
               onClick={() => toggleField(field)}
-              className={`flex items-center gap-1.5 text-xs transition-opacity ${
-                hiddenFields.has(field) ? "opacity-40" : "opacity-100"
+              className={`flex min-w-0 items-center gap-1.5 text-xs ${
+                hiddenFields.has(field) ? "line-through" : ""
               }`}
             >
               <span
-                className="inline-block w-2.5 h-2.5 rounded-full"
+                className="inline-block shrink-0 w-2.5 h-2.5 rounded-full"
                 style={{
                   backgroundColor: SERIES_COLORS[idx % SERIES_COLORS.length],
                 }}
               />
-              <span style={{ color: TEXT_SECONDARY }}>{field}</span>
+              <span className="break-all" style={{ color: TEXT_SECONDARY }}>{field}</span>
             </button>
           ))}
         </div>
@@ -414,12 +344,16 @@ export function TimeSeriesChart({ records, total, sampling, loading }: TimeSerie
 
       {/* Chart */}
       <div ref={containerRef} className="w-full rounded-xl overflow-hidden relative" style={{ background: BG_DARK }}>
-        <svg
+        {!hasMeasurements ? (
+          <div className="flex items-center justify-center text-sm text-[#A7B6C5]" style={{ height: CHART_HEIGHT }}>
+            {!loading && "No numeric data to chart"}
+          </div>
+        ) : <svg
           width={width}
           height={CHART_HEIGHT}
-          className="block"
-          onMouseMove={handleMouseMove}
-          onMouseLeave={() => setHover(null)}
+          className="block focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#5CE1E6]"
+          {...controls}
+          aria-describedby={coverageId}
           style={{ cursor: "crosshair" }}
         >
           <defs>
@@ -554,42 +488,10 @@ export function TimeSeriesChart({ records, total, sampling, loading }: TimeSerie
               opacity="0.5"
             />
           )}
-        </svg>
-
-        {/* Tooltip */}
-        {tooltip && (
-          <div
-            className="absolute pointer-events-none z-50 rounded-lg border px-3 py-2 shadow-lg"
-            style={{
-              left: Math.min(tooltip.x + 12, width - 180),
-              top: tooltip.y - 10,
-              background: "#1A2330",
-              borderColor: GRID_COLOR,
-              transform: "translateY(-100%)",
-            }}
-          >
-            <div
-              className="text-[10px] mb-1"
-              style={{ color: TEXT_MUTED, fontFamily: "JetBrains Mono, monospace" }}
-            >
-              {formatTooltipTime(tooltip.timestamp, xMax - xMin)}
-            </div>
-            {tooltip.values.map((v) => (
-              <div key={v.field} className="flex items-center gap-2 text-xs">
-                <span
-                  className="inline-block w-2 h-2 rounded-full"
-                  style={{ backgroundColor: v.color }}
-                />
-                <span style={{ color: TEXT_SECONDARY }}>{v.field}:</span>
-                <span
-                  style={{ color: TEXT_PRIMARY, fontFamily: "JetBrains Mono, monospace" }}
-                >
-                  {typeof v.value === "number" ? v.value.toFixed(2) : String(v.value)}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
+        </svg>}
+        {tooltip && <HistoryTooltip
+          reading={tooltip} width={width} decimals={2} pointerTime={formatTooltipTime(tooltip.timestamp, xMax - xMin)}
+        />}
       </div>
     </div>
   );

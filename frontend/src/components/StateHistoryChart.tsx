@@ -1,13 +1,14 @@
 // frontend/src/components/StateHistoryChart.tsx — SVG line chart for device state history
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useChartInspection } from "../hooks/useChartInspection";
+import { HistoryTooltip } from "./HistoryTooltip";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { HistoryEntry } from "../lib/api-client";
 import { detectNumericFields, measurementFraction, measurementTicks } from "../lib/series";
 
 // ── Aeolus palette ──
 const SERIES_COLORS = ["#3BA4FF", "#5CE1E6", "#22C55E", "#F59E0B"];
 const GRID_COLOR = "#2A3441";
-const TEXT_PRIMARY = "#E6EDF3";
 const TEXT_SECONDARY = "#9AA6B2";
 const TEXT_MUTED = "#6B7785";
 const BG_DARK = "#0B0F14";
@@ -22,13 +23,6 @@ interface StateHistoryChartProps {
   /** Freeze the plot to the requested interval, even when only part was retained. */
   bounds?: { from: number; to: number };
   height?: number;
-}
-
-interface TooltipData {
-  x: number;
-  y: number;
-  values: { field: string; value: number; color: string }[];
-  timestamp: number;
 }
 
 /** Format a timestamp as relative time (e.g. "5m ago") or absolute HH:MM */
@@ -81,7 +75,6 @@ function smoothPath(points: { x: number; y: number }[], tension: number = 0.3): 
 export function StateHistoryChart({ data, fields, bounds, height = 280 }: StateHistoryChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(600);
-  const [tooltip, setTooltip] = useState<TooltipData | null>(null);
   const [prevData, setPrevData] = useState(data);
   const [animProgress, setAnimProgress] = useState(1);
 
@@ -207,49 +200,9 @@ export function StateHistoryChart({ data, fields, bounds, height = 280 }: StateH
     return labels;
   }, [xMin, xMax, chartW, mapX, bounds]);
 
-  // A readout belongs to one set of readings and one plotting area.
-  useLayoutEffect(() => setTooltip(null), [series, width, height, xMin, xMax]);
-
-  // ── Hover handler ──
-  const handleMouseMove = useCallback(
-    (e: React.MouseEvent<SVGSVGElement>) => {
-      const svg = e.currentTarget;
-      const rect = svg.getBoundingClientRect();
-      const mouseX = e.clientX - rect.left;
-      const mouseY = e.clientY - rect.top;
-
-      // Convert mouseX to timestamp
-      const ts = xMin + ((mouseX - PADDING.left) / chartW) * (xMax - xMin);
-
-      // Resolve one history timestamp across every series so missing fields
-      // cannot borrow readings from neighbouring samples.
-      let timestamp = ts;
-      let minDist = Infinity;
-      for (const entry of sorted) {
-        const dist = Math.abs(entry.timestamp - ts);
-        if (dist < minDist) {
-          minDist = dist;
-          timestamp = entry.timestamp;
-        }
-      }
-
-      // Don't extend a reading into empty parts of the requested window.
-      const x = mapX(timestamp);
-      if (bounds && Math.abs(x - mouseX) > 8) {
-        setTooltip(null);
-        return;
-      }
-      const values: TooltipData["values"] = [];
-      for (const { field, color, points } of series) {
-        const point = points.find((p) => p.timestamp === timestamp);
-        if (point) values.push({ field, value: point.value, color });
-      }
-      setTooltip(values.length ? { x, y: mouseY, values, timestamp } : null);
-    },
-    [xMin, xMax, chartW, series, sorted, bounds, mapX],
-  );
-
-  const handleMouseLeave = useCallback(() => setTooltip(null), []);
+  const { controls, tooltip } = useChartInspection(series, {
+    label: "Device history readings", mapX, snapshots: sorted, fixedWindow: !!bounds,
+  });
 
   // ── Empty state ──
   if (data.length === 0 || resolvedFields.length === 0) {
@@ -267,9 +220,9 @@ export function StateHistoryChart({ data, fields, bounds, height = 280 }: StateH
   }
 
   return (
-    <div ref={containerRef} className="w-full rounded-xl overflow-hidden" style={{ background: BG_DARK }}>
+    <div ref={containerRef} className="relative w-full rounded-xl overflow-hidden" style={{ background: BG_DARK }}>
       {/* Legend */}
-      <div className="flex items-center gap-4 px-4 pt-3 pb-1">
+      <div className="flex flex-wrap items-center gap-4 px-4 pt-3 pb-1">
         {series.map((s) => (
           <div key={s.field} className="flex items-center gap-1.5">
             <span
@@ -287,9 +240,8 @@ export function StateHistoryChart({ data, fields, bounds, height = 280 }: StateH
       <svg
         width={width}
         height={height}
-        className="block"
-        onMouseMove={handleMouseMove}
-        onMouseLeave={handleMouseLeave}
+        className="block focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#5CE1E6]"
+        {...controls}
         style={{ cursor: "crosshair" }}
       >
         <defs>
@@ -424,40 +376,9 @@ export function StateHistoryChart({ data, fields, bounds, height = 280 }: StateH
         )}
       </svg>
 
-      {/* Tooltip overlay */}
-      {tooltip && (
-        <div
-          className="absolute pointer-events-none z-50 rounded-lg border px-3 py-2 shadow-lg"
-          style={{
-            left: Math.min(tooltip.x + 12, width - 180),
-            top: tooltip.y - 10,
-            background: "#1A2330",
-            borderColor: GRID_COLOR,
-            transform: "translateY(-100%)",
-          }}
-        >
-          <div
-            className="text-[10px] mb-1"
-            style={{ color: TEXT_MUTED, fontFamily: "JetBrains Mono, monospace" }}
-          >
-            {formatTooltipTime(tooltip.timestamp)}
-          </div>
-          {tooltip.values.map((v) => (
-            <div key={v.field} className="flex items-center gap-2 text-xs">
-              <span
-                className="inline-block w-2 h-2 rounded-full"
-                style={{ backgroundColor: v.color }}
-              />
-              <span style={{ color: TEXT_SECONDARY }}>{v.field}:</span>
-              <span
-                style={{ color: TEXT_PRIMARY, fontFamily: "JetBrains Mono, monospace" }}
-              >
-                {typeof v.value === "number" ? v.value.toFixed(1) : String(v.value)}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
+      {tooltip && <HistoryTooltip
+        reading={tooltip} width={width} decimals={1} pointerTime={formatTooltipTime(tooltip.timestamp)}
+      />}
     </div>
   );
 }

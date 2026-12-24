@@ -197,6 +197,35 @@ describe("StateHistoryChart", () => {
     expect(screen.getByText("32.3")).toBeInTheDocument();
   });
 
+  it("steps through observed times, groups simultaneous values and skips gaps by keyboard", () => {
+    const bounds = { from: NOW - 60 * 60_000, to: NOW };
+    const early = sample(45, { temperature: 2.25 });
+    const latest = sample(5, { humidity: 56 });
+    const { rerender } = render(<StateHistoryChart bounds={bounds} data={[
+      latest, sample(5, { wind: 0 }), sample(30, { humidity: null }), early,
+    ]} />);
+    const chart = screen.getByRole("slider", { name: "Device history readings" });
+    fireEvent.focus(chart);
+    expect(chart).toHaveAttribute("aria-valuemax", "2");
+    expect(chart.getAttribute("aria-valuetext")).toMatch(/humidity 56.*wind 0/);
+    expect(screen.queryByText("temperature:")).toBeNull();
+    fireEvent.keyDown(chart, { key: "ArrowDown" });
+    expect(chart).toHaveAttribute("aria-valuenow", "1");
+    expect(chart.getAttribute("aria-valuetext")).toContain(clock(early));
+    expect(screen.getByText("2.25")).toBeVisible();
+    act(() => resize(300));
+    expect(screen.getByText("temperature:")).toBeVisible();
+    fireEvent.keyDown(chart, { key: "ArrowUp" });
+    expect(chart.getAttribute("aria-valuetext")).toContain(clock(latest));
+    rerender(<StateHistoryChart bounds={bounds} data={[sample(2, { humidity: 62 })]} />);
+    expect(chart.getAttribute("aria-valuetext")).toContain("humidity 62");
+    expect(screen.queryByText("wind:")).toBeNull();
+    fireEvent.blur(chart);
+    expect(screen.queryByText("humidity:")).toBeNull();
+    rerender(<StateHistoryChart bounds={bounds} data={[]} />);
+    expect(screen.queryByRole("slider")).toBeNull();
+  });
+
   it("clears the previous readout on selection changes and history refresh", () => {
     const rows = [sample(30, { temperature: 2.25, humidity: 51 })];
     const { container, rerender } = render(<StateHistoryChart data={rows} fields={["temperature"]} />);
