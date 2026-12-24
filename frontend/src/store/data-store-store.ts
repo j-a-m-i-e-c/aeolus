@@ -146,6 +146,9 @@ interface DataStoreState {
   // Bounded live arrivals during each snapshot, independent of the previous query.
   tableArrivals: DataRecord[];
   chartArrivals: DataRecord[];
+  // Only a full entry read proves which keys are present. A collapsed
+  // bucket may have been seen for the first time on the socket.
+  loadedBucket: string | null;
   changedKeys: Map<string, number> | null;
   changedBuckets: Map<string, BucketChange> | null;
   removedDuringList: Set<string> | null;
@@ -237,6 +240,7 @@ function resetCollection(reads: ReadOwners) {
 export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   // Initial state
   ...resetCollection({}),
+  loadedBucket: null,
   changedKeys: null,
   changedBuckets: null,
   removedDuringList: null,
@@ -367,7 +371,7 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   fetchSharedStateEntries: async (bucket) => {
     const selected = get().selectedSharedStateBucket;
     if (selected !== null && selected !== bucket) return;
-    const current = beginRead("entries", { changedKeys: new Map() });
+    const current = beginRead("entries", { changedKeys: new Map(), loadedBucket: null });
     try {
       const sharedStateEntries = await request<SharedStateEntry[]>(
         `/api/shared-state/${encodeURIComponent(bucket)}`,
@@ -377,6 +381,7 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
       const entries = changedKeys ? mergeEntries(sharedStateEntries, live, changedKeys) : sharedStateEntries;
       set({
         sharedStateEntries: entries,
+        loadedBucket: bucket,
         sharedStateBuckets: withBucketCount(sharedStateBuckets, bucket, entries.length),
         changedBuckets: changedBuckets && new Map(changedBuckets).set(bucket, "counted"),
         changedKeys: null,
@@ -405,7 +410,7 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
 
   selectSharedStateBucket: (name) => {
     set((s) => ({
-      selectedSharedStateBucket: name, sharedStateEntries: [], changedKeys: null,
+      selectedSharedStateBucket: name, sharedStateEntries: [], changedKeys: null, loadedBucket: null,
       reads: { ...s.reads, entries: undefined },
     }));
   },
@@ -443,8 +448,11 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
       const complete = isExpanded && !prev.changedKeys && known?.keyCount === prev.sharedStateEntries.length;
       const keyDelta = deleted ? -1 : complete && !existing ? 1 : 0;
 
+      const counted = isExpanded && prev.loadedBucket === bucket;
       let sharedStateBuckets = prev.sharedStateBuckets;
-      if (keyDelta !== 0 && known) {
+      if (counted) {
+        sharedStateBuckets = withBucketCount(sharedStateBuckets, bucket, sharedStateEntries.length);
+      } else if (keyDelta !== 0 && known) {
         sharedStateBuckets = prev.sharedStateBuckets
           .map((b) => (b.bucket === bucket ? { ...b, keyCount: Math.max(0, b.keyCount + keyDelta) } : b))
           // A bucket with no keys left no longer exists, matching the server's view.
@@ -458,15 +466,8 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
       const changedKeys = isExpanded && prev.changedKeys
         ? new Map(prev.changedKeys).set(key, timestamp)
         : prev.changedKeys;
-      let changedBuckets = prev.changedBuckets;
-      if (changedBuckets) {
-        const previous = changedBuckets.get(bucket);
-        const reliable = known && previous !== "written" && previous !== "uncertain";
-        const change = deleted
-          ? reliable ? "counted" : "uncertain"
-          : reliable && complete ? "counted" : "written";
-        changedBuckets = new Map(changedBuckets).set(bucket, change);
-      }
+      const change: BucketChange = counted ? "counted" : deleted ? "uncertain" : "written";
+      const changedBuckets = prev.changedBuckets && new Map(prev.changedBuckets).set(bucket, change);
       return { sharedStateEntries, sharedStateBuckets, changedKeys, changedBuckets };
     });
   },

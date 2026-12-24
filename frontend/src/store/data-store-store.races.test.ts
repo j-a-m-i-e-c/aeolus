@@ -383,9 +383,11 @@ it("keeps a last-key deletion across a delayed list but allows a later recreatio
   const other = { bucket: "c", keyCount: 3 };
   useDataStoreStore.setState({ sharedStateBuckets: [cached] });
   const list = deferredResponse();
+  const check = deferredResponse();
   const listing = state().fetchSharedStateBuckets();
   state().applySharedStateChange({ bucket: "b", key: "last", deleted: true, timestamp: 2 });
   list([cached, other]);
+  check([other]);
   await listing;
   expect(state().sharedStateBuckets).toEqual([other]);
 
@@ -521,5 +523,36 @@ it("retains the server counts and later arrivals if the single correction fails"
   check({ error: "offline" }, 503);
   await listing;
   expect(state().sharedStateBuckets).toEqual([{ bucket: "b", keyCount: 5 }, { bucket: "new", keyCount: 1 }]);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it.each([0, 1])("does not treat a cached count of %i as proof of the last key", async initial => {
+  if (initial) useDataStoreStore.setState({ sharedStateBuckets: [{ bucket: "b", keyCount: initial }] });
+  // The socket is live before the operator opens Shared State.
+  state().applySharedStateChange({ bucket: "b", key: "k", value: 2, timestamp: 2, deleted: false });
+  const list = deferredResponse();
+  const check = deferredResponse();
+  const listing = state().fetchSharedStateBuckets();
+  state().applySharedStateChange({ bucket: "b", key: initial ? "old" : "k", timestamp: 3, deleted: true });
+  const remaining = [{ bucket: "b", keyCount: initial || 6 }];
+  list(remaining);
+  check(remaining);
+  await listing;
+  expect(state().sharedStateBuckets).toEqual(remaining);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("uses the expanded entries for a known deletion without an extra request", async () => {
+  state().selectSharedStateBucket("b");
+  const entries = deferredResponse();
+  const reading = state().fetchSharedStateEntries("b");
+  entries([entry("k", 1), entry("other", 2)]);
+  await reading;
+  const list = deferredResponse();
+  const listing = state().fetchSharedStateBuckets();
+  state().applySharedStateChange({ bucket: "b", key: "k", timestamp: 3, deleted: true });
+  list([{ bucket: "b", keyCount: 2 }]);
+  await listing;
+  expect(state().sharedStateBuckets).toEqual([{ bucket: "b", keyCount: 1 }]);
   expect(fetch).toHaveBeenCalledTimes(2);
 });
