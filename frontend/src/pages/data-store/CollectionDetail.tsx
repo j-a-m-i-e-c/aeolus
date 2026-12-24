@@ -17,7 +17,7 @@ import {
 } from "../../store/data-store-store";
 import { TimeSeriesChart } from "./TimeSeriesChart";
 import { RecordTable } from "./RecordTable";
-import { API_URL } from "../../lib/env";
+import { useCollectionExport } from "./useCollectionExport";
 import { useReadOnlyDemo } from "../../hooks/useReadOnlyDemo";
 
 export function CollectionDetail() {
@@ -30,6 +30,7 @@ export function CollectionDetail() {
 function Detail({ collection }: { collection: CollectionMetadata }) {
   const readOnly = useReadOnlyDemo();
   const selectedCollection = collection.name;
+  const { exportCsv, status: exportStatus } = useCollectionExport(collection);
   const write = useDataStoreStore(s => s.collectionWrites.get(selectedCollection));
   const changeCollection = useDataStoreStore(s => s.changeCollection);
   const refreshing = useDataStoreStore(s => s.removedDuringList !== null);
@@ -102,11 +103,6 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
 
   const handleBack = () => selectCollection(null);
 
-  const handleExportCsv = () => {
-    const url = `${API_URL}/api/data-store/collections/${encodeURIComponent(selectedCollection)}/export`;
-    window.open(url, "_blank");
-  };
-
   const handleSaveEdit = async () => {
     if (!staleDraft && await changeCollection(collection, patch)) {
       setDraft({});
@@ -146,11 +142,12 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
         {!readOnly && (
           <div className="flex items-center gap-2">
             <button
-              onClick={handleExportCsv}
+              onClick={() => { void exportCsv(); }}
+              disabled={exportStatus === "pending"}
               className="flex items-center gap-1.5 text-[#9AA6B2] hover:text-[#E6EDF3] border border-[#30363D] rounded-lg px-3 py-1.5 text-xs transition-colors"
             >
               <Download size={12} />
-              Export CSV
+              {exportStatus === "pending" ? "Exporting…" : "Export CSV"}
             </button>
             <button
               disabled={locked}
@@ -171,6 +168,10 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
           </div>
         )}
       </div>
+
+      {!readOnly && exportStatus === "error" && (
+        <p role="alert" className="text-xs text-red-400">Could not export CSV. Try again.</p>
+      )}
 
       {!readOnly && !pending && (staleDraft || deleteChanged || write?.status === "conflict") && (
         <div role="alert" className="text-xs text-amber-300">

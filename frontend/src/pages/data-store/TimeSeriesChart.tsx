@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDataStoreStore, type DataRecord, type RangeSampling } from "../../store/data-store-store";
-import { detectNumericFields } from "../../lib/series";
+import { detectNumericFields, measurementFraction, measurementTicks } from "../../lib/series";
 
 // ── Palette ──
 const SERIES_COLORS = ["#3BA4FF", "#5CE1E6", "#22C55E", "#F59E0B", "#A855F7", "#EF4444"];
@@ -84,32 +84,6 @@ function describeCoverage(
     return `Showing ${shown.toLocaleString()} of ${total.toLocaleString()} observations over ${rangeLabel}`;
   }
   return `Showing ${shown.toLocaleString()} ${noun} over ${rangeLabel}`;
-}
-
-/** Compute nice round tick values */
-function niceScale(min: number, max: number, targetTicks: number = 5): number[] {
-  if (min === max) {
-    return [min - 1, min, min + 1];
-  }
-  const range = max - min;
-  const roughStep = range / (targetTicks - 1);
-  const magnitude = Math.pow(10, Math.floor(Math.log10(roughStep)));
-  const residual = roughStep / magnitude;
-
-  let niceStep: number;
-  if (residual <= 1.5) niceStep = magnitude;
-  else if (residual <= 3) niceStep = 2 * magnitude;
-  else if (residual <= 7) niceStep = 5 * magnitude;
-  else niceStep = 10 * magnitude;
-
-  const niceMin = Math.floor(min / niceStep) * niceStep;
-  const niceMax = Math.ceil(max / niceStep) * niceStep;
-
-  const ticks: number[] = [];
-  for (let v = niceMin; v <= niceMax + niceStep * 0.5; v += niceStep) {
-    ticks.push(parseFloat(v.toPrecision(12)));
-  }
-  return ticks;
 }
 
 const DAY_MS = 86_400_000;
@@ -201,19 +175,6 @@ export function TimeSeriesChart({ records, total, sampling, loading }: TimeSerie
   const timeRange = useDataStoreStore((s) => s.timeRange);
   const setTimeRange = useDataStoreStore((s) => s.setTimeRange);
 
-  // Responsive width
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        setWidth(entry.contentRect.width);
-      }
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-
   // Sort records by timestamp ascending for charting
   const sorted = useMemo(
     () => [...records].sort((a, b) => a.timestamp - b.timestamp),
@@ -229,6 +190,20 @@ export function TimeSeriesChart({ records, total, sampling, loading }: TimeSerie
       ),
     [sorted],
   );
+
+  // The chart container mounts only after a numeric observation arrives.
+  const hasMeasurements = allFields.length > 0;
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMeasurements]);
 
   const coverage = useMemo(
     () => describeCoverage(records.length, total, timeRange, sampling),
@@ -267,7 +242,7 @@ export function TimeSeriesChart({ records, total, sampling, loading }: TimeSerie
 
     const dataYMin = allValues.length > 0 ? Math.min(...allValues) : 0;
     const dataYMax = allValues.length > 0 ? Math.max(...allValues) : 100;
-    const ticks = niceScale(dataYMin, dataYMax);
+    const ticks = measurementTicks(dataYMin, dataYMax);
 
     return {
       xMin: allTimes.length > 0 ? Math.min(...allTimes) : 0,
@@ -275,7 +250,7 @@ export function TimeSeriesChart({ records, total, sampling, loading }: TimeSerie
       yTicks: ticks,
       yMin: ticks[0],
       yMax: ticks[ticks.length - 1],
-      chartW: width - PADDING.left - PADDING.right,
+      chartW: Math.max(1, width - PADDING.left - PADDING.right),
       chartH: CHART_HEIGHT - PADDING.top - PADDING.bottom,
     };
   }, [series, width]);
@@ -290,10 +265,7 @@ export function TimeSeriesChart({ records, total, sampling, loading }: TimeSerie
   );
 
   const mapY = useCallback(
-    (val: number) => {
-      if (yMax === yMin) return PADDING.top + chartH / 2;
-      return PADDING.top + chartH - ((val - yMin) / (yMax - yMin)) * chartH;
-    },
+    (val: number) => PADDING.top + chartH - measurementFraction(val, yMin, yMax) * chartH,
     [yMin, yMax, chartH],
   );
 
@@ -355,7 +327,7 @@ export function TimeSeriesChart({ records, total, sampling, loading }: TimeSerie
   };
 
   // Empty state
-  if (records.length === 0 || allFields.length === 0) {
+  if (!hasMeasurements) {
     return (
       <div className="bg-[#161B22] border border-[#30363D] rounded-xl p-5 space-y-3">
         {/* Time range picker */}

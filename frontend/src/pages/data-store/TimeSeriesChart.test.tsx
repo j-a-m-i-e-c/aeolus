@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 
 const store = vi.hoisted(() => ({
@@ -17,7 +17,7 @@ vi.mock("../../store/data-store-store", async () => {
 import { TimeSeriesChart } from "./TimeSeriesChart";
 
 describe("TimeSeriesChart", () => {
-  beforeAll(() => {
+  beforeEach(() => {
     vi.stubGlobal(
       "ResizeObserver",
       class {
@@ -27,6 +27,8 @@ describe("TimeSeriesChart", () => {
       },
     );
   });
+
+  afterEach(() => vi.unstubAllGlobals());
 
   it("does not treat a payload timestamp as a numeric measurement series", () => {
     render(
@@ -63,6 +65,40 @@ describe("TimeSeriesChart", () => {
       { id: 2, collection: "c", timestamp: start + days * 86_400_000, tags: {}, payload: { header: 60 } },
     ];
   }
+
+  it.each([
+    [0.3, 0.1 + 0.2],
+    [-Number.MAX_VALUE, Number.MAX_VALUE],
+  ])("plots distinct finite positions for observations %s and %s", (low, high) => {
+    const [first, last] = spanningRecords(1);
+    const { container } = render(<TimeSeriesChart records={[
+      { ...first, payload: { value: low } },
+      { ...last, payload: { value: high } },
+    ]} />);
+    const positions = [...container.querySelectorAll("circle")].map(point => Number(point.getAttribute("cy")));
+    expect(positions).toHaveLength(2);
+    expect(positions.every(Number.isFinite)).toBe(true);
+    expect(positions[0]).toBeGreaterThan(positions[1]);
+  });
+
+  it("measures a narrow chart when data arrives and after a range change", () => {
+    let width = 320;
+    const disconnect = vi.fn();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private resize: (entries: { contentRect: { width: number } }[]) => void) {}
+      observe() { this.resize([{ contentRect: { width } }]); }
+      disconnect = disconnect;
+    });
+
+    const { container, rerender } = render(<TimeSeriesChart records={[]} loading />);
+    rerender(<TimeSeriesChart records={spanningRecords(1)} />);
+    expect(container.querySelector("svg")).toHaveAttribute("width", "320");
+    rerender(<TimeSeriesChart records={[]} loading />);
+    expect(disconnect).toHaveBeenCalledOnce();
+    width = 280;
+    rerender(<TimeSeriesChart records={spanningRecords(7)} />);
+    expect(container.querySelector("svg")).toHaveAttribute("width", "280");
+  });
 
   it("distinguishes a partial window from a sampled range and retires old totals during loading", () => {
     const records = spanningRecords(1);

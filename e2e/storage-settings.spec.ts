@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { test, expect, type APIRequestContext } from "@playwright/test";
 import { API_URL } from "./constants";
@@ -127,6 +128,30 @@ test("a missed deletion notification cannot let a stale confirmation delete a re
     const kept = await request.get(`${url}/records`, { headers });
     expect(kept.ok()).toBeTruthy();
     expect((await kept.json()).records).toMatchObject([{ payload: { reading: 42 } }]);
+  } finally {
+    expect.soft([200, 404]).toContain((await request.delete(url, { headers })).status());
+    await restore();
+  }
+});
+
+test("a signed-in operator can download a collection as CSV", async ({ page, request }) => {
+  const { headers, restore } = await prepareStorage(request);
+  const name = `export-${randomUUID()}`;
+  const url = `${store}/collections/${name}`;
+  try {
+    const timestamp = Date.now();
+    const created = await request.post(`${url}/records`, { headers, data: { timestamp, payload: { reading: 42 } } });
+    expect(created.status()).toBe(201);
+    await page.goto("/data-store");
+    await page.getByRole("button", { name: /^Collections\b/ }).click();
+    await page.getByRole("button", { name }).click();
+
+    const [file] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("button", { name: "Export CSV" }).click(),
+    ]);
+    expect(file.suggestedFilename()).toBe(`${name}.csv`);
+    expect(await readFile(await file.path(), "utf8")).toBe(`timestamp,reading\n${timestamp},42\n`);
   } finally {
     expect.soft([200, 404]).toContain((await request.delete(url, { headers })).status());
     await restore();

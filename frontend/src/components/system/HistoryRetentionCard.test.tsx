@@ -82,10 +82,31 @@ describe("HistoryRetentionCard", () => {
     fireEvent.change(await input(), { target: { value: "30" } }); fireEvent.click(save());
     expect(await screen.findByRole("alert")).toHaveTextContent(/could not confirm/i);
   });
-  it("cancels deletion warning", async () => {
+  it("focuses Cancel with the deletion warning, then returns focus to Save on cancellation", async () => {
     serve(30); render(<HistoryRetentionCard />);
-    fireEvent.change(await input(), { target: { value: "7" } }); fireEvent.click(save());
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const field = await input();
+    field.focus();
+    fireEvent.change(field, { target: { value: "7" } });
+    expect(field).toHaveFocus();
+    save().focus();
+    fireEvent.click(save());
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+    expect(cancel).toHaveAccessibleDescription(/removes execution logs older than 7 days/);
+    fireEvent.click(cancel);
+    expect(save()).toHaveFocus();
+    expect(field).toHaveValue(7);
+    expect(sent()).toEqual([]);
+  });
+  it("keeps focus in the field when typing dismisses the deletion warning", async () => {
+    serve(30); render(<HistoryRetentionCard />);
+    const field = await input();
+    fireEvent.change(field, { target: { value: "7" } });
+    fireEvent.click(save());
+    field.focus();
+    fireEvent.change(field, { target: { value: "8" } });
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(field).toHaveFocus();
     expect(sent()).toEqual([]);
   });
 

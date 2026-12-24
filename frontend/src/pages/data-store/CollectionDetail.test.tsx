@@ -2,6 +2,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { useAuthStore } from "../../store/auth-store";
 import { CollectionDetail } from "./CollectionDetail";
 import { CHART_MAX_POINTS, useDataStoreStore } from "../../store/data-store-store";
 
@@ -14,7 +15,7 @@ const change = (field: HTMLElement, value: string) => fireEvent.change(field, { 
 const writes = () => mockAuthFetch.mock.calls.filter(([, init]) => init?.method);
 const success = () => Response.json({ success: true });
 
-function holdWrite() {
+function holdRequest() {
   let finish!: (result: Response) => void;
   mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
   return async (result: Response) => act(async () => finish(result));
@@ -115,7 +116,7 @@ describe("CollectionDetail", () => {
       await act(() => state().fetchCollections());
     } else {
       render(<CollectionDetail />);
-      const finish = holdWrite();
+      const finish = holdRequest();
       click("Delete");
       click("Delete Forever");
       mockAuthFetch.mockResolvedValueOnce(Response.json([replacement]));
@@ -242,14 +243,93 @@ describe("CollectionDetail", () => {
     expect(state().selectedCollection).toBeNull();
   });
 
-  it("opens a new tab for CSV export", () => {
-    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
-    render(<CollectionDetail />);
-    fireEvent.click(screen.getByRole("button", { name: /Export CSV/i }));
-    expect(openSpy).toHaveBeenCalledTimes(1);
-    expect(String(openSpy.mock.calls[0][0])).toMatch(
-      /\/api\/data-store\/collections\/energy-daily\/export$/,
-    );
+  describe("CSV export", () => {
+    const csv = () => new Response("timestamp,energy\n123,45\n", { headers: { "Content-Type": "text/csv; charset=utf-8" } });
+    const create = vi.fn(() => "blob:export");
+    const revoke = vi.fn();
+
+    beforeEach(() => {
+      vi.stubGlobal("URL", class extends URL {
+        static createObjectURL = create.mockClear();
+        static revokeObjectURL = revoke.mockClear();
+      });
+    });
+
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("uses the authenticated route once, keeps the server bytes and filename, then releases the URL", async () => {
+      const downloaded = vi.fn();
+      vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+        downloaded(this.href, this.download);
+      });
+      const finish = holdRequest();
+      render(<CollectionDetail />);
+      const button = screen.getByRole("button", { name: "Export CSV" });
+      fireEvent.click(button);
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+      expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+      expect(mockAuthFetch.mock.calls[0][0]).toMatch(/\/api\/data-store\/collections\/energy-daily\/export$/);
+      act(() => useDataStoreStore.setState({ collections: [makeCollection({ recordCount: 1201 })] }));
+      const response = csv();
+      const blob = await csv().blob();
+      vi.spyOn(response, "blob").mockResolvedValueOnce(blob);
+      vi.useFakeTimers();
+      await finish(response);
+      expect(downloaded).toHaveBeenCalledWith("blob:export", "energy-daily.csv");
+      expect(create).toHaveBeenCalledWith(blob);
+      expect(button).toBeEnabled();
+      expect(revoke).not.toHaveBeenCalled();
+      vi.runOnlyPendingTimers();
+      expect(revoke).toHaveBeenCalledWith("blob:export");
+    });
+
+    it.each(["session", "collection"])("ignores a stale click before the next %s render", change => {
+      render(<CollectionDetail />);
+      const button = screen.getByRole("button", { name: "Export CSV" });
+      act(() => {
+        if (change === "session") useAuthStore.setState({ session: Symbol() });
+        else useDataStoreStore.setState({ collections: [makeCollection({ generation: 7 })] });
+        button.click();
+      });
+      expect(mockAuthFetch).not.toHaveBeenCalled();
+    });
+
+    it.each(["forbidden", "html", "network"])("reports a %s failure and allows another attempt without downloading", async kind => {
+      if (kind === "network") mockAuthFetch.mockRejectedValueOnce(new Error("Disconnected"));
+      else mockAuthFetch.mockResolvedValueOnce(kind === "forbidden"
+        ? new Response("Denied", { status: 403, headers: { "Content-Type": "text/csv" } })
+        : new Response("<html>Sign in</html>", { headers: { "Content-Type": "text/html" } }));
+      render(<CollectionDetail />);
+      click("Export CSV");
+      expect(await screen.findByRole("alert")).toHaveTextContent(/could not export/i);
+      expect(screen.getByRole("button", { name: "Export CSV" })).toBeEnabled();
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it.each(["session", "selection", "replacement", "unmount"])("cancels a download during body transfer on %s change", async change => {
+      const response = csv();
+      let finish!: (data: Blob) => void;
+      const body = vi.spyOn(response, "blob").mockReturnValue(new Promise(resolve => { finish = resolve; }));
+      mockAuthFetch.mockResolvedValueOnce(response);
+      const view = render(<CollectionDetail />);
+      click("Export CSV");
+      await waitFor(() => expect(body).toHaveBeenCalled());
+      const { signal } = mockAuthFetch.mock.calls[0][1];
+      act(() => {
+        if (change === "session") useAuthStore.setState({ session: Symbol() });
+        if (change === "selection") {
+          state().selectCollection(null);
+          state().selectCollection("energy-daily");
+        }
+        if (change === "replacement") useDataStoreStore.setState({ collections: [makeCollection({ generation: 9 })] });
+        if (change === "unmount") view.unmount();
+      });
+      expect(signal.aborted).toBe(true);
+      await act(async () => finish(await csv().blob()));
+      expect(create).not.toHaveBeenCalled();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
   });
 
   it("toggles the edit panel and saves changes via PATCH", async () => {
@@ -369,7 +449,7 @@ describe("CollectionDetail", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/save/i);
     expect(writes()).toHaveLength(1);
 
-    const finish = holdWrite();
+    const finish = holdRequest();
     click("Save");
     expect(screen.getByRole("textbox")).toBeDisabled();
     expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
@@ -385,7 +465,7 @@ describe("CollectionDetail", () => {
   it.each(["save", "delete"])("isolates a delayed %s from the next collection's draft", async action => {
     const water = makeCollection({ name: "water", description: "Rainfall" });
     useDataStoreStore.setState({ collections: [makeCollection(), water] });
-    const finish = holdWrite();
+    const finish = holdRequest();
     render(<CollectionDetail />);
     click(action === "save" ? "Edit" : "Delete");
     if (action === "save") change(screen.getByRole("textbox"), "Daily consumption");
@@ -404,7 +484,7 @@ describe("CollectionDetail", () => {
   });
 
   it("ignores an old delete receipt after a socket removal and same-name replacement", async () => {
-    const finish = holdWrite();
+    const finish = holdRequest();
     render(<CollectionDetail />);
     click("Delete");
     click("Delete Forever");
