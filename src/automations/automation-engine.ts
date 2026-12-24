@@ -636,11 +636,9 @@ export class AutomationEngine {
    * collected Command_Results into a single {@link AutomationExecutionResult}
    * (Req 5.3, 5.4).
    *
-   * The sandbox host callbacks push each Command_Result into the collector, and
-   * Sandbox.execute() now drains every in-flight device-action promise (within
-   * this AsyncLocalStorage context) before it resolves, so all pushCurrent() calls
-   * land before the collector is closed below — the async-completion await gap is
-   * closed (Req 11.1, 11.2).
+   * Callbacks reserve receipt positions at issue time. Closing the collector
+   * snapshots the settled receipts and seals outstanding positions, even if a
+   * device finishes after the sandbox's completion budget expires.
    */
   private async executeScriptRule(
     rule: Rule,

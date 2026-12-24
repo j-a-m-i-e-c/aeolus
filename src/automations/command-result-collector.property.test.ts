@@ -77,3 +77,25 @@ describe("Property 9: Command results are collected in issue order and fully inc
     expect(() => collector.pushCurrent({ success: true })).not.toThrow();
   });
 });
+
+describe("receipt reservations", () => {
+  it("keeps issued order through interleaved executions, partial completion and late delivery", () => {
+    const collector = new CommandResultCollector();
+    collector.open("one");
+    collector.open("two");
+    const first = collector.reserve("one");
+    const late = collector.reserve("one");
+    const other = collector.reserve("two");
+    const last = collector.reserve("one");
+    last({ commandId: "C", success: true });
+    first({ commandId: "A", success: true });
+    const closed = collector.close("one");
+
+    late({ commandId: "B", success: false });
+    collector.push("one", { commandId: "D", success: true });
+    other({ commandId: "X", success: true });
+    expect(closed.map(r => r.commandId)).toEqual(["A", "C"]);
+    expect(collector.close("one")).toEqual([]);
+    expect(collector.close("two").map(r => r.commandId)).toEqual(["X"]);
+  });
+});

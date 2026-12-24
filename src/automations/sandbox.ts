@@ -795,7 +795,7 @@ const BOOTSTRAP_SCRIPT = `
   };
 
   // Host-callable entry that resolves once every automation() body has fully
-  // completed (all sequential actions awaited, each collector.pushCurrent() done).
+  // completed (all sequential actions awaited, receipts recorded on the host).
   // Resolves immediately when no automation() call was made. This global is
   // intentionally NOT deleted in the cleanup block below — Sandbox.execute() reads
   // it AFTER the user script has run. It only awaits the user's own automation
@@ -985,8 +985,8 @@ export class Sandbox {
       // await, so `script.run()` resolves as soon as the synchronous body returns —
       // before the async work it kicked off has settled. Both stages run inside the
       // collector's AsyncLocalStorage context established by
-      // AutomationEngine.executeScriptRule(), so every collector.pushCurrent() lands
-      // before the engine closes the collector.
+      // AutomationEngine.executeScriptRule(). Only receipts available before the
+      // engine closes the collector are included in this execution.
       //
       // Stage 1 — automation() bodies: await the bridged `__awaitAutomations`
       // promise, which resolves only once every automation() body has run to
@@ -1103,14 +1103,9 @@ export class Sandbox {
     const commandService = this.commandService;
     const collector = this.collector;
 
-    // These callbacks run outside the host's AsyncLocalStorage contexts (see the
-    // capture site in execute()), so both are re-established explicitly here.
-
-    /** Attribute a Command_Result to the execution captured on the host stack. */
-    const record = (result: ActionResult): void => {
-      if (collectorExecutionId !== undefined) collector?.push(collectorExecutionId, result);
-      else collector?.pushCurrent(result);
-    };
+    // Reserve on the host before dispatch. The isolate boundary does not
+    // preserve the collector's AsyncLocalStorage context.
+    const reserve = () => collector?.reserve(collectorExecutionId);
 
     /** Run a dispatch inside the captured execution context so commands are stamped. */
     const inContext = <T>(fn: () => T): T =>
@@ -1141,6 +1136,7 @@ export class Sandbox {
           (ivm
             ? (new ivm.ExternalCopy(toPlainJson(result)).copyInto() as unknown as ActionResult)
             : result);
+        const record = reserve();
         const run = (async (): Promise<ActionResult> => {
           try {
             // params and the confirm condition cross the isolate boundary as JSON
@@ -1169,7 +1165,7 @@ export class Sandbox {
             // Push the UNCOPIED Command_Result into the collector for the running
             // executionId (Req 2.4, 4.3, 5.3). Host bookkeeping keeps the real
             // object; only the value handed back to the isolate is copied.
-            record(result);
+            record?.(result);
             return copyOut(result);
           } catch (err) {
             // CommandService is specified never to throw, but preserve execution
@@ -1179,7 +1175,7 @@ export class Sandbox {
               error: `Unexpected error in devices.action(): ${(err as Error).message}`,
               failureKind: "execution",
             };
-            record(failure);
+            record?.(failure);
             return copyOut(failure);
           }
         })();
@@ -1220,7 +1216,7 @@ export class Sandbox {
           // is still a genuine command failure for the Automation execution.
           // Push one synthetic CommandResult so assembleExecutionResult() cannot
           // accidentally report success merely because dispatch never began.
-          record({ success: false, error, failureKind });
+          reserve()?.({ success: false, error, failureKind });
           return copyOut({ total: 0, succeeded: 0, failed: 0, results: [], error });
         };
 
@@ -1253,35 +1249,28 @@ export class Sandbox {
           if (matched.length === 0) return copyOut({ total: 0, succeeded: 0, failed: 0, results: [] });
 
           const confirm = buildConfirmOptions(conditionSpec, confirmDeviceId, confirmTimeoutMs);
-          const settled = await Promise.allSettled(
-            matched.map((device) =>
-              inContext(() => commandService.execute(
-                { type: "device_action", target: device.id, params: { actionType, ...(params ?? {}) } },
-                ruleId,
-                confirm,
-                tier.chosen,
-              )).then((result): { deviceId: string } & ActionResult => {
-                record(result);
-                return { deviceId: device.id, ...result };
-              }).catch((err): { deviceId: string } & ActionResult => {
-                // CommandService normally resolves failures rather than rejecting,
-                // but an unexpected host rejection must still reach the execution
-                // collector instead of becoming only a bulk-result bookkeeping row.
-                const bulkFailure: ActionResult = {
+          const results = await Promise.all(
+            matched.map(async (device) => {
+              const record = reserve();
+              let result: ActionResult;
+              try {
+                result = await inContext(() => commandService.execute(
+                  { type: "device_action", target: device.id, params: { actionType, ...(params ?? {}) } },
+                  ruleId,
+                  confirm,
+                  tier.chosen,
+                ));
+              } catch (err) {
+                // A rejected dispatch must keep its position alongside successes.
+                result = {
                   success: false,
-                  error: (err as Error).message,
+                  error: err instanceof Error ? err.message : "Command execution failed",
                   failureKind: "execution",
                 };
-                record(bulkFailure);
-                return { deviceId: device.id, ...bulkFailure };
-              }),
-            ),
-          );
-
-          const results = settled.map((entry, index) =>
-            entry.status === "fulfilled"
-              ? entry.value
-              : { deviceId: matched[index]?.id ?? "", success: false as const, error: String(entry.reason) },
+              }
+              record?.(result);
+              return { deviceId: device.id, ...result };
+            }),
           );
           const succeeded = results.filter((result) => result.success).length;
           const failed = results.length - succeeded;
