@@ -194,15 +194,7 @@ export function createAutomationRoutes(
     if (existing.rule_type !== "script") throw new BadRequestError("Only script automations can use Automation Projects");
     const expectedRevision = requireIfMatchRevision(req);
 
-    let compiled: Awaited<ReturnType<typeof compileAutomationProject>>;
-    try {
-      compiled = await compileAutomationProject(req.body as AutomationProject);
-    } catch (error) {
-      if (error instanceof AutomationProjectCompileError) {
-        throw compilationError("Automation Project compilation failed", error.details);
-      }
-      throw error;
-    }
+    const compiled = await compileProjectForSave(req.body);
 
     // F3-E2: the approvals this version ends, journaled with the save as one intent.
     const reevaluation = planEventReductions(db, id, compiled.events, Date.now(), req.user?.userId ?? "unknown", "save");
@@ -478,15 +470,7 @@ export function createAutomationRoutes(
       if (!project) {
         throw new BadRequestError("project is required for script rules");
       }
-      let compiledProject: Awaited<ReturnType<typeof compileAutomationProject>>;
-      try {
-        compiledProject = await compileAutomationProject(project as AutomationProject);
-      } catch (error) {
-        if (error instanceof AutomationProjectCompileError) {
-          throw compilationError("Automation Project compilation failed", error.details);
-        }
-        throw error;
-      }
+      const compiledProject = await compileProjectForSave(project);
       const stored = db.transaction(() => {
         const inserted = insertScriptAutomation(db, {
           id, name, triggerTopic: effectiveTriggerTopic, triggerType, cronExpression: effectiveCronExpression,
@@ -547,30 +531,15 @@ export function createAutomationRoutes(
       if (uiSource !== undefined) {
         throw new BadRequestError("script UI source must be supplied through the Automation Project");
       }
-      let updatedSource = existing.script_source;
-      let updatedUiSource = existing.ui_source;
-      let compiledJs = existing.compiled_js;
-      let compiledUi = existing.compiled_ui;
-      let structuredJson = existing.structured_metadata;
-      let compiledProject: Awaited<ReturnType<typeof compileAutomationProject>> | null = null;
-
-      if (project) {
-        try {
-          compiledProject = await compileAutomationProject(project as AutomationProject);
-        } catch (error) {
-          if (error instanceof AutomationProjectCompileError) {
-            throw compilationError("Automation Project compilation failed", error.details);
-          }
-          throw error;
-        }
-        updatedSource = compiledProject.logicSource;
-        updatedUiSource = compiledProject.uiSource;
-        compiledJs = compiledProject.compiledJs;
-        compiledUi = compiledProject.compiledUi;
-        structuredJson = null;
-      }
-
-      if (!updatedSource || !compiledJs) {
+      const compiledProject = project ? await compileProjectForSave(project) : null;
+      // Fall back as a whole. A new project can deliberately clear the previous UI.
+      const projection = compiledProject ?? {
+        logicSource: existing.script_source,
+        compiledJs: existing.compiled_js,
+        uiSource: existing.ui_source,
+        compiledUi: existing.compiled_ui,
+      };
+      if (!projection.logicSource || !projection.compiledJs) {
         throw new BadRequestError("script automation has no compiled Automation Project runtime projection");
       }
 
@@ -579,25 +548,19 @@ export function createAutomationRoutes(
         ? planEventReductions(db, id, compiledProject.events, Date.now(), req.user?.userId ?? "unknown", "save")
         : NO_REEVALUATION;
       withDeploymentReevaluation(db, reevaluation, () => {
-        const result = compiledProject
-          ? db.prepare(
-              `UPDATE automation_rules SET name = ?, trigger_topic = ?, condition_type = ?, condition_value = ?, script_source = ?, compiled_js = ?, structured_metadata = ?, ui_source = ?, compiled_ui = ?, trigger_type = ?, cron_expression = ?, revision = revision + 1 WHERE id = ? AND revision = ?`
-            ).run(
-              name || existing.name, effectiveTriggerTopic,
-              preserveOrReplace(conditionType, existing.condition_type),
-              preserveOrReplace(conditionValue, existing.condition_value),
-              updatedSource, compiledJs, structuredJson, updatedUiSource, compiledUi,
-              triggerType, effectiveCronExpression, id, expectedRevision,
-            )
-          : db.prepare(
-              `UPDATE automation_rules SET name = ?, trigger_topic = ?, condition_type = ?, condition_value = ?, script_source = ?, compiled_js = ?, structured_metadata = ?, ui_source = ?, compiled_ui = ?, trigger_type = ?, cron_expression = ?, revision = revision + 1 WHERE id = ? AND revision = ?`
-            ).run(
-              name || existing.name, effectiveTriggerTopic,
-              preserveOrReplace(conditionType, existing.condition_type),
-              preserveOrReplace(conditionValue, existing.condition_value),
-              updatedSource, compiledJs, structuredJson, updatedUiSource, compiledUi,
-              triggerType, effectiveCronExpression, id, expectedRevision,
-            );
+        const result = db.prepare(
+          `UPDATE automation_rules SET name = ?, trigger_topic = ?, condition_type = ?, condition_value = ?,
+             script_source = ?, compiled_js = ?, structured_metadata = ?, ui_source = ?, compiled_ui = ?,
+             trigger_type = ?, cron_expression = ?, revision = revision + 1
+           WHERE id = ? AND revision = ?`
+        ).run(
+          name || existing.name, effectiveTriggerTopic,
+          preserveOrReplace(conditionType, existing.condition_type),
+          preserveOrReplace(conditionValue, existing.condition_value),
+          projection.logicSource, projection.compiledJs, compiledProject ? null : existing.structured_metadata,
+          projection.uiSource, projection.compiledUi,
+          triggerType, effectiveCronExpression, id, expectedRevision,
+        );
         if (result.changes !== 1) {
           throw new ConflictError("This automation changed on the server while you were editing it");
         }
@@ -948,6 +911,17 @@ function compilationError(message: string, details: unknown): BadRequestError {
   const err = new BadRequestError(message);
   err.details = details;
   return err;
+}
+
+async function compileProjectForSave(project: AutomationProject): Promise<CompiledAutomationProject> {
+  try {
+    return await compileAutomationProject(project);
+  } catch (error) {
+    if (error instanceof AutomationProjectCompileError) {
+      throw compilationError("Automation Project compilation failed", error.details);
+    }
+    throw error;
+  }
 }
 
 export interface ResolvedTrigger {
