@@ -15,6 +15,8 @@ export default tseslint.config(
       "node_modules/",
       "frontend/dist/",
       "**/coverage/",
+      // The SDK verifier removes these temporary bundles when its checks finish.
+      ".private-test-??????/",
       // Playwright run artifacts
       "playwright-report/",
       "test-results/",

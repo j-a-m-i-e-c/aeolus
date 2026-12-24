@@ -5,6 +5,9 @@ dist/
 coverage/
 src/coverage/
 
+# Temporary connector SDK image verification directories (mkdtemp)
+/.private-test-??????/
+
 # Playwright e2e artifacts
 playwright-report/
 test-results/
