@@ -37,7 +37,7 @@ import { newEventMetadata } from "../core/event-metadata.js";
 import { MqttService } from "../mqtt/mqtt-service.js";
 import { createMqttRoutes } from "../api/routes/mqtt.routes.js";
 import { errorHandler } from "../api/middleware/error-handler.js";
-import { AUTOMATION_EVENT_SCHEMA } from "../automations/automation-event-service.js";
+import { AUTOMATION_EVENT_SCHEMA, type AutomationEventEnvelopeV1 } from "../automations/automation-event-service.js";
 import type { AutomationEngine } from "../automations/automation-engine.js";
 import type { AutomationStateStore } from "../automations/automation-state-store.js";
 import type { ActionDescriptor, CommandService } from "../automations/command-service.js";
@@ -145,6 +145,7 @@ let publishes: Array<{ topic: string; payload: string }>;
 let loopback: Array<{ topic: string; message: string }>;
 let service: MachineAccessService;
 const engines: AutomationEngine[] = [];
+const idle = () => engines.every((e) => e.gateStats.activeCount === 0 && Object.values(e.gateStats.queueDepths).every((d) => d === 0));
 
 function openDb(file: string): DatabaseType {
   const db = new Database(file);
@@ -256,7 +257,6 @@ beforeEach(() => {
 afterEach(async () => {
   actuator?.releaseAll();
   // Let every execution finish before the database closes.
-  const idle = () => engines.every((e) => e.gateStats.activeCount === 0 && Object.values(e.gateStats.queueDepths).every((d) => d === 0));
   await until(idle, "every execution to finish", 20_000);
   await settle();
   installMachineAccess(unjournaledMachineAccessForTests);
@@ -575,10 +575,13 @@ describe("provenance", () => {
 describe("trusted causal depth", () => {
   realIt("a trusted cycle stops at depth 16", async () => {
     boot();
+    // The next delivery can run before its producer stores the result. Keep
+    // one receipt per incoming depth instead of racing to append a shared array.
     const chain = (publish: string, alias: string, from: string) => [
       logic([
-        `  const r = events.emit(${JSON.stringify(publish)}, { n: context.event ? context.event.depth : 0 });`,
-        `  const all = (state.get("emits") as unknown[] | undefined) ?? []; all.push(r); state.set("emits", all);`,
+        `  const depth = context.event?.depth ?? 0;`,
+        `  const r = events.emit(${JSON.stringify(publish)}, { n: depth });`,
+        `  state.set("emit-" + depth, r);`,
       ].join("\n")),
       contracts({ publishes: [{ name: publish, version: 1, schema: SCHEMA }], subscribes: [{ alias, event: from, version: 1 }] }),
     ];
@@ -586,12 +589,26 @@ describe("trusted causal depth", () => {
     const b = await create("B", chain("pong", "ping", "ping"), { triggerType: "events" });
     approve(b, a, "ping", "ping");
     approve(a, b, "pong", "pong");
-    await fire(a);
-    await until(() => [...emits(a), ...emits(b)].some((r) => r.reason === "depth"), "the cycle to reach the limit", 20_000);
-    await settle();
-    const all = [...emits(a), ...emits(b)];
-    expect(all.filter((r) => r.published === true)).toHaveLength(16);
-    expect(all.filter((r) => r.reason === "depth")).toHaveLength(1);
+    await fire(a).expect(200);
+    await until(() => stateStore.get(a, "emit-16") !== undefined && idle(),
+      "the entire cycle to finish", 20_000);
+
+    expect(executions(a)).toBe(9); // Manual fire and eight pong deliveries.
+    expect(executions(b)).toBe(8);
+    expect(dispatcher.outcomes()).toMatchObject({ enqueued: 16, delivered: 16 });
+    expect(publishes).toHaveLength(16);
+    const byDepth = new Map(publishes.map(({ payload }) => {
+      const { meta } = JSON.parse(payload) as AutomationEventEnvelopeV1;
+      return [meta.depth, meta.eventId];
+    }));
+    for (let depth = 0; depth < 16; depth++) {
+      const eventId = byDepth.get(depth + 1);
+      expect(eventId).toEqual(expect.any(String));
+      expect(stateStore.get(depth % 2 === 0 ? a : b, "emit-" + depth)).toMatchObject({
+        published: true, dispatched: 1, dropped: 0, eventId,
+      });
+    }
+    expect(stateStore.get(a, "emit-16")).toMatchObject({ published: false, reason: "depth" });
   });
 
   realIt.each([[0], [99]])("a producer woken by a forged legacy event with depth %i emits its declared event at trusted depth 1", async (forgedDepth) => {
