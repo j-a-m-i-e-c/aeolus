@@ -1,6 +1,6 @@
 // frontend/src/components/panes/hue/SearchLightsButton.tsx — Zigbee light search UI
 
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useLayoutEffect, useRef } from "react";
 import { Search, Loader2, CheckCircle2 } from "lucide-react";
 import { authFetch } from "../../../lib/auth-fetch";
 
@@ -18,105 +18,99 @@ interface Props {
 }
 
 export function SearchLightsButton({ connectorId }: Props) {
+  // Timers, pending requests and displayed results all belong to one connector.
+  return <ConnectorSearch key={connectorId} connectorId={connectorId} />;
+}
+
+function ConnectorSearch({ connectorId }: Props) {
   const [searching, setSearching] = useState(false);
   const [countdown, setCountdown] = useState(0);
-  const [results, setResults] = useState<Array<{ id: string; name: string }> | null>(null);
+  const [results, setResults] = useState<SearchState["newLights"] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const countdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const current = useRef<AbortController | null>(null);
 
-  const cleanup = useCallback(() => {
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
-    }
-    if (countdownRef.current) {
-      clearInterval(countdownRef.current);
-      countdownRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    return cleanup;
-  }, [cleanup]);
+  useLayoutEffect(() => () => current.current?.abort(), []);
 
   const startSearch = async () => {
+    if (current.current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    current.current = controller;
+    const url = `${API_URL}/api/connectors/${connectorId}`;
+    let pollTimer: number | undefined;
+    let countdownTimer: number | undefined;
+    // Allow the server's 15s legacy bridge handshake budget plus transit time.
+    let timeout = window.setTimeout(() => finish("Search start timed out. The bridge may still be scanning."), 20_000);
+    signal.addEventListener("abort", () => {
+      window.clearTimeout(timeout);
+      window.clearInterval(pollTimer);
+      window.clearInterval(countdownTimer);
+      current.current = null;
+    }, { once: true });
+
+    function finish(message: string | null, lights: SearchState["newLights"] | null = null) {
+      if (signal.aborted) return;
+      controller.abort();
+      setSearching(false);
+      setError(message);
+      setResults(lights);
+    }
+
     setSearching(true);
     setResults(null);
     setError(null);
     setCountdown(40);
 
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/${connectorId}/search-lights`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-      });
-
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({ error: "Search failed" }));
-        setError(body.error || `Search failed: ${res.status}`);
-        setSearching(false);
+      const res = await authFetch(`${url}/search-lights`, { method: "POST", signal });
+      if (signal.aborted) return;
+      const start: SearchState = await res.json().catch(() => ({ error: "Search failed" }));
+      if (signal.aborted) return;
+      if (!res.ok || !start?.active) {
+        finish(start?.error || (res.ok ? "Search failed" : `Search failed: ${res.status}`));
         return;
       }
 
-      // Start countdown timer
-      countdownRef.current = setInterval(() => {
-        setCountdown((prev) => {
-          if (prev <= 1) {
-            if (countdownRef.current) {
-              clearInterval(countdownRef.current);
-              countdownRef.current = null;
-            }
-            return 0;
-          }
-          return prev - 1;
-        });
+      window.clearTimeout(timeout);
+      timeout = window.setTimeout(() => finish("Search status timed out. The bridge may still be scanning."), 50_000);
+      let seconds = 40;
+      countdownTimer = window.setInterval(() => {
+        setCountdown(--seconds);
+        if (!seconds) window.clearInterval(countdownTimer);
       }, 1000);
 
-      // Poll for status every 3 seconds
-      pollRef.current = setInterval(async () => {
+      let polling = false;
+      const poll = async () => {
+        polling = true;
         try {
-          const statusRes = await authFetch(
-            `${API_URL}/api/connectors/${connectorId}/search-lights/status`,
-          );
-          if (statusRes.ok) {
-            const status: SearchState = await statusRes.json();
-            if (!status.active) {
-              cleanup();
-              setSearching(false);
-              setResults(status.newLights);
-              if (status.error) {
-                setError(status.error);
-              }
-              // Trigger re-discovery so new lights appear in the UI
-              try {
-                await authFetch(`${API_URL}/api/connectors/${connectorId}/retry`, { method: "POST" });
-              } catch {}
-            }
+          const response = await authFetch(`${url}/search-lights/status`, { signal });
+          if (signal.aborted || !response.ok) return;
+          const status: SearchState = await response.json();
+          if (signal.aborted || status.active !== false || !Array.isArray(status.newLights)) return;
+          if (start.startedAt != null && status.startedAt !== start.startedAt) return;
+          finish(status.error, status.newLights);
+          if (!status.error) {
+            // Refresh once for this completed scan. A refresh failure leaves its results visible.
+            await authFetch(`${url}/retry`, { method: "POST" });
           }
-        } catch {}
-      }, 3000);
-
-      // Safety timeout — stop after 50s regardless
-      setTimeout(() => {
-        if (searching) {
-          cleanup();
-          setSearching(false);
-          if (!results) {
-            setResults([]);
-          }
+        } catch {
+          // A failed status read leaves the next tick and the deadline in charge.
+        } finally {
+          polling = false;
         }
-      }, 50000);
+      };
+      pollTimer = window.setInterval(() => {
+        if (!polling) void poll();
+      }, 3000);
     } catch (err) {
-      setError((err as Error).message);
-      setSearching(false);
+      finish(err instanceof Error ? err.message : "Search failed");
     }
   };
 
   return (
     <div className="space-y-2">
       <button
-        onClick={startSearch}
+        onClick={() => { void startSearch(); }}
         disabled={searching}
         className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-all duration-200 ${
           searching
@@ -138,7 +132,7 @@ export function SearchLightsButton({ connectorId }: Props) {
       </button>
 
       {error && (
-        <p className="text-[10px] text-[#EF4444]">{error}</p>
+        <p role="alert" className="text-[10px] text-[#EF4444]">{error}</p>
       )}
 
       {results !== null && !searching && (

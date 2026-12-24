@@ -17,13 +17,17 @@ import {
   clampCt,
 } from "./capability-mapper.js";
 import type { RawHueLight, CapabilitySet } from "./capability-mapper.js";
-import { createHueLocalFetch, type HueFetch, type HueHttpResponse } from "./hue-local-transport.js";
+import { createHueLocalFetch, HUE_LOCAL_TIMEOUT_MS, type HueFetch, type HueHttpResponse } from "./hue-local-transport.js";
 
 interface ZigbeeSearchState {
   active: boolean;
   startedAt: number | null;
   newLights: Array<{ id: string; name: string }>;
   error: string | null;
+}
+
+function idleSearch(): ZigbeeSearchState {
+  return { active: false, startedAt: null, newLights: [], error: null };
 }
 
 interface HueDevice {
@@ -68,12 +72,9 @@ export class HueConnector implements Connector {
   };
   private updatesAvailable = false;
   private updateType: "bridge" | "lights" | "both" | undefined = undefined;
-  private searchState: ZigbeeSearchState = {
-    active: false,
-    startedAt: null,
-    newLights: [],
-    error: null,
-  };
+  private searchState = idleSearch();
+  private searchStart: Promise<ZigbeeSearchState> | null = null;
+  private cancelSearchWait: (() => void) | null = null;
   private searchPollTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(config: Record<string, unknown>, deps?: { localFetch?: HueFetch }) {
@@ -192,11 +193,7 @@ export class HueConnector implements Connector {
   }
 
   async disconnect(): Promise<void> {
-    // HTTP-based — no persistent connection to close
-    if (this.searchPollTimer) {
-      clearInterval(this.searchPollTimer);
-      this.searchPollTimer = null;
-    }
+    this.cancelLightSearch();
     logger.info("Hue connector disconnected");
   }
 
@@ -495,107 +492,121 @@ export class HueConnector implements Connector {
     };
   }
 
-  async searchForNewLights(): Promise<ZigbeeSearchState> {
-    if (this.searchState.active) {
-      return this.searchState;
-    }
-
-    // Start the Zigbee scan
+  // The socket timeout measures inactivity. Also bound the full response,
+  // including its body, so neither start nor refresh can hold a scan open.
+  private async waitForSearchRequest(request: Promise<unknown>, timeoutMs: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Hue bridge request timed out")), timeoutMs);
+      this.cancelSearchWait = () => reject(new Error("Hue light search cancelled"));
+    });
+    const cancel = this.cancelSearchWait;
     try {
-      const res = await this.localFetch(`${this.baseUrl}/lights`, {
+      await Promise.race([request, timeout]);
+    } finally {
+      clearTimeout(timer);
+      if (this.cancelSearchWait === cancel) this.cancelSearchWait = null;
+    }
+  }
+
+  private cancelLightSearch(): void {
+    this.cancelSearchWait?.();
+    this.cancelSearchWait = null;
+    if (this.searchPollTimer) clearInterval(this.searchPollTimer);
+    this.searchPollTimer = null;
+    this.searchStart = null;
+    this.searchState = idleSearch();
+    this.discoveryVersion++; // Invalidate a post-scan inventory read already in flight.
+  }
+
+  async searchForNewLights(): Promise<ZigbeeSearchState> {
+    if (this.searchState.active) return this.getSearchStatus();
+    if (this.searchStart) return this.searchStart;
+
+    // Share the POST and keep the last result visible until the bridge replies.
+    const pending = this.startLightSearch();
+    this.searchStart = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.searchStart === pending) this.searchStart = null;
+    }
+  }
+
+  private async startLightSearch(): Promise<ZigbeeSearchState> {
+    const previous = this.searchState;
+    const search = idleSearch();
+    try {
+      const start = this.localFetch(`${this.baseUrl}/lights`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
-      });
-
-      try {
-        await this.assertHueActionSuccess(res, "light search");
-      } catch (err) {
-        const error = `Could not start light search: ${(err as Error).message}`;
-        this.searchState = { active: false, startedAt: null, newLights: [], error };
-        return this.searchState;
-      }
+      }).then((res) => this.assertHueActionSuccess(res, "light search"));
+      // Legacy bridges may need the initial handshake, TLS probe and pinned request.
+      await this.waitForSearchRequest(start, 3 * HUE_LOCAL_TIMEOUT_MS);
     } catch (err) {
-      const error = `Could not start light search: ${(err as Error).message}`;
-      this.searchState = {
-        active: false,
-        startedAt: null,
-        newLights: [],
-        error,
-      };
-      return this.searchState;
+      search.error = `Could not start light search: ${err instanceof Error ? err.message : "unknown error"}`;
     }
 
-    this.searchState = {
-      active: true,
-      startedAt: Date.now(),
-      newLights: [],
-      error: null,
+    // A disconnect or bridge change replaces the state, invalidating this POST.
+    if (this.searchState !== previous) return search;
+    this.searchState = search;
+    if (search.error) return { ...search };
+    search.active = true;
+    search.startedAt = Date.now();
+    const deadline = search.startedAt + 40_000;
+    let polling = false;
+
+    const finish = async () => {
+      if (this.searchPollTimer !== timer) return;
+      clearInterval(timer);
+      this.searchPollTimer = null;
+      const refresh = this.discoverDevices();
+      const version = this.discoveryVersion;
+      try {
+        await this.waitForSearchRequest(refresh, HUE_LOCAL_TIMEOUT_MS);
+      } catch (err) {
+        // Retire this inventory read without cancelling a newer discovery.
+        if (this.discoveryVersion === version) this.discoveryVersion++;
+        logger.warn({ error: err instanceof Error ? err.message : "unknown error" }, "Error refreshing devices after search");
+      }
+      search.active = false;
     };
 
-    // Poll for new lights every 5 seconds, stop after ~40 seconds
-    const maxDuration = 40_000;
-    const pollInterval = 5_000;
-
-    this.searchPollTimer = setInterval(async () => {
-      const elapsed = Date.now() - (this.searchState.startedAt ?? Date.now());
-
+    const poll = async () => {
+      polling = true;
       try {
-        const pollRes = await this.localFetch(`${this.baseUrl}/lights/new`);
-        if (pollRes.ok) {
-          const data = await this.readHueResponse<Record<string, unknown>>(pollRes, "poll light search");
-          const newLights: Array<{ id: string; name: string }> = [];
-
+        const res = await this.localFetch(`${this.baseUrl}/lights/new`);
+        if (res.ok) {
+          const data = await this.readHueResponse<Record<string, unknown>>(res, "poll light search");
+          if (this.searchPollTimer !== timer) return;
+          const newLights: ZigbeeSearchState["newLights"] = [];
           for (const [id, value] of Object.entries(data)) {
-            if (id === "lastscan") continue;
-            if (typeof value === "object" && value !== null) {
-              const light = value as { name?: string };
-              newLights.push({ id, name: light.name ?? `Light ${id}` });
-            }
+            if (id === "lastscan" || !value || typeof value !== "object") continue;
+            const light = value as { name?: string };
+            newLights.push({ id, name: light.name ?? `Light ${id}` });
           }
-
-          this.searchState.newLights = newLights;
-
-          // Check if scan is complete
-          const lastScan = data.lastscan;
-          if (lastScan === "active" && elapsed < maxDuration) {
-            // Still scanning, continue polling
-            return;
-          }
+          search.newLights = newLights;
+          if (data.lastscan === "active" && Date.now() < deadline) return;
         }
       } catch (err) {
-        logger.warn(
-          { error: (err as Error).message },
-          "Error polling for new lights",
-        );
-        // Continue polling on error
-        if (elapsed < maxDuration) {
-          return;
-        }
+        if (this.searchPollTimer !== timer) return;
+        logger.warn({ error: err instanceof Error ? err.message : "unknown error" }, "Error polling for new lights");
+        if (Date.now() < deadline) return;
+      } finally {
+        polling = false;
       }
+      await finish();
+    };
 
-      // Scan complete or timed out — stop polling and refresh devices
-      if (this.searchPollTimer) {
-        clearInterval(this.searchPollTimer);
-        this.searchPollTimer = null;
-      }
-
-      try {
-        await this.discoverDevices();
-      } catch (err) {
-        logger.warn(
-          { error: (err as Error).message },
-          "Error refreshing devices after search",
-        );
-      }
-
-      this.searchState = {
-        ...this.searchState,
-        active: false,
-      };
-    }, pollInterval);
-
-    return this.searchState;
+    // Keep the final 40s check when idle. If an earlier poll is still
+    // outstanding then, retire it and refresh without sending another poll.
+    const timer = setInterval(() => {
+      if (!polling) void poll();
+      else if (Date.now() >= deadline) void finish();
+    }, 5000);
+    this.searchPollTimer = timer;
+    return { ...search };
   }
 
   getSearchStatus(): ZigbeeSearchState {
@@ -603,6 +614,11 @@ export class HueConnector implements Connector {
   }
 
   onConfigUpdate(config: Record<string, unknown>): void {
+    if ((config.bridgeIp !== undefined && config.bridgeIp !== this.bridgeIp) ||
+        (config.apiKey !== undefined && config.apiKey !== this.apiKey) ||
+        (config.bridgeId !== undefined && config.bridgeId !== this.bridgeId)) {
+      this.cancelLightSearch();
+    }
     if (config.bridgeIp !== undefined) {
       this.bridgeIp = config.bridgeIp as string;
     }
@@ -616,17 +632,12 @@ export class HueConnector implements Connector {
   }
 
   async dispose(): Promise<void> {
-    if (this.searchPollTimer) {
-      clearInterval(this.searchPollTimer);
-      this.searchPollTimer = null;
-    }
-    this.discoveryVersion++;
+    this.cancelLightSearch();
     this.deviceMap.clear();
     this.lastSuccessTimestamp = 0;
     this.healthStatus = { status: "disconnected", lastSeen: 0 };
     this.updatesAvailable = false;
     this.updateType = undefined;
-    this.searchState = { active: false, startedAt: null, newLights: [], error: null };
     logger.info("Hue connector disposed");
   }
 

@@ -17,6 +17,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { HueConnector, hueDeviceId } from "./hue-connector.js";
+import { HUE_LOCAL_TIMEOUT_MS } from "./hue-local-transport.js";
 
 vi.mock("../../logger.js", () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -149,6 +150,174 @@ describe("HueConnector — light search loop", () => {
     expect(mockFetch.mock.calls.length).toBe(callsAfterStart);
   });
 
+  function delayedBody() {
+    let resolve!: (body: unknown) => void;
+    const promise = new Promise<unknown>((done) => { resolve = done; });
+    return { promise, resolve };
+  }
+
+  it.each([200, 403])("shares a pending start and its %s result between callers", async (status) => {
+    script.startStatus = status;
+    const [first, second] = await Promise.all([connector.searchForNewLights(), connector.searchForNewLights()]);
+    expect(first.active).toBe(status === 200);
+    expect(second).toEqual(first);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    if (status === 403) {
+      script.startStatus = 200;
+      expect((await connector.searchForNewLights()).active).toBe(true);
+    }
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mockFetch.mock.calls.filter(([url]) => url.endsWith("/lights/new"))).toHaveLength(1);
+  });
+
+  it("bounds a shared POST even if its body hangs, without retrying or accepting a late reply", async () => {
+    const start = delayedBody();
+    mockFetch.mockResolvedValueOnce(ok(start.promise));
+    const settled = vi.fn();
+    const pending = Promise.all([connector.searchForNewLights(), connector.searchForNewLights()]).then(settled);
+    await vi.advanceTimersByTimeAsync(3 * HUE_LOCAL_TIMEOUT_MS);
+    expect(settled).toHaveBeenCalledWith([
+      expect.objectContaining({ active: false, error: expect.stringContaining("timed out") }),
+      expect.objectContaining({ active: false, error: expect.stringContaining("timed out") }),
+    ]);
+    await pending;
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const retry = await connector.searchForNewLights();
+    expect(retry.active).toBe(true);
+    start.resolve({});
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mockFetch).toHaveBeenCalledTimes(3); // Two explicit starts and one poll.
+    expect(connector.getSearchStatus()).toEqual(retry);
+  });
+
+  it("skips overlapping ticks and resumes on the regular cadence after a slow poll", async () => {
+    const first = delayedBody();
+    script.polls = [first.promise, { lastscan: "done", "2": { name: "Final" } }];
+    await connector.searchForNewLights();
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(mockFetch).toHaveBeenCalledTimes(2); // Start, then just one poll.
+    first.resolve({ lastscan: "active", "1": { name: "First" } });
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(connector.getSearchStatus().newLights).toEqual([{ id: "1", name: "First" }]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(connector.getSearchStatus()).toMatchObject({ active: false, newLights: [{ id: "2", name: "Final" }] });
+    expect(mockFetch).toHaveBeenCalledTimes(4); // One more poll and one refresh.
+  });
+
+  it("refreshes once at 40 seconds even with a stuck poll and ignores its answer in the next search", async () => {
+    const stalled = delayedBody();
+    script.polls = [stalled.promise];
+    const refresh = vi.spyOn(connector, "discoverDevices");
+    await connector.searchForNewLights();
+    await vi.advanceTimersByTimeAsync(39_999);
+    expect(connector.getSearchStatus().active).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(connector.getSearchStatus().active).toBe(false);
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    script.polls = [{ lastscan: "active", "2": { name: "Current" } }];
+    await connector.searchForNewLights();
+    stalled.resolve({ lastscan: "done", "1": { name: "Old" } });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(connector.getSearchStatus()).toMatchObject({ active: true, newLights: [{ id: "2", name: "Current" }] });
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["disconnect", "dispose"] as const)("does not start timers after %s overtakes a pending POST", async (stop) => {
+    const start = delayedBody();
+    mockFetch.mockResolvedValueOnce(ok(start.promise));
+    const pending = connector.searchForNewLights();
+    await connector[stop]();
+    start.resolve({});
+    expect((await pending).active).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(connector.getSearchStatus().active).toBe(false);
+  });
+
+  it.each(["disconnect", "dispose", "reconfigure"] as const)("ignores a completed poll after %s", async (stop) => {
+    const poll = delayedBody();
+    script.polls = [poll.promise];
+    await connector.searchForNewLights();
+    await vi.advanceTimersByTimeAsync(5000);
+    if (stop === "reconfigure") connector.onConfigUpdate({ bridgeIp: "192.168.1.101" });
+    else await connector[stop]();
+    poll.resolve({ lastscan: "done", "1": { name: "Old" } });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(connector.getSearchStatus()).toMatchObject({ active: false, newLights: [] });
+    expect(connector.getActionCatalog(COLOR_ID)).toBeUndefined();
+  });
+
+  it("retires a stalled final status check on the next tick and refreshes once", async () => {
+    const last = delayedBody();
+    await connector.searchForNewLights();
+    await vi.advanceTimersByTimeAsync(39_999);
+    script.polls = [last.promise];
+    await vi.advanceTimersByTimeAsync(1 + HUE_LOCAL_TIMEOUT_MS);
+    expect(connector.getSearchStatus().active).toBe(false);
+    expect(connector.getActionCatalog(COLOR_ID)).toBeDefined();
+    expect(vi.getTimerCount()).toBe(0);
+    last.resolve({ lastscan: "done", "7": { name: "Old" } });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(connector.getSearchStatus().newLights).toEqual([]);
+    expect(mockFetch).toHaveBeenCalledTimes(10);
+  });
+
+  it("finishes with the last results if inventory stalls and discards the late refresh", async () => {
+    await connector.discoverDevices();
+    const health = connector.getHealthStatus();
+    const refresh = delayedBody();
+    await connector.searchForNewLights();
+    mockFetch.mockResolvedValueOnce(ok({ lastscan: "done", "9": { name: "Desk" } }))
+      .mockResolvedValueOnce(ok(refresh.promise));
+    await vi.advanceTimersByTimeAsync(5000 + HUE_LOCAL_TIMEOUT_MS);
+    expect(connector.getSearchStatus()).toMatchObject({ active: false, newLights: [{ id: "9", name: "Desk" }] });
+    expect(vi.getTimerCount()).toBe(0);
+    expect(mockFetch).toHaveBeenCalledTimes(4);
+
+    await connector.searchForNewLights();
+    refresh.resolve({});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connector.getSearchStatus().active).toBe(true);
+    expect(connector.getActionCatalog(COLOR_ID)).toBeDefined();
+    expect(connector.getHealthStatus()).toEqual(health);
+  });
+
+  it("does not expire a newer independent discovery when the scan refresh stalls", async () => {
+    const stale = delayedBody();
+    const current = delayedBody();
+    await connector.searchForNewLights();
+    mockFetch.mockResolvedValueOnce(ok({ lastscan: "done" }))
+      .mockResolvedValueOnce(ok(stale.promise))
+      .mockResolvedValueOnce(ok(current.promise));
+    await vi.advanceTimersByTimeAsync(5000);
+    const discovery = connector.discoverDevices();
+    await vi.advanceTimersByTimeAsync(HUE_LOCAL_TIMEOUT_MS);
+    expect(connector.getSearchStatus().active).toBe(false);
+    current.resolve(LIGHTS);
+    await discovery;
+    stale.resolve({});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connector.getActionCatalog(COLOR_ID)).toBeDefined();
+  });
+
+  it("discards a pending inventory refresh on disconnect and leaves a new search alone", async () => {
+    const refresh = delayedBody();
+    await connector.searchForNewLights();
+    mockFetch.mockResolvedValueOnce(ok({ lastscan: "done" })).mockResolvedValueOnce(ok(refresh.promise));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    await connector.disconnect();
+    await connector.searchForNewLights();
+    refresh.resolve(LIGHTS);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connector.getActionCatalog(COLOR_ID)).toBeUndefined();
+    expect(connector.getSearchStatus().active).toBe(true);
+  });
+
   it("collects newly found lights while the bridge reports the scan still active", async () => {
     script.polls = [{ lastscan: "active", "7": { name: "Hallway" }, "8": {} }];
     await connector.searchForNewLights();
@@ -209,12 +378,15 @@ describe("HueConnector — light search loop", () => {
     expect(connector.getSearchStatus().active).toBe(true);
   });
 
-  it("stops after the time limit even while the bridge still claims to be scanning", async () => {
-    // The default poll answer is a still-active scan, so this only ends because
-    // the 40s budget runs out.
+  it("retains lights from the final 40s check even if the bridge is still scanning", async () => {
     await connector.searchForNewLights();
-    await vi.advanceTimersByTimeAsync(45_000);
-    expect(connector.getSearchStatus().active).toBe(false);
+    await vi.advanceTimersByTimeAsync(39_999);
+    expect(connector.getSearchStatus().active).toBe(true);
+    script.polls = [{ lastscan: "active", "8": { name: "Hall" } }];
+    await vi.advanceTimersByTimeAsync(1);
+    expect(connector.getSearchStatus()).toMatchObject({ active: false, newLights: [{ id: "8", name: "Hall" }] });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mockFetch).toHaveBeenCalledTimes(10); // Start, eight polls, one refresh.
   });
 
   it("gives up when polls keep throwing past the time limit", async () => {
