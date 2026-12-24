@@ -29,7 +29,7 @@ import type { RuntimeStatus } from "../../lib/deployment-api";
 import { createDefaultAutomationProject, describeAutomationTrigger, isAutomationTriggerType, matchingAutomationProject, triggerCarriesPattern, triggerIsConfigured, type AutomationTriggerType, type TranspileError } from "../automation-authoring";
 import { SandboxHost } from "../../sandbox/SandboxHost";
 import type { PropsPayload } from "../../sandbox/rpc-types";
-import type { ExecutionEntry } from "./custom/types";
+import { useAutomationHistory } from "./useAutomationHistory";
 import { useDashboardStore } from "../../store/dashboard-store";
 import { useAuthStore } from "../../store/auth-store";
 import { usePermissionsStore } from "../../store/permissions-store";
@@ -50,6 +50,7 @@ type PaneMode = "setup" | "status" | "editing";
 // Stable empty-state reference so `ruleState ?? EMPTY_STATE` doesn't allocate a
 // new object each render (keeps the stateMap useMemo dependency stable).
 const EMPTY_STATE: Record<string, unknown> = {};
+const EMPTY_HISTORY: PropsPayload["history"] = [];
 
 interface AutomationRule {
   id: string;
@@ -142,11 +143,9 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
   const [rule, setRule] = useState<AutomationRule | null>(null);
   const [loading, setLoading] = useState(false);
   const [toggling, setToggling] = useState(false);
-  const [lastFired, setLastFired] = useState<number | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [projectLoadError, setProjectLoadError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
-  const [executionHistory, setExecutionHistory] = useState<ExecutionEntry[]>([]);
   const [draftSavedAt, setDraftSavedAt] = useState<number | null>(null);
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -189,15 +188,13 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
 
   // Device store for custom component props
   const devices = useDeviceStore((s) => s.devices);
-  const automationEvents = useDeviceStore((s) => s.automationEvents);
+  const liveTime = useDeviceStore((s) => s.automationEvents.find(event => event.ruleId === ruleId)?.timestamp);
   const ruleState = useAutomationStateStore((s) => s.stateByRule[ruleId]) ?? EMPTY_STATE;
   const latestCommandActivity = useCommandActivityStore((s) => s.activityByRule[ruleId]?.[0]);
 
-  useEffect(() => {
-    if (!ruleId) return;
-    const latest = automationEvents.find((event) => event.ruleId === ruleId);
-    if (latest) setLastFired(previous => Math.max(previous ?? 0, latest.timestamp));
-  }, [automationEvents, ruleId]);
+  const historyView = mode !== "status" || !rule || notFound ? null
+    : rule.hasUi === true ? "custom" : rule.structured ? "structured" : "activity";
+  const history = useAutomationHistory(ruleId, historyView, liveTime);
 
   // ── Fetch rule data for status mode ──
   const fetchRule = useCallback(async () => {
@@ -284,38 +281,6 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
   useEffect(() => {
     if (mode === "status" && ruleId) void fetchRule();
   }, [mode, ruleId, fetchRule]);
-
-  // Initial history also supplies the most recent execution. A delayed HTTP
-  // snapshot must never replace a newer live event.
-  useEffect(() => {
-    if (mode !== "status" || !ruleId) return;
-    const request = new AbortController();
-    const { signal } = request;
-    let pending = false;
-    async function readHistory(limit: number) {
-      if (pending) return;
-      pending = true;
-      try {
-        const res = await authFetch(`${API_URL}/api/automations/history?ruleId=${ruleId}&limit=${limit}`, { signal });
-        if (!res.ok) return;
-        const entries: ExecutionEntry[] = await res.json();
-        if (signal.aborted || !Array.isArray(entries)) return;
-        if (limit === 10) setExecutionHistory(entries);
-        const time = entries[0]?.timestamp;
-        if (Number.isFinite(time)) setLastFired(previous => Math.max(previous ?? 0, time));
-      } catch {
-        // History is optional. Retain the last observed execution.
-      } finally {
-        pending = false;
-      }
-    }
-    void readHistory(10);
-    const interval = setInterval(() => { void readHistory(1); }, 10_000);
-    return () => {
-      request.abort();
-      clearInterval(interval);
-    };
-  }, [mode, ruleId]);
 
   // A confirmed save can outlive the tab. Only update the original binding,
   // and merge into its current config so unrelated layout changes survive.
@@ -669,8 +634,8 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
 
           <div className="text-[10px] text-[#6B7785]">
             Last fired:{" "}
-            {lastFired
-              ? new Date(lastFired).toLocaleTimeString()
+            {history.lastFired !== null
+              ? new Date(history.lastFired).toLocaleTimeString()
               : "—"}
           </div>
         </div>
@@ -682,9 +647,8 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
             ruleId={ruleId}
             rule={rule}
             hasUiSource={hasUiSource}
-            lastFired={lastFired}
             devices={devices}
-            history={executionHistory}
+            history={history}
             state={ruleState}
             readOnly={customUiReadOnly}
           />
@@ -823,9 +787,8 @@ interface DynamicCustomSectionProps {
   ruleId: string;
   rule: AutomationRule;
   hasUiSource: boolean;
-  lastFired: number | null;
   devices: Record<string, Device>;
-  history: ExecutionEntry[];
+  history: ReturnType<typeof useAutomationHistory>;
   /** Initial per-rule state snapshot passed to the sandbox at init. */
   state: Record<string, unknown>;
   /** When true, neutralise the frame's mutating SDK ops (view-only tab). */
@@ -836,7 +799,6 @@ function DynamicCustomSection({
   ruleId,
   rule,
   hasUiSource,
-  lastFired,
   devices,
   history,
   state,
@@ -850,10 +812,10 @@ function DynamicCustomSection({
       entityType: "automation",
       ruleId,
       ruleName: rule.name,
-      lastFired,
+      lastFired: history.lastFired,
       enabled: rule.enabled,
       devices: Object.values(devices),
-      history,
+      history: history.entries ?? EMPTY_HISTORY,
       state,
     };
     const generation = rule.activeGeneration ?? null;
@@ -884,5 +846,5 @@ function DynamicCustomSection({
     );
   }
 
-  return <ActivityFeed ruleId={rule.id} />;
+  return <ActivityFeed entries={history.entries} error={history.error} />;
 }

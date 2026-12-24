@@ -25,7 +25,6 @@ vi.mock("../AutomationProjectEditor", () => ({
   ),
 }));
 vi.mock("../FlowDiagram", () => ({ FlowDiagram: () => <div data-testid="flow-diagram" /> }));
-vi.mock("../ActivityFeed", () => ({ ActivityFeed: () => <div data-testid="activity-feed" /> }));
 vi.mock("../SnippetPicker", () => ({
   SnippetPicker: ({ onClose }: { onClose: () => void }) => (
     <div data-testid="snippet-picker">
@@ -52,14 +51,21 @@ vi.mock("../deployments/DeploymentHistoryDialog", () => ({
     </div>
   ),
 }));
-const { sandboxMounts } = vi.hoisted(() => ({ sandboxMounts: [] as Array<number | null> }));
+const { sandboxMounts, sandboxHistory } = vi.hoisted(() => ({
+  sandboxMounts: [] as Array<number | null>,
+  sandboxHistory: vi.fn(),
+}));
 vi.mock("../../sandbox/SandboxHost", async () => {
   const { useEffect } = await import("react");
   return {
-    SandboxHost: ({ entityType, entityId, generation }: { entityType: string; entityId: string; generation?: number | null }) => {
+    SandboxHost: ({ entityType, entityId, generation, props }: {
+      entityType: string; entityId: string; generation?: number | null;
+      props: { history: Array<{ id: string }> };
+    }) => {
       // Records each mount, so a test can tell a remount from a re-render.
       useEffect(() => { sandboxMounts.push(generation ?? null); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-      return <div data-testid="sandbox-host" data-entity-type={entityType} data-entity-id={entityId} data-generation={String(generation ?? "")} />;
+      sandboxHistory(props.history);
+      return <div data-testid="sandbox-host" data-history={props.history.map(entry => entry.id).join(",")} data-entity-type={entityType} data-entity-id={entityId} data-generation={String(generation ?? "")} />;
     },
   };
 });
@@ -107,6 +113,18 @@ const RULE = {
   triggerType: "mqtt" as const,
 };
 
+function execution(id = "latest", timestamp = 1000) {
+  return {
+    id, timestamp, ruleId: "r1", ruleType: "script", ruleName: "My Rule", triggerTopic: "a/b",
+    duration: 2, actions: [{ type: "log", target: id, success: true }],
+  };
+}
+
+function historyLimits() {
+  return mockAuthFetch.mock.calls.filter(([url]) => url.includes("/history?"))
+    .map(([url]) => Number(new URL(url).searchParams.get("limit")));
+}
+
 /** Route status-mode reads by URL; single rule in the list by default. */
 function routeStatus(rule: Record<string, unknown> = RULE) {
   mockAuthFetch.mockImplementation((url: string, init?: RequestInit) => {
@@ -121,7 +139,7 @@ function routeStatus(rule: Record<string, unknown> = RULE) {
       uiEntry: null,
       legacyProjection: true,
     }));
-    if (url.includes("/history")) return Promise.resolve(jsonResponse([{ timestamp: 1000 }]));
+    if (url.includes("/history")) return Promise.resolve(jsonResponse([execution()]));
     if (url.includes("/state")) return Promise.resolve(jsonResponse({}));
     return Promise.resolve(jsonResponse({}));
   });
@@ -351,7 +369,8 @@ describe("AutomationPane — status mode", () => {
     // Status mode summarises the trigger rather than printing the bare topic.
     expect(await screen.findByText("MQTT · a/b")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
-    expect(screen.getByTestId("activity-feed")).toBeInTheDocument();
+    expect(await screen.findByText("latest")).toBeInTheDocument();
+    expect(historyLimits()).toEqual([5]);
   });
 
 
@@ -612,6 +631,192 @@ describe("AutomationPane — status mode", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("button", { name: "Enabled" })).toBeEnabled();
     expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+  });
+
+  it("uses one five-row read per tick and shows execution failures without failed actions", async () => {
+    vi.useFakeTimers();
+    try {
+      routeStatus();
+      const normal = mockAuthFetch.getMockImplementation()!;
+      let reads = 0;
+      mockAuthFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (!url.includes("/history?")) return normal(url, init);
+        if (++reads === 1) return jsonResponse([execution()]);
+        return jsonResponse([{ ...execution("failed", 60000), actions: [], success: false, failureReason: "Fixture failure" }]);
+      });
+      await act(async () => { render(<AutomationPane config={{ ruleId: "r1" }} />); });
+      expect(screen.getByText("latest")).toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getByText("Fixture failure")).toBeInTheDocument();
+      expect(screen.getByText(/Last fired/)).toHaveTextContent(new Date(60000).toLocaleTimeString());
+      expect(historyLimits()).toEqual([5, 5]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("recovers from a stalled activity request without letting the late reply replace the newer feed", async () => {
+    vi.useFakeTimers();
+    try {
+      let release!: (value: Response) => void;
+      routeStatus();
+      const normal = mockAuthFetch.getMockImplementation()!;
+      mockAuthFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (!url.includes("/history?")) return normal(url, init);
+        if (url.endsWith("limit=5") && !release) {
+          return new Promise<Response>((resolve, reject) => {
+            release = resolve;
+            init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+          });
+        }
+        return jsonResponse([execution("current execution", 120000)]);
+      });
+      await act(async () => { render(<AutomationPane config={{ ruleId: "r1" }} />); });
+      expect(screen.getByText("Loading activity…")).toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      expect(screen.getByText("current execution")).toBeInTheDocument();
+      await act(async () => release(jsonResponse([execution("obsolete execution")])));
+      expect(screen.queryByText("obsolete execution")).not.toBeInTheDocument();
+      expect(screen.getByText("current execution")).toBeInTheDocument();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("discards a late activity body after its request expires even when abort is ignored", async () => {
+    vi.useFakeTimers();
+    try {
+      let deliver!: (entries: ReturnType<typeof execution>[]) => void;
+      const body = new Promise<ReturnType<typeof execution>[]>(resolve => { deliver = resolve; });
+      const held = jsonResponse([]);
+      vi.spyOn(held, "json").mockReturnValue(body);
+      let reads = 0;
+      routeStatus();
+      const normal = mockAuthFetch.getMockImplementation()!;
+      mockAuthFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (!url.includes("/history?")) return normal(url, init);
+        return ++reads === 1 ? held : jsonResponse([execution("recovered", 50000)]);
+      });
+      await act(async () => { render(<AutomationPane config={{ ruleId: "r1" }} />); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(screen.getByText("Unable to load activity")).toBeInTheDocument();
+      expect(historyLimits()).toEqual([5]);
+      await act(async () => deliver([execution("late")]));
+      expect(screen.queryByText("late")).not.toBeInTheDocument();
+      expect(screen.getByText(/Last fired/)).toHaveTextContent("—");
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getByText("recovered")).toBeInTheDocument();
+      expect(historyLimits()).toEqual([5, 5]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["structured", "custom"])("only polls the latest execution for %s panes", async view => {
+    vi.useFakeTimers();
+    try {
+      const custom = view === "custom";
+      routeStatus({ ...RULE, hasUi: custom, structured: { trigger: "t", conditions: [], actions: [] } });
+      const normal = mockAuthFetch.getMockImplementation()!;
+      const snapshot = Array.from({ length: 10 }, (_, i) => execution("run-" + i, 10000 - i));
+      mockAuthFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (!url.includes("/history?")) return normal(url, init);
+        return jsonResponse(url.endsWith("limit=10") ? snapshot : [execution("live", 130000)]);
+      });
+      await act(async () => { render(<AutomationPane config={{ ruleId: "r1" }} />); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      if (custom) {
+        expect(screen.getByTestId("sandbox-host")).toHaveAttribute("data-history", snapshot.map(e => e.id).join(","));
+      } else {
+        expect(screen.getByTestId("flow-diagram")).toBeInTheDocument();
+      }
+      expect(screen.getByText(/Last fired/)).toHaveTextContent(new Date(130000).toLocaleTimeString());
+      expect(historyLimits()).toEqual([custom ? 10 : 1, 1, 1]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("retries a failed custom snapshot before switching to one-entry polls", async () => {
+    vi.useFakeTimers();
+    try {
+      routeStatus({ ...RULE, hasUi: true });
+      const normal = mockAuthFetch.getMockImplementation()!;
+      let reads = 0;
+      mockAuthFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (!url.includes("/history?")) return normal(url, init);
+        if (++reads === 1) return jsonResponse({}, 503);
+        return jsonResponse([execution(reads === 2 ? "snapshot" : "recent", 60000 * reads)]);
+      });
+      await act(async () => { render(<AutomationPane config={{ ruleId: "r1" }} />); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      expect(historyLimits()).toEqual([10, 10, 1]);
+      expect(screen.getByTestId("sandbox-host")).toHaveAttribute("data-history", "snapshot");
+      expect(screen.getByText(/Last fired/)).toHaveTextContent(new Date(180000).toLocaleTimeString());
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("reports failed or mismatched reads without changing last fired and recovers on a valid feed", async () => {
+    vi.useFakeTimers();
+    try {
+      const previous = execution("before", 60000);
+      const invalid = [
+        jsonResponse({}, 503),
+        jsonResponse([{ ...previous, ruleId: "other", timestamp: 180000 }]),
+        jsonResponse([{ ...previous, actions: [null] }]),
+        jsonResponse([{ ...previous, timestamp: 9e15 }]),
+      ];
+      routeStatus();
+      const normal = mockAuthFetch.getMockImplementation()!;
+      const replies = [jsonResponse([previous]), ...invalid, jsonResponse([execution("after", 120000)])];
+      mockAuthFetch.mockImplementation(async (url: string, init?: RequestInit) =>
+        url.includes("/history?") ? replies.shift() : normal(url, init));
+      await act(async () => { render(<AutomationPane config={{ ruleId: "r1" }} />); });
+      expect(screen.getByText("before")).toBeInTheDocument();
+      for (let i = 0; i < invalid.length; i++) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+        expect(screen.getByRole("alert")).toHaveTextContent("Unable to load activity");
+        expect(screen.getByText(/Last fired/)).toHaveTextContent(new Date(60000).toLocaleTimeString());
+      }
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getByText("after")).toBeInTheDocument();
+      expect(screen.getByText(/Last fired/)).toHaveTextContent(new Date(120000).toLocaleTimeString());
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["editor", "structured"])("does not show the previous activity when returning from %s", async transition => {
+    routeStatus();
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
+    expect(await screen.findByText("latest")).toBeInTheDocument();
+    if (transition === "editor") {
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      await screen.findByText("Cancel");
+    } else {
+      routeStatus({ ...RULE, structured: { trigger: "t", conditions: [], actions: [] } });
+      act(() => useConfigurationInvalidationStore.getState().noteReconcile());
+      await screen.findByTestId("flow-diagram");
+    }
+    routeStatus();
+    const normal = mockAuthFetch.getMockImplementation()!;
+    let finish!: (value: Response) => void;
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
+    mockAuthFetch.mockImplementation(async (url: string, init?: RequestInit) =>
+      url.includes("/history?") ? pending : normal(url, init));
+    await act(async () => {
+      if (transition === "editor") fireEvent.click(screen.getByText("Cancel"));
+      else useConfigurationInvalidationStore.getState().noteReconcile();
+    });
+    expect(screen.queryByText("latest")).not.toBeInTheDocument();
+    expect(screen.getByText("Loading activity…")).toBeInTheDocument();
+    await act(async () => finish(jsonResponse([execution("fresh", 70000)])));
+    expect(screen.getByText("fresh")).toBeInTheDocument();
+  });
+
+  it("keeps one empty iframe history while its snapshot is pending", async () => {
+    routeStatus({ ...RULE, hasUi: true });
+    const normal = mockAuthFetch.getMockImplementation()!;
+    mockAuthFetch.mockImplementation(async (url: string, init?: RequestInit) =>
+      url.includes("/history?") ? new Promise(() => {}) : normal(url, init));
+    const view = render(<AutomationPane config={{ ruleId: "r1" }} />);
+    await screen.findByTestId("sandbox-host");
+    const initial = sandboxHistory.mock.lastCall![0];
+    expect(initial).toEqual([]);
+    sandboxHistory.mockClear();
+    view.rerender(<AutomationPane config={{ ruleId: "r1" }} />);
+    expect(sandboxHistory.mock.lastCall![0]).toBe(initial);
   });
 
   it("limits stalled history to one read, resumes after settlement and aborts on unmount", async () => {

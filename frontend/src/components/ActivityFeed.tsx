@@ -1,72 +1,15 @@
 // frontend/src/components/ActivityFeed.tsx — Recent execution feed for free-form automations
 
-import { useState, useEffect } from "react";
 import { CheckCircle, XCircle, Clock } from "lucide-react";
-import { authFetch } from "../lib/auth-fetch";
-
-const API_URL = import.meta.env.VITE_API_URL || `http://${window.location.hostname}:3001`;
-
-interface ActivityAction {
-  type: string;
-  target: string;
-  success: boolean;
-  error?: string;
-}
-
-interface ActivityEntry {
-  id: string;
-  ruleId: string;
-  ruleName: string;
-  ruleType: string;
-  triggerTopic: string;
-  actions: ActivityAction[];
-  duration: number;
-  timestamp: number;
-  /** The execution's own outcome: Logic can fail without any action failing. */
-  success?: boolean;
-  failureReason?: string;
-}
+import type { ExecutionEntry } from "./panes/custom/types";
 
 interface ActivityFeedProps {
-  ruleId: string;
+  entries: ExecutionEntry[] | null;
+  error: boolean;
 }
 
-export function ActivityFeed({ ruleId }: ActivityFeedProps) {
-  const [entries, setEntries] = useState<ActivityEntry[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const fetchHistory = async () => {
-      try {
-        const res = await authFetch(`${API_URL}/api/automations/history?ruleId=${ruleId}&limit=5`);
-        if (!res.ok) throw new Error("fetch failed");
-        const data = await res.json();
-        if (!cancelled) {
-          setEntries(data);
-          setError(false);
-        }
-      } catch {
-        if (!cancelled) setError(true);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-
-    fetchHistory();
-
-    // Poll every 10s for updates (v1 — simpler than WebSocket)
-    const interval = setInterval(fetchHistory, 10_000);
-
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [ruleId]);
-
-  if (loading) {
+export function ActivityFeed({ entries, error }: ActivityFeedProps) {
+  if (!entries) {
     return (
       <div className="flex items-center justify-center py-6 text-[#6B7785] text-xs">
         <Clock size={14} className="animate-pulse mr-2" />
@@ -77,7 +20,7 @@ export function ActivityFeed({ ruleId }: ActivityFeedProps) {
 
   if (error) {
     return (
-      <div className="text-center py-6 text-[#6B7785] text-xs">
+      <div role="alert" className="text-center py-6 text-[#6B7785] text-xs">
         Unable to load activity
       </div>
     );
@@ -105,6 +48,7 @@ export function ActivityFeed({ ruleId }: ActivityFeedProps) {
           >
             {/* Success/failure indicator */}
             <div className="mt-0.5 shrink-0">
+              <span className="sr-only">{allSuccess ? "Succeeded" : "Failed"}</span>
               {allSuccess ? (
                 <CheckCircle size={14} className="text-[#22C55E]" />
               ) : (
