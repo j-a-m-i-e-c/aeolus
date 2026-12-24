@@ -56,6 +56,7 @@ vi.mock("./components/DeviceDetail", () => ({
   ),
 }));
 vi.mock("./components/WelcomeScreen", () => ({ WelcomeScreen: () => <div>welcome</div> }));
+vi.mock("./components/ConnectorsPage", () => ({ ConnectorsPage: () => <div>connectors</div> }));
 vi.mock("./components/SystemPage", () => ({ SystemPage: () => <div>system</div> }));
 
 const setDevices = vi.fn();

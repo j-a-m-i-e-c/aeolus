@@ -8,7 +8,7 @@ type Phase = "ready" | "checking" | "expired" | "saving" | "saveFailed" | "conne
 
 interface Step {
   id: string;
-  fields?: { id: string }[];
+  fields?: { id: string; type: string }[];
 }
 
 const PAIRING_WINDOW_MS = 30_000;
@@ -50,22 +50,25 @@ function watchButton(
     return false;
   }
 
-  async function check() {
+  function check() {
     if (!current()) return;
     // A transient network error or an unpressed button can both be retried within this window.
-    const result = await executeConnectorSetupStep(id, "press-button", params, signal).catch(() => null);
-    if (!current()) return;
-    if (result?.complete === true && result.success !== false) {
-      stop();
-      paired((result.data ?? {}) as Config);
-    } else {
-      next = setTimeout(check, NEXT_CHECK_MS);
-    }
+    executeConnectorSetupStep(id, "press-button", params, signal).then(result => {
+      if (!current()) return;
+      if (result?.complete === true && result.success !== false) {
+        stop();
+        paired((result.data ?? {}) as Config);
+      } else {
+        next = setTimeout(check, NEXT_CHECK_MS);
+      }
+    }).catch(() => {
+      if (current()) next = setTimeout(check, NEXT_CHECK_MS);
+    });
   }
 
   session.addEventListener("abort", stop);
   // StrictMode may tear down the first effect before the wizard is actually active.
-  void Promise.resolve().then(check);
+  queueMicrotask(check);
   return stop;
 }
 
@@ -81,7 +84,12 @@ export function useConnectorSetup(
   const [message, setMessage] = useState("");
   const [pollSeconds, setPollSeconds] = useState(0);
   const saved = useRef(false);
+  const submitting = useRef(false);
   const step = steps[currentStepIdx];
+  // Credentials can carry over from an earlier step. Keep connector-provided
+  // text out of status and error messages throughout a password wizard.
+  const takesPassword = steps.some(item => item.fields?.some(field => field.type === "password"));
+  const stepFailed = "Setup step failed. Check the details and try again.";
   const isButtonPressStep = step?.id === "press-button";
   const polling = isButtonPressStep && phase === "ready";
 
@@ -129,10 +137,17 @@ export function useConnectorSetup(
     return watchButton(connectorId, { ...accumulatedConfig, ...stepParams }, signal, setPollSeconds, () => {
       setPhase("expired");
       setMessage("Pairing timed out. Press the bridge button and click Retry.");
-    }, data => { void save({ ...accumulatedConfig, ...data }); });
+    }, data => {
+      save({ ...accumulatedConfig, ...data }).catch(() => {
+        if (!signal.aborted) {
+          setPhase("saveFailed");
+          setMessage("Could not confirm the configuration was saved.");
+        }
+      });
+    });
   }, [polling, connectorId, accumulatedConfig, stepParams, signal, save]);
 
-  async function executeStep() {
+  async function runStep() {
     if (!step || signal.aborted) return;
     if (phase === "connectionFailed") return connect();
     if (phase === "saveFailed") return save(accumulatedConfig);
@@ -145,27 +160,32 @@ export function useConnectorSetup(
     if (phase !== "ready" || isButtonPressStep) return;
     setPhase("checking");
     setMessage("");
-    try {
-      const result = await executeConnectorSetupStep(connectorId, step.id, { ...accumulatedConfig, ...stepParams });
-      if (signal.aborted) return;
-      const config = { ...accumulatedConfig, ...(result.data as Config | undefined) };
-      if (result.complete === true && result.success !== false) return save(config);
-      setMessage(String(result.message || ""));
-      const next = steps[currentStepIdx + 1];
-      if (result.success === true && next) {
-        const prefilled: Config = {};
-        for (const field of next.fields ?? []) {
-          if (config[field.id] !== undefined) prefilled[field.id] = config[field.id];
-        }
-        setAccumulatedConfig(config);
-        setStepParams(prefilled);
-        setCurrentStepIdx(currentStepIdx + 1);
+    const result = await executeConnectorSetupStep(connectorId, step.id, { ...accumulatedConfig, ...stepParams });
+    if (signal.aborted) return;
+    const config = { ...accumulatedConfig, ...(result.data as Config | undefined) };
+    if (result.complete === true && result.success !== false) return save(config);
+    setMessage(takesPassword ? (result.success === true ? "" : stepFailed) : String(result.message || ""));
+    const next = steps[currentStepIdx + 1];
+    if (result.success === true && next) {
+      const prefilled: Config = {};
+      for (const field of next.fields ?? []) {
+        if (config[field.id] !== undefined) prefilled[field.id] = config[field.id];
       }
-    } catch (err) {
-      if (signal.aborted) return;
-      setMessage(err instanceof Error ? err.message : "Step failed");
+      setAccumulatedConfig(config);
+      setStepParams(prefilled);
+      setCurrentStepIdx(currentStepIdx + 1);
     }
     setPhase("ready");
+  }
+
+  function executeStep() {
+    if (submitting.current || signal.aborted) return;
+    submitting.current = true;
+    runStep().finally(() => { submitting.current = false; }).catch(err => {
+      if (signal.aborted) return;
+      setMessage(!takesPassword && err instanceof Error ? err.message : stepFailed);
+      setPhase("ready");
+    });
   }
 
   const close = () => { if (!signal.aborted) onFinish(!saved.current); };

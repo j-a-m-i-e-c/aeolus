@@ -34,6 +34,13 @@ interface ConfigField {
   options?: Array<{ label: string; value: string }>;
 }
 
+function validFields(fields: ConfigField[]): boolean {
+  return Array.isArray(fields) && fields.every(field =>
+    typeof field?.id === "string" && typeof field.label === "string" && typeof field.type === "string"
+    && (field.options === undefined || (Array.isArray(field.options)
+      && field.options.every(option => typeof option?.value === "string" && typeof option.label === "string"))));
+}
+
 interface ConnectorType {
   metadata: {
     id: string;
@@ -59,6 +66,12 @@ interface EnabledConnector {
   enabled: boolean;
 }
 
+interface EnableDraft {
+  type: string;
+  values: Record<string, unknown>;
+  error?: string;
+}
+
 interface ConnectorEdit {
   id: string;
   // A fresh snapshot per opening. While null, values holds only unsaved
@@ -81,7 +94,12 @@ interface SetupStep {
 /** What the API shows instead of a stored secret. Posting it back keeps the secret. */
 const PASSWORD_MASK = "********";
 
-function errorText(error: unknown): string {
+function errorText(error: unknown, values: Record<string, unknown>, schema?: ConfigField[]): string {
+  // Connector errors can echo credentials. Never render server text for
+  // submissions containing a new secret, even when the text was transformed.
+  if (!schema || schema.some(field => field.type === "password" && values[field.id] && values[field.id] !== PASSWORD_MASK)) {
+    return "Could not confirm the change. Check your settings and refresh the connector list before trying again.";
+  }
   return error instanceof Error && error.message ? error.message : "The request failed";
 }
 
@@ -226,6 +244,7 @@ function ConnectorFields({ type, enabled, editing, children, ...form }: React.Co
 // ---------------------------------------------------------------------------
 
 interface SetupSession {
+  type: string;
   connectorId: string;
   steps: SetupStep[];
   controller: AbortController;
@@ -363,7 +382,9 @@ function SetupWizard({ session, onFinish }: {
       )}
 
       {showStep && currentStep.fields && currentStep.fields.length > 0 && !isButtonPressStep && (
-        <ConfigForm schema={currentStep.fields} values={{ ...accumulatedConfig, ...stepParams }} onChange={setStepParams} />
+        <fieldset disabled={loading}>
+          <ConfigForm schema={currentStep.fields} values={{ ...accumulatedConfig, ...stepParams }} onChange={setStepParams} />
+        </fieldset>
       )}
 
       {message && (
@@ -396,34 +417,43 @@ function SetupWizard({ session, onFinish }: {
 
 export function ConnectorsPage() {
   const readOnly = useReadOnlyDemo();
+  // A change of access drops drafts and aborts the old wizard via its
+  // unmount cleanup. It is not an operator request to disable the instance.
+  return <ConnectorManagement key={readOnly ? "preview" : "admin"} readOnly={readOnly} />;
+}
+
+function ConnectorManagement({ readOnly }: { readOnly: boolean }) {
   const [available, setAvailable] = useState<ConnectorType[]>([]);
   const [enabled, setEnabled] = useState<EnabledConnector[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Config form state for enabling a connector
-  const [configuringType, setConfiguringType] = useState<string | null>(null);
-  const [configValues, setConfigValues] = useState<Record<string, unknown>>({});
+  const [draft, setDraft] = useState<EnableDraft | null>(null);
   const [demoPairedType, setDemoPairedType] = useState<string | null>(null);
 
   // Setup wizard state
   const [setup, setSetup] = useState<SetupSession | null>(null);
   const setupConnectorId = setup?.connectorId;
   const activeSetup = useRef<{ type: string; controller: AbortController } | null>(null);
+  const [setupError, setSetupError] = useState<{ id?: string; message: string } | null>(null);
   const [setupType, setSetupType] = useState<string | null>(null);
   const [savedIds, setSavedIds] = useState<Set<string>>(() => new Set());
   // A failed or superseded list read must not re-enable an instance that
   // was just created. Hold the type until a newer list succeeds.
-  const [awaitingList, setAwaitingList] = useState(new Map<string, number>());
+  const reservations = useRef(new Map<string, number>());
+  const [awaitingList, setAwaitingList] = useState<ReadonlyMap<string, number>>(new Map());
   const setupVersion = useRef(0);
   const refreshVersion = useRef(0);
-  useLayoutEffect(() => () => {
-    activeSetup.current?.controller.abort();
-    activeSetup.current = null;
-    refreshVersion.current++;
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      activeSetup.current?.controller.abort();
+      activeSetup.current = null;
+      refreshVersion.current += 1;
+    };
   }, []);
-
-  const [enablingType, setEnablingType] = useState<string | null>(null);
-  const [enableError, setEnableError] = useState<string | null>(null);
 
   const [edit, setEdit] = useState<ConnectorEdit | null>(null);
   const [refreshFailed, setRefreshFailed] = useState(false);
@@ -433,6 +463,10 @@ export function ConnectorsPage() {
   const [pending, setPending] = useState<ReadonlyMap<string, PendingAction>>(new Map());
 
   const acceptList = useCallback((list: EnabledConnector[], version: number) => {
+    if (!Array.isArray(list) || list.some(row => !row?.id || !row.connectorType || typeof row.icon !== "string"
+      || typeof row.health?.status !== "string" || !row.config || typeof row.config !== "object")) {
+      throw new Error("Invalid connector list");
+    }
     setEnabled(list);
     setRefreshFailed(false);
     // Only the newest list can reach this point. It also completes any
@@ -447,25 +481,31 @@ export function ConnectorsPage() {
       if (!saved) return null;
       return { id: current.id, baseline: saved.config, values: { ...saved.config, ...current.values } };
     });
-    setAwaitingList(previous => new Map([...previous].filter(([, since]) => since >= version)));
+    for (const [type, since] of reservations.current) {
+      if (since < version) reservations.current.delete(type);
+    }
+    setAwaitingList(new Map(reservations.current));
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(() => {
+    if (!mounted.current) return;
     // A list requested just after enabling can arrive after the post-pairing list.
     const version = ++refreshVersion.current;
     setRefreshFailed(false);
-    try {
-      const [avail, en] = await Promise.all([
-        fetchAvailableConnectors(),
-        fetchEnabledConnectors(),
-      ]);
+    Promise.all([fetchAvailableConnectors(), fetchEnabledConnectors()]).then(([avail, en]) => {
       if (refreshVersion.current !== version) return;
-      setAvailable(avail as unknown as ConnectorType[]);
+      const types = avail as unknown as ConnectorType[];
+      if (!Array.isArray(types) || types.some(type => !type?.metadata?.id || typeof type.metadata.icon !== "string"
+        || !Array.isArray(type.metadata.supportedDeviceTypes) || !validFields(type.configSchema))) {
+        throw new Error("Invalid connector types");
+      }
       acceptList(en as unknown as EnabledConnector[], version);
-    } catch {
+      setAvailable(types);
+    }).finally(() => {
+      if (refreshVersion.current === version) setLoading(false);
+    }).catch(() => {
       if (refreshVersion.current === version) setRefreshFailed(true);
-    }
-    if (refreshVersion.current === version) setLoading(false);
+    });
   }, [acceptList]);
 
   useEffect(() => { refresh(); }, [refresh]);
@@ -480,31 +520,20 @@ export function ConnectorsPage() {
       if (field.default !== undefined) defaults[field.id] = field.default;
     }
 
-    // Public-demo visitors should see the real setup/configuration experience,
-    // but never cross the backend mutation boundary. Keep this preview entirely
-    // local to the browser.
-    if (readOnly) {
-      setConfiguringType(connType.metadata.id);
-      setConfigValues(defaults);
-      setDemoPairedType(null);
+    // The public demo always previews the configuration locally.
+    if (!readOnly && connType.metadata.requiresSetup) {
+      startSetup(connType.metadata.id);
       return;
     }
-
-    // For connectors that require setup, normal installs enable the connector
-    // first and then enter its real setup wizard.
-    if (connType.metadata.requiresSetup) {
-      void startSetup(connType.metadata.id);
-      return;
-    }
-    setConfiguringType(connType.metadata.id);
-    setConfigValues(defaults);
-    setEnableError(null);
+    setDemoPairedType(null);
+    setDraft({ type: connType.metadata.id, values: defaults });
   };
 
   // Invalidate immediately, including while an exit animation still holds the old wizard.
   const beginSetup = (type: string) => {
     if (activeSetup.current?.type === type) return null;
     activeSetup.current?.controller.abort();
+    setSetupError(null);
     setSetup(null);
     const controller = new AbortController();
     activeSetup.current = { type, controller };
@@ -518,54 +547,70 @@ export function ConnectorsPage() {
     setSetupType(null);
   }, []);
 
-  const finishSetup = useCallback(async (discard: boolean, confirmed?: boolean) => {
+  const reserveType = useCallback((type: string, since: number) => {
+    reservations.current.set(type, since);
+    setAwaitingList(new Map(reservations.current));
+  }, []);
+
+  const finishSetup = useCallback((discard: boolean, confirmed?: boolean) => {
     if (!setup || setup.controller.signal.aborted) return;
     setup.controller.abort();
     setSetup(null);
-    if (discard) {
-      try { await disableConnector(setup.connectorId); } catch {}
+    if (!discard) {
+      releaseSetup(setup.controller);
+      if (!confirmed) refresh();
+      return;
     }
+
     // A delayed cancellation must not take the list away from another
     // wizard's connection check or start a new read after navigation.
-    if (activeSetup.current?.controller !== setup.controller) return;
-    if (!confirmed) await refresh();
-    releaseSetup(setup.controller);
-  }, [setup, refresh, releaseSetup]);
+    reserveType(setup.type, Infinity);
+    const finish = (disabled: boolean) => {
+      reserveType(setup.type, refreshVersion.current);
+      if (activeSetup.current?.controller !== setup.controller) return;
+      if (!disabled) setSetupError({
+        id: setup.connectorId, message: "Could not confirm the connector was disabled. Check its status before trying again.",
+      });
+      releaseSetup(setup.controller);
+      refresh();
+    };
+    disableConnector(setup.connectorId).then(result => finish(result?.success === true)).catch(() => finish(false));
+  }, [setup, refresh, releaseSetup, reserveType]);
 
-  const reserveType = (type: string, since: number) => {
-    setAwaitingList(previous => new Map(previous).set(type, since));
-  };
-
-  // No list can settle an in-flight POST. Once it succeeds, wait for a
-  // list requested after that response, even if another wizard took over.
-  const createForSetup = async (type: string) => {
+  // No list can settle an in-flight POST. Even a lost response can mean
+  // an instance was created, so reconcile only with a newer list.
+  const createConnector = async (type: string, values: Record<string, unknown>) => {
     reserveType(type, Infinity);
-    const result = await enableConnector(type, {}).catch(() => null);
-    if (result?.success && result.id) {
-      reserveType(type, refreshVersion.current);
+    try {
+      const result = await enableConnector(type, values);
+      if (result?.success !== true || typeof result.id !== "string" || !result.id.trim()) {
+        throw new Error("Could not confirm the connector was enabled. Check its status before trying again.");
+      }
       return result.id;
+    } finally {
+      reserveType(type, refreshVersion.current);
     }
-    setAwaitingList(previous => {
-      const next = new Map(previous);
-      next.delete(type);
-      return next;
-    });
   };
 
-  const startSetup = async (type: string, existingId?: string) => {
+  const startSetup = (type: string, existingId?: string) => {
+    if (!existingId && reservations.current.has(type)) return;
     const controller = beginSetup(type);
     if (!controller) return;
-    let opened = false;
-    try {
-      const connectorId = existingId ?? await createForSetup(type);
-      if (!connectorId || controller.signal.aborted) return;
+    let connectorId = existingId;
+    const prepare = async () => {
+      connectorId ??= await createConnector(type, {});
+      if (controller.signal.aborted) return;
       const steps = await fetchSetupSteps(connectorId) as unknown as SetupStep[];
-      if (controller.signal.aborted || !steps.length) return;
+      if (controller.signal.aborted) return;
+      if (!Array.isArray(steps) || !steps.length || steps.some(step => !step?.id || typeof step.description !== "string"
+        || (step.fields !== undefined && !validFields(step.fields)))) {
+        throw new Error("Invalid setup steps");
+      }
       // Remember the save immediately, even if a different wizard replaces
       // this one during connection verification. Never retain submitted values.
       const id = connectorId;
       setSetup({
-        connectorId, steps, controller, version: ++setupVersion.current,
+        type, connectorId, steps, controller, version: ++setupVersion.current,
         onSaved: () => {
           reserveType(type, refreshVersion.current);
           setSavedIds(previous => new Set(previous).add(id));
@@ -580,31 +625,28 @@ export function ConnectorsPage() {
           return list.find(row => row.id === id)?.health?.status === "connected";
         },
       });
-      opened = true;
-    } catch {
-      // A created instance can be resumed from its card after refresh.
-    } finally {
-      if (!controller.signal.aborted && !existingId) await refresh();
-      if (!opened) releaseSetup(controller);
-    }
+      if (!existingId) refresh();
+    };
+    prepare().catch(() => {
+      if (controller.signal.aborted) return;
+      setSetupError({ id: connectorId, message: connectorId ? "Could not load setup. Try Setup again from the connector card."
+        : "Could not confirm the connector was enabled. Check its status before trying again." });
+      releaseSetup(controller);
+      if (!existingId) refresh();
+    });
   };
 
-  const handleEnableSubmit = async () => {
-    if (!configuringType || readOnly) return;
-    setEnablingType(configuringType);
-    try {
-      await enableConnector(configuringType, configValues);
-      setConfiguringType(null);
-      setConfigValues({});
-      setEnableError(null);
-      await refresh();
-    } catch (err) {
-      setEnableError(errorText(err));
-    }
-    setEnablingType(null);
+  const handleEnableSubmit = () => {
+    if (!draft || readOnly || reservations.current.has(draft.type)) return;
+    createConnector(draft.type, draft.values).then(() => {
+      setDraft(current => current === draft ? null : current);
+    }).finally(() => refresh()).catch(err => {
+      const schema = available.find(type => type.metadata.id === draft.type)?.configSchema;
+      setDraft(current => current === draft ? { ...draft, error: errorText(err, draft.values, schema) } : current);
+    });
   };
 
-  const handleInstanceAction = async (id: string, action: InstanceAction) => {
+  const handleInstanceAction = (id: string, action: InstanceAction) => {
     if (readOnly || inFlight.current.has(id)) return;
     const submitted = action === "save" ? edit : null;
     if (action === "save" && submitted?.id !== id) return;
@@ -615,11 +657,13 @@ export function ConnectorsPage() {
       next.delete(id);
       return next;
     });
-    try {
+    const request = submitted ? patchConnectorConfig(id, submitted.values)
+      : action === "disable" ? disableConnector(id) : retryConnector(id);
+    request.then(result => {
+      if (result?.success !== true) throw new Error("Could not confirm the change. Check the connector before trying again.");
       if (submitted) {
         // Every edit, including reopening this same instance, has a new
         // snapshot. Only close the exact version the server acknowledged.
-        await patchConnectorConfig(id, submitted.values);
         inFlight.current.set(id, "refresh");
         setEdit(current => {
           if (current === submitted) return null;
@@ -630,12 +674,8 @@ export function ConnectorsPage() {
           const changes = Object.entries(current.values).filter(([key, value]) => value !== base[key]);
           return { id, baseline: null, values: Object.fromEntries(changes) };
         });
-        // The list version supersedes every read begun before this PATCH.
-        // A manual refresh can recover even if this particular GET stalls.
-        void refresh();
-        return;
       } else if (action === "disable") {
-        await disableConnector(id);
+        setSetupError(current => current?.id === id ? null : current);
         setEdit(current => current?.id === id ? null : current);
         setEnabled(current => current.filter(conn => conn.id !== id));
         setSavedIds(previous => {
@@ -644,22 +684,34 @@ export function ConnectorsPage() {
           return next;
         });
       } else {
-        await retryConnector(id);
         inFlight.current.set(id, "refreshAfterRetry");
       }
-      void refresh();
-    } catch (err) {
+      refresh();
+    }).finally(() => {
+      if (inFlight.current.get(id) === action) inFlight.current.delete(id);
+      setPending(new Map(inFlight.current));
+    }).catch(err => {
       if (submitted) {
-        setEdit(current => current === submitted ? { ...submitted, error: errorText(err) } : current);
+        const type = enabled.find(conn => conn.id === id)?.connectorType;
+        const schema = available.find(item => item.metadata.id === type)?.configSchema;
+        setEdit(current => current === submitted ? { ...submitted, error: errorText(err, submitted.values, schema) } : current);
       } else {
         const message = action === "disable" ? "Could not disable" : "Could not retry";
         setActionErrors(previous => new Map(previous).set(id, message));
       }
-    } finally {
-      if (inFlight.current.get(id) === action) inFlight.current.delete(id);
-      setPending(new Map(inFlight.current));
-    }
+    });
   };
+
+  const disableButton = (id: string) => (
+    <button
+      onClick={() => handleInstanceAction(id, "disable")}
+      disabled={pending.has(id)}
+      className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#EF4444]/10 text-[#EF4444] border border-[#EF4444]/20 hover:bg-[#EF4444]/20 transition-colors disabled:opacity-50"
+    >
+      <PowerOff size={12} />
+      Disable
+    </button>
+  );
 
   const incomplete = (conn: EnabledConnector) =>
     !savedIds.has(conn.id) && conn.health.status === "disconnected" && conn.deviceCount === 0
@@ -698,6 +750,11 @@ export function ConnectorsPage() {
           </div>
         </div>
       )}
+
+      {refreshFailed && ![...pending.values()].some(action => action === "refresh" || action === "refreshAfterRetry") && (
+        <p role="alert" className="text-xs text-amber-200">Could not refresh connectors. Use Refresh to check the current list.</p>
+      )}
+      {setupError && <p role="alert" className="text-xs text-amber-200">{setupError.message}</p>}
 
       {/* Setup wizard overlay */}
       <AnimatePresence>
@@ -763,7 +820,7 @@ export function ConnectorsPage() {
                   <div role={refreshFailed ? "alert" : "status"} className="text-xs text-amber-200">
                     {pending.get(conn.id) === "refresh" ? "Configuration saved. " : "Retry requested. "}
                     {refreshFailed ? "Could not reload settings." : "Waiting for current settings."}
-                    <button type="button" className="ml-2 underline" onClick={() => { void refresh(); }}>
+                    <button type="button" className="ml-2 underline" onClick={refresh}>
                       Refresh settings
                     </button>
                   </div>
@@ -780,7 +837,7 @@ export function ConnectorsPage() {
                           {edit.error && <p role="alert" className="text-[10px] text-[#EF4444] bg-[#EF4444]/10 px-2 py-1 rounded">{edit.error}</p>}
                           <div className="flex gap-2">
                             <button
-                              onClick={() => { void handleInstanceAction(conn.id, "save"); }}
+                              onClick={() => handleInstanceAction(conn.id, "save")}
                               disabled={blocked || pending.has(conn.id)}
                               className="px-3 py-1.5 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-50"
                             >
@@ -815,7 +872,7 @@ export function ConnectorsPage() {
                     )}
                     {conn.health.status === "disconnected" && (
                       <button
-                        onClick={() => { void handleInstanceAction(conn.id, "retry"); }}
+                        onClick={() => handleInstanceAction(conn.id, "retry")}
                         disabled={pending.has(conn.id)}
                         className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/30 hover:bg-[#F59E0B]/30 transition-colors disabled:opacity-50"
                       >
@@ -823,14 +880,7 @@ export function ConnectorsPage() {
                         Retry
                       </button>
                     )}
-                    <button
-                      onClick={() => { void handleInstanceAction(conn.id, "disable"); }}
-                      disabled={pending.has(conn.id)}
-                      className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#EF4444]/10 text-[#EF4444] border border-[#EF4444]/20 hover:bg-[#EF4444]/20 transition-colors disabled:opacity-50"
-                    >
-                      <PowerOff size={12} />
-                      Disable
-                    </button>
+                    {disableButton(conn.id)}
                   </div>
                 )}
               </div>
@@ -847,7 +897,9 @@ export function ConnectorsPage() {
             // A multi-instance type stays enableable; the others show "Active" once enabled.
             const isEnabled = enabledTypes.has(connType.metadata.id) && !connType.metadata.multiInstance;
             const activeCount = enabled.filter((e) => e.connectorType === connType.metadata.id).length;
-            const isConfiguring = configuringType === connType.metadata.id;
+            const form = draft?.type === connType.metadata.id ? draft : null;
+            const waiting = awaitingList.has(connType.metadata.id);
+            const submitting = awaitingList.get(connType.metadata.id) === Infinity;
 
             // Check if this is a requiresSetup connector with incomplete setup (ghost record)
             const enabledInstance = enabled.find((e) => e.connectorType === connType.metadata.id);
@@ -869,33 +921,33 @@ export function ConnectorsPage() {
                   <div className="shrink-0">
                   {readOnly ? (
                     <button
-                      onClick={() => isConfiguring ? setConfiguringType(null) : handleEnableClick(connType)}
+                      onClick={() => form ? setDraft(null) : handleEnableClick(connType)}
                       className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-primary/10 text-primary border border-primary/25 hover:bg-primary/20 transition-colors"
                     >
                       <ChevronRight size={12} />
-                      {isConfiguring ? "Close" : connType.metadata.requiresSetup ? "Explore setup" : "Explore config"}
+                      {form ? "Close" : connType.metadata.requiresSetup ? "Explore setup" : "Explore config"}
                     </button>
                   ) : setupType === connType.metadata.id ? (
                     <span className="text-xs text-[#9AA6B2]">Setup in progress</span>
+                  ) : waiting && !form ? (
+                    <span className="text-xs text-[#9AA6B2]">Refresh to check</span>
                   ) : isIncompleteSetup ? (
                     <button
-                      onClick={() => void startSetup(connType.metadata.id, enabledInstance.id)}
-                      disabled={enablingType === connType.metadata.id}
+                      onClick={() => startSetup(connType.metadata.id, enabledInstance.id)}
+                      disabled={pending.has(enabledInstance.id)}
                       className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/30 hover:bg-[#F59E0B]/30 transition-colors disabled:opacity-50"
                     >
                       Setup
                     </button>
-                  ) : isEnabled ? (
+                  ) : isEnabled && !form ? (
                     <span className="text-[10px] px-2 py-0.5 rounded bg-[#22C55E]/20 text-[#22C55E]">Active</span>
-                  ) : !connType.metadata.multiInstance && awaitingList.has(connType.metadata.id) ? (
-                    <span className="text-xs text-[#9AA6B2]">Refresh to check</span>
                   ) : (
                     <button
-                      onClick={() => isConfiguring ? setConfiguringType(null) : handleEnableClick(connType)}
+                      onClick={() => form ? setDraft(null) : handleEnableClick(connType)}
                       className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors"
                     >
                       <Power size={12} />
-                      {isConfiguring ? "Cancel" : "Enable"}
+                      {form ? "Cancel" : "Enable"}
                     </button>
                   )}
                   </div>
@@ -910,19 +962,28 @@ export function ConnectorsPage() {
                   ))}
                 </div>
 
+                {/* An incomplete instance can still need a manual Disable after cleanup failed. */}
+                {isIncompleteSetup && !readOnly && !waiting && setupType !== connType.metadata.id && enabledInstance.health.errorMessage && (
+                  <div className="flex items-center gap-2">
+                    <p className="text-xs text-amber-200">{enabledInstance.health.errorMessage}</p>
+                    {disableButton(enabledInstance.id)}
+                    {actionErrors.has(enabledInstance.id) && <p role="alert" className="text-xs text-[#EF4444]">Could not disable.</p>}
+                  </div>
+                )}
+
                 {/* Config form when enabling */}
-                <AnimatePresence>
-                  {isConfiguring && (
-                    <motion.div
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: "auto" }}
-                      exit={{ opacity: 0, height: 0 }}
-                      className="space-y-3 pt-2 border-t border-[#2A3441]"
-                    >
-                      <ConnectorFields schema={connType.configSchema} values={configValues} onChange={setConfigValues}
+                {form && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: "auto" }}
+                    className="pt-2 border-t border-[#2A3441]"
+                  >
+                    <fieldset disabled={submitting} className="space-y-3">
+                      <ConnectorFields schema={connType.configSchema} values={form.values}
+                        onChange={values => setDraft({ ...form, values, error: undefined })}
                         type={connType.metadata.id} enabled={readOnly ? [] : enabled}>
                         {blocked => <>
-                          {enableError && <p role="alert" className="text-[10px] text-[#EF4444] bg-[#EF4444]/10 px-2 py-1 rounded">{enableError}</p>}
+                          {form.error && <p role="alert" className="text-[10px] text-[#EF4444] bg-[#EF4444]/10 px-2 py-1 rounded">{form.error}</p>}
 
                           {readOnly && connType.metadata.requiresSetup && (
                             <div className="rounded-lg border border-[#31506A] bg-[#0D1822] p-3 space-y-3">
@@ -952,10 +1013,10 @@ export function ConnectorsPage() {
 
                           <button
                             onClick={readOnly ? undefined : handleEnableSubmit}
-                            disabled={blocked || readOnly || enablingType === connType.metadata.id}
+                            disabled={blocked || readOnly || waiting || isEnabled}
                             className="w-full py-2 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                           >
-                            {enablingType === connType.metadata.id ? (
+                            {submitting ? (
                               <Loader2 size={14} className="animate-spin mx-auto" />
                             ) : readOnly ? (
                               "Demo preview · not saved"
@@ -965,9 +1026,9 @@ export function ConnectorsPage() {
                           </button>
                         </>}
                       </ConnectorFields>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+                    </fieldset>
+                  </motion.div>
+                )}
               </div>
             );
           })}
@@ -996,7 +1057,7 @@ export function ConnectorsPage() {
           </div>
         </div>
 
-        {available.length === 0 && (
+        {available.length === 0 && !refreshFailed && (
           <div className="text-center py-8 text-[#6B7785]">
             <p className="text-sm">No connector types discovered</p>
             <p className="text-[10px] mt-1">Add connector modules to src/connectors/ and restart</p>
