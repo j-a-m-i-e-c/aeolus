@@ -115,6 +115,79 @@ describe("TimeSeriesChart", () => {
     expect(screen.queryByText(/48 observations/)).not.toBeInTheDocument();
   });
 
+  it("exposes range, series and sampling state and skips loading or hidden measurements", () => {
+    const rows = spanningRecords(1);
+    const { rerender } = render(<TimeSeriesChart records={[]} loading />);
+    const range = screen.getByRole("button", { name: "24h", pressed: true });
+    expect(screen.getByRole("button", { name: "7d", pressed: false })).toBeEnabled();
+    expect(screen.queryByRole("slider")).toBeNull();
+
+    const sampling = { from: rows[0].timestamp, to: rows[1].timestamp, bucketMs: 3_600_000 };
+    rerender(<TimeSeriesChart records={rows} sampling={sampling} total={48} />);
+    expect(range).toBeInTheDocument();
+    const field = screen.getByRole("button", { name: "header", pressed: true });
+    expect(screen.getByRole("slider", { name: "Collection readings" }))
+      .toHaveAccessibleDescription(/2 points sampled across 24 hours.*48 observations/);
+    fireEvent.click(field);
+    expect(field).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByRole("slider")).toBeNull();
+    fireEvent.click(field);
+    expect(screen.getByRole("slider")).toHaveAttribute("aria-valuemax", "2");
+    rerender(<TimeSeriesChart records={rows} loading />);
+    expect(screen.queryByRole("slider")).toBeNull();
+    expect(screen.queryByText(/48 observations/)).toBeNull();
+  });
+
+  it.each(["keyboard", "pointer"])("clears %s inspection when the user leaves during a refresh", mode => {
+    const rows = spanningRecords(1);
+    const { rerender } = render(<TimeSeriesChart records={rows} />);
+    const chart = screen.getByRole("slider");
+    if (mode === "keyboard") fireEvent.focus(chart);
+    else fireEvent.mouseMove(chart, { clientX: 560, clientY: 90 });
+    expect(screen.getByText("header:")).toBeVisible();
+    rerender(<TimeSeriesChart records={rows} loading />);
+    if (mode === "keyboard") fireEvent.blur(chart);
+    else fireEvent.mouseLeave(chart);
+    rerender(<TimeSeriesChart records={rows} />);
+    expect(screen.queryByText("header:")).toBeNull();
+  });
+
+  it("inspects visible timestamps by keyboard and retains the same instant when new data arrives", () => {
+    const [first, last] = spanningRecords(1);
+    const middle = { ...first, timestamp: first.timestamp + 1000, payload: { pressure: 7.456 } };
+    const rows = [last, middle, { ...middle, payload: { wind: 0 } }, first];
+    const { rerender } = render(<TimeSeriesChart records={rows} />);
+    const chart = screen.getByRole("slider");
+    const press = (key: string) => fireEvent.keyDown(chart, { key });
+    fireEvent.focus(chart);
+    expect(chart).toHaveAttribute("aria-valuemax", "3");
+    expect(chart).toHaveAttribute("aria-valuenow", "3");
+    expect(chart.getAttribute("aria-valuetext")).toContain("header 60");
+    press("ArrowLeft");
+    const selected = chart.getAttribute("aria-valuetext");
+    expect(selected).toMatch(/pressure 7\.456.*wind 0/);
+    expect(selected).not.toContain("header");
+    expect(screen.getByText("7.456")).toBeVisible();
+
+    rerender(<TimeSeriesChart records={[{ ...first, timestamp: first.timestamp - 10 }, ...rows]} />);
+    expect(chart).toHaveAttribute("aria-valuenow", "3");
+    expect(chart.getAttribute("aria-valuetext")).toEqual(selected);
+    press("Home");
+    press("ArrowLeft");
+    expect(chart).toHaveAttribute("aria-valuenow", "1");
+    press("End");
+    expect(chart).toHaveAttribute("aria-valuenow", "4");
+    press("Escape");
+    expect(screen.queryByText("header:")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "header" }));
+    expect(chart).toHaveAttribute("aria-valuemax", "1");
+    press("ArrowRight");
+    expect(chart.getAttribute("aria-valuetext")).toEqual(selected);
+    fireEvent.blur(chart);
+    expect(screen.queryByText("wind:")).toBeNull();
+  });
+
   it("shows the nearest observation for visible series when records arrive newest first", () => {
     const records = spanningRecords(1).reverse().map((r) => ({
       ...r, payload: { ...r.payload, pressure: 25 },
