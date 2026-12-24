@@ -26,6 +26,7 @@ import { Button, CodeBlock, ConfirmDialog, CopyButton, Notice, Section, type Con
 import { Fact } from "../components/packages/PackageDialog";
 import { PackageReport } from "../components/packages/PackageReport";
 import { InstallForm } from "../components/packages/InstallForm";
+import { useLibraryInstallStore } from "../store/library-install-store";
 import { ActivationDialog } from "../components/packages/ActivationDialog";
 
 type Failure = { message: string; problems: PackageProblem[] };
@@ -122,7 +123,7 @@ function ImportSection({ onImported }: { onImported: (entry: LibraryEntry, creat
             {duplicate && <Notice tone="info">The Library already holds this package with the same content. Adding it again changes nothing.</Notice>}
             {conflict && <Notice tone="warn">The Library already holds {inspection.summary.id} {inspection.summary.version} with different content, so it would be refused. The changed package needs a new version.</Notice>}
             <div className="flex gap-2">
-              <Button tone="primary" onClick={store} disabled={busy || !!conflict}>{duplicate ? "Open in Library" : "Add to Library"}</Button>
+              <Button tone="primary" onClick={() => { void store(); }} disabled={busy || !!conflict}>{duplicate ? "Open in Library" : "Add to Library"}</Button>
               <Button onClick={reset} disabled={busy}>Discard</Button>
             </div>
           </div>
@@ -132,7 +133,17 @@ function ImportSection({ onImported }: { onImported: (entry: LibraryEntry, creat
   );
 }
 
+function InstallSummary({ libraryId }: { libraryId: string }) {
+  const attempt = useLibraryInstallStore(s => s.attempts.get(libraryId));
+  if (!attempt) return null;
+  const label = {
+    pending: "Installing", installed: "Installed", refused: "Installation refused for", unknown: "Installation unconfirmed for",
+  }[attempt.status];
+  return <p role="status" className="text-xs text-[#BFE8FF]">{label} “{attempt.request.name}”</p>;
+}
+
 function EntryDetail({ libraryId, onDeleted, onActivate }: { libraryId: string; onDeleted: () => void; onActivate: (automationId: string) => void }) {
+  const installing = useLibraryInstallStore(s => s.attempts.get(libraryId)?.status === "pending");
   const [detail, setDetail] = useState<LibraryEntryDetail | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [file, setFile] = useState(0);
@@ -142,7 +153,10 @@ function EntryDetail({ libraryId, onDeleted, onActivate }: { libraryId: string; 
   useEffect(() => {
     let live = true;
     fetchLibraryEntry(libraryId)
-      .then((loaded) => { if (live) setDetail(loaded); })
+      .then((loaded) => {
+        if (loaded?.entry?.id !== libraryId) throw new Error("The requested Library entry could not be verified.");
+        if (live) setDetail(loaded);
+      })
       .catch((error) => { if (live) setFailure(failureOf(error, "The Library entry could not be loaded")); });
     return () => { live = false; };
   }, [libraryId]);
@@ -176,14 +190,14 @@ function EntryDetail({ libraryId, onDeleted, onActivate }: { libraryId: string; 
         <Section title="Library entry">
           <div className="space-y-2">
             <FailureNotice failure={failure} />
-            <Button tone="danger" onClick={askDelete}>Remove from Library</Button>
+            <Button tone="danger" disabled={installing} onClick={askDelete}>Remove from Library</Button>
           </div>
         </Section>
       )}
       {!detail && !failure && <Section title="Library entry"><p className="text-[11px] text-[#6B7785]">Loading…</p></Section>}
       {detail && (
         <>
-          <Section title={`${detail.summary.name} ${detail.summary.version}`} actions={<Button tone="danger" onClick={askDelete}>Remove from Library</Button>}>
+          <Section title={`${detail.summary.name} ${detail.summary.version}`} actions={<Button tone="danger" disabled={installing} onClick={askDelete}>Remove from Library</Button>}>
             <div className="space-y-3">
               <dl className="space-y-1">
                 <Fact label="Imported">{when(detail.entry.importedAt)} by {detail.entry.importedBy}</Fact>
@@ -277,6 +291,7 @@ export default function LibraryPage() {
                   <div className="min-w-0 flex-1">
                     <div className="text-sm text-[#E6EDF3]">{entry.name} <span className="text-[#9AA6B2]">{entry.version}</span></div>
                     <div className="font-mono text-[10px] text-[#6B7785]">{entry.packageId} · sha256 {shortDigest(entry.digest)} · imported {when(entry.importedAt)} by {entry.importedBy}</div>
+                    {selected !== entry.id && <InstallSummary libraryId={entry.id} />}
                   </div>
                   <Button tone={selected === entry.id ? "primary" : "quiet"} aria-pressed={selected === entry.id} aria-label={`Open ${entry.name} ${entry.version}`} onClick={() => { setSelected(entry.id); setMessage(null); }}>Open</Button>
                 </li>
@@ -288,7 +303,12 @@ export default function LibraryPage() {
           <EntryDetail
             key={selected}
             libraryId={selected}
-            onDeleted={() => { setSelected(null); setMessage("The package was removed from the Library."); void refresh(); }}
+            onDeleted={() => {
+              useLibraryInstallStore.getState().reset(selected);
+              setSelected(current => current === selected ? null : current);
+              setMessage("The package was removed from the Library.");
+              void refresh();
+            }}
             onActivate={setActivating}
           />
         )}
