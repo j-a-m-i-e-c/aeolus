@@ -171,7 +171,8 @@ export function CommandEvidenceInspector(props: Props) {
 
 function EvidencePanel({ ruleId, ruleName, onClose }: Props) {
   const snapshotVersion = useDeviceStore((state) => state.snapshotVersion);
-  const request = useRef<AbortController | null>(null);
+  const request = useRef<{ controller: AbortController; refreshAfter: boolean } | null>(null);
+  const liveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const liveActivity = useCommandActivityStore(
     (state) => state.activityByRule[ruleId] ?? EMPTY_ACTIVITY,
   );
@@ -179,14 +180,18 @@ function EvidencePanel({ ruleId, ruleName, onClose }: Props) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchHistory = useCallback(async () => {
+  const fetchHistory = useCallback(async function refresh() {
     if (!ruleId) return;
-    request.current?.abort();
-    const controller = new AbortController();
-    request.current = controller;
-    const { signal } = controller;
+    // Let a slow response finish even under sustained command traffic. At most
+    // one follow-up read is needed for changes since the request began.
+    if (request.current) {
+      request.current.refreshAfter = true;
+      return;
+    }
+    const active = { controller: new AbortController(), refreshAfter: false };
+    request.current = active;
+    const { signal } = active.controller;
     setLoading(true);
-    setError(null);
     try {
       const response = await authFetch(
         `${API_URL}/api/automations/${encodeURIComponent(ruleId)}/command-evidence?limit=${HISTORY_LIMIT}`,
@@ -197,12 +202,18 @@ function EvidencePanel({ ruleId, ruleName, onClose }: Props) {
       const commands = Array.isArray(body.commands)
         ? body.commands.filter((entry): entry is EvidenceRecord => recordId(entry) !== "")
         : [];
-      if (!signal.aborted) setHistory(commands);
+      if (signal.aborted) return;
+      setHistory(commands);
+      setError(null);
     } catch (err) {
       if (signal.aborted) return;
       setError(err instanceof Error ? err.message : "Failed to load command evidence");
     } finally {
-      if (!signal.aborted) setLoading(false);
+      if (!signal.aborted) {
+        request.current = null;
+        if (active.refreshAfter) void refresh();
+        else setLoading(false);
+      }
     }
   }, [ruleId]);
 
@@ -210,16 +221,23 @@ function EvidencePanel({ ruleId, ruleName, onClose }: Props) {
   // transition for this browser. Refresh once on each authenticated snapshot.
   useEffect(() => {
     void fetchHistory();
-    return () => request.current?.abort();
+    return () => {
+      request.current?.controller.abort();
+      request.current = null;
+      clearTimeout(liveTimer.current);
+      liveTimer.current = undefined;
+    };
   }, [snapshotVersion, fetchHistory]);
 
   // A lifecycle WebSocket event is emitted only after the durable write commits.
   // Refresh shortly afterwards so a brand-new live command picks up its intent,
   // capability snapshot and hardware names without waiting for the inspector to close.
   useEffect(() => {
-    if (liveActivity.length === 0) return;
-    const timer = setTimeout(() => void fetchHistory(), 120);
-    return () => clearTimeout(timer);
+    if (liveActivity.length === 0 || liveTimer.current !== undefined) return;
+    liveTimer.current = setTimeout(() => {
+      liveTimer.current = undefined;
+      void fetchHistory();
+    }, 120);
   }, [liveActivity, fetchHistory]);
 
   useEffect(() => {

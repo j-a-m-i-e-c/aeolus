@@ -349,7 +349,9 @@ Important properties:
 
 - stages arrive from real durable lifecycle writes, never client timers;
 - the live message intentionally carries less metadata than a full durable receipt;
-- the feed is bounded and starts empty when the page mounts;
+- the bounded live feed starts empty and resets on disconnect, including
+  during token renewal. An empty feed tells you nothing about a command's
+  outcome. The Evidence inspector refreshes saved history on reconnect.
 - historical backfill belongs to the platform Evidence inspector, not the sandbox
   frame.
 

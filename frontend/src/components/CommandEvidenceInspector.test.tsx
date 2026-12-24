@@ -212,6 +212,45 @@ describe("CommandEvidenceInspector", () => {
       expect(mockAuthFetch).toHaveBeenCalledTimes(2);
     });
 
+    it("finishes a slow reconnect refresh during sustained activity and combines follow-up requests", async () => {
+      vi.useFakeTimers();
+      respondWith([durable({ lifecycleState: "ACKNOWLEDGED" })]);
+      renderInspector();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(proofCards()[0]?.dataset.lifecycle).toBe("ACKNOWLEDGED");
+
+      const interrupted = durable({
+        lifecycleState: "FAILED", terminalAt: 3_000, success: false, failureKind: "interrupted",
+      });
+      mockAuthFetch.mockImplementation(() => new Promise((resolve) => {
+        setTimeout(() => resolve({ ok: true, json: async () => ({ commands: [interrupted] }) }), 370);
+      }));
+      act(() => useDeviceStore.getState().setDevices({}, "snapshot"));
+      for (let i = 0; i < 2; i++) {
+        setLive([live({ commandId: `new-${i}`, executionId: "new-run" })]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      }
+
+      const original = proofCards().find((card) => card.dataset.command === "cmd-1");
+      expect(original?.dataset.failureKind).toBe("interrupted");
+      expect(mockAuthFetch).toHaveBeenCalledTimes(3); // initial, reconnect, one follow-up
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(mockAuthFetch).toHaveBeenCalledTimes(3);
+      expect(screen.getByLabelText("Refresh command evidence")).toBeEnabled();
+    });
+
+    it("refreshes during a burst even if events arrive faster than the delay", async () => {
+      vi.useFakeTimers();
+      respondWith([durable()]);
+      renderInspector();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      for (let i = 0; i < 4; i++) {
+        setLive([live({ commandId: `new-${i}` })]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(40); });
+      }
+      expect(mockAuthFetch).toHaveBeenCalledTimes(2);
+    });
+
     it("clears the previous rule's evidence while loading the next one", async () => {
       respondWith([durable()]);
       const { rerender } = renderInspector();
