@@ -1,13 +1,13 @@
 // frontend/src/components/panes/ScheduleViewerPane.tsx — Schedule Viewer pane for cron-triggered automations
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { CalendarClock, Search, Loader2 } from "lucide-react";
 import type { PaneConfig } from "../../types/dashboard";
 import { describeCron } from "../../lib/cron-utils";
 import { authFetch } from "../../lib/auth-fetch";
 import { ActivationDialog } from "../packages/ActivationDialog";
-
-const API_URL = import.meta.env.VITE_API_URL || `http://${window.location.hostname}:3001`;
+import { API_URL } from "../../lib/env";
+import { checkAutomationList, requestAutomationToggle } from "./automation-requests";
 
 interface Automation {
   id: string;
@@ -27,7 +27,7 @@ interface Props {
 
 export function ScheduleViewerPane({ config: _config }: Props) {
   const [automations, setAutomations] = useState<Automation[]>([]);
-  const [lastFiredMap, setLastFiredMap] = useState<Record<string, string | null>>({});
+  const [lastFiredMap, setLastFiredMap] = useState<Record<string, number | null>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -35,72 +35,83 @@ export function ScheduleViewerPane({ config: _config }: Props) {
   const [togglingIds, setTogglingIds] = useState<Set<string>>(new Set());
   const [activationId, setActivationId] = useState<string | null>(null);
 
-  const fetchAutomations = useCallback(async () => {
-    try {
-      const res = await authFetch(`${API_URL}/api/automations`);
+  const currentRead = useRef<AbortController | null>(null);
+  const pending = useRef(new Map<string, "writing" | "refresh">());
+  const [toggleErrors, setToggleErrors] = useState<Record<string, string>>({});
+
+  const fetchAutomations = useCallback(() => {
+    currentRead.current?.abort();
+    const request = new AbortController();
+    const { signal } = request;
+    currentRead.current = request;
+
+    async function readHistory(id: string) {
+      try {
+        const res = await authFetch(`${API_URL}/api/automations/history?ruleId=${id}&limit=1`, { signal });
+        if (!res.ok) return;
+        const entries = await res.json();
+        if (signal.aborted || !Array.isArray(entries)) return;
+        const time = entries[0]?.firedAt ?? entries[0]?.timestamp;
+        if (entries.length && (typeof time !== "string" && typeof time !== "number")) return;
+        const fired = entries.length ? new Date(time).getTime() : null;
+        if (fired !== null && !Number.isFinite(fired)) return;
+        setLastFiredMap(previous => ({ ...previous, [id]: fired }));
+      } catch {
+        // Each history is optional. Keep the last known time for this schedule.
+      }
+    }
+
+    async function readList() {
+      const res = await authFetch(`${API_URL}/api/automations`, { signal });
       if (!res.ok) throw new Error("Failed to fetch automations");
       const data: Automation[] = await res.json();
-      const cronAutomations = data.filter((a) => a.triggerType === "cron");
-      setAutomations(cronAutomations);
+      if (signal.aborted) return;
+      checkAutomationList(data);
+      const schedules = data.filter(a => a.triggerType === "cron");
+      setAutomations(schedules);
       setError(null);
-
-      // Fetch last fired time for each
-      const historyMap: Record<string, string | null> = {};
-      await Promise.all(
-        cronAutomations.map(async (a) => {
-          try {
-            const hRes = await authFetch(`${API_URL}/api/automations/history?ruleId=${a.id}&limit=1`);
-            if (hRes.ok) {
-              const history = await hRes.json();
-              historyMap[a.id] = Array.isArray(history) && history.length > 0
-                ? history[0].firedAt || history[0].timestamp || null
-                : null;
-            } else {
-              historyMap[a.id] = null;
-            }
-          } catch {
-            historyMap[a.id] = null;
-          }
-        }),
-      );
-      setLastFiredMap(historyMap);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load schedules");
-    } finally {
       setLoading(false);
+      for (const [id, phase] of pending.current) {
+        if (phase === "refresh") pending.current.delete(id);
+      }
+      setTogglingIds(new Set(pending.current.keys()));
+      setLastFiredMap(previous => Object.fromEntries(schedules.map(({ id }) => [id, previous[id] ?? null])));
+      for (const schedule of schedules) void readHistory(schedule.id);
     }
+
+    void readList().catch(() => {
+      if (signal.aborted) return;
+      setError("Failed to load schedules.");
+      setLoading(false);
+    });
   }, []);
 
   useEffect(() => {
     fetchAutomations();
     const interval = setInterval(fetchAutomations, 30_000);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      currentRead.current?.abort();
+    };
   }, [fetchAutomations]);
 
-  const handleToggle = async (id: string, currentEnabled: boolean) => {
-    // Enabling an automation that carries a package goes through the activation screen.
-    if (!currentEnabled && automations.find((a) => a.id === id)?.package) {
+  const handleToggle = ({ id, enabled, name, package: metadata }: Automation) => {
+    if (pending.current.has(id)) return;
+    if (!enabled && metadata) {
       setActivationId(id);
       return;
     }
-    setTogglingIds((prev) => new Set(prev).add(id));
-    try {
-      const res = await authFetch(`${API_URL}/api/automations/${id}/toggle`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: !currentEnabled }),
-      });
-      // Show only what the server accepted.
-      if (!res || res.ok) {
-        setAutomations((prev) =>
-          prev.map((a) => (a.id === id ? { ...a, enabled: !currentEnabled } : a)),
-        );
+    pending.current.set(id, "writing");
+    setTogglingIds(new Set(pending.current.keys()));
+    setToggleErrors(previous => ({ ...previous, [id]: "" }));
+    void requestAutomationToggle(id, !enabled).then(confirmed => {
+      if (currentRead.current?.signal.aborted) return;
+      if (!confirmed) {
+        setToggleErrors(previous => ({ ...previous, [id]: `Could not confirm the change to ${name}. Check its current status.` }));
       }
-    } catch {}
-    setTogglingIds((prev) => {
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
+      // A poll started before this reply cannot confirm the current state.
+      pending.current.set(id, "refresh");
+      fetchAutomations();
     });
   };
 
@@ -124,17 +135,26 @@ export function ScheduleViewerPane({ config: _config }: Props) {
     );
   }
 
-  if (error) {
-    return (
-      <div className="flex items-center justify-center h-full text-[#EF4444]">
-        <span className="text-sm">{error}</span>
-      </div>
-    );
-  }
+  const feedback = (
+    <>
+      {Object.entries(toggleErrors).map(([id, message]) => message && (
+        <p key={id} role="alert" className="text-xs text-amber-400">{message}</p>
+      ))}
+      {error && (
+        <div role="alert" className="text-xs text-[#FCA5A5]">
+          {error}
+          <button className="ml-2 underline" onClick={fetchAutomations}>Refresh schedules</button>
+        </div>
+      )}
+    </>
+  );
+
+  if (error && !automations.length) return feedback;
 
   if (automations.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center h-full text-[#6B7785] gap-2">
+        {feedback}
         <CalendarClock size={32} className="opacity-40" />
         <p className="text-sm">No scheduled automations.</p>
         <p className="text-xs">Create one with the Schedule trigger type.</p>
@@ -144,6 +164,7 @@ export function ScheduleViewerPane({ config: _config }: Props) {
 
   return (
     <div className="flex flex-col h-full gap-3 p-2">
+      {feedback}
       {/* Toolbar */}
       <div className="flex items-center gap-2 flex-wrap">
         {/* Search */}
@@ -217,7 +238,7 @@ export function ScheduleViewerPane({ config: _config }: Props) {
                       {cron ? describeCron(cron) : "No expression"}
                     </span>
                   </div>
-                  {lastFired && (
+                  {lastFired != null && (
                     <div className="text-[10px] text-[#6B7785] mt-1">
                       Last fired: {new Date(lastFired).toLocaleString()}
                     </div>
@@ -228,7 +249,7 @@ export function ScheduleViewerPane({ config: _config }: Props) {
                 <div className="flex items-center gap-2 shrink-0">
                   {/* Toggle */}
                   <button
-                    onClick={() => handleToggle(automation.id, automation.enabled)}
+                    onClick={() => handleToggle(automation)}
                     disabled={isToggling}
                     className={`px-2 py-1 text-[10px] font-medium rounded-full transition-colors ${
                       automation.enabled
@@ -248,8 +269,8 @@ export function ScheduleViewerPane({ config: _config }: Props) {
       {activationId && (
         <ActivationDialog
           automationId={activationId}
-          onClose={() => { setActivationId(null); void fetchAutomations(); }}
-          onEnabled={() => { setActivationId(null); void fetchAutomations(); }}
+          onClose={() => { setActivationId(null); fetchAutomations(); }}
+          onEnabled={() => { setActivationId(null); fetchAutomations(); }}
         />
       )}
     </div>
