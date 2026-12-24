@@ -11,17 +11,14 @@ import type { CommandService } from "../../automations/command-service.js";
 import type { ExecutionLog } from "../../automations/execution-log.js";
 import type { CommandHistoryStore } from "../../automations/command-history-store.js";
 import type { EventContext, NormalizedEvent } from "../../core/types.js";
-import { AUTOMATION_TRIGGER_TYPES } from "../../core/types.js";
-import { validateSharedStatePattern } from "../../shared-state/shared-state-limits.js";
 import type { ConditionRegistry } from "../../automations/condition-registry.js";
 import { transpileUi } from "../../automations/transpiler.js";
 import { createStoredRuleActivation, type StoredRule } from "../../automations/stored-rule-registration.js";
-import { compileAutomationProject, readAutomationProject, saveAutomationProject, AutomationProjectCompileError, type AutomationProject, type CompiledAutomationProject } from "../../automations/automation-project.js";
+import { compileAutomationProject, readAutomationProject, AutomationProjectCompileError, type AutomationProject, type CompiledAutomationProject } from "../../automations/automation-project.js";
 import type { DeploymentStore } from "../../project-deployments/deployment-store.js";
 import { RestoreInProgressError, type ActivationService } from "../../project-deployments/activation-service.js";
 import type { RoleBindings } from "../../project-package/role-bindings.js";
 import { buildSnippetCatalog } from "../../automations/snippet-catalog.js";
-import { isValidCron } from "../../automations/cron-utils.js";
 import type { ConnectorRegistry } from "../../connectors/connector-registry.js";
 import { BadRequestError, NotFoundError, ForbiddenError, ConflictError } from "../middleware/error-handler.js";
 import { validate } from "../middleware/validate.js";
@@ -38,9 +35,13 @@ import type { ProjectApiStore } from "../../project-api/publication-store.js";
 import logger from "../../logger.js";
 import { deletionReductions } from "../../event-subscriptions/event-authority.js";
 import { withEventReduction } from "../../event-subscriptions/subscription-store.js";
+import { resolveTriggerConfig } from "./automation-trigger.js";
+import { insertScriptAutomation } from "./script-create.js";
 import { commitScriptEdit } from "./script-edit.js";
 
 // Keep the historical route imports working for existing callers.
+export { resolveTriggerConfig, type ResolvedTrigger } from "./automation-trigger.js";
+export { insertScriptAutomation, type NewScriptAutomation } from "./script-create.js";
 export { registerUiRule, loadUiRules } from "../../automations/stored-rule-registration.js";
 
 /**
@@ -878,80 +879,6 @@ async function compileProjectForSave(project: AutomationProject): Promise<Compil
   }
 }
 
-export interface ResolvedTrigger {
-  triggerType: string;
-  effectiveTriggerTopic: string;
-  effectiveCronExpression: string | null;
-}
-
-/**
- * Resolve and validate trigger configuration shared by create (POST) and
- * update (PUT). On update, pass `existing` so omitted fields fall back to the
- * stored rule's values. Throws BadRequestError on an invalid trigger type or
- * cron expression.
- */
-export function resolveTriggerConfig(
-  input: { rawTriggerType?: unknown; triggerTopic?: unknown; cronExpression?: unknown },
-  existing?: StoredRule,
-): ResolvedTrigger {
-  const triggerType = (input.rawTriggerType as string) || existing?.trigger_type || "mqtt";
-  if (!(AUTOMATION_TRIGGER_TYPES as readonly string[]).includes(triggerType)) {
-    throw new BadRequestError(
-      `triggerType must be one of: ${AUTOMATION_TRIGGER_TYPES.map((t) => `'${t}'`).join(", ")}`,
-    );
-  }
-
-  const rawCron = input.cronExpression;
-
-  if (triggerType === "cron") {
-    const effectiveExpr = rawCron !== undefined ? rawCron : existing?.cron_expression;
-    if (!effectiveExpr || typeof effectiveExpr !== "string" || !effectiveExpr.trim()) {
-      throw new BadRequestError("cronExpression is required when triggerType is 'cron'");
-    }
-    if (!isValidCron(effectiveExpr)) {
-      throw new BadRequestError("Invalid cron expression");
-    }
-  }
-
-  if (triggerType === "cron") {
-    return {
-      triggerType,
-      effectiveTriggerTopic: "",
-      effectiveCronExpression: rawCron !== undefined
-        ? (rawCron as string).trim()
-        : (existing?.cron_expression || ""),
-    };
-  }
-
-  // `events` (F3-E2-C3) is woken only by a trusted dispatch: it carries no pattern at all.
-  if (triggerType === "none" || triggerType === "events") {
-    return { triggerType, effectiveTriggerTopic: "", effectiveCronExpression: null };
-  }
-
-  // mqtt and shared-state both carry a pattern in `trigger_topic`. The column
-  // name is historical: for shared-state it holds a `<bucket>/<key>` Shared State
-  // path pattern, not an MQTT topic. Reusing the column avoids a migration purely
-  // to rename a field, and the trigger type is what gives the pattern its meaning.
-  const rawTopic = input.triggerTopic;
-  const effectiveTriggerTopic = existing
-    ? (rawTopic !== undefined ? (rawTopic as string) : existing.trigger_topic)
-    : ((rawTopic && typeof rawTopic === "string") ? rawTopic.trim() : "");
-
-  if (triggerType === "shared-state") {
-    const pattern = effectiveTriggerTopic.trim();
-    if (!pattern) {
-      throw new BadRequestError(
-        "triggerTopic is required when triggerType is 'shared-state' — give a Shared State path pattern such as 'bunker-summary/#'",
-      );
-    }
-    const rejection = validateSharedStatePattern(pattern);
-    if (rejection) throw new BadRequestError(rejection);
-    return { triggerType, effectiveTriggerTopic: pattern, effectiveCronExpression: null };
-  }
-
-  return { triggerType, effectiveTriggerTopic, effectiveCronExpression: null };
-}
-
 interface ResolvedUi {
   uiSourceValue: string | null;
   compiledUiValue: string | null;
@@ -980,48 +907,5 @@ function resolveUiSource(uiSource: unknown, existing?: StoredRule): ResolvedUi {
   return {
     uiSourceValue: existing?.ui_source ?? null,
     compiledUiValue: existing?.compiled_ui ?? null,
-  };
-}
-
-export interface NewScriptAutomation {
-  id: string;
-  name: string;
-  triggerTopic: string;
-  triggerType: string;
-  cronExpression: string | null;
-  conditionType: string | null;
-  conditionValue: string | null;
-  compiled: CompiledAutomationProject;
-  authoredUnrestricted: 0 | 1;
-  ownerTabId: string | null;
-  /** False inserts the automation disabled: nothing registers it until it is enabled. */
-  enabled: boolean;
-  now: number;
-}
-
-/**
- * Insert a script automation and its project, as `POST /api/automations` does. Registers
- * nothing: the caller decides whether to register it, and only an enabled one may be.
- * Run it inside the caller's transaction when other rows must commit with it. Returns the
- * stored row (revision 1).
- */
-export function insertScriptAutomation(db: DatabaseType, input: NewScriptAutomation): StoredRule {
-  const { compiled } = input;
-  const enabled = input.enabled ? 1 : 0;
-  db.prepare(
-    `INSERT INTO automation_rules (id, name, trigger_topic, condition_type, condition_value, action_type, action_target, action_params, rule_type, script_source, compiled_js, structured_metadata, ui_source, compiled_ui, trigger_type, cron_expression, authored_unrestricted, owner_tab_id, enabled, created_at)
-     VALUES (?, ?, ?, ?, ?, 'script', '', '{}', 'script', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(input.id, input.name, input.triggerTopic, input.conditionType, input.conditionValue, compiled.logicSource, compiled.compiledJs,
-    compiled.uiSource, compiled.compiledUi, input.triggerType, input.cronExpression, input.authoredUnrestricted, input.ownerTabId, enabled, input.now);
-  saveAutomationProject(db, input.id, compiled);
-  return {
-    id: input.id, name: input.name, trigger_topic: input.triggerTopic,
-    condition_type: input.conditionType, condition_value: input.conditionValue,
-    action_type: "script", action_target: "", action_params: "{}",
-    rule_type: "script", script_source: compiled.logicSource ?? null, compiled_js: compiled.compiledJs,
-    structured_metadata: null, ui_source: compiled.uiSource, compiled_ui: compiled.compiledUi,
-    trigger_type: input.triggerType, cron_expression: input.cronExpression,
-    authored_unrestricted: input.authoredUnrestricted, owner_tab_id: input.ownerTabId,
-    enabled, created_at: input.now, revision: 1,
   };
 }

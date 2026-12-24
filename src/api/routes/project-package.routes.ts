@@ -25,7 +25,8 @@ import { AUTOMATION_TRIGGER_TYPES, type Device } from "../../core/types.js";
 import { eventContractsFromFiles, type EventContracts } from "../../automations/event-contracts.js";
 import { readAutomationProject, AutomationProjectCompileError, compileAutomationProject, type AutomationProject, type CompiledAutomationProject } from "../../automations/automation-project.js";
 import type { AuthorizationScope } from "../../automations/automation-scope-resolver.js";
-import { insertScriptAutomation, resolveTriggerConfig } from "./automation.routes.js";
+import { resolveTriggerConfig } from "./automation-trigger.js";
+import { insertScriptAutomation } from "./script-create.js";
 import { deviceProblem, type RoleBindings } from "../../project-package/role-bindings.js";
 import type { ActivationService } from "../../project-deployments/activation-service.js";
 import {
