@@ -11,6 +11,7 @@ function createMockDeps(): MetricsHistoryDeps {
       write: vi.fn(),
       query: vi.fn().mockReturnValue({ records: [], total: 0 }),
       createCollection: vi.fn(),
+      getCollectionRetentionDays: vi.fn().mockReturnValue(null),
     } as unknown as MetricsHistoryDeps["dataStore"],
     registry: {
       getSingleMetricAsString: vi.fn().mockResolvedValue(""),

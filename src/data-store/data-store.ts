@@ -709,6 +709,13 @@ export class DataStore {
     this.notifyCommitted(DATA_STORE_COLLECTION_DELETED, { collection: name });
   }
 
+  /** Read a single retention policy without counting records across all collections. */
+  getCollectionRetentionDays(name: string): number | null {
+    const row = this.db.prepare("SELECT retention_days FROM ds_collections WHERE name = ?")
+      .get(name) as { retention_days: number | null } | undefined;
+    return row?.retention_days ?? null;
+  }
+
   listCollections(): CollectionMetadata[] {
     const rows = this.db.prepare(`
       SELECT
