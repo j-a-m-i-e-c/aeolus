@@ -3,7 +3,7 @@
 import { RemoteReading } from "./RemoteReading";
 import { motion } from "framer-motion";
 import { Lightbulb, Thermometer, ToggleLeft, Wind } from "lucide-react";
-import { sendAction } from "../lib/api-client";
+import { useDeviceActions } from "../hooks/useDeviceActions";
 import type { Device } from "../store/device-store";
 
 const TYPE_ICONS = {
@@ -19,17 +19,10 @@ interface DeviceCardProps {
 }
 
 export function DeviceCard({ device, onClick }: DeviceCardProps) {
+  const actions = useDeviceActions();
   const Icon = TYPE_ICONS[device.type] || ToggleLeft;
   const isOn = device.state.on === true;
   const showToggle = device.integration !== "aeolus-remote" && (device.type === "light" || device.type === "switch");
-
-  const handleToggle = async () => {
-    try {
-      await sendAction(device.id, "toggle");
-    } catch (err) {
-      console.error("Toggle failed:", err);
-    }
-  };
 
   // Pick the primary display value
   const primaryValue = device.state.value ?? device.state.brightness ?? device.state.on;
@@ -42,7 +35,10 @@ export function DeviceCard({ device, onClick }: DeviceCardProps) {
       className="bg-surface border border-[#2A3441] rounded-xl p-3 flex flex-col gap-2 cursor-pointer"
       whileHover={{ y: -1, boxShadow: "0 4px 20px rgba(59, 164, 255, 0.08)" }}
       transition={{ duration: 0.2, ease: "easeOut" }}
-      onClick={onClick}
+      onClick={(event) => {
+        // Disabled buttons do not run their own click handler.
+        if (!(event.target instanceof Element && event.target.closest("button"))) onClick?.();
+      }}
     >
       {/* Header */}
       <div className="flex items-center gap-2">
@@ -67,7 +63,8 @@ export function DeviceCard({ device, onClick }: DeviceCardProps) {
       {/* Toggle control */}
       {showToggle && (
         <button
-          onClick={(e) => { e.stopPropagation(); handleToggle(); }}
+          disabled={actions.pending(device.id, "toggle")}
+          onClick={(e) => { e.stopPropagation(); void actions.send(device.id, "toggle"); }}
           className={`self-start px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all duration-200 ${
             isOn
               ? "bg-primary/20 text-primary border border-primary/30"
@@ -77,6 +74,7 @@ export function DeviceCard({ device, onClick }: DeviceCardProps) {
           {isOn ? "Turn Off" : "Turn On"}
         </button>
       )}
+      {showToggle && actions.feedback(device.id)}
     </motion.div>
   );
 }

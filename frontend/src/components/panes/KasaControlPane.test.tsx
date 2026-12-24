@@ -12,8 +12,10 @@ vi.mock("../../lib/api-client", () => ({
 let mockDevices: Record<string, unknown> = {};
 const mockUpdateDevice = vi.fn();
 vi.mock("../../store/device-store", () => ({
-  useDeviceStore: (selector: (s: { devices: Record<string, unknown>; updateDevice: typeof mockUpdateDevice }) => unknown) =>
-    selector({ devices: mockDevices, updateDevice: mockUpdateDevice }),
+  useDeviceStore: Object.assign((selector: (s: { devices: Record<string, unknown>; updateDevice: typeof mockUpdateDevice }) => unknown) =>
+    selector({ devices: mockDevices, updateDevice: mockUpdateDevice }), {
+    getState: () => ({ devices: mockDevices, updateDevice: mockUpdateDevice }),
+  }),
 }));
 
 import { KasaControlPane } from "./KasaControlPane";
@@ -74,7 +76,8 @@ describe("KasaControlPane", () => {
     fireEvent.click(screen.getByText("Turn Off"));
 
     // Optimistic update
-    expect(mockUpdateDevice).toHaveBeenCalledWith("kasa-1", { on: false });
+    expect(screen.getByText("Turn On")).toBeDisabled();
+    expect(mockUpdateDevice).not.toHaveBeenCalled();
     await waitFor(() => expect(mockSendAction).toHaveBeenCalledWith("kasa-1", "toggle"));
   });
 
@@ -86,7 +89,9 @@ describe("KasaControlPane", () => {
     render(<KasaControlPane config={{} as PaneConfig} />);
     fireEvent.click(screen.getByText("Turn Off"));
 
-    await waitFor(() => expect(mockUpdateDevice).toHaveBeenCalledWith("kasa-1", { on: true }));
+    expect(screen.getByText("Turn On")).toBeDisabled();
+    expect(await screen.findByText("Turn Off")).toBeEnabled();
+    expect(mockUpdateDevice).not.toHaveBeenCalled();
   });
 
   it("shows energy stats when available", () => {

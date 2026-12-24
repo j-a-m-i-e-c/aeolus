@@ -9,6 +9,7 @@ const { deviceState, useDeviceStoreMock, authState, useAuthStoreMock, mockSendAc
     const state: any = {};
     const store = Object.assign((selector: (s: any) => unknown) => selector(state), {
       getState: () => state,
+      subscribe: () => () => {},
     });
     const auth: any = { user: { role: "admin" } };
     const authStore = Object.assign((selector: (s: any) => unknown) => selector(auth), {
@@ -123,7 +124,8 @@ describe("HueControlPane", () => {
     deviceState.devices = { "hue-1": hueLight({ state: { on: false } }) };
     renderPane();
     fireEvent.click(screen.getByText("Turn On"));
-    expect(deviceState.updateDevice).toHaveBeenCalledWith("hue-1", { on: true });
+    expect(screen.getByText("Turn Off")).toBeDisabled();
+    expect(deviceState.updateDevice).not.toHaveBeenCalled();
     await waitFor(() => expect(mockSendAction).toHaveBeenCalledWith("hue-1", "toggle"));
   });
 
@@ -134,10 +136,13 @@ describe("HueControlPane", () => {
     };
     renderPane();
     expect(screen.getByText("Color")).toBeInTheDocument();
+    const chip = screen.getByText("Colour").querySelector("div")!;
+    const previous = chip.style.backgroundColor;
     fireEvent.click(screen.getByText("Colour"));
     const red = screen.getByTitle("Red");
     fireEvent.click(red);
-    expect(deviceState.updateDevice).toHaveBeenCalledWith("hue-1", { hue: 0, saturation: 254 });
+    expect(chip.style.backgroundColor).not.toBe(previous);
+    expect(deviceState.updateDevice).not.toHaveBeenCalled();
     await waitFor(() =>
       expect(mockSendAction).toHaveBeenCalledWith("hue-1", "color", { hue: 0, saturation: 254 }),
     );

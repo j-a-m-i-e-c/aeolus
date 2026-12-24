@@ -52,4 +52,37 @@ describe("ColorTempSlider", () => {
     expect(screen.getByRole("slider")).toBeDisabled();
     expect(container.querySelector(".pointer-events-none")).not.toBeNull();
   });
+
+  it.each(["switch", "disable", "unmount"])("discards unsent changes on %s", async (change) => {
+    const props = { deviceId: "d1", currentCt: 300, ctMin: 153, ctMax: 500 };
+    const { rerender, unmount } = render(<ColorTempSlider {...props} />);
+    fireEvent.change(screen.getByRole("slider"), { target: { value: "400" } });
+    if (change === "unmount") unmount();
+    else rerender(<ColorTempSlider {...props} deviceId={change === "switch" ? "d2" : "d1"} disabled={change === "disable"} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(mockSendAction).not.toHaveBeenCalled();
+    if (change !== "unmount") expect(screen.getByText("300 mirek")).toBeInTheDocument();
+  });
+
+  it("keeps the new preview and debounce handle when the previous request completes", async () => {
+    let finish!: () => void;
+    mockSendAction.mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve({ success: true });
+    }));
+    render(<ColorTempSlider deviceId="d1" currentCt={300} ctMin={153} ctMax={500} />);
+    const slider = screen.getByRole("slider");
+    fireEvent.change(slider, { target: { value: "350" } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    fireEvent.change(slider, { target: { value: "400" } });
+    await act(async () => { finish(); });
+    expect(slider).toHaveValue("400");
+    mockSendAction.mockRejectedValueOnce(new Error("network"));
+    fireEvent.change(slider, { target: { value: "450" } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(mockSendAction.mock.calls).toEqual([
+      ["d1", "color-temp", { ct: 350 }],
+      ["d1", "color-temp", { ct: 450 }],
+    ]);
+    expect(screen.getByRole("alert")).toHaveTextContent(/temperature/i);
+  });
 });

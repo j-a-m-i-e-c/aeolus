@@ -1,12 +1,13 @@
 // frontend/src/components/panes/HueControlPane.tsx — Hue light control pane (capability-driven)
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Lightbulb, Sun, Palette, Pencil, Trash2, Check, X } from "lucide-react";
 import type { PaneConfig } from "../../types/dashboard";
 import { useDeviceStore } from "../../store/device-store";
 import { useAuthStore } from "../../store/auth-store";
-import { sendAction, fetchEnabledConnectors } from "../../lib/api-client";
+import { useDeviceActions } from "../../hooks/useDeviceActions";
+import { fetchEnabledConnectors } from "../../lib/api-client";
 import { ColorTempSlider } from "./hue/ColorTempSlider";
 import { SearchLightsButton } from "./hue/SearchLightsButton";
 import { FirmwareUpdateBanner } from "./hue/FirmwareUpdateBanner";
@@ -50,11 +51,10 @@ interface Props {
 
 export function HueControlPane({ config: _config }: Props) {
   const devices = useDeviceStore((s) => s.devices);
-  const updateDevice = useDeviceStore((s) => s.updateDevice);
+  const actions = useDeviceActions();
   // Rename/delete manage the light on the bridge and are admin-only, matching
   // the backend gate. Non-admins see operate-level controls only.
   const isAdmin = useAuthStore((s) => s.user?.role === "admin");
-  const [localBri, setLocalBri] = useState<Record<string, number>>({});
   const [colorPickerOpen, setColorPickerOpen] = useState<string | null>(null);
   const [connectorId, setConnectorId] = useState<string | null>(null);
   const [healthStatus, setHealthStatus] = useState<{ updatesAvailable?: boolean; updateType?: string } | null>(null);
@@ -77,61 +77,48 @@ export function HueControlPane({ config: _config }: Props) {
     (d) => d.integration === "hue" && d.type === "light",
   );
 
-  const handleToggle = async (deviceId: string, currentOn: boolean) => {
-    updateDevice(deviceId, { on: !currentOn });
-    try {
-      await sendAction(deviceId, "toggle");
-    } catch {
-      updateDevice(deviceId, { on: currentOn });
-    }
-  };
-
-  const handleBrightness = async (deviceId: string, brightness: number) => {
-    // Brightness is the canonical 0–100 percentage end-to-end; the connector
-    // translates to the Hue-native 0–254 scale at the API boundary (H6).
-    const pct = Math.round(Math.min(100, Math.max(0, brightness)));
-    try {
-      await sendAction(deviceId, "brightness", { brightness: pct });
-    } catch {}
-  };
-
-  const handleColor = async (deviceId: string, hue: number, saturation: number) => {
-    updateDevice(deviceId, { hue, saturation });
-    try {
-      await sendAction(deviceId, "color", { hue, saturation });
-    } catch {}
-  };
-
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameValue, setRenameValue] = useState("");
+  const [rename, setRename] = useState<{ id: string; value: string } | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const removeDevice = useDeviceStore((s) => s.removeDevice);
 
-  const handleRename = async (deviceId: string) => {
-    if (!renameValue.trim()) return;
-    try {
-      await sendAction(deviceId, "rename", { name: renameValue.trim() });
-      // Update the device name locally in the store immediately
-      const store = useDeviceStore.getState();
-      const device = store.devices[deviceId];
-      if (device) {
-        store.setDevices({
-          ...store.devices,
-          [deviceId]: { ...device, name: renameValue.trim() },
-        });
-      }
-    } catch {}
-    setRenamingId(null);
-    setRenameValue("");
+  // A bridge can reuse a light ID. Observe removals synchronously, including
+  // a removal and reinsertion batched into a single React render.
+  const [rowVersions, setRowVersions] = useState(new Map<string, number>());
+  const { forget } = actions;
+  useLayoutEffect(() => useDeviceStore.subscribe(({ devices: next }, { devices: previous }) => {
+    if (next === previous) return;
+    for (const light of Object.values(previous)) {
+      if (light.integration !== "hue" || light.type !== "light") continue;
+      const replacement = next[light.id];
+      if (replacement?.integration === "hue" && replacement.type === "light"
+        && replacement.connectorInstanceId === light.connectorInstanceId) continue;
+      forget(light.id);
+      // Remount both sliders so an unsent gesture cannot target the replacement.
+      setRowVersions(rows => new Map(rows).set(light.id, (rows.get(light.id) ?? 0) + 1));
+      setRename(current => current?.id === light.id ? null : current);
+      setDeletingId(current => current === light.id ? null : current);
+      setColorPickerOpen(current => current === light.id ? null : current);
+    }
+  }), [forget]);
+
+  const handleRename = async () => {
+    const name = rename?.value.trim();
+    if (!rename || !name) return;
+    const { id } = rename;
+    const previousName = devices[id].name;
+    if (!await actions.send(id, "rename", { name })) return;
+    const store = useDeviceStore.getState();
+    const device = store.devices[id];
+    if (device && device.name === previousName) {
+      store.setDevices({ ...store.devices, [id]: { ...device, name } });
+    }
+    setRename((current) => current === rename ? null : current);
   };
 
   const handleDelete = async (deviceId: string) => {
-    try {
-      await sendAction(deviceId, "delete", {});
-      // Remove from frontend store immediately
-      removeDevice(deviceId);
-    } catch {}
-    setDeletingId(null);
+    if (!await actions.send(deviceId, "delete", {})) return;
+    removeDevice(deviceId);
+    setDeletingId((current) => current === deviceId ? null : current);
   };
 
   if (hueLights.length === 0) {
@@ -159,11 +146,12 @@ export function HueControlPane({ config: _config }: Props) {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {hueLights.map((light) => {
-          const isOn = Boolean(light.state.on);
+          const state = actions.stateFor(light);
+          const isOn = Boolean(state.on);
           const brightness = Number(light.state.brightness ?? 100);
           const reachable = light.state.reachable !== false && light.state.online !== false;
-          const hueVal = Number(light.state.hue ?? 0);
-          const satVal = Number(light.state.saturation ?? 0);
+          const hueVal = Number(state.hue ?? 0);
+          const satVal = Number(state.saturation ?? 0);
           const capabilities = (light.capabilities ?? []) as string[];
           const badge = getTypeBadge(capabilities);
           const modelId = (light.state.modelId as string) ?? "";
@@ -171,7 +159,7 @@ export function HueControlPane({ config: _config }: Props) {
 
           return (
             <div
-              key={light.id}
+              key={`${rowVersions.get(light.id) ?? 0}:${light.id}`}
               className={`bg-surface border border-[#2A3441] rounded-xl p-4 space-y-3 transition-opacity ${
                 !reachable ? "opacity-50 pointer-events-none" : ""
               }`}
@@ -181,23 +169,23 @@ export function HueControlPane({ config: _config }: Props) {
                 <div className="flex items-center gap-2 min-w-0">
                   <Lightbulb size={16} className={isOn ? "text-[#F59E0B]" : "text-[#6B7785]"} />
                   <div className="min-w-0">
-                    {renamingId === light.id ? (
+                    {isAdmin && rename?.id === light.id ? (
                       <div className="flex items-center gap-1">
                         <input
                           type="text"
-                          value={renameValue}
-                          onChange={(e) => setRenameValue(e.target.value)}
-                          onKeyDown={(e) => { if (e.key === "Enter") handleRename(light.id); if (e.key === "Escape") setRenamingId(null); }}
+                          value={rename.value}
+                          onChange={(e) => setRename({ id: light.id, value: e.target.value })}
+                          onKeyDown={(e) => { if (e.key === "Enter") void handleRename(); if (e.key === "Escape") setRename(null); }}
                           autoFocus
                           className="text-sm bg-[#0D1117] border border-[#30363D] rounded px-1.5 py-0.5 text-[#E6EDF3] w-28 focus:outline-none focus:border-primary"
                         />
-                        <button onClick={() => handleRename(light.id)} className="text-[#22C55E] hover:text-[#22C55E]/80"><Check size={12} /></button>
-                        <button onClick={() => setRenamingId(null)} className="text-[#6B7785] hover:text-[#9AA6B2]"><X size={12} /></button>
+                        <button aria-label="Save name" disabled={actions.pending(light.id, "rename")} onClick={() => { void handleRename(); }} className="text-[#22C55E] hover:text-[#22C55E]/80"><Check size={12} /></button>
+                        <button aria-label="Cancel rename" onClick={() => setRename(null)} className="text-[#6B7785] hover:text-[#9AA6B2]"><X size={12} /></button>
                       </div>
                     ) : (
                       <span className="text-sm font-medium text-[#E6EDF3] block truncate">{light.name}</span>
                     )}
-                    {(modelId || manufacturer) && renamingId !== light.id && (
+                    {(modelId || manufacturer) && rename?.id !== light.id && (
                       <span className="text-[10px] text-[#6B7785] block truncate">
                         {manufacturer}{manufacturer && modelId ? " · " : ""}{modelId}
                       </span>
@@ -205,16 +193,17 @@ export function HueControlPane({ config: _config }: Props) {
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {isAdmin && renamingId !== light.id && (
+                  {isAdmin && rename?.id !== light.id && (
                     <>
                       <button
-                        onClick={() => { setRenamingId(light.id); setRenameValue(light.name); }}
+                        onClick={() => setRename({ id: light.id, value: light.name })}
                         className="text-[#6B7785] hover:text-[#9AA6B2] p-0.5"
                         title="Rename"
                       >
                         <Pencil size={11} />
                       </button>
                       <button
+                        disabled={actions.pending(light.id, "delete")}
                         onClick={() => setDeletingId(light.id)}
                         className="text-[#6B7785] hover:text-[#EF4444] p-0.5"
                         title="Remove from bridge"
@@ -239,12 +228,12 @@ export function HueControlPane({ config: _config }: Props) {
               </div>
 
               {/* Delete confirmation */}
-              {deletingId === light.id && (
+              {isAdmin && deletingId === light.id && (
                 <div className="bg-[#EF4444]/5 border border-[#EF4444]/20 rounded-lg p-2.5 space-y-2">
                   <p className="text-[11px] text-[#E6EDF3]">Remove <strong>{light.name}</strong> from the bridge?</p>
                   <p className="text-[10px] text-[#6B7785]">The light will need to be re-paired via Zigbee search.</p>
                   <div className="flex items-center gap-2">
-                    <button onClick={() => handleDelete(light.id)} className="text-[10px] px-2 py-1 rounded bg-[#EF4444] text-white hover:bg-[#EF4444]/90">Remove</button>
+                    <button disabled={actions.pending(light.id, "delete")} onClick={() => { void handleDelete(light.id); }} className="text-[10px] px-2 py-1 rounded bg-[#EF4444] text-white hover:bg-[#EF4444]/90">Remove</button>
                     <button onClick={() => setDeletingId(null)} className="text-[10px] px-2 py-1 rounded border border-[#30363D] text-[#9AA6B2] hover:text-[#E6EDF3]">Cancel</button>
                   </div>
                 </div>
@@ -252,7 +241,8 @@ export function HueControlPane({ config: _config }: Props) {
 
               {/* Toggle — always shown */}
               <button
-                onClick={() => handleToggle(light.id, isOn)}
+                disabled={actions.pending(light.id, "toggle")}
+                onClick={() => { void actions.send(light.id, "toggle", { on: !isOn }); }}
                 className={`w-full py-2 rounded-lg text-xs font-medium transition-all duration-200 ${
                   isOn
                     ? "bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/30"
@@ -264,44 +254,12 @@ export function HueControlPane({ config: _config }: Props) {
 
               {/* Brightness — if capability present */}
               {capabilities.includes("brightness") && (
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-[10px] text-[#6B7785] flex items-center gap-1">
-                      <Sun size={10} /> Brightness
-                    </span>
-                    <span className="text-[10px] text-[#9AA6B2] font-mono">
-                      {Math.round(localBri[light.id] ?? brightness)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="1"
-                    max="100"
-                    value={localBri[light.id] ?? brightness}
-                    onChange={(e) =>
-                      setLocalBri((prev) => ({ ...prev, [light.id]: Number(e.target.value) }))
-                    }
-                    onMouseUp={(e) => {
-                      const val = Number((e.target as HTMLInputElement).value);
-                      handleBrightness(light.id, val);
-                      setLocalBri((prev) => {
-                        const n = { ...prev };
-                        delete n[light.id];
-                        return n;
-                      });
-                    }}
-                    onTouchEnd={(e) => {
-                      const val = Number((e.target as HTMLInputElement).value);
-                      handleBrightness(light.id, val);
-                      setLocalBri((prev) => {
-                        const n = { ...prev };
-                        delete n[light.id];
-                        return n;
-                      });
-                    }}
-                    className="w-full accent-[#F59E0B] h-1"
-                  />
-                </div>
+                <BrightnessSlider
+                  key={reachable ? "online" : "offline"}
+                  brightness={brightness}
+                  disabled={!reachable}
+                  onCommit={(value) => { void actions.send(light.id, "brightness", { brightness: value }); }}
+                />
               )}
 
               {/* Color Temperature — if capability present */}
@@ -344,7 +302,7 @@ export function HueControlPane({ config: _config }: Props) {
                             <button
                               key={swatch.label}
                               onClick={() => {
-                                handleColor(light.id, swatch.hue, swatch.sat);
+                                void actions.send(light.id, "color", { hue: swatch.hue, saturation: swatch.sat });
                                 setColorPickerOpen(null);
                               }}
                               className="w-7 h-7 rounded-full border border-[#2A3441] hover:scale-110 transition-transform"
@@ -358,10 +316,66 @@ export function HueControlPane({ config: _config }: Props) {
                   </AnimatePresence>
                 </div>
               )}
+              {actions.feedback(light.id)}
             </div>
           );
         })}
       </div>
+    </div>
+  );
+}
+
+function BrightnessSlider({ brightness, disabled, onCommit }: {
+  brightness: number;
+  disabled: boolean;
+  onCommit: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState<number | null>(null);
+  const changed = useRef(false);
+
+  function discard() {
+    changed.current = false;
+    setDraft(null);
+  }
+
+  function commit() {
+    // A touch gesture can also generate mouse events. Consume each edit once.
+    if (!changed.current || disabled || draft === null) return;
+    discard();
+    // The connector converts this percentage to Hue units at the API boundary.
+    onCommit(Math.round(Math.min(100, Math.max(0, draft))));
+  }
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-1">
+        <span className="text-[10px] text-[#6B7785] flex items-center gap-1">
+          <Sun size={10} /> Brightness
+        </span>
+        <span className="text-[10px] text-[#9AA6B2] font-mono">
+          {Math.round(draft ?? brightness)}%
+        </span>
+      </div>
+      <input
+        type="range"
+        aria-label="Brightness"
+        min="1"
+        max="100"
+        value={draft ?? brightness}
+        disabled={disabled}
+        onChange={(e) => {
+          changed.current = true;
+          setDraft(Number(e.target.value));
+        }}
+        onMouseUp={commit}
+        onTouchEnd={commit}
+        onTouchCancel={discard}
+        onBlur={discard}
+        onKeyUp={(e) => {
+          if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(e.key)) commit();
+        }}
+        className="w-full accent-[#F59E0B] h-1"
+      />
     </div>
   );
 }

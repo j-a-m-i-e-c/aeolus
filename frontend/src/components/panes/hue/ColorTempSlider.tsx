@@ -1,6 +1,6 @@
 // frontend/src/components/panes/hue/ColorTempSlider.tsx — Color temperature slider
 
-import { useState, useRef, useCallback } from "react";
+import { useState, useLayoutEffect } from "react";
 import { Thermometer } from "lucide-react";
 import { sendAction } from "../../../lib/api-client";
 
@@ -12,28 +12,38 @@ interface Props {
   disabled?: boolean;
 }
 
-export function ColorTempSlider({ deviceId, currentCt, ctMin, ctMax, disabled }: Props) {
+export function ColorTempSlider(props: Props) {
+  // A different light or a disabled control must never inherit an unsent edit.
+  return <TemperatureInput key={props.disabled ? "disabled" : "active:" + props.deviceId} {...props} />;
+}
+
+function TemperatureInput({ deviceId, currentCt, ctMin, ctMax, disabled }: Props) {
   const [localCt, setLocalCt] = useState<number | null>(null);
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [failed, setFailed] = useState(false);
 
-  const handleChange = useCallback(
-    (value: number) => {
-      setLocalCt(value);
-
-      if (debounceRef.current) {
-        clearTimeout(debounceRef.current);
+  useLayoutEffect(() => {
+    if (localCt === null || disabled) return;
+    let current = true;
+    async function submit() {
+      let success = false;
+      try {
+        const result = await sendAction(deviceId, "color-temp", { ct: localCt });
+        success = result.success === true;
+      } catch {
+        // The device may still apply the command after a lost response.
       }
-
-      debounceRef.current = setTimeout(async () => {
-        try {
-          await sendAction(deviceId, "color-temp", { ct: value });
-        } catch {}
+      if (current) {
+        setFailed(!success);
         setLocalCt(null);
-        debounceRef.current = null;
-      }, 300);
-    },
-    [deviceId],
-  );
+      }
+    }
+
+    const timer = setTimeout(() => { void submit(); }, 300);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [deviceId, disabled, localCt]);
 
   const displayCt = localCt ?? currentCt;
 
@@ -58,7 +68,8 @@ export function ColorTempSlider({ deviceId, currentCt, ctMin, ctMax, disabled }:
           min={ctMin}
           max={ctMax}
           value={displayCt}
-          onChange={(e) => handleChange(Number(e.target.value))}
+          aria-label="Color temperature"
+          onChange={(e) => { setFailed(false); setLocalCt(Number(e.target.value)); }}
           disabled={disabled}
           className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
         />
@@ -67,6 +78,11 @@ export function ColorTempSlider({ deviceId, currentCt, ctMin, ctMax, disabled }:
         <span className="text-[9px] text-[#6B7785]">Cool</span>
         <span className="text-[9px] text-[#6B7785]">Warm</span>
       </div>
+      {failed && (
+        <p role="alert" className="text-xs text-[#F59E0B]">
+          Could not confirm color temperature. Check the device before trying again.
+        </p>
+      )}
     </div>
   );
 }

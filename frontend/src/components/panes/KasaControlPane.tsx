@@ -3,7 +3,7 @@
 import { Plug, Zap } from "lucide-react";
 import type { PaneConfig } from "../../types/dashboard";
 import { useDeviceStore } from "../../store/device-store";
-import { sendAction } from "../../lib/api-client";
+import { useDeviceActions } from "../../hooks/useDeviceActions";
 
 interface Props {
   config: PaneConfig;
@@ -22,20 +22,11 @@ function deviceTypeBadge(type: string): string {
 
 export function KasaControlPane({ config: _config }: Props) {
   const devices = useDeviceStore((s) => s.devices);
-  const updateDevice = useDeviceStore((s) => s.updateDevice);
+  const actions = useDeviceActions();
 
   const kasaDevices = Object.values(devices).filter(
     (d) => d.integration === "kasa",
   );
-
-  const handleToggle = async (deviceId: string, currentOn: boolean) => {
-    updateDevice(deviceId, { on: !currentOn });
-    try {
-      await sendAction(deviceId, "toggle");
-    } catch {
-      updateDevice(deviceId, { on: currentOn });
-    }
-  };
 
   if (kasaDevices.length === 0) {
     return (
@@ -50,7 +41,7 @@ export function KasaControlPane({ config: _config }: Props) {
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
       {kasaDevices.map((device) => {
-        const isOn = Boolean(device.state.on);
+        const isOn = Boolean(actions.stateFor(device).on);
         const online = device.state.online !== false && device.state.reachable !== false;
         const hasEnergy =
           device.state.voltage !== undefined ||
@@ -86,7 +77,8 @@ export function KasaControlPane({ config: _config }: Props) {
 
             {/* Toggle */}
             <button
-              onClick={() => handleToggle(device.id, isOn)}
+              disabled={actions.pending(device.id, "toggle")}
+              onClick={() => { void actions.send(device.id, "toggle", { on: !isOn }); }}
               className={`w-full py-2 rounded-lg text-xs font-medium transition-all duration-200 ${
                 isOn
                   ? "bg-primary/20 text-primary border border-primary/30"
@@ -95,6 +87,8 @@ export function KasaControlPane({ config: _config }: Props) {
             >
               {isOn ? "Turn Off" : "Turn On"}
             </button>
+
+            {actions.feedback(device.id)}
 
             {/* Energy stats */}
             {hasEnergy && (
