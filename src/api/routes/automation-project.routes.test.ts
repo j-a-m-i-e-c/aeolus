@@ -188,6 +188,38 @@ describe("PUT /api/automations/:id/project — write atomicity", () => {
     expect(row.compiled_js).toContain("working-v1");
   });
 
+  it("renames a script without replacing its project and rejects a stale rename", async () => {
+    expect((await put(workingProject(), 1)).status).toBe(200);
+    const files = readFiles();
+    const projection = readProjection();
+    const metadata = JSON.stringify({ actions: ["publish"] });
+    db.prepare("UPDATE automation_rules SET structured_metadata = ? WHERE id = ?").run(metadata, RULE_ID);
+
+    const renamed = await putAutomation({ name: "Renamed" }, 2);
+    expect(renamed.status).toBe(200);
+    expect(renamed.body.revision).toBe(3);
+    const stale = await putAutomation({ name: "Stale" }, 2);
+    expect(stale.status).toBe(409);
+
+    expect(db.prepare("SELECT name, revision, structured_metadata FROM automation_rules WHERE id = ?").get(RULE_ID))
+      .toEqual({ name: "Renamed", revision: 3, structured_metadata: metadata });
+    expect(readFiles()).toEqual(files);
+    expect(readProjection()).toEqual(projection);
+  });
+
+  it("clears the previous UI when the editor replaces the project with logic alone", async () => {
+    expect((await put(workingProject(), 1)).status).toBe(200);
+    expect(readProjection().compiled_ui).toContain("ui-v1");
+    const files = [{ path: "logic/index.ts", content: `export default function run() { log.info("logic-only"); }` }];
+
+    const saved = await putAutomation({ project: { logicEntry: "logic/index.ts", uiEntry: null, files } }, 2);
+    expect(saved.status).toBe(200);
+    expect(readFiles()).toEqual(files);
+    expect(readProjection()).toMatchObject({
+      compiled_js: expect.stringContaining("logic-only"), ui_source: null, compiled_ui: null,
+    });
+  });
+
   // The core guarantee: a failed compile is a no-op, not a partial write.
   it.each([
     [
