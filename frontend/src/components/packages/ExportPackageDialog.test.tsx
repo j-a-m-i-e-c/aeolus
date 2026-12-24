@@ -1,7 +1,7 @@
 // frontend/src/components/packages/ExportPackageDialog.test.tsx — export sets package
 // metadata first when there is none, and exports exactly the revision it holds.
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 
 const api = vi.hoisted(() => ({
   fetchPackageMetadata: vi.fn(),
@@ -88,6 +88,36 @@ describe("ExportPackageDialog", () => {
     expect(await screen.findByText("Exported com.example.water-1.0.0.aeolus-project.json from revision 6.")).toBeInTheDocument();
     expect(api.exportPackage).toHaveBeenCalledWith("a1", 6);
     expect(api.downloadText).toHaveBeenCalledWith("{doc}", "com.example.water-1.0.0.aeolus-project.json");
+  });
+
+  it("locks the submitted metadata until the save settles, then keeps it editable on failure", async () => {
+    api.fetchPackageMetadata.mockResolvedValue(METADATA);
+    let rejectSave!: (error: Error) => void;
+    api.savePackageMetadata.mockReturnValueOnce(new Promise((_, reject) => { rejectSave = reject; }));
+    open();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit metadata" }));
+    fireEvent.change(field("Package name"), { target: { value: "Reservoir" } });
+    const save = screen.getByRole("button", { name: "Save metadata" });
+    act(() => { save.click(); save.click(); });
+    expect(field("Package name")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Add role" })).toBeDisabled();
+    rejectSave(new Error("No response"));
+    expect(await screen.findByText("No response")).toBeInTheDocument();
+    expect(field("Package name")).toBeEnabled();
+    expect(field("Package name")).toHaveValue("Reservoir");
+    expect(api.savePackageMetadata).toHaveBeenCalledOnce();
+  });
+
+  it("reports a failed browser download without announcing success or exporting again", async () => {
+    api.fetchPackageMetadata.mockResolvedValue(METADATA);
+    api.exportPackage.mockResolvedValue({ text: "{doc}", filename: "demo.json", revision: 5 });
+    api.downloadText.mockImplementationOnce(() => { throw new Error("Download unavailable"); });
+    open();
+    const download = await screen.findByRole("button", { name: "Download package" });
+    act(() => { download.click(); download.click(); });
+    expect(await screen.findByText("Download unavailable")).toBeInTheDocument();
+    expect(screen.queryByText(/Exported demo/)).toBeNull();
+    expect(api.exportPackage).toHaveBeenCalledOnce();
   });
 
   it("shows the server's metadata problems, and a stale revision as a reason to reopen", async () => {

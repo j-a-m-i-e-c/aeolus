@@ -37,6 +37,14 @@ interface SnippetGroup {
   snippets: Snippet[];
 }
 
+function validGroup(group: SnippetGroup): boolean {
+  return typeof group?.category === "string" && typeof group.icon === "string" &&
+    Array.isArray(group.snippets) && group.snippets.every(item =>
+      typeof item?.id === "string" && typeof item.name === "string" &&
+      typeof item.code === "string" && typeof item.description === "string",
+    );
+}
+
 interface SnippetPickerProps {
   onInsert: (code: string) => void;
   onClose?: () => void;
@@ -202,40 +210,32 @@ export function SnippetPicker({ onInsert, onClose, mode, title = "Snippets" }: S
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
+    const request = new AbortController();
+    const { signal } = request;
     setLoading(true);
-    (async () => {
+
+    async function loadSnippets() {
+      const local = mode === "ui" ? UI_SNIPPETS : [];
+      let next = local;
       try {
-        const url = mode === "ui"
-          ? `${API_URL}/api/automations/snippets?mode=ui`
-          : `${API_URL}/api/automations/snippets`;
-        const res = await authFetch(url);
-        if (!res.ok) {
-          // Fallback to hardcoded UI snippets if API fails
-          if (mode === "ui" && !cancelled) {
-            setGroups(UI_SNIPPETS);
-            setExpanded(new Set([UI_SNIPPETS[0].category]));
-          }
-          return;
-        }
-        const data: SnippetGroup[] = await res.json();
-        if (!cancelled) {
-          // For UI mode, merge API results with hardcoded UI snippets
-          const finalGroups = mode === "ui" ? [...UI_SNIPPETS, ...data] : data;
-          setGroups(finalGroups);
-          if (finalGroups.length > 0) setExpanded(new Set([finalGroups[0].category]));
+        const query = mode === "ui" ? "?mode=ui" : "";
+        const response = await authFetch(`${API_URL}/api/automations/snippets${query}`, { signal });
+        if (signal.aborted) return;
+        if (response.ok) {
+          const data: SnippetGroup[] = await response.json();
+          if (Array.isArray(data)) next = [...local, ...data.filter(validGroup)];
         }
       } catch {
-        // Fallback to hardcoded UI snippets if API fails
-        if (mode === "ui" && !cancelled) {
-          setGroups(UI_SNIPPETS);
-          setExpanded(new Set([UI_SNIPPETS[0].category]));
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
+        // Use only this mode's built-in snippets if the remote list fails.
       }
-    })();
-    return () => { cancelled = true; };
+      if (signal.aborted) return;
+      setGroups(next);
+      setExpanded(new Set(next.length ? [next[0].category] : []));
+      setLoading(false);
+    }
+
+    void loadSnippets();
+    return () => request.abort();
   }, [mode]);
 
   const filtered = useMemo(() => {

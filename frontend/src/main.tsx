@@ -2,7 +2,7 @@ import * as React from "react";
 import * as ReactDOM from "react-dom";
 import { createRoot } from "react-dom/client";
 import * as jsxRuntime from "react/jsx-runtime";
-import { BrowserRouter } from "react-router-dom";
+import { BrowserRouter, type NavigateOptions, type To } from "react-router-dom";
 import App from "./App";
 import { bindDashboardSession } from "./lib/dashboard-session";
 // Self-hosted fonts (no Google Fonts CDN) — keeps the app fully local/offline.
@@ -30,6 +30,15 @@ window.__AEOLUS_EXTERNALS__ = {
   "react-dom": ReactDOM,
   "react/jsx-runtime": jsxRuntime,
 };
+
+// BrowserRouter's declarative navigation is synchronous. React Router also
+// types the async data router here. Remove this overload if switching routers.
+declare module "react-router" {
+  interface NavigateFunction {
+    (to: To, options?: NavigateOptions): void;
+    (delta: number): void;
+  }
+}
 
 const unbindSession = bindDashboardSession();
 if (import.meta.hot) import.meta.hot.dispose(unbindSession);

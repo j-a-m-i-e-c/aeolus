@@ -61,9 +61,10 @@ export function DataExplorer() {
   // the last-viewed collection detail instead of the collections list.
   useEffect(() => {
     selectCollection(null);
-    fetchStats();
-    fetchCollections();
-    fetchSharedStateBuckets();
+    // The store owns the requests, including their error and staleness checks.
+    void fetchStats();
+    void fetchCollections();
+    void fetchSharedStateBuckets();
   }, [selectCollection, fetchStats, fetchCollections, fetchSharedStateBuckets]);
 
   // Determine storage warning level

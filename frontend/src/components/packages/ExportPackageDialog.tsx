@@ -5,6 +5,7 @@
 // advances it. Export asks for exactly the revision this dialog holds, so a project that
 // changed meanwhile is refused instead of exporting source nobody looked at.
 import { useEffect, useId, useState } from "react";
+import { usePendingAction } from "../../hooks/usePendingAction";
 import { Plus, Trash2 } from "lucide-react";
 import {
   downloadText,
@@ -143,7 +144,7 @@ export function ExportPackageDialog({ automationId, automationName, revision: in
   const [metadata, setMetadata] = useState<PackageMetadataRecord | null | undefined>(undefined);
   const [revision, setRevision] = useState(initialRevision);
   const [draft, setDraft] = useState<MetadataDraft | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { pending: busy, run } = usePendingAction();
   const [outcome, setOutcome] = useState<Outcome>(null);
 
   useEffect(() => {
@@ -158,36 +159,30 @@ export function ExportPackageDialog({ automationId, automationName, revision: in
     return () => { live = false; };
   }, [automationId, automationName]);
 
-  const save = async () => {
+  const save = () => {
     if (!draft) return;
-    setBusy(true);
-    setOutcome(null);
-    try {
+    run(async () => {
+      setOutcome(null);
       const saved = await savePackageMetadata(automationId, revision, declarationsOf(draft));
       setRevision(saved.revision);
       setMetadata(saved);
       setDraft(null);
       setOutcome({ tone: "ok", message: `Package metadata saved (revision ${saved.revision}).` });
       onChanged?.();
-    } catch (error) {
+    }, (error) => {
       setOutcome(outcomeOf(error, "The package metadata could not be saved"));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
-  const download = async () => {
-    setBusy(true);
-    setOutcome(null);
-    try {
+  const download = () => {
+    run(async () => {
+      setOutcome(null);
       const exported = await exportPackage(automationId, revision);
       downloadText(exported.text, exported.filename);
       setOutcome({ tone: "ok", message: `Exported ${exported.filename} from revision ${exported.revision}.` });
-    } catch (error) {
+    }, (error) => {
       setOutcome(outcomeOf(error, "The package could not be exported"));
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const editing = draft !== null;
@@ -215,7 +210,9 @@ export function ExportPackageDialog({ automationId, automationName, revision: in
         {editing && (
           <>
             {!metadata && <Notice tone="info">Set the package identity before exporting. Saving it changes the project revision.</Notice>}
-            <MetadataForm draft={draft} onChange={setDraft} />
+            <fieldset disabled={busy} className="min-w-0">
+              <MetadataForm draft={draft} onChange={setDraft} />
+            </fieldset>
           </>
         )}
         {!editing && metadata && (

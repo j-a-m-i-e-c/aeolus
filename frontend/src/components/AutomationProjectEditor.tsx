@@ -15,6 +15,7 @@ import {
   WandSparkles,
   X,
 } from "lucide-react";
+import { usePendingAction } from "../hooks/usePendingAction";
 import { EndpointsPanel, type EndpointsPanelProps } from "./endpoints/EndpointsPanel";
 import { EventsPanel } from "./events/EventsPanel";
 import type { BindingsProps } from "./events/BindingsSection";
@@ -230,6 +231,32 @@ function ApiReference({ mode, liveState }: { mode: AuthoringSurface; liveState: 
         </div>
       </div>
     </div>
+  );
+}
+
+// A formatter may finish after the editor switches files. Key this control to
+// the model so a late rejection can only report against the file that ran it.
+function FormatButton({ format }: { format: () => Promise<void> | undefined }) {
+  const { pending, run } = usePendingAction();
+  const [failed, setFailed] = useState(false);
+  const onClick = () => {
+    run(async () => {
+      setFailed(false);
+      await format();
+    }, () => setFailed(true));
+  };
+  return (
+    <>
+      <button
+        onClick={onClick}
+        disabled={pending}
+        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[10px] font-medium text-[#7E8A98] hover:text-[#C3CDD7] hover:bg-[#171E28] transition-colors disabled:opacity-50"
+        title="Format current file"
+      >
+        <WandSparkles size={12} /> Format
+      </button>
+      {failed && <span role="alert" className="text-xs text-[#FCA5A5]">Could not format this file.</span>}
+    </>
   );
 }
 
@@ -542,13 +569,10 @@ export function AutomationProjectEditor({
           >
             <BookOpen size={12} /> API
           </button>
-          <button
-              onClick={() => editorRef.current?.getAction("editor.action.formatDocument")?.run()}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[10px] font-medium text-[#7E8A98] hover:text-[#C3CDD7] hover:bg-[#171E28] transition-colors"
-              title="Format current file"
-            >
-              <WandSparkles size={12} /> Format
-            </button>
+          <FormatButton
+            key={automationProjectModelUri(projectKey, activeFile.path)}
+            format={() => editorRef.current?.getAction("editor.action.formatDocument")?.run()}
+          />
         </div>
       </div>
 

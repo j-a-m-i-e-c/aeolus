@@ -52,10 +52,31 @@ describe("SnippetPicker", () => {
     expect(screen.getByText("Loading snippets…")).toBeInTheDocument();
   });
 
+  it("retires the old request on mode change and clears its snippets on failure", async () => {
+    mockAuthFetch.mockResolvedValueOnce({ ok: true, json: async () => MOCK_SNIPPETS })
+      .mockRejectedValueOnce(new Error("offline"));
+    const { rerender, unmount } = render(<SnippetPicker onInsert={onInsert} mode="ui" />);
+    expect(await screen.findByText("Status Card")).toBeInTheDocument();
+    rerender(<SnippetPicker onInsert={onInsert} mode="logic" />);
+    await waitFor(() => expect(screen.queryByText("Loading snippets…")).toBeNull());
+    expect(screen.queryByText("Status Card")).toBeNull();
+    expect(mockAuthFetch.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(mockAuthFetch.mock.calls[1][1].signal.aborted).toBe(false);
+    unmount();
+    expect(mockAuthFetch.mock.calls[1][1].signal.aborted).toBe(true);
+  });
+
   it("fetches snippets from the API and displays groups", async () => {
     renderWithLogicMode();
     await waitFor(() => expect(screen.getByText("MQTT")).toBeInTheDocument());
     expect(screen.getByText("Devices")).toBeInTheDocument();
+  });
+
+  it("ignores malformed groups without dropping valid snippets", async () => {
+    mockAuthFetch.mockResolvedValue({ ok: true, json: async () => [null, { ...MOCK_SNIPPETS[0], snippets: [null] }, ...MOCK_SNIPPETS] });
+    render(<SnippetPicker onInsert={onInsert} mode="logic" />);
+    expect(await screen.findByText("Publish")).toBeInTheDocument();
+    expect(screen.getAllByText("MQTT")).toHaveLength(1);
   });
 
   it("first group is expanded by default showing its snippets", async () => {

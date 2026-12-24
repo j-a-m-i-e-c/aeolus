@@ -33,7 +33,7 @@ export function SharedStateExplorer() {
   const [expandedBucket, setExpandedBucket] = useState<string | null>(null);
 
   useEffect(() => {
-    fetchBuckets();
+    void fetchBuckets();
   }, [fetchBuckets]);
 
   const handleToggle = (bucketName: string) => {
@@ -43,7 +43,7 @@ export function SharedStateExplorer() {
     } else {
       setExpandedBucket(bucketName);
       selectBucket(bucketName);
-      fetchEntries(bucketName);
+      void fetchEntries(bucketName);
     }
   };
 

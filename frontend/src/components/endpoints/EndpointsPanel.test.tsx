@@ -224,7 +224,7 @@ describe("source and publication", () => {
     expect(await routes.findByText("api/routes.json", { selector: "div" })).toBeInTheDocument();
     expect(routes.getByText(/"handler": "getTank"/)).toBeInTheDocument();
     fireEvent.click(routes.getByRole("button", { name: "Copy example api/handlers.ts" }));
-    await waitFor(() => expect(clip.copyTextToClipboard).toHaveBeenCalledWith(expect.stringContaining("export function getTank")));
+    await waitFor(() => expect(clip.copyTextToClipboard).toHaveBeenCalledWith(expect.stringContaining("export function getTank"), expect.any(AbortSignal)));
     expect(await routes.findByText("Copied")).toBeInTheDocument();
     expect(screen.getByText("Create the API with a slug first.")).toBeInTheDocument();
     expect((await region("Access")).getByText(/Publish the API before granting access/)).toBeInTheDocument();
@@ -236,7 +236,7 @@ describe("source and publication", () => {
     clip.copyTextToClipboard.mockRejectedValue(new Error("denied"));
     show();
     fireEvent.click(await screen.findByRole("button", { name: "Copy example api/routes.json" }));
-    expect(await screen.findByText(/Copy failed/)).toBeInTheDocument();
+    expect(await screen.findByText(/Copy failed/)).toHaveAttribute("role", "status");
   });
 
   it("asks for confirmation before unpublishing, and says grants are revoked for good", async () => {
@@ -453,7 +453,7 @@ describe("clients and keys", () => {
     expect(reveal.getByLabelText("API key")).toHaveValue(SECRET);
     expect(reveal.getByText(/cannot be shown again/)).toBeInTheDocument();
     fireEvent.click(reveal.getByRole("button", { name: "Copy API key" }));
-    await waitFor(() => expect(clip.copyTextToClipboard).toHaveBeenCalledWith(SECRET));
+    await waitFor(() => expect(clip.copyTextToClipboard).toHaveBeenCalledWith(SECRET, expect.any(AbortSignal)));
     fireEvent.click(reveal.getByRole("button", { name: "I have saved the key" }));
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -566,6 +566,18 @@ describe("calling the API", () => {
     env.API_URL = "https://aeolus.example";
     show();
     expect(await screen.findByText(/Served over HTTPS/)).toBeInTheDocument();
+  });
+
+  it("does not start a competing document read, and allows retry after rejection", async () => {
+    let reject!: (error: Error) => void;
+    api.fetchOpenApiDocument.mockReturnValueOnce(new Promise((_, rejectRead) => { reject = rejectRead; }));
+    show();
+    const generate = await screen.findByRole("button", { name: "Generate document" });
+    act(() => { generate.click(); generate.click(); });
+    expect(api.fetchOpenApiDocument).toHaveBeenCalledOnce();
+    reject(new Error("Document unavailable"));
+    expect(await screen.findByText("Document unavailable")).toBeInTheDocument();
+    expect(generate).toBeEnabled();
   });
 
   it("generates and offers the OpenAPI document of the snapshot", async () => {

@@ -1,10 +1,10 @@
 // frontend/src/components/endpoints/ui.tsx — small presentational pieces shared by the
 // Endpoints section: section frames, buttons, status pills, copy and confirmation.
 
-import { useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, type ComponentProps, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Check, Copy } from "lucide-react";
-import { copyTextToClipboard } from "../../lib/clipboard";
+import { useClipboardCopy } from "../../hooks/useClipboardCopy";
 import type { StatusTone } from "./endpoint-format";
 
 export function Section({ title, hint, actions, children }: { title: string; hint?: ReactNode; actions?: ReactNode; children: ReactNode }) {
@@ -55,24 +55,18 @@ export function Pill({ tone, children }: { tone: StatusTone; children: ReactNode
 }
 
 export function CopyButton({ text, label }: { text: string; label: string }) {
-  const [copied, setCopied] = useState<"yes" | "failed" | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const copy = async () => {
-    try {
-      await copyTextToClipboard(text);
-      setCopied("yes");
-    } catch {
-      setCopied("failed");
-    }
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setCopied(null), 2000);
-  };
+  const values = useMemo(() => ({ text }), [text]);
+  const { copy, copied, copying, failed } = useClipboardCopy(values, 2000);
   return (
-    <Button onClick={copy} aria-label={label} title={label}>
-      {copied === "yes" ? <Check size={11} className="text-[#86EFAC]" /> : <Copy size={11} />}
-      {copied === "yes" ? "Copied" : copied === "failed" ? "Copy failed: select and copy by hand" : "Copy"}
-    </Button>
+    <>
+      <Button onClick={() => copy("text")} disabled={copying} aria-label={label} title={label}>
+        {copied ? <Check size={11} className="text-[#86EFAC]" /> : <Copy size={11} />}
+        {copied ? "Copied" : failed ? "Failed" : "Copy"}
+      </Button>
+      <span role="status" className="sr-only">
+        {failed ? "Copy failed. Select the text and copy it manually." : copied ? "Copy complete." : ""}
+      </span>
+    </>
   );
 }
 

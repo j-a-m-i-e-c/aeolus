@@ -1,6 +1,7 @@
 // frontend/src/pages/LoginPage.tsx — Login page with Aeolus design system
 
 import { useState, type FormEvent } from "react";
+import { usePendingAction } from "../hooks/usePendingAction";
 import { useAuthStore } from "../store/auth-store";
 
 export function LoginPage() {
@@ -8,10 +9,10 @@ export function LoginPage() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const { pending: submitting, run } = usePendingAction();
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
+  function handleSubmit(event: FormEvent) {
+    event.preventDefault();
     setError(null);
 
     if (!username.trim()) {
@@ -23,17 +24,14 @@ export function LoginPage() {
       return;
     }
 
-    setSubmitting(true);
-    try {
+    run(async () => {
       await login(username, password);
       // Navigate to dashboard after successful login so the user doesn't land
       // on a stale URL (e.g. /security) they may not have access to.
       window.history.replaceState(null, "", "/dashboard");
-    } catch (err) {
+    }, (err) => {
       setError(err instanceof Error ? err.message : "Login failed");
-    } finally {
-      setSubmitting(false);
-    }
+    });
   }
 
   return (
@@ -52,12 +50,13 @@ export function LoginPage() {
 
         {/* Login Card */}
         <form
+          aria-busy={submitting}
           onSubmit={handleSubmit}
           className="bg-[#121821] rounded-2xl p-6 border border-[#2A3441] shadow-lg"
         >
           {/* Error Message */}
           {error && (
-            <div className="mb-4 px-3 py-2 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/20 text-[#EF4444] text-sm">
+            <div role="alert" className="mb-4 px-3 py-2 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/20 text-[#EF4444] text-sm">
               {error}
             </div>
           )}
