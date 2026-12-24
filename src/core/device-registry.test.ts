@@ -57,6 +57,27 @@ describe("DeviceRegistry — unit tests", () => {
     expect(registry.getById(remote.deviceId)?.state).toMatchObject({ data: { level: 12 }, stale: false });
   });
 
+  it("isolates overlapping registration watches and ignores routine telemetry", () => {
+    const event = { deviceId: "a", deviceType: "light" as const, integration: "hue",
+      topic: "connector/hue/a", state: {}, timestamp: Date.now(), connectorInstanceId: "first" };
+    registry.upsert(event);
+    const first = registry.watchRegistrations();
+    registry.upsert({ ...event, state: { brightness: 42 } });
+    expect(first.changed("a")).toBe(false);
+    registry.upsert({ ...event, connectorInstanceId: "second" });
+    const second = registry.watchRegistrations();
+    expect(first.changed("a")).toBe(true);
+    expect(second.changed("a")).toBe(false);
+    first.stop();
+    first.stop();
+    registry.upsert({ ...event, deviceId: "b" });
+    registry.remove("a");
+    expect(first.changed("b")).toBe(false);
+    expect(second.changed("b")).toBe(true);
+    expect(second.changed("a")).toBe(true);
+    second.stop();
+  });
+
   describe("remove", () => {
     it("removes an existing device and returns true", () => {
       registry.upsert({

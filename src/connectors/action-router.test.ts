@@ -58,14 +58,21 @@ function createMockInstance(connectorType: string, connector: Connector, id = "i
 
 describe("ActionRouter", () => {
   let instances: Map<string, ManagedInstance>;
-  let deviceRegistry: { getById: ReturnType<typeof vi.fn>; getRegistration: () => symbol };
+  let deviceRegistry: {
+    getById: ReturnType<typeof vi.fn>;
+    getRegistration: () => symbol;
+    watchRegistrations: DeviceRegistry["watchRegistrations"];
+  };
   let connectorRegistry: { getModule: ReturnType<typeof vi.fn> };
   let emitDeviceEvent: (device: Device) => void;
   let router: ActionRouter;
 
   beforeEach(() => {
     instances = new Map();
-    deviceRegistry = { getById: vi.fn(), getRegistration: vi.fn().mockReturnValue(Symbol()) };
+    deviceRegistry = {
+      getById: vi.fn(), getRegistration: vi.fn().mockReturnValue(Symbol()),
+      watchRegistrations: () => ({ changed: () => false, stop: vi.fn() }),
+    };
     connectorRegistry = { getModule: vi.fn().mockReturnValue(null) };
     emitDeviceEvent = vi.fn();
     router = new ActionRouter(
@@ -511,14 +518,16 @@ describe("ActionRouter", () => {
       expect(emitDeviceEvent).toHaveBeenCalled();
     });
 
-    it("handles rename action when re-discovery fails", async () => {
+    it.each([new Error("discovery failed"), null])("preserves a rename when re-discovery rejects with %s", async failure => {
+      const watch = deviceRegistry.watchRegistrations();
+      deviceRegistry.watchRegistrations = () => watch;
       const device = createMockDevice();
       deviceRegistry.getById.mockReturnValue(device);
       const connector = createMockConnector({
         getActionCatalog: vi.fn().mockReturnValue([
           { type: "rename", label: "Rename", description: "Rename device", params: {} },
         ]),
-        discoverDevices: vi.fn().mockRejectedValue(new Error("discovery failed")),
+        discoverDevices: vi.fn().mockRejectedValue(failure),
       });
       instances.set("inst-1", createMockInstance("test-connector", connector));
 
@@ -526,6 +535,7 @@ describe("ActionRouter", () => {
         type: "rename", deviceId: "test-device-1", params: { name: "Renamed" },
       });
       expect(result.success).toBe(true); // still succeeds
+      expect(watch.stop).toHaveBeenCalledTimes(1);
     });
 
     it("catches connector.execute error and returns failure", async () => {
