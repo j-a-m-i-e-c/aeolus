@@ -278,6 +278,30 @@ describe("AutomationPane — setup mode", () => {
     }
   });
 
+  it("keeps the editor and its local draft when a save completes after an account mismatch", async () => {
+    const previous = useAuthStore.getState();
+    const remove = vi.spyOn(draftStorage, "deleteAutomationDraft").mockResolvedValue();
+    try {
+      const user = { id: "author", username: "mock", role: "admin" as const, groupId: null };
+      useAuthStore.setState({ user, isAuthenticated: true, accountChanged: false });
+      await createDraft();
+      let finish!: (res: Response) => void;
+      mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+      fireEvent.click(screen.getByText("Save Automation"));
+      expect(lastCallWithMethod("POST")).toBeTruthy();
+      // The refresh conflict retires the session while retaining the original editor and user.
+      act(() => useAuthStore.setState({ session: Symbol(), accountChanged: true }));
+      await act(async () => finish(jsonResponse({ success: true, id: "created", revision: 1 })));
+      expect(updatePaneConfig).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+      expect(screen.getByDisplayValue("Heat")).toBeInTheDocument();
+    } finally {
+      cleanup();
+      remove.mockRestore();
+      useAuthStore.setState(previous, true);
+    }
+  });
+
   it("does not replace a reopened setup editor or delete its draft on a late confirmation", async () => {
     const remove = vi.spyOn(draftStorage, "deleteAutomationDraft").mockResolvedValue();
     try {

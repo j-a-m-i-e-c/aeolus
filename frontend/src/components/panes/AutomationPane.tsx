@@ -41,6 +41,8 @@ import { createMutationId } from "../../lib/mutation-id";
 import type { PaneConfig } from "../../types/dashboard";
 
 import { reserveDraftKey, useAutomationDraft } from "../../hooks/useAutomationDraft";
+import { isAutomationSaveReceipt } from "../../lib/automation-save";
+import { canRecoverDraft } from "../../lib/draft-access";
 import { AutomationDraftBanner } from "../AutomationDraftBanner";
 import { API_URL, PUBLIC_DEMO } from "../../lib/env";
 import { CAPTURE_MODE } from "../../lib/capture-mode";
@@ -153,9 +155,14 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
   /** The project as loaded, to tell the Endpoints view about unsaved edits. */
   const savedProjectJson = useRef<string | null>(null);
   const draftKey = `${userId}:pane:${ruleId || paneId || "new"}`;
-  const draftPayload = { name, topic: triggerTopic, triggerType, cronExpression, project: projectSource };
+  const draftPayload = { name, topic: triggerTopic, triggerType, cronExpression, project: projectSource,
+    ...(!ruleId && !isAdmin && paneTabId ? { ownerTabId: paneTabId } : {}),
+  };
+  const checkDraft = useCallback((saved: { ownerTabId?: string }) =>
+    canRecoverDraft(userId, ruleId, saved.ownerTabId, paneTabId), [userId, ruleId, paneTabId]);
   const draft = useAutomationDraft({
     key: draftKey,
+    confirmAccess: checkDraft,
     enabled: !isPublicVisitor && mode !== "status",
     payload: draftPayload,
     restore: (saved) => {
@@ -322,17 +329,20 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
     // A token refresh preserves ownership. Logout permanently ends it, even
     // if the same account logs back in before the response arrives.
     const unsubscribe = useAuthStore.subscribe((state, previous) => {
-      if (state.user?.id !== previous.user?.id || (previous.isAuthenticated && !state.isAuthenticated)) {
+      if (state.session !== previous.session || state.user?.id !== previous.user?.id ||
+          state.user?.role !== previous.user?.role ||
+          state.user?.groupId !== previous.user?.groupId || (previous.isAuthenticated && !state.isAuthenticated)) {
         owner.release();
       }
     });
     try {
+      const revision = serverRevisionAtOpen.current;
       const mutationId = editing ? createMutationId() : null;
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (mutationId) {
         localMutationIds.current.add(mutationId);
         headers["X-Aeolus-Mutation-Id"] = mutationId;
-        headers["If-Match"] = `"${serverRevisionAtOpen.current}"`;
+        headers["If-Match"] = `"${revision}"`;
       }
       const url = `${API_URL}/api/automations`;
       const res = await authFetch(editing ? `${url}/${ruleId}` : url, {
@@ -367,11 +377,7 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
         }
         throw new Error("Save unconfirmed");
       }
-      if (data?.success !== true || typeof data.id !== "string" || !data.id.trim() ||
-          !Number.isSafeInteger(data.revision) || data.revision < 1 ||
-          (editing && (data.id !== ruleId || data.revision <= serverRevisionAtOpen.current!))) {
-        throw new Error("Save unconfirmed");
-      }
+      if (!isAutomationSaveReceipt(data, editing ? ruleId : null, revision)) throw new Error("Save unconfirmed");
 
       const newer = draft.markSaved(draftPayload, `${userId}:pane:${data.id}`);
       if (newer) {
@@ -723,6 +729,7 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
           conflict={draft.recovery.baseline !== draft.serverBaseline}
           onRestore={draft.recover} onDiscard={draft.discardRecovery} />}
         {draft.savedAt && !draft.recovery && <div role="status" className="text-[10px] text-[#73D99A]">Local recovery draft saved {new Date(draft.savedAt).toLocaleTimeString()}</div>}
+        {draft.accessError && <div role="alert" className="text-xs text-amber-400">Could not confirm access to local drafts. Reopen the editor to check again.</div>}
         {draft.storageError && <div role="alert" className="text-xs text-amber-400">Local draft storage unavailable. Save or copy your changes before leaving.</div>}
         <div className="flex-1 min-h-0">
           <DeferredProjectEditor

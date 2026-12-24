@@ -33,7 +33,9 @@ async function transaction<R>(mode: IDBTransactionMode, operation: (store: IDBOb
   });
 }
 
-export function readAutomationDraft<T>(key: string): Promise<DraftSnapshot<T> | undefined> {
+export async function readAutomationDraft<T>(key: string): Promise<DraftSnapshot<T> | undefined> {
+  // A grant change may reopen the editor before its previous write commits.
+  await queued.get(key);
   return transaction("readonly", (store, done) => {
     const req = store.get(key);
     req.onsuccess = () => done(req.result as DraftSnapshot<T> | undefined);
@@ -52,6 +54,32 @@ function sequence(key: string, operation: () => Promise<void>): Promise<void> {
 export function putAutomationDraft<T>(draft: DraftSnapshot<T>): Promise<void> {
   return sequence(draft.key, () => transaction("readwrite", (store, done) => { store.put(draft); done(); }));
 }
-export function deleteAutomationDraft(key: string): Promise<void> {
-  return sequence(key, () => transaction("readwrite", (store, done) => { store.delete(key); done(); }));
+/** Another browser tab can have a newer recovery point for this same editor. */
+export function putDraftIfNewer<T>(draft: DraftSnapshot<T>, onlyIfEmpty = false): Promise<void> {
+  return sequence(draft.key, () => transaction("readwrite", (store, done) => {
+    const read = store.get(draft.key);
+    read.onsuccess = () => {
+      if (!read.result || (!onlyIfEmpty && read.result.savedAt < draft.savedAt)) store.put(draft);
+      done();
+    };
+  }));
+}
+// A late save or discard must not remove another tab's replacement. Compare
+// and delete inside one IndexedDB transaction, including timestamp ties.
+export function deleteAutomationDraft(key: string, expected?: DraftSnapshot<unknown> | null): Promise<void> {
+  if (expected === null) return Promise.resolve();
+  return sequence(key, () => transaction("readwrite", (store, done) => {
+    if (expected === undefined) {
+      store.delete(key);
+      done();
+      return;
+    }
+    const read = store.get(key);
+    read.onsuccess = () => {
+      const current = read.result as DraftSnapshot<unknown> | undefined;
+      if (expected.key === key && current?.savedAt === expected.savedAt && current.baseline === expected.baseline &&
+          JSON.stringify(current.payload) === JSON.stringify(expected.payload)) store.delete(key);
+      done();
+    };
+  }));
 }
