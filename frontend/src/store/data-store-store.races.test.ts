@@ -1,0 +1,313 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAuthStore } from "./auth-store";
+import { useDataStoreStore, type DataRecord } from "./data-store-store";
+
+vi.mock("../lib/env", () => ({ API_URL: "http://fixture.invalid" }));
+
+const state = useDataStoreStore.getState;
+const row = (collection: string, id: number): DataRecord => ({
+  collection, id, timestamp: id, payload: { id }, tags: {},
+});
+const entry = (key: string, value: number) => ({ key, value, updatedAt: value });
+
+// Request and response order can be varied independently without clocks or sleeps.
+function deferredResponse() {
+  let send!: (response: Response) => void;
+  const promise = new Promise<Response>((resolve) => { send = resolve; });
+  vi.mocked(fetch).mockReturnValueOnce(promise);
+  return (data: unknown, status = 200) => send(new Response(JSON.stringify(data), { status }));
+}
+
+beforeEach(() => {
+  vi.stubGlobal("fetch", vi.fn());
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
+  useDataStoreStore.setState(useDataStoreStore.getInitialState(), true);
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe.each([
+  ["fetchRecords", "records", "recordsTotal", "recordsLoading"],
+  ["fetchChartRecords", "chartRecords", "chartTotal", "chartLoading"],
+] as const)("%s response ownership", (read, rows, total, loading) => {
+  it("keeps the second selection even if the first response arrives last", async () => {
+    const a = deferredResponse();
+    const b = deferredResponse();
+    state().selectCollection("a");
+    const first = state()[read]("a");
+    state().selectCollection("b");
+    const second = state()[read]("b");
+    b({ records: [row("b", 2)], total: 2 });
+    await second;
+    a({ records: [row("a", 1)], total: 8 });
+    await first;
+    state().addRealtimeRecord("b", row("b", 3));
+    expect(state()[rows]).toEqual([row("b", 3), row("b", 2)]);
+    expect(state()[total]).toBe(3);
+    expect(state()[loading]).toBe(false);
+  });
+
+  it("invalidates A → B → A before a replacement effect runs", async () => {
+    const old = deferredResponse();
+    state().selectCollection("a");
+    const pending = state()[read]("a");
+    state().selectCollection("b");
+    state().selectCollection("a");
+    const afterSelection = state();
+    old({ records: [row("a", 1)], total: 8 });
+    await pending;
+    expect(afterSelection[loading]).toBe(false);
+    expect(state()[rows]).toEqual([]);
+    expect(state()[total]).toBe(0);
+  });
+
+  it("keeps the latest query's loading state and ignores stale errors and successes", async () => {
+    const older = deferredResponse();
+    const failed = deferredResponse();
+    const latest = deferredResponse();
+    state().selectCollection("a");
+    const first = state()[read]("a", { from: 1 });
+    const second = state()[read]("a", { tags: { kind: "old" } });
+    const third = state()[read]("a", { tags: { kind: "new" } });
+    older({ records: [row("a", 1)], total: 9 });
+    await first;
+    const afterFirst = state();
+    latest({ records: [row("a", 3)], total: 3 });
+    await third;
+    failed({ error: "superseded" }, 500);
+    await second;
+    expect(afterFirst[loading]).toBe(true);
+    expect(afterFirst[rows]).toEqual([]);
+    expect(state()[rows]).toEqual([row("a", 3)]);
+    expect(state()[total]).toBe(3);
+    expect(state()[loading]).toBe(false);
+  });
+
+  it("does not repopulate a deleted collection", async () => {
+    const respond = deferredResponse();
+    state().selectCollection("a");
+    const pending = state()[read]("a");
+    state().addRealtimeRecord("a", row("a", 2));
+    state().removeCollection("a");
+    const afterDelete = state();
+    respond({ records: [row("a", 1)], total: 1 });
+    await pending;
+    expect(afterDelete[loading]).toBe(false);
+    expect(state().selectedCollection).toBeNull();
+    expect(state().latestRecordByCollection.a).toBeUndefined();
+    expect(state()[rows]).toEqual([]);
+    expect(state()[total]).toBe(0);
+  });
+
+  it("merges new rows received while loading without counting overlapping IDs twice", async () => {
+    const respond = deferredResponse();
+    state().selectCollection("a");
+    const pending = state()[read]("a");
+    state().addRealtimeRecord("a", row("a", 2));
+    state().addRealtimeRecord("a", row("a", 3));
+    respond({ records: [row("a", 2), row("a", 1)], total: 2 });
+    await pending;
+    expect(state()[rows]).toEqual([row("a", 3), row("a", 2), row("a", 1)]);
+    expect(state()[total]).toBe(3);
+  });
+});
+
+it("invalidates only the table on paging, then both views on range change", async () => {
+  const page = deferredResponse();
+  const chart = deferredResponse();
+  const laterPage = deferredResponse();
+  state().selectCollection("a");
+  const tableRead = state().fetchRecords("a");
+  const chartRead = state().fetchChartRecords("a");
+  state().setRecordsPage(1);
+  const afterPaging = state();
+  const next = state().fetchRecords("a", { offset: 50 });
+  page({ records: [row("a", 3)], total: 1 });
+  chart({ records: [row("a", 4)], total: 82, sampling: { bucketMs: 1, from: 2, to: 4 } });
+  await Promise.all([tableRead, chartRead]);
+  const afterPageAndChart = state();
+  state().setTimeRange("7d");
+  laterPage({ records: [row("a", 1)], total: 80 });
+  await next;
+  expect(afterPaging.recordsLoading).toBe(false);
+  expect(afterPaging.chartLoading).toBe(true);
+  expect(afterPageAndChart.chartTotal).toBe(82);
+  expect(afterPageAndChart.recordsLoading).toBe(true);
+  expect(state()).toMatchObject({
+    records: [], recordsLoading: false, recordsPage: 0, recordsTotal: 0,
+    chartRecords: [], chartLoading: false, chartTotal: 0, chartSampling: null,
+  });
+});
+
+it("retains one live point beyond the sampled range while preserving its buckets", async () => {
+  const respond = deferredResponse();
+  state().selectCollection("a");
+  const pending = state().fetchChartRecords("a");
+  for (const id of [2, 3, 4]) state().addRealtimeRecord("a", row("a", id));
+  respond({ records: [row("a", 2), row("a", 1)], total: 100, sampling: { from: 0, to: 2, bucketMs: 1 } });
+  await pending;
+  expect(state().chartRecords.map((r) => r.id)).toEqual([4, 2, 1]);
+  expect(state().chartTotal).toBe(102);
+});
+
+it("ignores an earlier bucket's late response and a collapsed bucket's late failure", async () => {
+  const a = deferredResponse();
+  const b = deferredResponse();
+  const failed = deferredResponse();
+  state().selectSharedStateBucket("a");
+  const first = state().fetchSharedStateEntries("a");
+  state().selectSharedStateBucket("b");
+  const second = state().fetchSharedStateEntries("b");
+  b([entry("val", 2)]);
+  await second;
+  a([entry("val", 1)]);
+  await first;
+  expect(state().sharedStateEntries).toEqual([entry("val", 2)]);
+  const third = state().fetchSharedStateEntries("b");
+  state().selectSharedStateBucket(null);
+  state().selectSharedStateBucket("b");
+  state().applySharedStateChange({ bucket: "b", key: "val", deleted: false, timestamp: 3, value: 3 });
+  failed({ error: "superseded" }, 500);
+  await third;
+  expect(state().sharedStateEntries).toEqual([entry("val", 3)]);
+});
+
+it("preserves live bucket edits and deletes that overlap its initial snapshot", async () => {
+  const respond = deferredResponse();
+  state().selectSharedStateBucket("b");
+  const pending = state().fetchSharedStateEntries("b");
+  state().applySharedStateChange({ bucket: "b", key: "edited", value: 3, timestamp: 3, deleted: false });
+  state().applySharedStateChange({ bucket: "b", key: "removed", timestamp: 4, deleted: true });
+  respond([entry("edited", 1), entry("removed", 2), entry("other", 1)]);
+  await pending;
+  expect(state().sharedStateEntries).toEqual([entry("edited", 3), entry("other", 1)]);
+});
+
+it("drops pending reads and live data on sign-out even when the same user returns", async () => {
+  const signedIn = { isAuthenticated: true, user: { id: "1", username: "user", role: "user" as const, groupId: null } };
+  useAuthStore.setState(signedIn);
+  state().selectCollection("a");
+  const respond = deferredResponse();
+  const list = deferredResponse();
+  const requests = [state().fetchRecords("a"), state().fetchCollections()];
+  state().addRealtimeRecord("a", row("a", 2));
+  useAuthStore.setState({ accessToken: "refreshed", user: { ...signedIn.user } });
+  const afterRenewal = state();
+  useAuthStore.setState({ user: null, isAuthenticated: false });
+  useAuthStore.setState(signedIn);
+  state().selectCollection("a");
+  respond({ records: [row("a", 1)], total: 1 });
+  list([{ name: "a" }]);
+  await Promise.all(requests);
+  expect(afterRenewal.recordsLoading).toBe(true);
+  expect(state()).toMatchObject({ records: [], recordsTotal: 0, recordsLoading: false, collections: [] });
+  expect(state().latestRecordByCollection.a).toBeUndefined();
+});
+
+it("keeps only matching arrivals when replacing a query with a narrower filter", async () => {
+  state().selectCollection("a");
+  state().addRealtimeRecord("a", row("a", 1));
+  const respond = deferredResponse();
+  const pending = state().fetchRecords("a", { tags: { zone: "west" }, from: 3, to: 6, limit: 2 });
+  const west = (id: number) => ({ ...row("a", id), tags: { zone: "west" } });
+  for (const item of [west(2), row("a", 3), west(5), west(7)]) state().addRealtimeRecord("a", item);
+  respond({ records: [west(4), west(3)], total: 2 });
+  await pending;
+  expect(state().records).toEqual([west(5), west(4)]);
+  expect(state().recordsTotal).toBe(3);
+  expect(state().latestRecordByCollection.a).toEqual(west(7));
+});
+
+it("does not use an old sampled series as the live tail of the next chart", async () => {
+  state().selectCollection("a");
+  useDataStoreStore.setState({
+    chartSampling: { from: 1, to: 4, bucketMs: 1 },
+    chartRecords: [row("a", 4)], chartTotal: 50,
+  });
+  const respond = deferredResponse();
+  const pending = state().fetchChartRecords("a", { from: 5 });
+  state().addRealtimeRecord("a", row("a", 6));
+  state().addRealtimeRecord("a", row("a", 7));
+  respond({ records: [row("a", 5)], total: 1 });
+  await pending;
+  expect(state().chartRecords.map((record) => record.id)).toEqual([7, 6, 5]);
+  expect(state().chartTotal).toBe(3);
+  expect(state().chartSampling).toBeNull();
+});
+
+it("keeps a historical page and the server's count when live samples arrive while it loads", async () => {
+  state().selectCollection("a");
+  state().setRecordsPage(1);
+  const respond = deferredResponse();
+  const pending = state().fetchRecords("a", { offset: 50 });
+  state().addRealtimeRecord("a", row("a", 51));
+  respond({ records: [row("a", 1)], total: 51 });
+  await pending;
+  expect(state().records).toEqual([row("a", 1)]);
+  expect(state().recordsTotal).toBe(51);
+});
+
+it("filters backfills against a relative range and orders the rows by timestamp", async () => {
+  const now = 9_000_000;
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    const at = (id: number, age: number) => ({ ...row("a", id), timestamp: now - age });
+    const table = deferredResponse();
+    const chart = deferredResponse();
+    state().selectCollection("a");
+    const pending = [
+      state().fetchRecords("a", { from: "1h" }),
+      state().fetchChartRecords("a", { from: "1h" }),
+    ];
+    state().addRealtimeRecord("a", at(3, 3_600_001));
+    state().addRealtimeRecord("a", at(4, 120_000));
+    const response = { records: [at(2, 60_000), at(1, 240_000)], total: 2 };
+    table(response);
+    chart(response);
+    await Promise.all(pending);
+    state().addRealtimeRecord("a", at(5, 3_600_000));
+    state().addRealtimeRecord("a", at(6, 3_600_001));
+    const expected = [at(2, 60_000), at(4, 120_000), at(1, 240_000), at(5, 3_600_000)];
+    expect(state()).toMatchObject({ records: expected, chartRecords: expected, chartTotal: 4, recordsTotal: 4 });
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+it("deduplicates a socket row already in the response and repeated arrivals during the next read", async () => {
+  state().selectCollection("a");
+  const first = deferredResponse();
+  const second = deferredResponse();
+  const initial = [state().fetchRecords("a"), state().fetchChartRecords("a")];
+  const snapshot = { records: [row("a", 1)], total: 1 };
+  first(snapshot);
+  second(snapshot);
+  await Promise.all(initial);
+  state().addRealtimeRecord("a", row("a", 1));
+  expect(state()).toMatchObject({ records: snapshot.records, recordsTotal: 1, chartRecords: snapshot.records, chartTotal: 1 });
+
+  const table = deferredResponse();
+  const chart = deferredResponse();
+  const refresh = [state().fetchRecords("a", { limit: 1 }), state().fetchChartRecords("a", { maxPoints: 1 })];
+  for (const id of [2, 3, 2, 2]) state().addRealtimeRecord("a", row("a", id));
+  table(snapshot);
+  chart(snapshot);
+  await Promise.all(refresh);
+  expect(state()).toMatchObject({ records: [row("a", 3)], recordsTotal: 3, chartRecords: [row("a", 3)], chartTotal: 3 });
+});
+
+it("invalidates an old scope's outstanding config and entries on an in-place group change", async () => {
+  const user = { id: "1", username: "user", role: "user" as const, groupId: "old" };
+  useAuthStore.setState({ isAuthenticated: true, user });
+  const old = deferredResponse();
+  const entries = deferredResponse();
+  const fresh = deferredResponse();
+  state().selectSharedStateBucket("b");
+  const pending = [state().fetchConfig(), state().fetchSharedStateEntries("b")];
+  useAuthStore.setState({ user: { ...user, groupId: "new" } });
+  fresh({ enabled: false });
+  old({ enabled: true });
+  entries([entry("old", 1)]);
+  await Promise.all(pending);
+  expect(state()).toMatchObject({ config: { enabled: false }, selectedSharedStateBucket: null, sharedStateEntries: [] });
+});

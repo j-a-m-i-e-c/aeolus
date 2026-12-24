@@ -35,14 +35,7 @@ function jsonOk(body: unknown) {
 describe("data-store-store", () => {
   beforeEach(() => {
     mockAuthFetch.mockReset();
-    useDataStoreStore.setState({
-      config: null, enabled: false, stats: null,
-      collections: [], selectedCollection: null,
-      records: [], recordsTotal: 0, recordsLoading: false, recordsPage: 0,
-      chartRecords: [], chartTotal: 0, chartLoading: false, chartSampling: null,
-      sharedStateBuckets: [], selectedSharedStateBucket: null, sharedStateEntries: [],
-      timeRange: "24h", queryTags: {},
-    });
+    useDataStoreStore.setState(useDataStoreStore.getInitialState(), true);
   });
 
   describe("selection + pure actions", () => {
