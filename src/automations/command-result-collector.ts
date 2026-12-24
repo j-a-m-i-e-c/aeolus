@@ -1,60 +1,58 @@
-// src/automations/command-result-collector.ts — Per-execution Command_Result sink (unified-command-boundary)
-
 import { AsyncLocalStorage } from "node:async_hooks";
+import logger from "../logger.js";
 import type { CommandResult } from "./execution-types.js";
 
-/**
- * Collects the Command_Results issued during an Automation_Execution, keyed by
- * `executionId`, preserving the exact order in which commands were issued
- * (Req 4.3, 5.1, 5.3).
- *
- * Form-rule closures push explicitly via {@link push}; sandbox host callbacks —
- * whose signatures stay unchanged — push via {@link pushCurrent}, which resolves
- * the active `executionId` from the {@link context} AsyncLocalStorage. This lets
- * results be attributed to the correct execution even when multiple executions
- * interleave (Req 6.7).
- */
-export class CommandResultCollector {
-  private readonly buffers = new Map<string, CommandResult[]>();
+interface ReceiptSlot {
+  result?: CommandResult;
+  closed?: boolean;
+}
 
-  /** Carries the active executionId across the async execution chain. */
+/** Each execution owns its slots in issue order, independent of completion order. */
+export class CommandResultCollector {
+  private readonly buffers = new Map<string, ReceiptSlot[]>();
   readonly context = new AsyncLocalStorage<string>();
 
-  /** Begin collecting for an execution. Resets any prior buffer for the id. */
   open(executionId: string): void {
     this.buffers.set(executionId, []);
   }
 
   /**
-   * Append a Command_Result in issue order for an explicit execution. If the
-   * execution was not opened, a buffer is created so no result is ever dropped.
+   * Reserve before calling a handler. The callback owns only this slot, so a
+   * stalled command cannot retain the other receipts or write into another run.
    */
-  push(executionId: string, result: CommandResult): void {
-    const buffer = this.buffers.get(executionId);
-    if (buffer === undefined) {
-      this.buffers.set(executionId, [result]);
-      return;
-    }
-    buffer.push(result);
+  reserve(executionId = this.context.getStore()): (result: CommandResult) => void {
+    const buffer = executionId === undefined ? undefined : this.buffers.get(executionId);
+    if (!buffer) return () => {};
+    const slot: ReceiptSlot = {};
+    buffer.push(slot);
+    return (result) => {
+      if (slot.closed) {
+        logger.warn({ executionId, commandId: result.commandId }, "Command settled after automation closed");
+        return;
+      }
+      slot.result ??= result;
+    };
   }
 
-  /**
-   * Append for the execution currently on the AsyncLocalStorage context. A no-op
-   * when there is no active execution context.
-   */
+  /** Form actions already have a complete result. */
+  push(executionId: string, result: CommandResult): void {
+    this.buffers.get(executionId)?.push({ result });
+  }
+
   pushCurrent(result: CommandResult): void {
     const executionId = this.context.getStore();
-    if (executionId === undefined) return;
-    this.push(executionId, result);
+    if (executionId !== undefined) this.push(executionId, result);
   }
 
-  /**
-   * Finish collecting and return the ordered results for an execution (Req 4.3).
-   * Removes the buffer; a subsequent close for the same id returns an empty list.
-   */
+  /** Only actual receipts belong in history. A deadline is a run-level outcome. */
   close(executionId: string): CommandResult[] {
-    const buffer = this.buffers.get(executionId) ?? [];
+    const slots = this.buffers.get(executionId) ?? [];
     this.buffers.delete(executionId);
-    return buffer;
+    const results: CommandResult[] = [];
+    for (const slot of slots) {
+      slot.closed = true;
+      if (slot.result !== undefined) results.push(slot.result);
+    }
+    return results;
   }
 }
