@@ -59,6 +59,18 @@ interface EnabledConnector {
   enabled: boolean;
 }
 
+interface ConnectorEdit {
+  id: string;
+  // A fresh snapshot per opening. While null, values holds only unsaved
+  // changes waiting to be combined with the server's redacted settings.
+  baseline: Record<string, unknown> | null;
+  values: Record<string, unknown>;
+  error?: string;
+}
+
+type InstanceAction = "save" | "disable" | "retry";
+type PendingAction = InstanceAction | "refresh" | "refreshAfterRetry";
+
 interface SetupStep {
   id: string;
   title: string;
@@ -410,22 +422,38 @@ export function ConnectorsPage() {
     refreshVersion.current++;
   }, []);
 
-  const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [enablingType, setEnablingType] = useState<string | null>(null);
   const [enableError, setEnableError] = useState<string | null>(null);
 
-  // Editing an enabled instance's configuration
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editValues, setEditValues] = useState<Record<string, unknown>>({});
-  const [editError, setEditError] = useState<string | null>(null);
+  const [edit, setEdit] = useState<ConnectorEdit | null>(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const [actionErrors, setActionErrors] = useState(new Map<string, string>());
+  // Acquire synchronously, even if the next event precedes React's render.
+  const inFlight = useRef(new Map<string, PendingAction>());
+  const [pending, setPending] = useState<ReadonlyMap<string, PendingAction>>(new Map());
 
   const acceptList = useCallback((list: EnabledConnector[], version: number) => {
     setEnabled(list);
+    setRefreshFailed(false);
+    // Only the newest list can reach this point. It also completes any
+    // earlier saves whose own follow-up read failed or was superseded.
+    for (const [id, action] of inFlight.current) {
+      if (action === "refresh" || action === "refreshAfterRetry") inFlight.current.delete(id);
+    }
+    setPending(new Map(inFlight.current));
+    setEdit(current => {
+      if (current?.baseline !== null) return current;
+      const saved = list.find(conn => conn.id === current.id);
+      if (!saved) return null;
+      return { id: current.id, baseline: saved.config, values: { ...saved.config, ...current.values } };
+    });
     setAwaitingList(previous => new Map([...previous].filter(([, since]) => since >= version)));
   }, []);
 
   const refresh = useCallback(async () => {
     // A list requested just after enabling can arrive after the post-pairing list.
     const version = ++refreshVersion.current;
+    setRefreshFailed(false);
     try {
       const [avail, en] = await Promise.all([
         fetchAvailableConnectors(),
@@ -434,7 +462,9 @@ export function ConnectorsPage() {
       if (refreshVersion.current !== version) return;
       setAvailable(avail as unknown as ConnectorType[]);
       acceptList(en as unknown as EnabledConnector[], version);
-    } catch {}
+    } catch {
+      if (refreshVersion.current === version) setRefreshFailed(true);
+    }
     if (refreshVersion.current === version) setLoading(false);
   }, [acceptList]);
 
@@ -561,7 +591,7 @@ export function ConnectorsPage() {
 
   const handleEnableSubmit = async () => {
     if (!configuringType || readOnly) return;
-    setActionLoading(configuringType);
+    setEnablingType(configuringType);
     try {
       await enableConnector(configuringType, configValues);
       setConfiguringType(null);
@@ -571,51 +601,64 @@ export function ConnectorsPage() {
     } catch (err) {
       setEnableError(errorText(err));
     }
-    setActionLoading(null);
+    setEnablingType(null);
   };
 
-  const startEditing = (conn: EnabledConnector) => {
-    setEditingId(conn.id);
-    setEditValues({ ...conn.config });
-    setEditError(null);
-  };
-
-  const handleSaveEdit = async (id: string) => {
-    setActionLoading(id);
+  const handleInstanceAction = async (id: string, action: InstanceAction) => {
+    if (readOnly || inFlight.current.has(id)) return;
+    const submitted = action === "save" ? edit : null;
+    if (action === "save" && submitted?.id !== id) return;
+    inFlight.current.set(id, action);
+    setPending(new Map(inFlight.current));
+    setActionErrors(previous => {
+      const next = new Map(previous);
+      next.delete(id);
+      return next;
+    });
     try {
-      // Unchanged secrets go back as the mask, which the backend resolves to the stored value.
-      await patchConnectorConfig(id, editValues);
-      setEditingId(null);
-      setEditValues({});
-      setEditError(null);
-      await refresh();
+      if (submitted) {
+        // Every edit, including reopening this same instance, has a new
+        // snapshot. Only close the exact version the server acknowledged.
+        await patchConnectorConfig(id, submitted.values);
+        inFlight.current.set(id, "refresh");
+        setEdit(current => {
+          if (current === submitted) return null;
+          if (current?.id !== id || !current.baseline) return current;
+          // Keep edits made after submitting or since reopening. Rebuild the
+          // rest from the next list, never from submitted passwords.
+          const base = current.baseline === submitted.baseline ? submitted.values : current.baseline;
+          const changes = Object.entries(current.values).filter(([key, value]) => value !== base[key]);
+          return { id, baseline: null, values: Object.fromEntries(changes) };
+        });
+        // The list version supersedes every read begun before this PATCH.
+        // A manual refresh can recover even if this particular GET stalls.
+        void refresh();
+        return;
+      } else if (action === "disable") {
+        await disableConnector(id);
+        setEdit(current => current?.id === id ? null : current);
+        setEnabled(current => current.filter(conn => conn.id !== id));
+        setSavedIds(previous => {
+          const next = new Set(previous);
+          next.delete(id);
+          return next;
+        });
+      } else {
+        await retryConnector(id);
+        inFlight.current.set(id, "refreshAfterRetry");
+      }
+      void refresh();
     } catch (err) {
-      setEditError(errorText(err));
+      if (submitted) {
+        setEdit(current => current === submitted ? { ...submitted, error: errorText(err) } : current);
+      } else {
+        const message = action === "disable" ? "Could not disable" : "Could not retry";
+        setActionErrors(previous => new Map(previous).set(id, message));
+      }
+    } finally {
+      if (inFlight.current.get(id) === action) inFlight.current.delete(id);
+      setPending(new Map(inFlight.current));
     }
-    setActionLoading(null);
-  };
-
-  const handleDisable = async (id: string) => {
-    setActionLoading(id);
-    try {
-      await disableConnector(id);
-      setSavedIds(previous => {
-        const next = new Set(previous);
-        next.delete(id);
-        return next;
-      });
-      await refresh();
-    } catch {}
-    setActionLoading(null);
-  };
-
-  const handleRetry = async (id: string) => {
-    setActionLoading(id);
-    try {
-      await retryConnector(id);
-      await refresh();
-    } catch {}
-    setActionLoading(null);
   };
 
   const incomplete = (conn: EnabledConnector) =>
@@ -713,24 +756,38 @@ export function ConnectorsPage() {
                   <p key={warning} role="status" className="text-[10px] text-amber-200 bg-amber-500/10 border border-amber-500/30 px-2 py-1 rounded">{warning}</p>
                 ))}
 
-                {editingId === conn.id && (() => {
+                {actionErrors.has(conn.id) && (
+                  <p role="alert" className="text-xs text-[#EF4444]">{actionErrors.get(conn.id)} {conn.displayName}.</p>
+                )}
+                {(pending.get(conn.id) === "refresh" || pending.get(conn.id) === "refreshAfterRetry") && (
+                  <div role={refreshFailed ? "alert" : "status"} className="text-xs text-amber-200">
+                    {pending.get(conn.id) === "refresh" ? "Configuration saved. " : "Retry requested. "}
+                    {refreshFailed ? "Could not reload settings." : "Waiting for current settings."}
+                    <button type="button" className="ml-2 underline" onClick={() => { void refresh(); }}>
+                      Refresh settings
+                    </button>
+                  </div>
+                )}
+
+                {edit?.id === conn.id && pending.get(conn.id) !== "refresh" && (() => {
                   const schema = available.find((a) => a.metadata.id === conn.connectorType)?.configSchema ?? [];
                   return (
                     <div className="space-y-3 pt-2 border-t border-[#2A3441]">
-                      <ConnectorFields schema={schema} values={editValues} onChange={setEditValues}
+                      <ConnectorFields schema={schema} values={edit.values}
+                        onChange={values => setEdit({ ...edit, values, error: undefined })}
                         type={conn.connectorType} enabled={enabled} editing={conn}>
                         {blocked => <>
-                          {editError && <p role="alert" className="text-[10px] text-[#EF4444] bg-[#EF4444]/10 px-2 py-1 rounded">{editError}</p>}
+                          {edit.error && <p role="alert" className="text-[10px] text-[#EF4444] bg-[#EF4444]/10 px-2 py-1 rounded">{edit.error}</p>}
                           <div className="flex gap-2">
                             <button
-                              onClick={() => handleSaveEdit(conn.id)}
-                              disabled={blocked || actionLoading === conn.id}
+                              onClick={() => { void handleInstanceAction(conn.id, "save"); }}
+                              disabled={blocked || pending.has(conn.id)}
                               className="px-3 py-1.5 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-50"
                             >
                               Save configuration
                             </button>
                             <button
-                              onClick={() => { setEditingId(null); setEditError(null); }}
+                              onClick={() => setEdit(null)}
                               className="px-3 py-1.5 text-xs font-medium rounded-lg bg-elevated text-[#9AA6B2] border border-[#2A3441]"
                             >
                               Cancel
@@ -744,9 +801,13 @@ export function ConnectorsPage() {
 
                 {!readOnly && (
                   <div className="flex gap-2">
-                    {editingId !== conn.id && (
+                    {edit?.id !== conn.id && (
                       <button
-                        onClick={() => startEditing(conn)}
+                        onClick={() => {
+                          const baseline = { ...conn.config };
+                          setEdit({ id: conn.id, baseline, values: baseline });
+                        }}
+                        disabled={pending.get(conn.id) === "refresh" || pending.get(conn.id) === "disable"}
                         className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-elevated text-[#9AA6B2] border border-[#2A3441] hover:text-[#E6EDF3] transition-colors"
                       >
                         Edit configuration
@@ -754,8 +815,8 @@ export function ConnectorsPage() {
                     )}
                     {conn.health.status === "disconnected" && (
                       <button
-                        onClick={() => handleRetry(conn.id)}
-                        disabled={actionLoading === conn.id}
+                        onClick={() => { void handleInstanceAction(conn.id, "retry"); }}
+                        disabled={pending.has(conn.id)}
                         className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/30 hover:bg-[#F59E0B]/30 transition-colors disabled:opacity-50"
                       >
                         <RotateCcw size={12} />
@@ -763,8 +824,8 @@ export function ConnectorsPage() {
                       </button>
                     )}
                     <button
-                      onClick={() => handleDisable(conn.id)}
-                      disabled={actionLoading === conn.id}
+                      onClick={() => { void handleInstanceAction(conn.id, "disable"); }}
+                      disabled={pending.has(conn.id)}
                       className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#EF4444]/10 text-[#EF4444] border border-[#EF4444]/20 hover:bg-[#EF4444]/20 transition-colors disabled:opacity-50"
                     >
                       <PowerOff size={12} />
@@ -819,7 +880,7 @@ export function ConnectorsPage() {
                   ) : isIncompleteSetup ? (
                     <button
                       onClick={() => void startSetup(connType.metadata.id, enabledInstance.id)}
-                      disabled={actionLoading === connType.metadata.id}
+                      disabled={enablingType === connType.metadata.id}
                       className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-lg bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/30 hover:bg-[#F59E0B]/30 transition-colors disabled:opacity-50"
                     >
                       Setup
@@ -891,10 +952,10 @@ export function ConnectorsPage() {
 
                           <button
                             onClick={readOnly ? undefined : handleEnableSubmit}
-                            disabled={blocked || readOnly || actionLoading === connType.metadata.id}
+                            disabled={blocked || readOnly || enablingType === connType.metadata.id}
                             className="w-full py-2 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                           >
-                            {actionLoading === connType.metadata.id ? (
+                            {enablingType === connType.metadata.id ? (
                               <Loader2 size={14} className="animate-spin mx-auto" />
                             ) : readOnly ? (
                               "Demo preview · not saved"

@@ -151,6 +151,18 @@ describe("ConnectorsPage — main", () => {
     await waitFor(() => expect(api.retryConnector).toHaveBeenCalledWith("c-dead"));
   });
 
+  it("offers a read-only refresh after retry succeeds but the following list read fails", async () => {
+    render(<ConnectorsPage />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    api.fetchEnabledConnectors.mockRejectedValueOnce(new Error("list unavailable"));
+    fireEvent.click(retry);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not reload settings/i);
+    expect(retry).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh settings" }));
+    await waitFor(() => expect(retry).toBeEnabled());
+    expect(api.retryConnector).toHaveBeenCalledTimes(1);
+  });
+
   it("shows the empty state when no connector types are discovered", async () => {
     api.fetchAvailableConnectors.mockResolvedValue([]);
     api.fetchEnabledConnectors.mockResolvedValue([]);
@@ -334,6 +346,173 @@ describe("ConnectorsPage — editing, warnings and multiple instances", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save configuration" }));
     await waitFor(() => expect(api.patchConnectorConfig).toHaveBeenCalledWith("c-remote", { baseUrl: "http://192.168.1.20:3001", apiKey: "********", pollIntervalSeconds: 30 }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Save configuration" })).not.toBeInTheDocument());
+  });
+
+  const other = { ...REMOTE, id: "other", displayName: "Other remote" };
+
+  function deferredAction() {
+    let resolve!: () => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<void>((ok, fail) => { resolve = ok; reject = fail; });
+    return { promise, resolve, reject };
+  }
+
+  it.each([
+    ["another connector", "success"],
+    ["another connector", "failure"],
+    ["the same connector reopened", "success"],
+    ["the same connector reopened", "failure"],
+  ])("preserves a draft for %s after an earlier save returns %s", async (target, outcome) => {
+    const first = deferredAction();
+    api.patchConnectorConfig.mockReturnValueOnce(first.promise);
+    api.fetchEnabledConnectors.mockResolvedValue([REMOTE, other]);
+    render(<ConnectorsPage />);
+    fireEvent.click((await screen.findAllByText("Edit configuration"))[0]);
+    fireEvent.click(screen.getByText("Save configuration"));
+    expect(api.patchConnectorConfig).toHaveBeenCalledWith(REMOTE.id, REMOTE.config);
+
+    const switching = target === "another connector";
+    if (!switching) fireEvent.click(screen.getByText("Cancel"));
+    fireEvent.click(screen.getAllByText("Edit configuration")[0]);
+    fireEvent.change(screen.getByLabelText(/Poll interval/), { target: { value: "17" } });
+    await act(async () => {
+      if (outcome === "success") first.resolve();
+      else first.reject(new Error("Previous save failed"));
+    });
+
+    expect(screen.queryByText("Previous save failed")).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Poll interval/)).toHaveValue(17);
+    await act(async () => { fireEvent.click(screen.getByText("Save configuration")); });
+    expect(api.patchConnectorConfig).toHaveBeenLastCalledWith(switching ? other.id : REMOTE.id,
+      { ...REMOTE.config, pollIntervalSeconds: 17 });
+    expect(api.patchConnectorConfig).toHaveBeenCalledTimes(2);
+  });
+
+  it("retains edits made while the submitted version is saving", async () => {
+    const first = deferredAction();
+    api.patchConnectorConfig.mockReturnValueOnce(first.promise);
+    render(<ConnectorsPage />);
+    fireEvent.click(await screen.findByText("Edit configuration"));
+    fireEvent.click(screen.getByText("Save configuration"));
+    fireEvent.change(screen.getByLabelText(/Poll interval/), { target: { value: "42" } });
+    await act(async () => first.resolve());
+    expect(screen.getByLabelText(/Poll interval/)).toHaveValue(42);
+    expect(screen.getByText("Save configuration")).toBeEnabled();
+    expect(api.patchConnectorConfig).toHaveBeenCalledExactlyOnceWith(REMOTE.id, REMOTE.config);
+  });
+
+  it.each(["save", "disable"])("keeps the outstanding %s locked when another connector finishes", async (pending) => {
+    const save = deferredAction();
+    const disable = deferredAction();
+    api.patchConnectorConfig.mockReturnValueOnce(save.promise);
+    api.disableConnector.mockReturnValueOnce(disable.promise);
+    api.fetchEnabledConnectors.mockResolvedValue([REMOTE, other]);
+    render(<ConnectorsPage />);
+    fireEvent.click((await screen.findAllByText("Edit configuration"))[0]);
+    fireEvent.click(screen.getByText("Save configuration"));
+    const [disableFirst, disableOther] = screen.getAllByRole("button", { name: "Disable" });
+    fireEvent.click(disableOther);
+    expect(api.disableConnector).toHaveBeenCalledWith(other.id);
+
+    if (pending === "save") {
+      await act(async () => disable.resolve());
+      expect(screen.getByText("Save configuration")).toBeDisabled();
+      expect(disableFirst).toBeDisabled();
+      fireEvent.click(screen.getByText("Save configuration"));
+      fireEvent.click(disableFirst);
+      await act(async () => save.resolve());
+    } else {
+      await act(async () => save.resolve());
+      expect(disableOther).toBeDisabled();
+      fireEvent.click(disableOther);
+      await act(async () => disable.resolve());
+    }
+    expect(api.patchConnectorConfig).toHaveBeenCalledTimes(1);
+    expect(api.disableConnector).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["Save configuration", "Disable"])("locks %s before a second click can reach the API", async label => {
+    render(<ConnectorsPage />);
+    fireEvent.click(await screen.findByText("Edit configuration"));
+    const button = screen.getByRole("button", { name: label });
+    const request = label === "Disable" ? api.disableConnector : api.patchConnectorConfig;
+    // Deliver a second click before the first handler can render its disabled state.
+    request.mockImplementationOnce(async () => {
+      fireEvent.click(button);
+      return { success: true };
+    });
+    await act(async () => { fireEvent.click(button); });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("retires the disabled instance's controls even when refreshing the list fails", async () => {
+    render(<ConnectorsPage />);
+    fireEvent.click(await screen.findByText("Edit configuration"));
+    api.fetchEnabledConnectors.mockRejectedValueOnce(new Error("refresh unavailable"));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Disable" })); });
+    expect(api.disableConnector).toHaveBeenCalledExactlyOnceWith(REMOTE.id);
+    expect(screen.queryByRole("button", { name: "Disable" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Save configuration")).not.toBeInTheDocument();
+  });
+
+  it.each(["slow", "failed"])("locks saved settings until a fresh list replaces a %s read", async outcome => {
+    const fresh = { ...REMOTE, config: { ...REMOTE.config, pollIntervalSeconds: 17 } };
+    render(<ConnectorsPage />);
+    fireEvent.click(await screen.findByText("Edit configuration"));
+    fireEvent.change(screen.getByLabelText(/Poll interval/), { target: { value: "17" } });
+    fireEvent.change(screen.getByLabelText(/API key/), { target: { value: "fixture-secret" } });
+    const list = deferredAction();
+    api.fetchEnabledConnectors.mockReturnValueOnce(list.promise.then(() => [fresh]));
+    await act(async () => { fireEvent.click(screen.getByText("Save configuration")); });
+    expect(screen.getByText("Edit configuration")).toBeDisabled();
+    expect(screen.getByText(/configuration saved/i)).toBeInTheDocument();
+    if (outcome === "failed") {
+      await act(async () => list.reject(new Error("fixture-secret")));
+      expect(screen.getByRole("alert")).toHaveTextContent(/configuration saved/i);
+      expect(screen.queryByText(/fixture-secret/)).not.toBeInTheDocument();
+      expect(screen.getByText("Edit configuration")).toBeDisabled();
+      api.fetchEnabledConnectors.mockResolvedValueOnce([fresh]);
+      await act(async () => { fireEvent.click(screen.getByText("Refresh settings")); });
+    } else {
+      await act(async () => list.resolve());
+    }
+    fireEvent.click(screen.getByText("Edit configuration"));
+    expect(screen.getByLabelText(/Poll interval/)).toHaveValue(17);
+    expect(screen.getByLabelText(/API key/)).toHaveValue("********");
+    expect(api.patchConnectorConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it("merges a reopened draft with the saved settings without resending the former value", async () => {
+    const first = deferredAction();
+    api.patchConnectorConfig.mockReturnValueOnce(first.promise);
+    render(<ConnectorsPage />);
+    fireEvent.click(await screen.findByText("Edit configuration"));
+    fireEvent.change(screen.getByLabelText(/Poll interval/), { target: { value: "17" } });
+    fireEvent.click(screen.getByText("Save configuration"));
+    fireEvent.click(screen.getByText("Cancel"));
+    fireEvent.click(screen.getByText("Edit configuration"));
+    fireEvent.change(screen.getByLabelText(/Remote installation URL/), { target: { value: "https://example.invalid" } });
+    api.fetchEnabledConnectors.mockResolvedValueOnce([{ ...REMOTE, config: { ...REMOTE.config, pollIntervalSeconds: 17 } }]);
+    await act(async () => first.resolve());
+    expect(screen.getByLabelText(/Poll interval/)).toHaveValue(17);
+    expect(screen.getByLabelText(/Remote installation URL/)).toHaveValue("https://example.invalid");
+    await act(async () => { fireEvent.click(screen.getByText("Save configuration")); });
+    expect(api.patchConnectorConfig).toHaveBeenLastCalledWith(REMOTE.id,
+      { ...REMOTE.config, baseUrl: "https://example.invalid", pollIntervalSeconds: 17 });
+  });
+
+  it.each(["Disable", "Retry"])("reports a refused %s only on the affected instance", async action => {
+    api.fetchEnabledConnectors.mockResolvedValue([REMOTE, { ...other, health: { status: "disconnected", lastSeen: 0 } }]);
+    const request = action === "Disable" ? api.disableConnector : api.retryConnector;
+    request.mockRejectedValueOnce(new Error("private error detail"));
+    render(<ConnectorsPage />);
+    const button = (await screen.findAllByRole("button", { name: action })).at(-1)!;
+    await act(async () => { fireEvent.click(button); });
+    expect(screen.getByRole("alert")).toHaveTextContent(/Other remote/);
+    expect(screen.queryByText(/private error detail/)).not.toBeInTheDocument();
+    expect(button).toBeEnabled();
+    await act(async () => { fireEvent.click(button); });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("shows why an edit was refused and keeps the form open", async () => {

@@ -63,7 +63,7 @@ describe("mqtt-provisioning-store", () => {
     const cred = await s().createCredential("sensor");
 
     expect(cred.password).toBe("secret");
-    expect(s().credentials).toHaveLength(1);
+    await vi.waitFor(() => expect(s().credentials).toHaveLength(1));
     expect(mockAuthFetch).toHaveBeenCalledTimes(2); // create + list refresh
   });
 
@@ -80,7 +80,7 @@ describe("mqtt-provisioning-store", () => {
         { id: "c2", deviceName: "b", username: "b", createdAt: 2 },
       ],
     });
-    mockAuthFetch.mockResolvedValue(jsonOk({}));
+    mockAuthFetch.mockResolvedValue(jsonOk({ success: true }));
 
     await s().revokeCredential("c1");
 
