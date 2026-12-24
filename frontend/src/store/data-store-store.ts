@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { useAuthStore } from "./auth-store";
 import {
-  acceptsRecord, insertChartPoint, insertRecord, liveQuery, mergeEntries, mergeRecords, withBucketCount,
+  acceptsRecord, insertChartPoint, insertRecord, liveQuery, mergeBuckets, mergeEntries, mergeRecords, withBucketCount,
 } from "./data-store-snapshot";
 import { API_URL } from "../lib/env";
 import { authFetch } from "../lib/auth-fetch";
@@ -147,6 +147,7 @@ interface DataStoreState {
   tableArrivals: DataRecord[];
   chartArrivals: DataRecord[];
   changedKeys: Map<string, number> | null;
+  changedBuckets: Set<string> | null;
   removedDuringList: Set<string> | null;
 
   // Config & status
@@ -237,6 +238,7 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   // Initial state
   ...resetCollection({}),
   changedKeys: null,
+  changedBuckets: null,
   removedDuringList: null,
   config: null,
   enabled: false,
@@ -332,12 +334,18 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   // /api/data-store/buckets aliases: Shared State is a core facility, so its API
   // must not read as a corner of historical storage (ADR-0016).
   fetchSharedStateBuckets: async () => {
-    const current = beginRead("buckets");
+    const initial = get().sharedStateBuckets;
+    const current = beginRead("buckets", { changedBuckets: new Set() });
     try {
-      const sharedStateBuckets = await request<SharedStateBucket[]>("/api/shared-state");
-      if (current()) set({ sharedStateBuckets });
+      const snapshot = await request<SharedStateBucket[]>("/api/shared-state");
+      if (!current()) return;
+      const { changedBuckets, sharedStateBuckets: live } = get();
+      const sharedStateBuckets = mergeBuckets(snapshot, initial, live, changedBuckets);
+      set({ sharedStateBuckets, changedBuckets: null });
     } catch (err) {
-      if (current()) console.warn("[data-store-store] Failed to fetch Shared State buckets:", err);
+      if (!current()) return;
+      set({ changedBuckets: null });
+      console.warn("[data-store-store] Failed to fetch Shared State buckets:", err);
     }
   },
 
@@ -350,13 +358,12 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
         `/api/shared-state/${encodeURIComponent(bucket)}`,
       );
       if (!current()) return;
-      const { changedKeys, sharedStateEntries: live, sharedStateBuckets } = get();
+      const { changedKeys, changedBuckets, sharedStateEntries: live, sharedStateBuckets } = get();
       const entries = changedKeys ? mergeEntries(sharedStateEntries, live, changedKeys) : sharedStateEntries;
       set({
         sharedStateEntries: entries,
-        sharedStateBuckets: changedKeys?.size
-          ? withBucketCount(sharedStateBuckets, bucket, entries.length)
-          : sharedStateBuckets,
+        sharedStateBuckets: withBucketCount(sharedStateBuckets, bucket, entries.length),
+        changedBuckets: changedBuckets && new Set(changedBuckets).add(bucket),
         changedKeys: null,
       });
     } catch (err) {
@@ -434,7 +441,10 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
       const changedKeys = isExpanded && prev.changedKeys
         ? new Map(prev.changedKeys).set(key, timestamp)
         : prev.changedKeys;
-      return { sharedStateEntries, sharedStateBuckets, changedKeys };
+      const changedBuckets = prev.changedBuckets && known && keyDelta !== 0
+        ? new Set(prev.changedBuckets).add(bucket)
+        : prev.changedBuckets;
+      return { sharedStateEntries, sharedStateBuckets, changedKeys, changedBuckets };
     });
   },
 

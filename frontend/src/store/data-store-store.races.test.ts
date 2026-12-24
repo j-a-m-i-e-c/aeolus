@@ -353,3 +353,75 @@ it("keeps a recreated key in a snapshot newer than a buffered deletion", async (
   expect(state().sharedStateEntries).toEqual([entry("k", 4)]);
   expect(state().sharedStateBuckets).toEqual([{ bucket: "b", keyCount: 1 }]);
 });
+
+it.each(["list", "entries"])("keeps the merged key count when %s resolve first", async (first) => {
+  const cached = { bucket: "b", keyCount: 1 };
+  const other = { bucket: "c", keyCount: 3 };
+  useDataStoreStore.setState({ sharedStateBuckets: [cached] });
+  const list = deferredResponse();
+  const entries = deferredResponse();
+  const listing = state().fetchSharedStateBuckets();
+  state().selectSharedStateBucket("b");
+  const reading = state().fetchSharedStateEntries("b");
+  state().applySharedStateChange({ bucket: "b", key: "new", deleted: false, value: 2, timestamp: 2 });
+  if (first === "list") {
+    list([cached, other]);
+    await listing;
+  }
+  entries([entry("old", 1)]);
+  await reading;
+  if (first === "entries") {
+    list([cached, other]);
+    await listing;
+  }
+  expect(state().sharedStateEntries).toEqual([entry("new", 2), entry("old", 1)]);
+  expect(state().sharedStateBuckets).toEqual([{ bucket: "b", keyCount: 2 }, other]);
+});
+
+it("keeps a last-key deletion across a delayed list but allows a later recreation", async () => {
+  const cached = { bucket: "b", keyCount: 1 };
+  const other = { bucket: "c", keyCount: 3 };
+  useDataStoreStore.setState({ sharedStateBuckets: [cached] });
+  const list = deferredResponse();
+  const listing = state().fetchSharedStateBuckets();
+  state().applySharedStateChange({ bucket: "b", key: "last", deleted: true, timestamp: 2 });
+  list([cached, other]);
+  await listing;
+  expect(state().sharedStateBuckets).toEqual([other]);
+
+  const refreshed = deferredResponse();
+  const next = state().fetchSharedStateBuckets();
+  refreshed([cached, other]);
+  await next;
+  expect(state().sharedStateBuckets).toEqual([cached, other]);
+});
+
+it("preserves a later full entry count across overlapping list requests without a socket event", async () => {
+  const cached = { bucket: "b", keyCount: 1 };
+  useDataStoreStore.setState({ sharedStateBuckets: [cached] });
+  const stale = deferredResponse();
+  const current = deferredResponse();
+  const entries = deferredResponse();
+  const first = state().fetchSharedStateBuckets();
+  const second = state().fetchSharedStateBuckets();
+  state().selectSharedStateBucket("b");
+  const reading = state().fetchSharedStateEntries("b");
+  entries([entry("one", 1), entry("two", 2)]);
+  await reading;
+  state().selectSharedStateBucket(null);
+  stale([]);
+  await first;
+  current([cached]);
+  await second;
+  expect(state().sharedStateBuckets).toEqual([{ bucket: "b", keyCount: 2 }]);
+});
+
+it.each([0, 7])("retains a newly seen live bucket and prefers a server count when provided (%i)", async (count) => {
+  useDataStoreStore.setState({ sharedStateBuckets: [{ bucket: "stale", keyCount: 1 }] });
+  const list = deferredResponse();
+  const listing = state().fetchSharedStateBuckets();
+  state().applySharedStateChange({ bucket: "b", key: "k", deleted: false, value: 1, timestamp: 2 });
+  list(count ? [{ bucket: "b", keyCount: count }] : []);
+  await listing;
+  expect(state().sharedStateBuckets).toEqual([{ bucket: "b", keyCount: count || 1 }]);
+});

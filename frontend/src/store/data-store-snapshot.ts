@@ -46,6 +46,27 @@ export function mergeEntries(
   return [...merged.values()].sort((a, b) => a.key.localeCompare(b.key));
 }
 
+/** Keep counts learned during a list read, including the loss of a final key. */
+export function mergeBuckets(
+  snapshot: SharedStateBucket[],
+  initial: SharedStateBucket[],
+  live: SharedStateBucket[],
+  changed: ReadonlySet<string> | null,
+): SharedStateBucket[] {
+  if (initial === live && !changed?.size) return snapshot;
+  const known = new Set(initial.map(row => row.bucket));
+  const merged = new Map(snapshot.map(row => [row.bucket, row]));
+  for (const name of changed ?? []) merged.delete(name);
+  for (const row of live) {
+    // A first sighting on the socket proves existence but gives only a lower
+    // bound on the key count. Prefer the list's exact count when available.
+    if (changed?.has(row.bucket) || (!known.has(row.bucket) && !merged.has(row.bucket))) {
+      merged.set(row.bucket, row);
+    }
+  }
+  return [...merged.values()].sort((a, b) => a.bucket.localeCompare(b.bucket));
+}
+
 /** The expanded bucket response contains every key, including concurrent edits after merging. */
 export function withBucketCount(
   buckets: SharedStateBucket[], bucket: string, keyCount: number,
