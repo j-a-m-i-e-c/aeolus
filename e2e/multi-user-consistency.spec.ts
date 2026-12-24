@@ -100,12 +100,15 @@ test.describe("ADR-0026 — simultaneous clients", () => {
 
       // One editor returns to status; the stale one stays open with its draft.
       await expect.poll(async () => Number(await saveA.isVisible()) + Number(await saveB.isVisible()), { timeout: 20_000 }).toBe(1);
-      const losingPage = await saveA.isVisible() ? page : other.page;
-      await expect(losingPage.getByText(/changed (?:in another browser|on the server)/i)).toBeVisible({ timeout: 20_000 });
+      const firstLost = await saveA.isVisible();
+      const losingPage = firstLost ? page : other.page;
+      // A dashboard conflict can also be visible. Only the automation warning counts.
+      await expect(losingPage.getByText(/This automation changed (?:in another browser|on the server)/i)).toBeVisible({ timeout: 20_000 });
+      await expect(losingPage.locator(".monaco-editor").first()).toContainText(firstLost ? "editor-a" : "editor-b");
 
       const stored = await (await request.get(`${API_URL}/api/automations/${seeded.ruleId}/project`, { headers: seeded.auth })).json() as { files: Array<{ path: string; content: string }> };
       const source = stored.files.find((file) => file.path === "logic/index.ts")!.content;
-      expect([source.includes("editor-a"), source.includes("editor-b")].filter(Boolean)).toHaveLength(1);
+      expect(source).toBe(project(firstLost ? "editor-b" : "editor-a").files[0].content);
     } finally {
       await other.context.close();
     }

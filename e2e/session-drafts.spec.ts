@@ -262,7 +262,7 @@ test.describe("ADR-0025 — resilient sessions and local draft recovery", () => 
 
     // ── The pre-save re-read must refuse this save ──
     await saveButton(page).click();
-    await expect(page.getByText(/changed (?:in another browser|on the server)/i)).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText(/This automation changed (?:in another browser|on the server)/i)).toBeVisible({ timeout: 20_000 });
 
     // The other editor's work is intact: no blind overwrite.
     expect(await readProjectSource(request, seeded)).toContain(OTHER_EDITOR_MARKER);
