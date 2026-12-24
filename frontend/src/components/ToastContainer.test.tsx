@@ -80,7 +80,7 @@ describe("ToastContainer", () => {
       await expect(sendAction("pump", "on")).resolves.toEqual(body);
       await sendAction("pump", "on");
     });
-    act(() => vi.advanceTimersByTime(10_000));
+    act(() => { vi.advanceTimersByTime(10_000); });
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(screen.getByRole("alert")).toHaveTextContent(/check device state before retrying/i);
     expect(screen.getByRole("alert")).not.toHaveTextContent("private-id");

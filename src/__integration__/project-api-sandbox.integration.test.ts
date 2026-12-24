@@ -7,6 +7,7 @@
 
 import { describe, expect, it } from "vitest";
 import express from "express";
+import { asyncHandler } from "../api/middleware/async-handler.js";
 import { compileAutomationProject, type AutomationProjectFile } from "../automations/automation-project.js";
 import { compileProjectApi } from "../project-api/api-compiler.js";
 import { matchApiRoute, responseValidator } from "../project-api/manifest.js";
@@ -295,14 +296,14 @@ describe("Project API sandbox (real isolated-vm)", () => {
     };
 
     const app = express();
-    app.get(/^\/api\/exposed\/v1\/demo(\/.*)$/, async (req, res) => {
+    app.get(/^\/api\/exposed\/v1\/demo(\/.*)$/, asyncHandler(async (req, res) => {
       const match = matchApiRoute(api.routes, (req.params as Record<string, string>)[0] ?? "");
       if (!match) { res.status(404).json({ error: "Not found" }); return; }
       const result = await invokeApiHandler(api.bundle, match.route.handler, { routeId: match.route.id, params: match.params }, state);
       if (!result.ok) { res.status(result.reason === "timeout" ? 504 : 500).json({ error: "Handler failed" }); return; }
       if (result.status === 200 && !responseValidator(match.route)(result.body)) { res.status(500).json({ error: "Invalid response" }); return; }
       res.status(result.status).json(result.body);
-    });
+    }));
     const server = app.listen(0);
     const port = (server.address() as { port: number }).port;
     try {

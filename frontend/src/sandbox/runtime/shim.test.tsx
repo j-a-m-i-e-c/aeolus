@@ -115,10 +115,11 @@ describe("buildPanelProps", () => {
     expect(props.state).toBeInstanceOf(Map);
   });
 
-  it("deviceAction calls sdk.control", () => {
+  it("deviceAction returns the result of sdk.control", async () => {
     const sdk = makeMockSdk();
     const props = buildPanelProps(sdk);
-    props.deviceAction("light-1", "toggle", { level: 50 });
+    await expect(props.deviceAction("light-1", "toggle", { level: 50 }))
+      .resolves.toEqual({ success: true, lifecycleState: "OBSERVED" });
     expect(sdk.control).toHaveBeenCalledWith("light-1", "toggle", { level: 50 });
   });
 

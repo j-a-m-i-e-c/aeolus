@@ -58,7 +58,7 @@ describe("remote reading", () => {
     expect(screen.getByText("62")).toBeInTheDocument();
     expect(screen.getByText("false")).toBeInTheDocument();
     expect(screen.queryByText(/unmapped|old-reading/)).toBeNull();
-    act(() => vi.advanceTimersByTime(1001));
+    act(() => { vi.advanceTimersByTime(1001); });
     expect(screen.getByText("Stale")).toBeInTheDocument();
     expect(screen.getByText("Last reading only")).toBeInTheDocument();
     view.rerender(<RemoteReading device={sensor({ sourceTime: null, data: 0 })} />);

@@ -227,17 +227,17 @@ describe("handlePublish", () => {
     deps = createMockDeps();
   });
 
-  it("publishes string payload to MQTT topic", () => {
+  it("publishes string payload to MQTT topic", async () => {
     (deps.mqttService.isConnected as any).mockReturnValue(true);
     const action: ActionDescriptor = { type: "publish", target: "home/lights", params: { payload: "on" } };
-    handlePublish(action, "rule-p1", deps);
+    await handlePublish(action, "rule-p1", deps);
     expect(deps.mqttService.publish).toHaveBeenCalledWith("home/lights", "on");
   });
 
-  it("JSON-stringifies non-string payload", () => {
+  it("JSON-stringifies non-string payload", async () => {
     (deps.mqttService.isConnected as any).mockReturnValue(true);
     const action: ActionDescriptor = { type: "publish", target: "home/data", params: { payload: { temp: 22 } } };
-    handlePublish(action, "rule-p2", deps);
+    await handlePublish(action, "rule-p2", deps);
     expect(deps.mqttService.publish).toHaveBeenCalledWith("home/data", '{"temp":22}');
   });
 
@@ -302,18 +302,18 @@ describe("handleLog", () => {
     deps = createMockDeps();
   });
 
-  it("logs string message", () => {
+  it("logs string message", async () => {
     const action: ActionDescriptor = { type: "log", target: "", params: { message: "hello world" } };
-    handleLog(action, "rule-l1", deps);
+    await handleLog(action, "rule-l1", deps);
     expect(deps.logger.info).toHaveBeenCalledWith(
       { ruleId: "rule-l1", message: "hello world" },
       expect.stringContaining("hello world"),
     );
   });
 
-  it("JSON-stringifies non-string message", () => {
+  it("JSON-stringifies non-string message", async () => {
     const action: ActionDescriptor = { type: "log", target: "", params: { message: { key: "val" } } };
-    handleLog(action, "rule-l2", deps);
+    await handleLog(action, "rule-l2", deps);
     expect(deps.logger.info).toHaveBeenCalledWith(
       { ruleId: "rule-l2", message: '{"key":"val"}' },
       expect.stringContaining('{"key":"val"}'),
