@@ -386,7 +386,6 @@ async function main(): Promise<void> {
     dataStore,
     logger,
   });
-  housekeeping.start();
 
   // 7. Automation Engine (with sandbox, command service, collector, and the
   // single Execution_Owner that records history/metrics/completion/audit).
@@ -465,7 +464,8 @@ async function main(): Promise<void> {
     registry: metricsService.getRegistry(),
     logger,
   });
-  metricsHistoryService.start();
+  // Snapshot pending measurements, prune expired rows, then write the history.
+  metricsHistoryService.start(housekeeping.start);
 
   // 7d. Wire MQTT events to device registry
   eventBus.on(DEVICE_STATE_CHANGE, (event) => {

@@ -15,11 +15,20 @@ export function closedWindows(
   live: string,
   history: string,
   through: number,
+  now: number,
 ): Map<number, Sample[]> {
   const windows = new Map<number, Sample[]>();
   const width = config.aggregationIntervalMs;
   // Recover missed ticks while the underlying samples are still retained.
-  const retainedWindows = Math.ceil(config.liveRetentionMinutes * 60_000 / width);
+  // A saved shorter policy narrows the aligned recovery horizon. A longer
+  // or unlimited policy does not expand the existing bounded read.
+  const savedDays = store.getCollectionRetentionDays(live);
+  const configured = config.liveRetentionMinutes * 60_000;
+  const saved = (savedDays ?? Infinity) * 86_400_000;
+  const retainedWindows = Math.ceil(Math.min(configured, saved) / width);
+  // Rounding a shorter policy up to a whole window must not revive one
+  // whose last possible sample is already outside that policy.
+  const earliestEnd = saved < configured ? now - saved : -Infinity;
   let after = through - Math.max(1, retainedWindows) * width;
   // Older records were inserted at aggregation time, possibly after the
   // window closed. The logical end is stored in the payload in both formats.
@@ -36,6 +45,7 @@ export function closedWindows(
   if (!("records" in source)) return windows;
   for (const sample of source.records) {
     const end = Math.ceil(sample.timestamp / width) * width;
+    if (end < earliestEnd) continue;
     const batch = windows.get(end);
     if (batch) batch.push(sample);
     else windows.set(end, [sample]);
@@ -63,4 +73,38 @@ export function counterTotal(
     if (delta !== undefined) return total + Number(delta ?? 0);
     return total + Number(payload[`${field}Rate`] ?? 0) * intervalSeconds;
   }, 0);
+}
+
+/**
+ * Describe observed sampling, never a guarantee that every event was recorded.
+ * Each nominal (start, end] sampling slot must contain an observation. Extra
+ * samples cannot compensate for a gap or establish a previous cadence.
+ */
+export function windowCoverage(
+  samples: Sample[], end: number, config: ValidatedMetricsHistoryConfig,
+  series: "system" | "mqtt" | "automations" | "http",
+) {
+  const windowStart = end - config.aggregationIntervalMs;
+  const interval = config.samplingIntervalMs;
+  const slots = new Set<number>();
+  let firstSampleAt = end;
+  let lastSampleAt = windowStart;
+  let missingDelta = false;
+  let legacy = false;
+  const counters = series === "http" ? ["requestDelta"] : series === "automations" ? ["executionDelta", "errorDelta"] : [];
+  for (const { timestamp, payload } of samples) {
+    firstSampleAt = Math.min(firstSampleAt, timestamp);
+    lastSampleAt = Math.max(lastSampleAt, timestamp);
+    slots.add(Math.ceil((timestamp - windowStart) / interval));
+    for (const key of counters) {
+      if (payload[key] === undefined) legacy = true;
+      else if (!Number.isFinite(payload[key])) missingDelta = true;
+    }
+  }
+
+  const expected = config.aggregationIntervalMs / interval;
+  let status: "sampled" | "partial" | "unknown" = "sampled";
+  if (missingDelta || slots.size < Math.floor(expected)) status = "partial";
+  else if (legacy || !Number.isInteger(expected) || slots.size !== samples.length) status = "unknown";
+  return { windowStart, firstSampleAt, lastSampleAt, sampleCount: samples.length, status };
 }

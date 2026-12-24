@@ -4,7 +4,7 @@ import type { Registry } from "prom-client";
 import type { DataStore } from "../data-store/data-store.js";
 import type { Logger } from "pino";
 import { parseMetricsHistoryConfig, type ValidatedMetricsHistoryConfig } from "./metrics-history-config.js";
-import { closedWindows, counterTotal, type Sample } from "./metrics-history-windows.js";
+import { closedWindows, counterTotal, windowCoverage, type Sample } from "./metrics-history-windows.js";
 import { RateComputer } from "./rate-computer.js";
 import { computeAggregate, detectSpikes, alignToWindow } from "./aggregation.js";
 
@@ -107,17 +107,17 @@ export class MetricsHistoryService {
 
   /**
    * Start both sampling and aggregation timers.
-   * Sampling runs every `samplingIntervalMs`, aggregation every `aggregationIntervalMs`.
+   * Startup cleanup runs once between reading elapsed windows and writing their
+   * summaries, including when metrics storage is disabled.
    */
-  start(): void {
+  start(startupCleanup?: () => void): void {
     if (this.isRunning()) {
       this.logger.warn("MetricsHistoryService is already running");
       return;
     }
 
-    // Recover the previous process's elapsed windows before retention removes
-    // their live samples. Do not close a partial window during shutdown.
-    if (this.dataStore.isEnabled()) this.aggregateClosedWindows(Date.now());
+    if (this.dataStore.isEnabled()) this.aggregateClosedWindows(Date.now(), startupCleanup);
+    else startupCleanup?.();
 
     this.samplingTimer = setInterval(() => {
       this.sampleOnce();
@@ -390,7 +390,7 @@ export class MetricsHistoryService {
     this.aggregateClosedWindows(now);
   }
 
-  private aggregateClosedWindows(now: number): void {
+  private aggregateClosedWindows(now: number, startupCleanup?: () => void): void {
     const through = alignToWindow(now, this.config.aggregationIntervalMs);
     const summarize = {
       system: (samples: Sample[]) => this.aggregateSystem(samples),
@@ -398,17 +398,39 @@ export class MetricsHistoryService {
       automations: (samples: Sample[]) => this.aggregateAutomations(samples),
       http: (samples: Sample[]) => this.aggregateHttp(samples),
     };
+    // Snapshot only summaries. Startup retention can remove their source rows,
+    // while writing before cleanup could evict an unrelated record at capacity.
+    const pending = new Map<string, Array<Record<string, unknown> & { timestamp: number }>>();
     for (const key of Object.keys(summarize) as Array<keyof typeof summarize>) {
       const live = LIVE_COLLECTIONS[key];
       const history = HISTORY_COLLECTIONS[key];
       try {
-        const windows = closedWindows(this.dataStore, this.config, live, history, through);
-        for (const [end, samples] of windows) {
-          const payload = { ...summarize[key](samples), timestamp: end };
-          this.dataStore.write(history, payload, { timestamp: end });
-        }
+        const windows = closedWindows(this.dataStore, this.config, live, history, through, now);
+        if (windows.size) pending.set(history, Array.from(windows, ([end, samples]) => ({
+          ...summarize[key](samples),
+          timestamp: end,
+          coverage: windowCoverage(samples, end, this.config, key),
+        })));
       } catch (err) {
         this.logger.error({ err, collection: live }, "Aggregation failed for metrics series");
+      }
+    }
+
+    startupCleanup?.();
+    for (const [collection, rows] of pending) {
+      let windowEnd: number | undefined;
+      try {
+        const days = this.dataStore.getCollectionRetentionDays(collection);
+        const cutoff = days === null ? -Infinity : Date.now() - days * 86_400_000;
+        for (const row of rows) {
+          windowEnd = row.timestamp;
+          if (windowEnd < cutoff) continue;
+          this.dataStore.write(collection, row, { timestamp: windowEnd });
+        }
+      } catch (err) {
+        // Do not advance this series past a rejected window. A later pass can
+        // use only surviving observations and will report their coverage.
+        this.logger.error({ err, collection, windowEnd }, "Failed to persist metrics history");
       }
     }
   }
