@@ -1,13 +1,12 @@
 // A responsive layout is a local projection of the shared twelve-column grid.
 import { test, expect, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 import { API_URL } from "./constants";
-import { adminAuth, ensureAdmin, layoutRevision, withIfMatch } from "./helpers";
+import { adminAuth, layoutRevision, withIfMatch } from "./helpers";
 
 const url = `${API_URL}/api/layout`;
 type Geometry = { id: string; x: number; y: number; w: number; h: number };
 
 async function openGrid(page: Page, request: APIRequestContext, panes: Geometry[]) {
-  await ensureAdmin(page);
   const auth = await adminAuth(request);
   const tabId = "tab-e2e-grid";
   const createdAt = Date.now();

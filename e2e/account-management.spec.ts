@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { API_URL } from "./constants";
-import { adminAuth, ensureAdmin } from "./helpers";
+import { adminAuth } from "./helpers";
 
 test("a lost group acknowledgement refreshes the options without replaying the write or losing a user draft", async ({ page, request }) => {
-  await ensureAdmin(page);
   const headers = await adminAuth(request);
   const groups = `${API_URL}/api/auth/groups`;
   const name = `Test group ${randomUUID().slice(0, 12)}`;

@@ -14,7 +14,7 @@
 
 import { test, expect, type Page, type APIRequestContext } from "@playwright/test";
 import { API_URL } from "./constants";
-import { adminAuth, ensureAdmin, layoutRevision, projectRevision, withIfMatch } from "./helpers";
+import { adminAuth, layoutRevision, projectRevision, withIfMatch } from "./helpers";
 
 const TAB_ID = "tab-e2e-project";
 const TAB_NAME = "E2E Project";
@@ -153,7 +153,6 @@ test.describe("Automation Project editor", () => {
   test("authors a multi-file project through the browser and persists it", async ({ page, request }) => {
     test.slow(); // Monaco plus several round trips.
 
-    await ensureAdmin(page);
     const seeded = await seedBaseline(request);
 
     // ── Open, and confirm the whole authored tree is browsable ──
@@ -223,7 +222,6 @@ test.describe("Automation Project editor", () => {
     test(title, async ({ page, request }) => {
       test.slow();
 
-      await ensureAdmin(page);
       const seeded = await seedBaseline(request);
       const before = await readProject(request, seeded);
       if (blocked) await page.route(/\/assets\/project-ts\.worker-.*\.js/, route => route.abort("failed"));

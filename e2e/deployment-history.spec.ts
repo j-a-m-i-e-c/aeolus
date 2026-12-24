@@ -8,7 +8,7 @@
 // are removed first, so the run starts from version 1 every time.
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { API_URL } from "./constants";
-import { adminAuth, ensureAdmin, layoutRevision, projectRevision, withIfMatch } from "./helpers";
+import { adminAuth, layoutRevision, projectRevision, withIfMatch } from "./helpers";
 import { scrubCredentials } from "./credential-safety";
 
 // The run handles an API key: no traces, videos or automatic screenshots (see
@@ -128,7 +128,6 @@ test.describe("Deployment history", () => {
 
   test("edit, break, restore an earlier version with a note, and keep the published API unchanged", async ({ page, request }) => {
     test.slow(); // Monaco, a compile per save and per preview, and several round trips.
-    await ensureAdmin(page);
     const seeded = await seed(request);
     const before = await publishedState(request, seeded);
     expect(before).toMatchObject({ status: 200, body: { served: "approved snapshot" }, snapshotId: seeded.snapshotId });

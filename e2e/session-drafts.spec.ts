@@ -103,9 +103,15 @@ async function readProjectSource(request: APIRequestContext, seeded: Seeded): Pr
   return project.files.find((f) => f.path === "logic/index.ts")!.content;
 }
 
-/** Enter the pane's project editor. */
-async function openEditor(page: Page): Promise<void> {
+async function startEditor(page: Page, request: APIRequestContext): Promise<Seeded> {
+  const seeded = await seedBaseline(request);
   await page.goto(`/tab/${TAB_SLUG}`);
+  await openEditor(page);
+  return seeded;
+}
+
+/** Enter the editor on the current document, including immediately after a reload. */
+async function openEditor(page: Page): Promise<void> {
   await expect(page.getByText(RULE_NAME).first()).toBeVisible({ timeout: 20_000 });
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(page.locator(".monaco-editor").first()).toBeVisible({ timeout: 30_000 });
@@ -175,9 +181,7 @@ test.describe("ADR-0025 — resilient sessions and local draft recovery", () => 
   test("offers unsaved authoring back after the tab is lost, without touching the server", async ({ page, request }) => {
     test.slow(); // Monaco, a debounce window and a full reload.
 
-    await ensureAdmin(page);
-    const seeded = await seedBaseline(request);
-    await openEditor(page);
+    const seeded = await startEditor(page, request);
 
     // ── Edit without saving, and wait for the snapshot to be written ──
     await replaceActiveContent(page, editedLogic(LOCAL_MARKER));
@@ -212,9 +216,7 @@ test.describe("ADR-0025 — resilient sessions and local draft recovery", () => 
 
   test("withholds a draft if write access is lost between the offer and Restore", async ({ page, request }) => {
     test.slow();
-    await ensureAdmin(page);
-    const seeded = await seedBaseline(request);
-    await openEditor(page);
+    const seeded = await startEditor(page, request);
     await replaceActiveContent(page, editedLogic(LOCAL_MARKER));
     await expect(draftSaved(page)).toBeVisible({ timeout: 15_000 });
     const keys = await draftKeys(page);
@@ -244,9 +246,7 @@ test.describe("ADR-0025 — resilient sessions and local draft recovery", () => 
   test("discards a rejected draft and leaves the server version in place", async ({ page, request }) => {
     test.slow();
 
-    await ensureAdmin(page);
-    const seeded = await seedBaseline(request);
-    await openEditor(page);
+    const seeded = await startEditor(page, request);
 
     await replaceActiveContent(page, editedLogic(LOCAL_MARKER));
     await expect(draftSaved(page)).toBeVisible({ timeout: 15_000 });
@@ -274,9 +274,7 @@ test.describe("ADR-0025 — resilient sessions and local draft recovery", () => 
   test("refuses to overwrite a project another editor changed, keeping the local draft", async ({ page, request }) => {
     test.slow();
 
-    await ensureAdmin(page);
-    const seeded = await seedBaseline(request);
-    await openEditor(page);
+    const seeded = await startEditor(page, request);
 
     // ── This editor has unsaved work ──
     await replaceActiveContent(page, editedLogic(LOCAL_MARKER));
@@ -309,9 +307,7 @@ test.describe("ADR-0025 — resilient sessions and local draft recovery", () => 
   test("keeps the session and the editor through an outage, then saves once it clears", async ({ page, request }) => {
     test.slow();
 
-    await ensureAdmin(page);
-    const seeded = await seedBaseline(request);
-    await openEditor(page);
+    const seeded = await startEditor(page, request);
 
     await replaceActiveContent(page, editedLogic(LOCAL_MARKER));
     await expect(draftSaved(page)).toBeVisible({ timeout: 15_000 });

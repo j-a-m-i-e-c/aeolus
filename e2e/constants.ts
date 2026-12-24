@@ -45,7 +45,9 @@ export const ADMIN = {
  *
  * Only the refresh cookie matters here: the access token lives in memory
  * (auth-store.ts holds it in Zustand with no persistence), and on load the app
- * calls POST /api/auth/refresh — which carries no rate limit — to mint a new one.
+ * calls POST /api/auth/refresh to mint a new one. The global per-IP request
+ * limit still applies. Navigate directly to the page under test. Loading the
+ * dashboard before every visit can exhaust that budget on fast runners.
  */
 export const STORAGE_STATE = path.join(
   path.dirname(fileURLToPath(import.meta.url)),

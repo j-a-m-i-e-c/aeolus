@@ -7,7 +7,7 @@
 
 import { test, expect, type BrowserContext, type Page, type APIRequestContext } from "@playwright/test";
 import { API_URL, BASE_URL, STORAGE_STATE } from "./constants";
-import { adminAuth, ensureAdmin, layoutRevision, projectRevision, withIfMatch } from "./helpers";
+import { adminAuth, layoutRevision, projectRevision, withIfMatch } from "./helpers";
 
 const TAB_ID = "tab-e2e-concurrency";
 const TAB_NAME = "E2E Concurrency";
@@ -86,7 +86,6 @@ async function apiToken(page: Page): Promise<string> {
 test.describe("ADR-0026 — simultaneous clients", () => {
   test("two real editors cannot silently overwrite the same Automation Project", async ({ page, browser, request }) => {
     test.slow();
-    await ensureAdmin(page);
     const seeded = await seed(request);
     const other = await openSecondContext(browser);
     try {
@@ -115,7 +114,6 @@ test.describe("ADR-0026 — simultaneous clients", () => {
   });
 
   test("two browser layout writes from the same revision produce one commit and one conflict", async ({ page, browser, request }) => {
-    await ensureAdmin(page);
     await seed(request);
     const other = await openSecondContext(browser);
     try {
@@ -141,7 +139,6 @@ test.describe("ADR-0026 — simultaneous clients", () => {
   });
 
   test("a stale browser cannot delete an automation after another browser advances its revision", async ({ page, browser, request }) => {
-    await ensureAdmin(page);
     const seeded = await seed(request);
     const other = await openSecondContext(browser);
     try {
@@ -167,7 +164,6 @@ test.describe("ADR-0026 — simultaneous clients", () => {
   });
   test("a stale dashboard cannot combine old trigger metadata with a newer project revision", async ({ page, request }) => {
     test.slow();
-    await ensureAdmin(page);
     const { auth, ruleId } = await seed(request);
     // Miss the other editor's change notification. All reads and writes use
     // the real API, including the project read after clicking Edit.

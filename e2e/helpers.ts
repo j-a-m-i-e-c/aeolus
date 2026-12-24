@@ -14,9 +14,9 @@ import { ADMIN, API_URL } from "./constants";
  *
  * So this mints a token the way the SPA does: POST /api/auth/refresh, carrying the
  * httpOnly cookie that auth.setup.ts saved. The `request` fixture inherits the
- * project's storageState, so the cookie is already there, and /refresh has no rate
- * limiter. Falling back to /login keeps the helper usable in contexts without saved
- * state.
+ * project's storageState, so the cookie is already there. Refresh spends only
+ * the global request budget. Falling back to /login keeps the helper usable
+ * in contexts without saved state.
  *
  * Safe to cache: workers is 1 (playwright.config.ts) and the token outlives a run.
  */
