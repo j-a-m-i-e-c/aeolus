@@ -9,6 +9,8 @@ export interface Device {
   capabilities: string[];
   state: Record<string, unknown>;
   integration: string;
+  /** Owning connector for bridge-scoped device IDs, when reported. */
+  connectorInstanceId?: string;
   lastSeen: number;
   /** MQTT state topic, present for MQTT-sourced devices. */
   topic?: string;

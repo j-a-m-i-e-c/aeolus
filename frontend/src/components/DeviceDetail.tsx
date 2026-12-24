@@ -4,7 +4,7 @@ import { MqttCommandPreview } from "./MqttCommandPreview";
 import { RemoteReading } from "./RemoteReading";
 import { motion } from "framer-motion";
 import { X, Lightbulb, Thermometer, ToggleLeft, Wind, Clock } from "lucide-react";
-import { sendAction } from "../lib/api-client";
+import { useDeviceActions } from "../hooks/useDeviceActions";
 import { useDeviceStore } from "../store/device-store";
 
 const TYPE_ICONS = {
@@ -20,6 +20,7 @@ interface DeviceDetailProps {
 }
 
 export function DeviceDetail({ deviceId, onClose }: DeviceDetailProps) {
+  const actions = useDeviceActions();
   const device = useDeviceStore((s) => s.devices[deviceId]);
 
   if (!device) return null;
@@ -28,22 +29,6 @@ export function DeviceDetail({ deviceId, onClose }: DeviceDetailProps) {
   const isOn = device.state.on === true;
   const showToggle = device.type === "light" || device.type === "switch";
   const showBrightness = device.type === "light" && device.capabilities.includes("brightness");
-
-  const handleToggle = async () => {
-    try {
-      await sendAction(device.id, "toggle");
-    } catch (err) {
-      console.error("Toggle failed:", err);
-    }
-  };
-
-  const handleBrightness = async (value: number) => {
-    try {
-      await sendAction(device.id, "brightness", { brightness: value });
-    } catch (err) {
-      console.error("Brightness failed:", err);
-    }
-  };
 
   return (
     <motion.div
@@ -114,7 +99,8 @@ export function DeviceDetail({ deviceId, onClose }: DeviceDetailProps) {
             <div className="space-y-3">
               {showToggle && (
                 <button
-                  onClick={handleToggle}
+                  disabled={actions.pending(device.id, "toggle")}
+                  onClick={() => { void actions.send(device.id, "toggle"); }}
                   className={`w-full py-2.5 rounded-lg text-sm font-medium transition-all duration-200 ${
                     isOn
                       ? "bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30"
@@ -132,11 +118,12 @@ export function DeviceDetail({ deviceId, onClose }: DeviceDetailProps) {
                     min="0"
                     max="100"
                     value={Number(device.state.brightness ?? 100)}
-                    onChange={(e) => handleBrightness(Number(e.target.value))}
+                    onChange={(e) => { void actions.send(device.id, "brightness", { brightness: Number(e.target.value) }); }}
                     className="w-full accent-primary"
                   />
                 </div>
               )}
+              {actions.feedback(device.id)}
             </div>
           </div>
         )}
