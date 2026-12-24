@@ -3,10 +3,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 
-// The real Sidebar pulls in routing + several stores; stub it since Layout's
-// only responsibility is to compose the sidebar with a <main> content region
-// and own the mobile navigation open/closed state. The stub surfaces the props
-// Layout passes down so that wiring can be asserted.
+// Health polling with the real sidebar is covered by Layout.health.test.tsx.
+vi.mock("../lib/api-client", () => ({ fetchHealth: async () => { throw new Error("offline"); } }));
 vi.mock("./Sidebar", () => ({
   Sidebar: ({ mobileOpen, onClose }: { mobileOpen?: boolean; onClose?: () => void }) => (
     <nav data-testid="sidebar" data-mobile-open={String(Boolean(mobileOpen))}>

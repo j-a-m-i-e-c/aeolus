@@ -1,21 +1,16 @@
 // frontend/src/components/SystemPage.test.tsx — Host diagnostics page render + error paths
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import type { HealthStatus } from "../store/device-store";
 
-const { mockState, mockFetchHealth, mockAuthFetch } = vi.hoisted(() => ({
-  mockState: { health: null as HealthStatus | null, setHealth: vi.fn() },
-  mockFetchHealth: vi.fn(),
+const { mockState, mockAuthFetch } = vi.hoisted(() => ({
+  mockState: { health: null as HealthStatus | null },
   mockAuthFetch: vi.fn(),
 }));
 
 vi.mock("../store/device-store", () => ({
   useDeviceStore: (selector: (s: typeof mockState) => unknown) => selector(mockState),
-}));
-
-vi.mock("../lib/api-client", () => ({
-  fetchHealth: mockFetchHealth,
 }));
 
 vi.mock("../lib/auth-fetch", () => ({
@@ -53,15 +48,6 @@ function jsonResponse(data: unknown, ok = true, status = 200) {
 describe("SystemPage", () => {
   beforeEach(() => {
     mockState.health = null;
-    mockState.setHealth.mockReset();
-    mockFetchHealth.mockReset();
-    mockFetchHealth.mockResolvedValue({
-      mqtt: "connected",
-      deviceCount: 2,
-      ruleCount: 1,
-      uptime: 60,
-      timestamp: "t",
-    });
     mockAuthFetch.mockReset();
     // Host diagnostics + logs are admin-only; default the viewer to an admin so
     // the diagnostics-path tests exercise the full render.
@@ -168,13 +154,6 @@ describe("SystemPage", () => {
     expect(screen.getByText("4")).toBeInTheDocument();
     // MQTT status label from health summary
     expect(screen.getByText("connected")).toBeInTheDocument();
-  });
-
-  it("polls health on mount", async () => {
-    routeAuthFetch();
-    render(<SystemPage />);
-    await waitFor(() => expect(mockFetchHealth).toHaveBeenCalled());
-    await waitFor(() => expect(mockState.setHealth).toHaveBeenCalled());
   });
 
   it("for a non-admin, shows health but not host diagnostics, and never requests /api/system", async () => {

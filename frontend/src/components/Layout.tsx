@@ -1,6 +1,7 @@
 // frontend/src/components/Layout.tsx — Main application shell.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { fetchHealth } from "../lib/api-client";
 import { Menu, TriangleAlert, X } from "lucide-react";
 import { Sidebar } from "./Sidebar";
 import { DemoBanner } from "./DemoBanner";
@@ -12,6 +13,33 @@ import { useDashboardStore } from "../store/dashboard-store";
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const setHealth = useDeviceStore((s) => s.setHealth);
+
+  // One authenticated shell feeds every health indicator, even across route changes.
+  useEffect(() => {
+    let current: AbortController | undefined;
+    const poll = async () => {
+      current?.abort();
+      current = new AbortController();
+      const { signal } = current;
+      try {
+        const health = await fetchHealth(signal);
+        if (!signal.aborted) setHealth(health);
+      } catch {
+        // Retain the last good reading until a later poll succeeds.
+      }
+    };
+    // Strict Mode replays mount effects. Skip the discarded mount's request.
+    let mounted = true;
+    queueMicrotask(() => { if (mounted) void poll(); });
+    const timer = window.setInterval(() => { void poll(); }, 30_000);
+    return () => {
+      mounted = false;
+      window.clearInterval(timer);
+      current?.abort();
+    };
+  }, [setHealth]);
+
   const dataWriteWarning = useDeviceStore((s) => s.dataWriteWarning);
   const layoutConflict = useDashboardStore((s) => s.layoutConflict);
   const resetLayout = useDashboardStore((s) => s.resetLayout);
