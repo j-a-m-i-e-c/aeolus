@@ -1,18 +1,20 @@
 // Regression guard for the public-demo Underground Mining architecture.
 import { describe, expect, it } from "vitest";
-import { mineOverviewAutomation } from "../../demo/seed/tabs/underground-mining/mine-overview.mjs";
-import { atmosphereAutomation } from "../../demo/seed/tabs/underground-mining/atmosphere.mjs";
-import { ventilationAutomation } from "../../demo/seed/tabs/underground-mining/ventilation.mjs";
-import { personnelAutomation } from "../../demo/seed/tabs/underground-mining/personnel.mjs";
-import { dewateringAutomation } from "../../demo/seed/tabs/underground-mining/dewatering.mjs";
-import { attachSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
-// Authored source lives in demo/seed/projects/<projectDir>; expose it as
-// scriptSource/uiSource for the source-level assertions below.
-attachSeedProjectSource(mineOverviewAutomation, atmosphereAutomation, ventilationAutomation, personnelAutomation, dewateringAutomation);
+import { mineOverviewAutomation as mineOverviewManifest } from "../../demo/seed/tabs/underground-mining/mine-overview.mjs";
+import { atmosphereAutomation as atmosphereManifest } from "../../demo/seed/tabs/underground-mining/atmosphere.mjs";
+import { ventilationAutomation as ventilationManifest } from "../../demo/seed/tabs/underground-mining/ventilation.mjs";
+import { personnelAutomation as personnelManifest } from "../../demo/seed/tabs/underground-mining/personnel.mjs";
+import { dewateringAutomation as dewateringManifest } from "../../demo/seed/tabs/underground-mining/dewatering.mjs";
+import { withSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
 
-interface SeedAutomation{key:string;name:string;scriptSource:string;uiSource:string;demoAccess?:unknown}
-const owning:SeedAutomation[]=[atmosphereAutomation,ventilationAutomation,personnelAutomation,dewateringAutomation] as SeedAutomation[];
-const all:SeedAutomation[]=[mineOverviewAutomation,...owning] as SeedAutomation[];
+const mineOverviewAutomation = withSeedProjectSource(mineOverviewManifest);
+const atmosphereAutomation = withSeedProjectSource(atmosphereManifest);
+const ventilationAutomation = withSeedProjectSource(ventilationManifest);
+const personnelAutomation = withSeedProjectSource(personnelManifest);
+const dewateringAutomation = withSeedProjectSource(dewateringManifest);
+
+const owning=[atmosphereAutomation,ventilationAutomation,personnelAutomation,dewateringAutomation];
+const all=[mineOverviewAutomation,...owning];
 function readKeys(source:string):string[]{return [...source.matchAll(/aeolus\.read\(\s*["']([^"']+)["']/g)].map(m=>m[1]);}
 function setKeys(source:string):Set<string>{return new Set([...source.matchAll(/state\.set\(\s*["']([^"']+)["']/g)].map(m=>m[1]).concat([...source.matchAll(/init\(\s*["']([^"']+)["']/g)].map(m=>m[1])));}
 

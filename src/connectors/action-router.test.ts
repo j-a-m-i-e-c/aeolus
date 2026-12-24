@@ -7,7 +7,7 @@ import type { DeviceRegistry } from "../core/device-registry.js";
 import type { Device } from "../core/types.js";
 import type { ConnectorRegistry } from "./connector-registry.js";
 import type { MqttService } from "../mqtt/mqtt-service.js";
-import type { Connector, CapabilityDescriptor, ConnectorRecord } from "./connector.interface.js";
+import type { Connector, CapabilityDescriptor } from "./connector.interface.js";
 import type { ManagedInstance } from "./connector-manager.js";
 
 vi.mock("../logger.js", () => ({
@@ -40,18 +40,19 @@ function createMockConnector(overrides: Partial<Connector> = {}): Connector {
   };
 }
 
-function createMockInstance(connectorType: string, connector: Connector): ManagedInstance {
+function createMockInstance(connectorType: string, connector: Connector, id = "inst-1"): ManagedInstance {
   return {
     connector,
     record: {
-      id: "instance-1",
+      id,
       connectorType,
       enabled: true,
       config: {},
       createdAt: Date.now(),
       updatedAt: Date.now(),
-    } as ConnectorRecord,
-    pollTimer: null as any,
+    },
+    poll: { again: false, stopped: false, abort: new AbortController() },
+    devices: new Set<string>(),
   };
 }
 
@@ -59,7 +60,7 @@ describe("ActionRouter", () => {
   let instances: Map<string, ManagedInstance>;
   let deviceRegistry: { getById: ReturnType<typeof vi.fn> };
   let connectorRegistry: { getModule: ReturnType<typeof vi.fn> };
-  let emitDeviceEvent: ReturnType<typeof vi.fn>;
+  let emitDeviceEvent: (device: Device) => void;
   let router: ActionRouter;
 
   beforeEach(() => {
@@ -77,19 +78,7 @@ describe("ActionRouter", () => {
 
   /** Build a ManagedInstance with an explicit id and connector, and register it. */
   function addInstance(id: string, connectorType: string, connector: Connector): void {
-    instances.set(id, {
-      connector,
-      record: {
-        id,
-        connectorType,
-        enabled: true,
-        config: {},
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      } as ConnectorRecord,
-      pollingTimer: null as unknown as ReturnType<typeof setInterval>,
-      devices: new Set<string>(),
-    });
+    instances.set(id, createMockInstance(connectorType, connector, id));
   }
 
   describe("multi-instance ownership resolution", () => {

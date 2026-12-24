@@ -19,12 +19,16 @@
 // These tests drive the authored Logic against a stubbed sandbox whose device snapshot
 // is deliberately stale, which is the condition the real runtime creates.
 
-import { describe, expect, it, beforeEach } from "vitest";
-import {
-  projectAirState,
-  publishAirSummary,
-  setBunkerSeal,
-} from "../../demo/seed/projects/bunker-air/logic/air-control";
+import { describe, expect, it, beforeEach, vi } from "vitest";
+import { z } from "zod";
+
+// This Logic runs with the sandbox globals installed below. Validate its
+// entry points at the boundary with the separately compiled demo project.
+const { projectAirState, publishAirSummary, setBunkerSeal } = z.object({
+  projectAirState: z.function({ input: [], output: z.void() }),
+  publishAirSummary: z.function({ input: [], output: z.void() }),
+  setBunkerSeal: z.function({ input: [z.boolean()], output: z.promise(z.void()) }),
+}).parse(await vi.importActual("../../demo/seed/projects/bunker-air/logic/air-control.ts"));
 
 const FILTER_TOPIC = "switch/bunker/filter/state";
 

@@ -1,11 +1,11 @@
 // src/project-api/manifest.test.ts — the route manifest is the only declaration of
 // what a project exposes, so anything it does not state clearly must be refused.
 
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { AutomationProjectCompileError } from "../automations/automation-project.js";
 import { MAX_API_ROUTES, matchApiRoute, parseApiManifest, responseValidator, type ApiRoute } from "./manifest.js";
 
-const route = (overrides: Partial<ApiRoute> & Record<string, unknown> = {}) => ({
+const route = (overrides: Partial<ApiRoute> = {}): ApiRoute => ({
   id: "tank-status",
   method: "GET",
   path: "/tanks/:id",
@@ -19,8 +19,8 @@ function errorsOf(source: string): string[] {
   try {
     parseApiManifest(source);
   } catch (error) {
-    expect(error).toBeInstanceOf(AutomationProjectCompileError);
-    const details = (error as AutomationProjectCompileError).details;
+    assert.instanceOf(error, AutomationProjectCompileError);
+    const details = error.details;
     for (const detail of details) expect(detail.path).toBe("api/routes.json");
     return details.map((detail) => detail.message);
   }
@@ -39,14 +39,14 @@ describe("parseApiManifest", () => {
     ["an unknown version", manifest([route()], { version: 2 }), /version/],
     ["an unknown top-level key", manifest([route()], { cors: "*" }), /Unrecognized key/],
     ["no routes", manifest([]), /routes/],
-    ["a POST route", manifest([route({ method: "POST" })]), /method/],
-    ["an unknown route key", manifest([route({ public: true })]), /Unrecognized key/],
+    ["a POST route", manifest([{ ...route(), method: "POST" }]), /method/],
+    ["an unknown route key", manifest([{ ...route(), public: true }]), /Unrecognized key/],
     ["an uppercase route id", manifest([route({ id: "Tank" })]), /id/],
     ["a handler that is not an identifier", manifest([route({ handler: "get-tank" })]), /identifier/],
     ["the default export as a handler", manifest([route({ handler: "default" })]), /reserved/],
     ["__proto__ as a handler", manifest([route({ handler: "__proto__" })]), /reserved/],
-    ["a regex keyword in the response schema", manifest([route({ response: { type: "string", pattern: "^(a+)+$" } })]), /Unrecognized key/],
-    ["a $ref in the response schema", manifest([route({ response: { $ref: "https://example.com/x" } })]), /Unrecognized key|type/],
+    ["a regex keyword in the response schema", manifest([{ ...route(), response: { type: "string", pattern: "^(a+)+$" } }]), /Unrecognized key/],
+    ["a $ref in the response schema", manifest([{ ...route(), response: { $ref: "https://example.com/x" } }]), /Unrecognized key|type/],
   ])("rejects %s", (_label, source, message) => {
     expect(errorsOf(source).join("\n")).toMatch(message);
   });
@@ -101,13 +101,13 @@ describe("parseApiManifest", () => {
   });
 
   it("rejects a response schema nested deeper than eight levels", () => {
-    let schema: Record<string, unknown> = { type: "number" };
+    let schema: ApiRoute["response"] = { type: "number" };
     for (let i = 0; i < 9; i++) schema = { type: "object", properties: { x: schema } };
     expect(errorsOf(manifest([route({ response: schema })])).join()).toMatch(/deeper/);
   });
 
   it("rejects a response schema larger than 8 KiB", () => {
-    const properties = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`p${i}`, { type: "string", description: "x".repeat(150) }]));
+    const properties = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`p${i}`, { type: "string" as const, description: "x".repeat(150) }]));
     expect(errorsOf(manifest([route({ response: { type: "object", properties } })])).join()).toMatch(/exceeds 8192/);
   });
 });
@@ -156,7 +156,7 @@ describe("responseValidator", () => {
   it("accepts a declared response and rejects one that breaks the schema", () => {
     const valid = responseValidator(route({
       response: { type: "object", properties: { level: { type: "number", minimum: 0, maximum: 100 }, name: { type: ["string", "null"] } }, required: ["level"], additionalProperties: false },
-    }) as ApiRoute);
+    }));
     expect(valid({ level: 40, name: null })).toBe(true);
     expect(valid({ level: 140 })).toBe(false);
     expect(valid({ level: "40" })).toBe(false);

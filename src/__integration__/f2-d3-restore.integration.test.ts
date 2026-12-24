@@ -108,7 +108,7 @@ describe("F2-D3 restore through the routes", () => {
     request(app).put(`/api/automations/${id}/project`).set("Authorization", admin()).set("If-Match", `"${revisionOf(id)}"`).send({ files });
   const putRule = (id: string, body: Record<string, unknown>) =>
     request(app).put(`/api/automations/${id}`).set("Authorization", admin()).set("If-Match", `"${revisionOf(id)}"`).send(body);
-  const putMetadata = (id: string, body: unknown) =>
+  const putMetadata = (id: string, body: Record<string, unknown>) =>
     request(app).put(`/api/automations/${id}/package-metadata`).set("Authorization", admin()).set("If-Match", `"${revisionOf(id)}"`).send(body);
   const bind = (id: string, bindings: Record<string, string | null>) =>
     request(app).put(`/api/automations/${id}/role-bindings`).set("Authorization", admin()).set("If-Match", `"${revisionOf(id)}"`).send({ bindings });

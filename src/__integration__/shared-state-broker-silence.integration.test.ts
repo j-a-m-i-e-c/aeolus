@@ -163,7 +163,7 @@ describeE2E("Shared State never reaches the broker (real mosquitto)", () => {
     });
 
     const result = await runLogic(compiledJs, "sensor/bunker/power");
-    expect(result.success, `Logic failed: ${result.error ?? ""}`).toBe(true);
+    expect(result.success, result.success ? undefined : result.error).toBe(true);
 
     // The summary was produced — without this the silence below would be vacuous,
     // satisfied by Logic that simply did nothing.
@@ -214,7 +214,7 @@ describeE2E("Shared State never reaches the broker (real mosquitto)", () => {
     } as never);
 
     const result = await runLogic(event.compiledJs, "sensor/bunker/power");
-    expect(result.success, `Logic failed: ${result.error ?? ""}`).toBe(true);
+    expect(result.success, result.success ? undefined : result.error).toBe(true);
 
     await waitFor(() => seen.some((m) => m.topic.includes("generator-started")), {
       label: "a real Automation Event reaches the broker",

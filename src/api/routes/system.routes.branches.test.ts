@@ -26,17 +26,13 @@ vi.mock("node:child_process", () => ({
 }));
 
 vi.mock("node:fs", async () => {
-  const actual = await vi.importActual("node:fs");
-  return {
+  const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const fs = {
     ...actual,
-    default: {
-      ...(actual as any).default,
-      readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
-      existsSync: (...args: unknown[]) => mockReadFileSync.existsSync?.(...args) ?? true,
-    },
     readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
-    existsSync: (...args: unknown[]) => mockReadFileSync.existsSync?.(...args) ?? true,
+    existsSync: vi.fn<typeof actual.existsSync>().mockReturnValue(true),
   };
+  return { ...fs, default: fs };
 });
 
 async function request(

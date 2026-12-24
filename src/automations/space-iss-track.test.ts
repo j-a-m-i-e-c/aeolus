@@ -21,10 +21,7 @@ import { describe, it, expect } from "vitest";
 import { transformSync } from "esbuild";
 import { pickDeclaration } from "../__test-helpers__/pick-source-declaration.js";
 import spaceTab from "../../demo/seed/tabs/space.mjs";
-import { attachSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
-// Authored source lives in demo/seed/projects/space; expose it as
-// scriptSource/uiSource for the source-level extraction below.
-attachSeedProjectSource(...spaceTab.automations);
+import { withSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
 
 const EARTH_R = 6371;
 const RAD = Math.PI / 180;
@@ -32,7 +29,7 @@ const RAD = Math.PI / 180;
 interface Fix { lat: number; lon: number }
 interface StepResult extends Fix { u: number }
 
-const automation = spaceTab.automations[0] as { scriptSource: string; uiSource: string };
+const automation = withSeedProjectSource(spaceTab.automations[0]);
 const uiSource = automation.uiSource;
 
 /** Compile the orbital helpers out of the shipped UI source. */

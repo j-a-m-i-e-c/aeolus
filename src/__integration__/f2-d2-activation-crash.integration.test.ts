@@ -40,7 +40,7 @@ vi.mock("../logger.js", () => ({
 const CHILD = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "__test-helpers__", "f2-d2-crash-child.ts");
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const TIMEOUT = 120_000;
-type Point = "in-transaction" | "before-reconcile";
+type Point = "after-drain" | "in-transaction" | "before-reconcile";
 
 let root = "";
 let dbPath = "";

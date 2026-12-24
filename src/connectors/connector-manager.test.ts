@@ -3,6 +3,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { ConnectorManager } from "./connector-manager.js";
+import type { Connector } from "./connector.interface.js";
 import { DEVICE_STATE_CHANGE, CONNECTOR_POLL, CONNECTOR_ERROR } from "../core/event-bus.js";
 
 vi.mock("../logger.js", () => ({
@@ -11,21 +12,23 @@ vi.mock("../logger.js", () => ({
 
 // ─── Mock Factories ──────────────────────────────────────────────────────────
 
-function createMockConnector(overrides?: Partial<any>) {
+function createMockConnector() {
+  const setup: Pick<Connector, "executeSetupStep"> = {
+    executeSetupStep: vi.fn<NonNullable<Connector["executeSetupStep"]>>().mockResolvedValue({ success: true, message: "Configured" }),
+  };
   return {
     connect: vi.fn().mockResolvedValue(undefined),
     disconnect: vi.fn().mockResolvedValue(undefined),
     dispose: vi.fn().mockResolvedValue(undefined),
-    discoverDevices: vi.fn().mockResolvedValue([
-      { id: "device-1", type: "light", state: { on: true }, integration: "mock", lastSeen: Date.now(), capabilities: [] },
+    discoverDevices: vi.fn<Connector["discoverDevices"]>().mockResolvedValue([
+      { id: "device-1", name: "Main light", type: "light", state: { on: true }, integration: "mock", lastSeen: Date.now(), capabilities: [] },
     ]),
     execute: vi.fn().mockResolvedValue(undefined),
-    getHealthStatus: vi.fn().mockReturnValue({ status: "connected", lastActivity: Date.now() }),
+    getHealthStatus: vi.fn<Connector["getHealthStatus"]>().mockReturnValue({ status: "connected", lastSeen: Date.now() }),
     onConfigUpdate: vi.fn(),
-    getSetupSteps: vi.fn().mockReturnValue([]),
-    executeSetupStep: vi.fn().mockResolvedValue({ success: true }),
-    ...overrides,
-  };
+    getSetupSteps: vi.fn<NonNullable<Connector["getSetupSteps"]>>().mockReturnValue([]),
+    ...setup,
+  } satisfies Connector;
 }
 
 function createMockRegistry(connector = createMockConnector()) {
@@ -336,7 +339,7 @@ describe("ConnectorManager", () => {
     it("delegates to connector's executeSetupStep", async () => {
       const id = await manager.enable("mock", {});
       const result = await manager.executeSetupStep(id, "step-1", { key: "value" });
-      expect(result).toEqual({ success: true });
+      expect(result).toEqual({ success: true, message: "Configured" });
       expect(mockConnector.executeSetupStep).toHaveBeenCalledWith("step-1", { key: "value" });
     });
 
@@ -345,7 +348,7 @@ describe("ConnectorManager", () => {
     });
 
     it("throws when connector doesn't support setup steps", async () => {
-      mockConnector.executeSetupStep = undefined;
+      delete mockConnector.executeSetupStep;
       const id = await manager.enable("mock", {});
       await expect(manager.executeSetupStep(id, "step-1", {})).rejects.toThrow("does not support");
     });
@@ -353,10 +356,10 @@ describe("ConnectorManager", () => {
 
   describe("getSetupSteps", () => {
     it("returns setup steps from connector", async () => {
-      mockConnector.getSetupSteps.mockReturnValue([{ id: "step-1", label: "Configure" }]);
+      mockConnector.getSetupSteps.mockReturnValue([{ id: "step-1", title: "Configure", description: "Choose a device" }]);
       const id = await manager.enable("mock", {});
       const steps = manager.getSetupSteps(id);
-      expect(steps).toEqual([{ id: "step-1", label: "Configure" }]);
+      expect(steps).toEqual([{ id: "step-1", title: "Configure", description: "Choose a device" }]);
     });
 
     it("throws when instance not found", () => {
@@ -509,7 +512,7 @@ describe("ConnectorManager", () => {
       eventBus.on(CONNECTOR_ERROR, (e) => errors.push(e));
 
       mockConnector.discoverDevices
-        .mockResolvedValueOnce([{ id: "d1", type: "light", state: {}, integration: "mock", lastSeen: Date.now(), capabilities: [] }])
+        .mockResolvedValueOnce([{ id: "d1", name: "Main light", type: "light", state: {}, integration: "mock", lastSeen: Date.now(), capabilities: [] }])
         .mockRejectedValueOnce(new Error("network error"));
 
       await manager.enable("mock", {});

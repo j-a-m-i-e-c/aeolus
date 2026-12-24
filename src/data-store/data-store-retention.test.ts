@@ -168,7 +168,8 @@ describe("DataStore — retention enforcement", () => {
       // This should trigger eviction of the oldest
       smallStore.write("test", { value: 4 }, { timestamp: 4000 });
 
-      const result = smallStore.query("test") as { records: Array<{ payload: { value: number } }>; total: number };
+      const result = smallStore.query("test");
+      if (!("records" in result)) throw new Error("Expected retained records");
       expect(result.total).toBe(3);
       // Oldest record (value: 1) should be evicted
       const values = result.records.map(r => r.payload.value);
@@ -214,8 +215,9 @@ describe("DataStore — retention enforcement", () => {
       tinyStore.write("b", { value: 2 }, { timestamp: 2000 });
       tinyStore.write("b", { value: 3 }, { timestamp: 3000 });
 
-      expect((tinyStore.query("a") as { total: number }).total).toBe(0);
-      const remaining = tinyStore.query("b") as { records: Array<{ payload: { value: number } }>; total: number };
+      expect(tinyStore.query("a")).toMatchObject({ total: 0, records: [] });
+      const remaining = tinyStore.query("b");
+      if (!("records" in remaining)) throw new Error("Expected retained records");
       expect(remaining.total).toBe(2);
       expect(remaining.records.map((record) => record.payload.value).sort()).toEqual([2, 3]);
 

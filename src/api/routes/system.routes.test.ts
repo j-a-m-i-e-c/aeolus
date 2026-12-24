@@ -185,8 +185,8 @@ describe("system.routes", () => {
 
   describe("/api/system/retention", () => {
     let current: { executionHistoryDays: number | null };
-    let applyNow: ReturnType<typeof vi.fn>;
-    let set: ReturnType<typeof vi.fn>;
+    let applyNow: () => void;
+    let set: RetentionSettingsStore["set"];
 
     beforeEach(() => {
       current = { executionHistoryDays: 7 };
@@ -195,7 +195,7 @@ describe("system.routes", () => {
         current = { ...current, ...update };
         return current;
       });
-      const settings = { get: () => current, set } as unknown as RetentionSettingsStore;
+      const settings: RetentionSettingsStore = { get: () => current, set };
       app = express();
       app.use(express.json());
       app.use((req, _res, next) => {

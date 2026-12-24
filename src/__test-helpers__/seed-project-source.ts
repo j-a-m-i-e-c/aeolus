@@ -18,13 +18,8 @@
 // lookups such as `startsWith("function subsolar(")` still resolve when a
 // project splits helpers across modules.
 
+import type { DemoRuleAccess } from "../demo/demo-rule-access.js";
 import { readProjectFiles } from "../../demo/seed/project-loader.mjs";
-
-export interface SeedAutomationManifest {
-  projectDir?: string;
-  scriptSource?: string;
-  uiSource?: string;
-}
 
 /** Read a demo Automation Project's authored Logic and UI source. */
 export function readSeedProjectSource(projectDir: string): { scriptSource: string; uiSource: string } {
@@ -34,21 +29,9 @@ export function readSeedProjectSource(projectDir: string): { scriptSource: strin
   return { scriptSource: under("logic"), uiSource: under("ui") };
 }
 
-/**
- * Attach authored-source views to demo automation manifests, in place.
- *
- * Test-only. The properties are non-enumerable so they never leak into a seed
- * request body — the seeder sends `project` built from `projectDir` instead.
- * Manifests that still carry literal source are left untouched.
- */
-export function attachSeedProjectSource(...automations: SeedAutomationManifest[]): void {
-  for (const automation of automations) {
-    if (!automation?.projectDir) continue;
-    let cached: { scriptSource: string; uiSource: string } | undefined;
-    const load = () => (cached ??= readSeedProjectSource(automation.projectDir!));
-    Object.defineProperties(automation, {
-      scriptSource: { get: () => load().scriptSource, enumerable: false, configurable: true },
-      uiSource: { get: () => load().uiSource, enumerable: false, configurable: true },
-    });
-  }
+/** Expose authored sources on a test-local copy, leaving seed requests untouched. */
+export function withSeedProjectSource<T extends { projectDir: string; demoAccess?: DemoRuleAccess }>(
+  manifest: T,
+): T & { demoAccess?: DemoRuleAccess } & ReturnType<typeof readSeedProjectSource> {
+  return { ...manifest, ...readSeedProjectSource(manifest.projectDir) };
 }

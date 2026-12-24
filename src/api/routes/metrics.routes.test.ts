@@ -2,6 +2,7 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import express from "express";
+import { Counter, Gauge, Registry } from "prom-client";
 import { createPrometheusMetricsRoute, createMetricsSummaryRoute } from "./metrics.routes.js";
 import { errorHandler } from "../middleware/error-handler.js";
 
@@ -17,18 +18,17 @@ vi.mock("../../metrics/metrics-auth.js", () => ({
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-function createMockRegistry(metricValues: Record<string, { values: Array<{ value: number; labels?: Record<string, string> }> }> = {}) {
-  return {
-    metrics: vi.fn().mockResolvedValue("# HELP test_metric\ntest_metric 42\n"),
-    getSingleMetric: vi.fn((name: string) => {
-      const data = metricValues[name];
-      if (!data) return undefined;
-      return { get: async () => data };
-    }),
-  };
+function createRegistry(values: Record<string, number> = {}) {
+  const registry = new Registry();
+  for (const [name, value] of Object.entries(values)) {
+    const options = { name, help: name, registers: [registry] };
+    if (name.startsWith("aeolus_mqtt_messages_")) new Counter(options).inc(value);
+    else new Gauge(options).set(value);
+  }
+  return registry;
 }
 
-function createMockMetricsService(registry = createMockRegistry()) {
+function createMockMetricsService(registry: Registry) {
   return { getRegistry: () => registry };
 }
 
@@ -62,7 +62,7 @@ describe("metrics.routes", () => {
     let mockService: ReturnType<typeof createMockMetricsService>;
 
     beforeEach(() => {
-      mockService = createMockMetricsService();
+      mockService = createMockMetricsService(createRegistry({ test_metric: 42 }));
       app = express();
       app.use("/", createPrometheusMetricsRoute(mockService));
       app.use(errorHandler);
@@ -76,9 +76,9 @@ describe("metrics.routes", () => {
     });
 
     it("GET /metrics returns 500 when registry.metrics() throws", async () => {
-      const registry = createMockRegistry();
-      registry.metrics.mockRejectedValue(new Error("registry error"));
-      const svc = createMockMetricsService(registry as any);
+      const registry = createRegistry();
+      vi.spyOn(registry, "metrics").mockRejectedValue(new Error("registry error"));
+      const svc = createMockMetricsService(registry);
       const failApp = express();
       failApp.use("/", createPrometheusMetricsRoute(svc));
       failApp.use(errorHandler);
@@ -91,20 +91,26 @@ describe("metrics.routes", () => {
 
   describe("createMetricsSummaryRoute", () => {
     it("GET /summary returns JSON summary with correct shape", async () => {
-      const metricValues: Record<string, any> = {
-        aeolus_process_uptime_seconds: { values: [{ value: 100 }] },
-        aeolus_mqtt_messages_received_total: { values: [{ value: 500 }] },
-        aeolus_mqtt_messages_published_total: { values: [{ value: 200 }] },
-        aeolus_mqtt_connection_state: { values: [{ value: 1 }] },
-        aeolus_devices_registered_total: { values: [{ value: 10 }] },
-        aeolus_automations_executions_total: { values: [{ value: 50, labels: { status: "success" } }, { value: 5, labels: { status: "error" } }] },
-        aeolus_automations_active_rules: { values: [{ value: 3 }] },
-        aeolus_websocket_connections_active: { values: [{ value: 2 }] },
-        process_resident_memory_bytes: { values: [{ value: 104857600 }] }, // 100MB
-        nodejs_eventloop_lag_seconds: { values: [{ value: 0.015 }] }, // 15ms
-      };
-      const registry = createMockRegistry(metricValues);
-      const svc = createMockMetricsService(registry as any);
+      const registry = createRegistry({
+        aeolus_process_uptime_seconds: 100,
+        aeolus_mqtt_messages_received_total: 500,
+        aeolus_mqtt_messages_published_total: 200,
+        aeolus_mqtt_connection_state: 1,
+        aeolus_devices_registered_total: 10,
+        aeolus_automations_active_rules: 3,
+        aeolus_websocket_connections_active: 2,
+        process_resident_memory_bytes: 104857600, // 100MB
+        nodejs_eventloop_lag_seconds: 0.015, // 15ms
+      });
+      const executions = new Counter({
+        name: "aeolus_automations_executions_total",
+        help: "Executions by status",
+        labelNames: ["status"],
+        registers: [registry],
+      });
+      executions.inc({ status: "success" }, 50);
+      executions.inc({ status: "error" }, 5);
+      const svc = createMockMetricsService(registry);
 
       const app = express();
       app.use("/", createMetricsSummaryRoute(svc));
@@ -129,8 +135,8 @@ describe("metrics.routes", () => {
     });
 
     it("GET /summary returns zeros when metrics are missing", async () => {
-      const registry = createMockRegistry({});
-      const svc = createMockMetricsService(registry as any);
+      const registry = createRegistry();
+      const svc = createMockMetricsService(registry);
 
       const app = express();
       app.use("/", createMetricsSummaryRoute(svc));
@@ -145,11 +151,9 @@ describe("metrics.routes", () => {
     });
 
     it("GET /summary returns 500 when registry throws", async () => {
-      const registry = {
-        metrics: vi.fn(),
-        getSingleMetric: vi.fn(() => { throw new Error("boom"); }),
-      };
-      const svc = createMockMetricsService(registry as any);
+      const registry = createRegistry();
+      vi.spyOn(registry, "getSingleMetric").mockImplementation(() => { throw new Error("boom"); });
+      const svc = createMockMetricsService(registry);
 
       const app = express();
       app.use("/", createMetricsSummaryRoute(svc));
@@ -161,12 +165,11 @@ describe("metrics.routes", () => {
     });
 
     it("GET /summary handles uptime of 0 without division by zero", async () => {
-      const metricValues: Record<string, any> = {
-        aeolus_process_uptime_seconds: { values: [{ value: 0 }] },
-        aeolus_mqtt_messages_received_total: { values: [{ value: 100 }] },
-      };
-      const registry = createMockRegistry(metricValues);
-      const svc = createMockMetricsService(registry as any);
+      const registry = createRegistry({
+        aeolus_process_uptime_seconds: 0,
+        aeolus_mqtt_messages_received_total: 100,
+      });
+      const svc = createMockMetricsService(registry);
 
       const app = express();
       app.use("/", createMetricsSummaryRoute(svc));

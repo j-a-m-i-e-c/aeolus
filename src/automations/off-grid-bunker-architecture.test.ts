@@ -1,8 +1,16 @@
-import {describe,expect,it} from "vitest";import {bunkerOverviewAutomation} from "../../demo/seed/tabs/off-grid-bunker/overview.mjs";import {bunkerPerimeterAutomation} from "../../demo/seed/tabs/off-grid-bunker/perimeter.mjs";import {bunkerAirAutomation} from "../../demo/seed/tabs/off-grid-bunker/air.mjs";import {bunkerPowerAutomation} from "../../demo/seed/tabs/off-grid-bunker/power.mjs";import {bunkerCommsAutomation} from "../../demo/seed/tabs/off-grid-bunker/comms.mjs";
-import {attachSeedProjectSource} from "../__test-helpers__/seed-project-source.js";
-// Authored source lives in demo/seed/projects/<projectDir>; expose it as
-// scriptSource/uiSource for the source-level assertions below.
-attachSeedProjectSource(bunkerOverviewAutomation,bunkerPerimeterAutomation,bunkerAirAutomation,bunkerPowerAutomation,bunkerCommsAutomation);
+import {describe,expect,it} from "vitest";
+import { bunkerOverviewAutomation as bunkerOverviewManifest } from "../../demo/seed/tabs/off-grid-bunker/overview.mjs";
+import { bunkerPerimeterAutomation as bunkerPerimeterManifest } from "../../demo/seed/tabs/off-grid-bunker/perimeter.mjs";
+import { bunkerAirAutomation as bunkerAirManifest } from "../../demo/seed/tabs/off-grid-bunker/air.mjs";
+import { bunkerPowerAutomation as bunkerPowerManifest } from "../../demo/seed/tabs/off-grid-bunker/power.mjs";
+import { bunkerCommsAutomation as bunkerCommsManifest } from "../../demo/seed/tabs/off-grid-bunker/comms.mjs";
+import { withSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
+
+const bunkerOverviewAutomation = withSeedProjectSource(bunkerOverviewManifest);
+const bunkerPerimeterAutomation = withSeedProjectSource(bunkerPerimeterManifest);
+const bunkerAirAutomation = withSeedProjectSource(bunkerAirManifest);
+const bunkerPowerAutomation = withSeedProjectSource(bunkerPowerManifest);
+const bunkerCommsAutomation = withSeedProjectSource(bunkerCommsManifest);
 const rules=[bunkerOverviewAutomation,bunkerPerimeterAutomation,bunkerAirAutomation,bunkerPowerAutomation,bunkerCommsAutomation];describe("Bunker showcase",()=>{it("keeps the cutaway read-only",()=>{expect(bunkerOverviewAutomation.scriptSource).not.toContain("devices.action(");expect(bunkerOverviewAutomation.demoAccess).toBeUndefined()});it("uses four independent owner automations",()=>expect(rules).toHaveLength(5));it("has no direct UI device reads or raw MQTT",()=>{for(const r of rules){expect(r.uiSource).not.toContain("aeolus.devices");expect(r.scriptSource).not.toContain("mqtt.publish(")}});it("keeps world injection visibly separated",()=>{expect(bunkerPerimeterAutomation.uiSource).toContain("DEMO SCENARIO");expect(bunkerPowerAutomation.uiSource).toContain("DEMO SCENARIO");expect(bunkerCommsAutomation.uiSource).toContain("DEMO SCENARIO")});
 
   // "CONTINUITY SITE" was invented corporate language for a tab that already says

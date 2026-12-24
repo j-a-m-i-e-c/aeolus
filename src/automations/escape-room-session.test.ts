@@ -18,7 +18,7 @@ import {
   reconcileExitForCompletion,
   reconcileExpiry,
   startGame,
-} from "../../demo/seed/projects/escape-game-master/logic/game-master";
+} from "../../demo/seed/projects/escape-game-master/logic/game-master.js";
 
 /** A full session, mirroring SESSION_SECONDS in the Logic. */
 const FULL = 2700;

@@ -18,7 +18,8 @@ import { startSecrets } from "./startup.js";
 import { createInstallation, decryptAll, envelopeKeyIds, keyStatuses, lookup, removeInstallation, temporaryFiles, type Installation } from "../__test-helpers__/h2c-fixtures.js";
 
 class Crash extends Error {}
-const crashAt = <T extends string>(target: T) => (point: T) => { if (point === target) throw new Crash(point); };
+type CrashPoint = RotationPoint | PrunePoint;
+const crashAt = (target: CrashPoint) => (point: CrashPoint) => { if (point === target) throw new Crash(point); };
 
 let inst: Installation;
 let db: Database.Database;
