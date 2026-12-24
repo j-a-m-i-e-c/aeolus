@@ -9,7 +9,7 @@ import { CommandHistoryStore, type CommandRecord } from "./command-history-store
 
 const base = (commandId: string, extra: Partial<CommandRecord> = {}): CommandRecord => ({
   commandId, correlationId: `k-${commandId}`, sourceKind: "automation", ruleId: "r", targetDeviceId: "d", actionType: "on",
-  effectiveTier: "DISPATCHED", lifecycleState: "REQUESTED", requestedAt: 1, ...extra,
+  effectiveTier: "dispatch", lifecycleState: "REQUESTED", requestedAt: 1, ...extra,
 });
 
 describe("trigger provenance on command records", () => {

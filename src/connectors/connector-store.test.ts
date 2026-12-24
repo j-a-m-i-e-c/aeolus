@@ -1,6 +1,6 @@
 // src/connectors/connector-store.test.ts — Unit tests for ConnectorStore
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
 import { ConnectorStore } from "./connector-store.js";

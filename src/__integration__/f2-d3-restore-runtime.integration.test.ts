@@ -21,11 +21,11 @@ import { runMigrations } from "../db/migration-runner.js";
 import { migrations } from "../db/migrations/index.js";
 import { DEVICE_STATE_CHANGE } from "../core/event-bus.js";
 import type { AutomationEngine } from "../automations/automation-engine.js";
-import type { CommandService } from "../automations/command-service.js";
+import type { ActionDescriptor, CommandService } from "../automations/command-service.js";
 import type { DeviceRegistry } from "../core/device-registry.js";
 import type { DeploymentStore } from "../project-deployments/deployment-store.js";
 import type { ActivationService } from "../project-deployments/activation-service.js";
-import type { ActionDescriptor, ActionResult, NormalizedEvent } from "../core/types.js";
+import type { ActionResult, NormalizedEvent } from "../core/types.js";
 
 vi.mock("../db/database.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../db/database.js")>();

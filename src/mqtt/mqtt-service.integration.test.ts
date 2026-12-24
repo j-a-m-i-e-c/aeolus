@@ -1,7 +1,7 @@
 // Integration tests for MQTT service pipeline
 // Verifies that the universal topic parser integrates correctly with the
 // event bus and device registry — previously-rejected topics now flow through.
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
