@@ -10,6 +10,7 @@ import { ensureAdmin } from "./helpers";
 test("admin can create a custom tab and it renders", async ({ page }) => {
   await ensureAdmin(page);
 
+  await expect(page).toHaveURL(/\/dashboard$/);
   const tabName = `E2E Room ${Date.now()}`;
 
   // Open the inline "Add Tab" form in the sidebar (admin only).
@@ -32,4 +33,17 @@ test("admin can create a custom tab and it renders", async ({ page }) => {
   await expect(
     page.getByRole("button", { name: "New Automation" }),
   ).toBeVisible();
+
+  // A real double-click fires two clicks first. After the rename, Back must
+  // return to the dashboard and never revisit the old tab URL.
+  await page.getByText(tabName, { exact: true }).dblclick();
+  const rename = page.getByRole("textbox", { name: "Rename tab" });
+  await rename.fill("!!!");
+  await rename.press("Enter");
+  await expect(rename).toBeFocused();
+  await rename.fill(`${tabName} Renamed`);
+  await rename.press("Enter");
+  await expect(page).toHaveURL(/\/tab\/e2e-room-\d+-renamed$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/dashboard$/);
 });

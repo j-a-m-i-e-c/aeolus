@@ -74,6 +74,15 @@ describe("dashboard-store", () => {
       expect(d().tabs[0].name).toBe("Greenhouse");
     });
 
+    it("keeps its own slug available and refuses missing targets without scheduling a save", () => {
+      const tab = { ...pinnedTab("shed"), name: "Shed", pinned: false };
+      useDashboardStore.setState({ tabs: [tab] });
+      expect(d().renameTab("gone", "Garage")).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(d().renameTab(tab.id, " SHED! ")).toBe("shed");
+      expect(d().tabs[0].name).toBe("SHED!");
+    });
+
     it("rejects a rename that collides with another tab's slug", () => {
       d().addTab("Garden", "leaf");
       d().addTab("Shed", "home");
