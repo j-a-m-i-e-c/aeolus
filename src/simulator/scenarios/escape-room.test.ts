@@ -21,14 +21,14 @@ describe("escape room simulator", () => {
   it("models hint delivery as an ACK-capable physical screen", async () => {
     const { command } = bindSimulatorScenario(createEscapeRoomScenario());
     const hint = { message: "Try the star wheel", room: "Observatory", hintId: 2 };
-    const result = await command(ESCAPE_ROOM_DEVICE_KEYS.hint, ESCAPE_ROOM_COMMAND_TOPICS.hint, hint);
+    const result = await command(ESCAPE_ROOM_DEVICE_KEYS.hint, ESCAPE_ROOM_COMMAND_TOPICS.hint, { ...hint });
     expect(result).toMatchObject({ accepted: true, state: { patch: hint } });
   });
 
   it("models hold-to-talk room intercom", async () => {
     const { command } = bindSimulatorScenario(createEscapeRoomScenario());
     const settings = { tx: true, room: "Vault" };
-    const result = await command(ESCAPE_ROOM_DEVICE_KEYS.intercom, ESCAPE_ROOM_COMMAND_TOPICS.intercom, settings);
+    const result = await command(ESCAPE_ROOM_DEVICE_KEYS.intercom, ESCAPE_ROOM_COMMAND_TOPICS.intercom, { ...settings });
     expect(result).toMatchObject({ accepted: true, state: { patch: settings } });
   });
 
