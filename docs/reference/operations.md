@@ -310,7 +310,7 @@ GitHub Actions runs:
   tests self-skip on dev machines without Docker);
 - frontend typecheck;
 - frontend tests with coverage;
-- the custom UI iframe boundary in Chromium (`e2e/sandbox-boundary.spec.ts`) on the disposable E2E stack; failure logs are printed only after an API-key scan.
+- [Chromium checks](../TESTING.md#pushes-and-pull-requests) for iframe isolation, draft recovery, storage and Library installs on the disposable E2E stack. Failure logs are printed only after an API-key scan.
 
 ### On main pushes
 

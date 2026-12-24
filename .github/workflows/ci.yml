@@ -128,8 +128,23 @@ jobs:
       # the same project, so cleanup removes only that project's volumes.
       - name: Start disposable E2E stack
         run: docker compose --project-directory . -f e2e/docker-compose.e2e.yml up -d --build
-      - name: Verify custom UI iframe boundary in Chromium
-        run: npx playwright test e2e/sandbox-boundary.spec.ts --project=chromium
+      # One shared sign-in and disposable stack. Report first-attempt failures
+      # here, leaving the full suite and its retry diagnostics to daily E2E.
+      - name: Verify iframe isolation, draft recovery, storage and installs in Chromium
+        shell: bash
+        run: |
+          specs=(
+            e2e/sandbox-boundary.spec.ts
+            e2e/session-drafts.spec.ts
+            e2e/storage-settings.spec.ts
+            e2e/storage-creation.spec.ts
+            e2e/library-install.spec.ts
+          )
+          # Playwright treats paths as filters and silently ignores a missing one.
+          for spec in "${specs[@]}"; do
+            test -f "$spec" || { echo "::error::Missing browser spec $spec"; exit 1; }
+          done
+          npx playwright test --project=chromium --retries=0 "${specs[@]}"
       # As in e2e.yml: logs are printed only if the credential scan finds no API key in them.
       - name: Container logs
         if: failure()

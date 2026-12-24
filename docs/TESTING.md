@@ -241,7 +241,9 @@ make e2e-down
 - radar, E2E artifact scanner and validation harness tests
 - serial integration tests with real Mosquitto, simulator and Docker reset cases
 - frontend tests with coverage
-- the custom UI iframe boundary in Chromium (`e2e/sandbox-boundary.spec.ts`) on the disposable E2E stack, after the backend and frontend jobs pass. On failure it prints container logs only if the credential scan finds no API key in them.
+- Chromium checks for custom UI iframe isolation, session and draft recovery, storage settings and creation, and Library installs.
+
+After the backend and frontend jobs pass, [the browser job](../.github/workflows/ci.yml) runs the selected specs once against a single disposable stack. They share the authenticated setup and run serially. A first-attempt failure fails the job. The daily suite runs all specs with one retry for diagnostics. Container logs print on failure only if the credential scan finds no API key in them.
 
 For tests that need a container, use `dockerAvailable()` from
 `src/__test-helpers__/docker-available.ts` to select the smallest relevant
