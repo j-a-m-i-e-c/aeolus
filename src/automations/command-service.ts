@@ -37,6 +37,18 @@ import type {
 import { requestPublicHttp } from "../security/outbound-http.js";
 import { loggableTarget } from "../log-safety.js";
 
+// A rejected promise need not carry an Error. Never stringify an unknown
+// rejection into the command record or let a throwing getter mask the failure.
+function failureMessage(reason: unknown, fallback: string): string {
+  try {
+    const message = (reason as { message?: unknown } | null | undefined)?.message;
+    if (typeof message === "string" && message.length > 0) return message;
+  } catch {
+    // A connector may provide a custom error object.
+  }
+  return fallback;
+}
+
 /**
  * Narrow, read-only view of the active automation execution context
  * (phase-1-runtime-foundations, design §2.3).
@@ -441,7 +453,7 @@ export class CommandService {
         store.create(record, requestedEvidence);
       } catch (err) {
         this.deps.logger.error(
-          { commandId, error: (err as Error).message },
+          { commandId, error: failureMessage(err, "Command history unavailable") },
           "Failed to create command record before dispatch; refusing command",
         );
         return withId({
@@ -483,50 +495,6 @@ export class CommandService {
       });
     }
 
-    // Dispatch-only path (no tracker involvement) — dispatch, then DISPATCHED
-    // completion success. This path is unchanged by the register-before-dispatch
-    // reordering (Req 12.6).
-    if (tier === "dispatch" || !this.deps.pendingCommandTracker) {
-      let dispatchResult: ActionResult | void;
-      try {
-        dispatchResult = await handler(dispatchAction, logId, this.deps);
-      } catch (err) {
-        const message = (err as Error).message;
-        this.deps.logger.error(
-          { ruleId: logId, actionType: action.type, target: loggableTarget(action.target), error: message },
-          `Action execution failed for rule ${logId}`,
-        );
-        recordTransition("FAILED", true, { success: false, failureKind: "execution", error: message });
-        this.logCompletion(logId, action.target, "FAILED", message);
-        return withId({ success: false, error: message, lifecycleState: "FAILED" });
-      }
-
-      // A handler that reports an explicit dispatch failure → FAILED.
-      if (dispatchResult && dispatchResult.success === false) {
-        recordTransition("FAILED", true, {
-          success: false,
-          ...(dispatchResult.failureKind ? { failureKind: dispatchResult.failureKind } : {}),
-          ...(dispatchResult.error ? { error: dispatchResult.error } : {}),
-        });
-        this.logCompletion(logId, action.target, "FAILED", dispatchResult.error);
-        return withId({ ...dispatchResult, lifecycleState: "FAILED" });
-      }
-
-      const dispatchData = dispatchResult && dispatchResult.success ? dispatchResult.data : undefined;
-
-      // Dispatch-only tier → DISPATCHED is the truthful completion success. The
-      // historical `terminal_at` column marks that this command call is complete;
-      // DISPATCHED itself is not a lifecycle-final state.
-      recordTransition("DISPATCHED", true, { success: true });
-      this.logCompletion(logId, action.target, "DISPATCHED");
-      return withId({
-        success: true,
-        ...(dispatchData ? { data: dispatchData } : {}),
-        lifecycleState: "DISPATCHED",
-        ...(correlationId ? { correlationId } : {}),
-      });
-    }
-
     // Tracked path — register BEFORE dispatch so a fast device reply arriving
     // during the connector publish/await is matched to its command rather than
     // dropped as an unknown correlation id (Req 12.1, 12.3). register()
@@ -535,11 +503,14 @@ export class CommandService {
     // Use ordering, not clock comparisons. A reply can arrive in the same
     // millisecond as handler success, or while a connector is still preparing.
     const dispatchProgress = { completed: false };
-    const resolutionPromise = this.deps.pendingCommandTracker.register({
+    const pending = correlationId && this.deps.pendingCommandTracker
+      ? { tracker: this.deps.pendingCommandTracker, correlationId }
+      : undefined;
+    const resolutionPromise = pending?.tracker.register({
       dispatchProgress,
       ...(commandId ? { commandId } : {}),
       ...(store ? { onTransitionError: recordingFailed } : {}),
-      correlationId: correlationId as string,
+      correlationId: pending.correlationId,
       targetDeviceId,
       observedDeviceId,
       requiredTier: tier === "acknowledged" ? "acknowledged" : "observed",
@@ -557,8 +528,8 @@ export class CommandService {
     try {
       dispatchResult = await handler(dispatchAction, logId, this.deps);
     } catch (err) {
-      this.deps.pendingCommandTracker.cancel(correlationId as string);
-      const message = (err as Error).message;
+      pending?.tracker.cancel(pending.correlationId);
+      const message = failureMessage(err, "Command handler failed");
       this.deps.logger.error(
         { ruleId: logId, actionType: action.type, target: loggableTarget(action.target), error: message },
         `Action execution failed for rule ${logId}`,
@@ -570,7 +541,7 @@ export class CommandService {
 
     // A handler that reports an explicit dispatch failure → FAILED.
     if (dispatchResult && dispatchResult.success === false) {
-      this.deps.pendingCommandTracker.cancel(correlationId as string);
+      pending?.tracker.cancel(pending.correlationId);
       recordTransition("FAILED", true, {
         success: false,
         ...(dispatchResult.failureKind ? { failureKind: dispatchResult.failureKind } : {}),
@@ -581,6 +552,20 @@ export class CommandService {
     }
 
     const dispatchData = dispatchResult && dispatchResult.success ? dispatchResult.data : undefined;
+
+    if (!resolutionPromise) {
+      // Dispatch-only tier → DISPATCHED is the truthful completion success. The
+      // historical `terminal_at` column marks that this command call is complete;
+      // DISPATCHED itself is not a lifecycle-final state.
+      recordTransition("DISPATCHED", true, { success: true });
+      this.logCompletion(logId, action.target, "DISPATCHED");
+      return withId({
+        success: true,
+        ...(dispatchData ? { data: dispatchData } : {}),
+        lifecycleState: "DISPATCHED",
+        ...(correlationId ? { correlationId } : {}),
+      });
+    }
 
     // Dispatch accepted → DISPATCHED (non-terminal for a tracked command).
     // `success` is deliberately left UNSET here: the command has not terminated

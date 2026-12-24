@@ -190,6 +190,17 @@ describe("CommandService — execution context linkage (design §2.3)", () => {
 });
 
 describe("CommandService — independent command and recording outcomes", () => {
+  it("refuses a command when the opening write throws without an error object", async () => {
+    const svc = new CommandService(baseDeps());
+    const handler = vi.fn();
+    svc.registerHandler("device_action", handler);
+    vi.spyOn(store, "create").mockImplementationOnce(() => { throw null; });
+    const result = await svc.execute({ type: "device_action", target: "pump", params: {} }, restSource());
+    expect(result).toMatchObject({ success: false, lifecycleState: "FAILED", error: expect.stringContaining("refused before dispatch") });
+    expect(handler).not.toHaveBeenCalled();
+    expect(store.list()).toHaveLength(0);
+  });
+
   it.each(["command_records", "command_transitions"])("refuses dispatch if the opening %s insert is ignored", async table => {
     const emitted = vi.fn();
     const history = new CommandHistoryStore(db, emitted);
@@ -379,5 +390,69 @@ describe("evidence receipt timing", () => {
     expect(end.details).not.toHaveProperty("evidenceReceivedAt");
     expect(end.details).not.toHaveProperty("dispatchPhaseAtReceipt");
     expect(emitted.mock.calls.at(-1)?.[0]).not.toHaveProperty("details");
+  });
+});
+
+describe.each(["dispatch", "acknowledged", "observed"] as const)("dispatch errors at %s tier", tier => {
+  function fixture() {
+    const tracker = new PendingCommandTracker();
+    const deps = baseDeps({ pendingCommandTracker: tracker });
+    vi.mocked(deps.connectorManager.getAcknowledgementCapability).mockReturnValue({ supported: true });
+    const service = new CommandService(deps);
+    const execute = () => service.execute(
+      { type: "device_action", target: "pump", params: {} }, automationSource("irrigation"),
+      tier === "observed" ? { condition: () => true, timeoutMs: 100 } : undefined, tier,
+    );
+    return { service, tracker, execute };
+  }
+
+  it.each([
+    ["throw", new Error("offline"), "offline"],
+    ["empty rejection", undefined, "Command handler failed"],
+    ["null rejection", null, "Command handler failed"],
+    ["empty message", new Error(""), "Command handler failed"],
+    ["raw rejection", "private data", "Command handler failed"],
+    ["opaque rejection", { detail: "private data" }, "Command handler failed"],
+  ] as const)("finalises history and releases the waiter once for %s", async (_, reason, error) => {
+    const { service, tracker, execute } = fixture();
+    const handler = vi.fn().mockRejectedValue(reason);
+    service.registerHandler("device_action", handler);
+    const result = await execute();
+    expect(handler).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ success: false, lifecycleState: "FAILED", error });
+    expect(tracker.size).toBe(0);
+    const record = store.get(result.commandId!)!;
+    expect(record.effectiveTier).toBe(tier);
+    expect(record.transitions.map(t => t.toState)).toEqual(["REQUESTED", "FAILED"]);
+    expect(record.terminalAt).toBeGreaterThan(0);
+    expect(record.failureKind).toBe("execution");
+    expect(record.error).toBe(error);
+  });
+
+  it("handles a synchronous throw even if reading its message also throws", async () => {
+    const { service, tracker, execute } = fixture();
+    const handler = vi.fn(() => {
+      throw { get message() { throw new Error("private data"); } };
+    });
+    service.registerHandler("device_action", handler);
+    const result = await execute();
+    expect(handler).toHaveBeenCalledOnce();
+    expect(tracker.size).toBe(0);
+    expect(result).toMatchObject({ success: false, lifecycleState: "FAILED", error: "Command handler failed" });
+    expect(store.get(result.commandId!)?.error).toBe(result.error);
+  });
+
+  it("keeps the original refusal when its history write fails, without retry", async () => {
+    const { service, tracker, execute } = fixture();
+    db.exec(`CREATE TEMP TRIGGER refuse_failure BEFORE INSERT ON command_transitions
+      WHEN NEW.to_state = 'FAILED' BEGIN SELECT RAISE(ABORT, 'private fault'); END`);
+    const refusal = { success: false, error: "offline", failureKind: "transport" };
+    const handler = vi.fn().mockResolvedValue(refusal);
+    service.registerHandler("device_action", handler);
+    const result = await execute();
+    expect(handler).toHaveBeenCalledOnce();
+    expect(tracker.size).toBe(0);
+    expect(result).toMatchObject({ ...refusal, lifecycleState: "FAILED", commandHistoryRecorded: false });
+    expect(store.get(result.commandId!)!.transitions.map(t => t.toState)).toEqual(["REQUESTED"]);
   });
 });
