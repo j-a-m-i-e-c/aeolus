@@ -251,7 +251,7 @@ The `ConnectorManager` drives the lifecycle in this order:
 
 | Method | When Called | What To Do |
 |--------|-----------|------------|
-| `connect()` | Once on enable or restore | Initialize SDK, authenticate, verify reachability. Throw on failure. |
+| `connect()` | On enable, restore or manual Retry | Initialize SDK, authenticate, verify reachability. Throw on failure. |
 | `disconnect()` | On disable or shutdown | Close connections, stop listeners. |
 | `discoverDevices(signal?)` | After connect, then every poll cycle | Query external system, return `Device[]` with `integration` matching your `metadata.id`. Never called twice at once for one instance. Pass `signal` to network calls: it is aborted when the instance is disabled. |
 | `getPollIntervalMs()` (optional) | After every poll and config change | Delay before the next poll. Clamped to 5 s – 1 h; without it the manager polls every 60 s. |
@@ -261,6 +261,12 @@ The `ConnectorManager` drives the lifecycle in this order:
 | `dispose()` | After disconnect, on permanent disable | Clear caches, timers, event listeners, allocated memory. |
 | `getSetupSteps()` | Dashboard renders wizard | Return `SetupStepDescriptor[]` defining the flow. Only needed when `requiresSetup: true`. |
 | `executeSetupStep(stepId, params)` | User advances wizard | Run step logic, return `SetupStepResult`. Set `complete: true` on the final step. |
+
+### Retry and disable
+
+Concurrent Retry requests for one instance share an attempt. When Disable starts, superseded Retry requests return HTTP 409. New device actions for that owner fail with a transport error (HTTP 503) while it is closing. The manager never redirects them to a sibling. An action already sent can still take effect. Its outcome is preserved, but a late completion cannot recreate or modify devices after the owner starts closing.
+
+Give `connect()` a bounded duration in the connector. It has no cancellation signal. Disable stops polling immediately and waits for an outstanding connection attempt before disconnecting and disposing that instance. If the attempt never settles, Disable remains pending and the stored record can still be enabled on restart. Other instances close independently. Shutdown retains its existing five-second process deadline.
 
 ### Configuration and secrets
 

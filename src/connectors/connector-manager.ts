@@ -48,6 +48,9 @@ export interface ManagedInstance {
   record: ConnectorRecord;
   poll: PollSchedule;
   devices: Set<string>;
+  /** Retry callers share connection and discovery. Only connect can reopen a closed session. */
+  retrying?: Promise<void>;
+  connecting?: Promise<void>;
   /** Closing the connector is irreversible, even if a subsequent store write fails. */
   closing?: Promise<void>;
   /** Concurrent disable callers share one attempt to remove the instance. */
@@ -280,6 +283,15 @@ export class ConnectorManager {
         if (mod) this.unregisterContributions(instance.record.connectorType, mod);
       }
 
+      // connect() has no cancellation contract. Disconnecting before it
+      // settles could leave a live connection after a successful disable.
+      if (instance.connecting) {
+        try {
+          await instance.connecting;
+        } catch {
+          // Retry handles the error. A partial connection still needs closing.
+        }
+      }
       try {
         await instance.connector.disconnect();
       } catch (err) {
@@ -368,15 +380,38 @@ export class ConnectorManager {
   async retry(instanceId: string): Promise<void> {
     const instance = this.requireActiveInstance(instanceId);
 
+    if (!instance.retrying) {
+      // Stop waiting as soon as disable starts, even if a discovery ignores
+      // the signal. The physical connect remains owned by closeConnector.
+      const { signal } = instance.poll.abort;
+      let stop!: () => void;
+      const stopped = new Promise<void>(resolve => { stop = resolve; });
+      signal.addEventListener("abort", stop);
+      const work = Promise.resolve().then(() => this.reconnectAndDiscover(instanceId, instance));
+      instance.retrying = Promise.race([work, stopped]).finally(() => {
+        signal.removeEventListener("abort", stop);
+        instance.retrying = undefined;
+      });
+    }
+    await instance.retrying;
+    if (instance.closing) throw new ConnectorClosingError();
+  }
+
+  private async reconnectAndDiscover(instanceId: string, instance: ManagedInstance): Promise<void> {
+    if (instance.closing) return;
     try {
-      await instance.connector.connect();
+      instance.connecting = instance.connector.connect();
+      await instance.connecting;
     } catch (err) {
       logger.error(
         { instanceId, error: (err as Error).message },
         "Connector retry connect() failed",
       );
       return;
+    } finally {
+      instance.connecting = undefined;
     }
+    if (instance.closing) return;
 
     // Through the scheduler, so a retry cannot run alongside a scheduled poll.
     if (instance.poll.current) {
@@ -387,7 +422,7 @@ export class ConnectorManager {
       await this.runPoll(instanceId, instance);
     }
 
-    logger.info({ instanceId }, "Connector retry completed");
+    if (!instance.closing) logger.info({ instanceId }, "Connector retry completed");
   }
 
   /**
@@ -585,12 +620,14 @@ export class ConnectorManager {
    * Stop all polling, disconnect and dispose all instances.
    */
   async disposeAll(): Promise<void> {
+    // Start every close before waiting. A slow reconnect on one instance
+    // must not leave the others dispatching or polling during shutdown.
+    const closing: Promise<void>[] = [];
     for (const [instanceId, instance] of this.instances) {
-      const closing = this.closeConnector(instanceId, instance, "shutdown");
+      closing.push(this.closeConnector(instanceId, instance, "shutdown"));
       this.stopPolling(instance);
-      await closing;
     }
-
+    await Promise.all(closing);
     this.instances.clear();
     logger.info("All connectors disposed");
   }

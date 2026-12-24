@@ -69,6 +69,9 @@ export function deserializeDevice(row: Record<string, unknown>): Device | null {
 
 export class DeviceRegistry {
   private devices = new Map<string, Device>();
+  // In-memory identities follow registrations, not telemetry snapshots. A
+  // remove/re-discover cycle can reuse the same id, name and connector.
+  private readonly registrations = new Map<string, symbol>();
   /** Exact MQTT state topic → device ID. Unlike the legacy slug, this is lossless. */
   private mqttDeviceIdsByTopic = new Map<string, string>();
   private db: DatabaseType;
@@ -100,6 +103,7 @@ export class DeviceRegistry {
           };
         }
         this.devices.set(device.id, device);
+        this.registrations.set(device.id, Symbol());
         if (device.integration === "mqtt" && device.topic) {
           this.mqttDeviceIdsByTopic.set(device.topic, device.id);
         }
@@ -115,6 +119,11 @@ export class DeviceRegistry {
 
   getById(id: string): Device | undefined {
     return this.devices.get(id);
+  }
+
+  /** Compare across an await before applying a result to the current registration. */
+  getRegistration(id: string): symbol | undefined {
+    return this.registrations.get(id);
   }
 
   /** Return the MQTT device registered for this exact state topic, if any. */
@@ -183,6 +192,9 @@ export class DeviceRegistry {
         };
 
     this.devices.set(device.id, device);
+    if (!existing || existing.connectorInstanceId !== device.connectorInstanceId) {
+      this.registrations.set(device.id, Symbol());
+    }
     if (device.integration === "mqtt" && device.topic) {
       this.mqttDeviceIdsByTopic.set(device.topic, device.id);
     }
@@ -213,6 +225,7 @@ export class DeviceRegistry {
     })();
 
     this.devices.delete(id);
+    this.registrations.delete(id);
     if (device.integration === "mqtt" && device.topic) {
       this.mqttDeviceIdsByTopic.delete(device.topic);
     }
@@ -223,6 +236,7 @@ export class DeviceRegistry {
   registerDevice(device: Device): void {
     this.persistNow(device);
     this.devices.set(device.id, device);
+    this.registrations.set(device.id, Symbol());
     if (device.integration === "mqtt" && device.topic) {
       this.mqttDeviceIdsByTopic.set(device.topic, device.id);
     }
