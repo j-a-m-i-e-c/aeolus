@@ -76,13 +76,15 @@ vi.mock("../../store/dashboard-store", () => ({
     { getState: () => dashboard },
   ),
 }));
+const automationEvents: Array<{ruleId: string; timestamp: number}> = [];
 vi.mock("../../store/device-store", () => ({
   // `automationEvents` is always an array on the real store; the pane reads it to
   // surface the latest fire time, so the mock has to provide it.
   useDeviceStore: (
     sel: (s: { devices: Record<string, unknown>; automationEvents: unknown[] }) => unknown,
-  ) => sel({ devices: {}, automationEvents: [] }),
+  ) => sel({ devices: {}, automationEvents }),
 }));
+import * as draftStorage from "../../lib/automation-drafts";
 import { useAutomationStateStore } from "../../store/automation-state-store";
 import { useAuthStore } from "../../store/auth-store";
 import { AutomationPane } from "./AutomationPane";
@@ -108,7 +110,8 @@ const RULE = {
 /** Route status-mode reads by URL; single rule in the list by default. */
 function routeStatus(rule: Record<string, unknown> = RULE) {
   mockAuthFetch.mockImplementation((url: string, init?: RequestInit) => {
-    if (init?.method) return Promise.resolve(jsonResponse({ id: "r1" }));
+    if (init?.method === "PATCH") return Promise.resolve(jsonResponse({ success: true, enabled: JSON.parse(String(init.body)).enabled }));
+    if (init?.method === "PUT") return Promise.resolve(jsonResponse({ success: true, id: "r1", revision: 2 }));
     if (url.endsWith("/api/automations")) return Promise.resolve(jsonResponse([rule]));
     if (url.endsWith("/api/automations/r1/project")) return Promise.resolve(jsonResponse({
       automationId: "r1",
@@ -188,7 +191,7 @@ describe("AutomationPane — setup mode", () => {
   });
 
   it("creates new automations as Automation Projects", async () => {
-    mockAuthFetch.mockResolvedValue(jsonResponse({ id: "new-1" }));
+    mockAuthFetch.mockResolvedValue(jsonResponse({ success: true, id: "new-1", revision: 1 }));
     render(<AutomationPane config={{} as PaneConfig} paneId="p1" />);
 
     fireEvent.change(screen.getByPlaceholderText("Automation name"), { target: { value: "Heat logic" } });
@@ -220,10 +223,104 @@ describe("AutomationPane — setup mode", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save Automation" }));
     unmount();
     dashboard.panes[0].config = { showSections: ["activity"] };
-    await act(async () => finish(jsonResponse({ id: "new-1" })));
+    await act(async () => finish(jsonResponse({ success: true, id: "new-1", revision: 1 })));
     expect(updatePaneConfig).toHaveBeenCalledWith("p1", {
       ruleId: "new-1", ruleName: "Heat logic", showSections: ["activity"],
     });
+  });
+
+  async function createDraft() {
+    const view = render(<AutomationPane config={{}} paneId="p1" />);
+    await screen.findByTestId("project-editor");
+    fireEvent.change(screen.getByPlaceholderText("Automation name"), { target: { value: "Heat" } });
+    fireEvent.change(screen.getByTestId("trigger-selector"), { target: { value: "a/b" } });
+    return view;
+  }
+
+  it.each(["same user", "another user"])("ignores confirmation after logout and a new login (%s)", async login => {
+    const previous = useAuthStore.getState();
+    const user = { id: "author", username: "mock", role: "admin" as const, groupId: null };
+    const remove = vi.spyOn(draftStorage, "deleteAutomationDraft").mockResolvedValue();
+    try {
+      useAuthStore.setState({ user, isAuthenticated: true });
+      const view = await createDraft();
+      let finish!: (value: Response) => void;
+      mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+      fireEvent.click(screen.getByText("Save Automation"));
+      view.unmount();
+      useAuthStore.setState({ user: null, isAuthenticated: false });
+      useAuthStore.setState({ user: { ...user, id: login === "same user" ? "author" : "other" }, isAuthenticated: true });
+      await act(async () => finish(jsonResponse({ success: true, id: "created", revision: 1 })));
+      expect(updatePaneConfig).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+    } finally {
+      remove.mockRestore();
+      useAuthStore.setState(previous, true);
+    }
+  });
+
+  it("does not replace a reopened setup editor or delete its draft on a late confirmation", async () => {
+    const remove = vi.spyOn(draftStorage, "deleteAutomationDraft").mockResolvedValue();
+    try {
+      const first = await createDraft();
+      let finish!: (value: Response) => void;
+      mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+      fireEvent.click(screen.getByText("Save Automation"));
+      first.unmount();
+      await createDraft();
+      fireEvent.change(screen.getByDisplayValue("Heat"), { target: { value: "Different automation" } });
+      await act(async () => finish(jsonResponse({ success: true, id: "created", revision: 1 })));
+      expect(remove).not.toHaveBeenCalled();
+      expect(updatePaneConfig).not.toHaveBeenCalled();
+      expect(screen.getByDisplayValue("Different automation")).toBeInTheDocument();
+    } finally { remove.mockRestore(); }
+  });
+
+  it("accepts just one create across the editor shortcut and a reentrant click", async () => {
+    await createDraft();
+    mockAuthFetch.mockImplementationOnce(async () => {
+      fireEvent.click(screen.getByText("project-save"));
+      return jsonResponse({ success: true, id: "created", revision: 1 });
+    });
+    await act(async () => { fireEvent.click(screen.getByText("Save Automation")); });
+    expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+    expect(updatePaneConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["offline", "invalid receipt", "unavailable"])("warns about an unconfirmed create (%s) without rebinding or retrying", async failure => {
+    await createDraft();
+    if (failure === "offline") mockAuthFetch.mockRejectedValueOnce(new Error("private transport error"));
+    else mockAuthFetch.mockResolvedValueOnce(jsonResponse({ success: false, id: "wrong" }, failure === "unavailable" ? 503 : 200));
+    await act(async () => { fireEvent.click(screen.getByText("Save Automation")); });
+    expect(updatePaneConfig).not.toHaveBeenCalled();
+    expect(screen.getByText(/could not confirm.*save/i)).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Heat")).toBeInTheDocument();
+    expect(screen.queryByText(/private transport error/)).not.toBeInTheDocument();
+    expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps newer edits linked to the confirmed project if local draft transfer fails", async () => {
+    const put = vi.spyOn(draftStorage, "putAutomationDraft").mockRejectedValue(new Error("unavailable"));
+    try {
+      const view = await createDraft();
+      let finish!: (value: Response) => void;
+      mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+      fireEvent.click(screen.getByText("Save Automation"));
+      fireEvent.change(screen.getByDisplayValue("Heat"), { target: { value: "Newer local changes" } });
+      await act(async () => finish(jsonResponse({ success: true, id: "created", revision: 1 })));
+      expect(updatePaneConfig).toHaveBeenCalledWith("p1", { ruleId: "created", ruleName: "Heat" });
+      dashboard.panes[0].config = { ruleId: "created" };
+      view.rerender(<AutomationPane config={dashboard.panes[0].config} paneId="p1" />);
+      expect(screen.getByDisplayValue("Newer local changes")).toBeInTheDocument();
+      expect(screen.getByText(/draft storage unavailable|local recovery failed/i)).toBeInTheDocument();
+      mockAuthFetch.mockResolvedValueOnce(jsonResponse({}, 409));
+      await act(async () => { fireEvent.click(screen.getByText("project-save")); });
+      expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+      const [url, init] = lastCallWithMethod("PUT")!;
+      expect(url).toMatch(/automations\/created$/);
+      expect(init.headers["If-Match"]).toBe('"1"');
+      expect(JSON.parse(init.body).name).toBe("Newer local changes");
+    } finally { put.mockRestore(); }
   });
 
   it("shows project compile errors without falling back to the helper editor", async () => {
@@ -423,11 +520,12 @@ describe("AutomationPane — status mode", () => {
     fireEvent.change(screen.getByDisplayValue("My Rule"), { target: { value: "Newer local edit" } });
     fireEvent.click(screen.getByText("project-save"));
     expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
-    await act(async () => finish(jsonResponse({ id: "r1", revision: 2 })));
+    await act(async () => finish(jsonResponse({ success: true, id: "r1", revision: 2 })));
     expect(screen.getByText(/newer edits remain in this editor/i)).toBeInTheDocument();
     expect(screen.getByDisplayValue("Newer local edit")).toBeInTheDocument();
     expect(updatePaneConfig).not.toHaveBeenCalled();
 
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse({ success: true, id: "r1", revision: 3 }));
     fireEvent.click(save);
     await screen.findByRole("button", { name: "Edit" });
     const [, retry] = lastCallWithMethod("PUT")!;
@@ -447,6 +545,110 @@ describe("AutomationPane — status mode", () => {
     expect(await screen.findByRole("button", { name: "Disabled" })).toBeEnabled();
     expect(JSON.parse(lastCallWithMethod("PATCH")![1].body)).toEqual({ enabled: true });
     expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+  });
+
+  it.each(["offline", "other id", "stale revision", "negative"])("keeps the editor and precondition on an unconfirmed save (%s)", async failure => {
+    const save = await openEditor();
+    fireEvent.change(screen.getByDisplayValue("My Rule"), { target: { value: "Keep this" } });
+    if (failure === "offline") mockAuthFetch.mockRejectedValueOnce(new Error("private transport error"));
+    else mockAuthFetch.mockResolvedValueOnce(jsonResponse({
+      success: failure !== "negative", id: failure === "other id" ? "other" : "r1", revision: failure === "stale revision" ? 1 : 2,
+    }));
+    await act(async () => { fireEvent.click(save); });
+    expect(screen.getByDisplayValue("Keep this")).toBeInTheDocument();
+    expect(screen.getByText(/could not confirm.*save/i)).toBeInTheDocument();
+    expect(updatePaneConfig).not.toHaveBeenCalled();
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse({}, 409));
+    await act(async () => { fireEvent.click(save); });
+    expect(lastCallWithMethod("PUT")![1].headers["If-Match"]).toBe('"1"');
+  });
+
+  it("does not issue a nested PUT from the keyboard during a button save", async () => {
+    const save = await openEditor();
+    mockAuthFetch.mockImplementationOnce(async () => {
+      fireEvent.click(screen.getByText("project-save"));
+      return jsonResponse({ error: "Conflict" }, 409);
+    });
+    await act(async () => { fireEvent.click(save); });
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
+  });
+
+  it("does not roll back newer metadata or enablement when a toggle reply is lost", async () => {
+    routeStatus();
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
+    const toggle = await screen.findByRole("button", { name: "Enabled" });
+    let drop!: () => void;
+    mockAuthFetch.mockReturnValueOnce(new Promise((_resolve, reject) => { drop = () => reject(new Error("private")); }));
+    fireEvent.click(toggle);
+    routeStatus({ ...RULE, topic: "current/topic", enabled: false, revision: 2 });
+    act(() => useConfigurationInvalidationStore.getState().noteReconcile());
+    await screen.findByText("MQTT · current/topic");
+    await act(async () => drop());
+    expect(screen.getByText("MQTT · current/topic")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Disabled" })).toBeEnabled();
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+  });
+
+  it("reports an uncertain toggle even when the recovery read returns the original state", async () => {
+    routeStatus();
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
+    const toggle = await screen.findByRole("button", { name: "Enabled" });
+    mockAuthFetch.mockRejectedValueOnce(new Error("private reason"));
+    await act(async () => { fireEvent.click(toggle); });
+    expect(screen.getByRole("alert")).toHaveTextContent(/could not confirm/i);
+    expect(screen.getByRole("button", { name: "Enabled" })).toBeEnabled();
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+  });
+
+  it("keeps a lost toggle warning and retries only the status read after a malformed list", async () => {
+    routeStatus();
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
+    const toggle = await screen.findByRole("button", { name: "Enabled" });
+    mockAuthFetch.mockRejectedValueOnce(new Error("network")).mockResolvedValueOnce(jsonResponse([{}]));
+    await act(async () => { fireEvent.click(toggle); });
+    expect(screen.getByRole("alert")).toHaveTextContent(/could not confirm/i);
+    expect(screen.queryByText("Rule not found")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("button", { name: "Enabled" })).toBeEnabled();
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+  });
+
+  it("limits stalled history to one read, resumes after settlement and aborts on unmount", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolve!: (value: Response) => void;
+      const outstanding = new Promise<Response>(done => { resolve = done; });
+      let histories = 0;
+      mockAuthFetch.mockImplementation(async (url: string) => {
+        if (url.includes("/history")) return ++histories === 1 ? outstanding : jsonResponse([]);
+        return jsonResponse(url.endsWith("/automations") ? [RULE] : {});
+      });
+      const view = render(<AutomationPane config={{ ruleId: "r1" }} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(histories).toBe(1);
+      await act(async () => resolve(jsonResponse([], 503)));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(histories).toBe(2);
+      view.unmount();
+      expect(mockAuthFetch.mock.calls.find(([url]) => url.includes("/history"))![1].signal.aborted).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("preserves a live event over delayed initial history and older polls", async () => {
+    const now = new Date(2025, 2, 1, 12, 41, 30).getTime();
+    automationEvents.push({ ruleId: "r1", timestamp: now });
+    try {
+      routeStatus();
+      vi.useFakeTimers();
+      await act(async () => { render(<AutomationPane config={{ ruleId: "r1" }} />); });
+      expect(screen.getByText(/Last fired/)).toHaveTextContent(new Date(now).toLocaleTimeString());
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getByText(/Last fired/)).toHaveTextContent(new Date(now).toLocaleTimeString());
+    } finally {
+      vi.useRealTimers();
+      automationEvents.length = 0;
+    }
   });
 
   it("toggles the rule via PATCH", async () => {
@@ -513,7 +715,7 @@ describe("AutomationPane — status mode", () => {
     const latest = { ...RULE, revision: 8, name: "Updated", topic: "new/trigger" };
     let listReads = 0;
     mockAuthFetch.mockImplementation((url: string, init?: RequestInit) => {
-      if (init?.method) return Promise.resolve(jsonResponse({ id: "r1" }));
+      if (init?.method) return Promise.resolve(jsonResponse({ success: true, id: "r1", revision: 9 }));
       if (url.endsWith("/api/automations")) {
         return Promise.resolve(jsonResponse([++listReads === 1 ? { ...RULE, revision: 7 } : latest]));
       }
@@ -594,7 +796,7 @@ describe("AutomationPane — status mode", () => {
     dashboard.panes[0].config = { ruleId: "r2" };
     rerender(<AutomationPane config={{ ruleId: "r2" }} paneId="p1" />);
     await screen.findByText("MQTT · new/trigger");
-    await act(async () => finish(jsonResponse({ id: "r1", revision: 2 })));
+    await act(async () => finish(jsonResponse({ success: true, id: "r1", revision: 2 })));
     expect(updatePaneConfig).not.toHaveBeenCalled();
     expect(screen.getByText("MQTT · new/trigger")).toBeInTheDocument();
   });

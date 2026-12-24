@@ -13,6 +13,8 @@ import {
   ShieldCheck,
   History,
 } from "lucide-react";
+import { flushSync } from "react-dom";
+import { checkAutomationList, requestAutomationToggle } from "./automation-requests";
 import { authFetch } from "../../lib/auth-fetch";
 import { DeferredProjectEditor } from "../DeferredProjectEditor";
 import type { AutomationProjectSource } from "../AutomationProjectEditor";
@@ -38,8 +40,7 @@ import { useConfigurationInvalidationStore } from "../../store/configuration-inv
 import { createMutationId } from "../../lib/mutation-id";
 import type { PaneConfig } from "../../types/dashboard";
 
-import { useAutomationDraft } from "../../hooks/useAutomationDraft";
-import { putAutomationDraft, deleteAutomationDraft } from "../../lib/automation-drafts";
+import { reserveDraftKey, useAutomationDraft } from "../../hooks/useAutomationDraft";
 import { AutomationDraftBanner } from "../AutomationDraftBanner";
 import { API_URL, PUBLIC_DEMO } from "../../lib/env";
 import { CAPTURE_MODE } from "../../lib/capture-mode";
@@ -80,11 +81,17 @@ interface Props {
 
 export function AutomationPane(props: Props) {
   const ruleId = (props.config.ruleId as string) || "";
-  // A new binding owns its own editor, draft, dialogs and pending reads.
-  return <AutomationPaneSession key={ruleId} {...props} ruleId={ruleId} />;
+  // A new binding gets its own editor, except when this very editor just
+  // created the rule and the author kept typing while the save was pending.
+  const [createdId, setCreatedId] = useState<string | null>(null);
+  return <AutomationPaneSession key={ruleId === createdId ? "" : ruleId}
+    {...props} ruleId={ruleId} onCreated={setCreatedId} />;
 }
 
-function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: string }) {
+function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
+  ruleId: string;
+  onCreated: (id: string | null) => void;
+}) {
   const updatePaneConfig = useDashboardStore((s) => s.updatePaneConfig);
   const panes = useDashboardStore((s) => s.panes);
   const activeTabId = useDashboardStore((s) => s.activeTabId);
@@ -127,6 +134,9 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
   });
   const [errors, setErrors] = useState<TranspileError[]>([]);
   const [saving, setSaving] = useState(false);
+  const savePending = useRef(false);
+  const togglePending = useRef(false);
+  const [toggleError, setToggleError] = useState<string | null>(null);
 
   // Status mode state
   const [rule, setRule] = useState<AutomationRule | null>(null);
@@ -158,7 +168,17 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
   // A status refresh supersedes an in-flight Edit, even when the old
   // response arrives after the fetch was aborted.
   const currentRead = useRef<AbortController | null>(null);
-  useLayoutEffect(() => () => currentRead.current?.abort(), []);
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      currentRead.current?.abort();
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (mode === "status") onCreated(null);
+  }, [mode, onCreated]);
 
   const startRead = useCallback(() => {
     currentRead.current?.abort();
@@ -176,7 +196,7 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
   useEffect(() => {
     if (!ruleId) return;
     const latest = automationEvents.find((event) => event.ruleId === ruleId);
-    if (latest) setLastFired(latest.timestamp);
+    if (latest) setLastFired(previous => Math.max(previous ?? 0, latest.timestamp));
   }, [automationEvents, ruleId]);
 
   // ── Fetch rule data for status mode ──
@@ -190,6 +210,7 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
       if (!res.ok) throw new Error("Failed to load automations");
       const rules: AutomationRule[] = await res.json();
       if (signal.aborted) return;
+      checkAutomationList(rules);
       const found = rules.find((r) => r.id === ruleId);
       if (found) {
         setRule(found);
@@ -254,38 +275,6 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
     return () => request.abort();
   }, [reconcileSequence, ruleId, mode, fetchRule]);
 
-  // Fetch initial last fired timestamp
-  const fetchLastFired = useCallback(async () => {
-    if (!ruleId) return;
-    try {
-      const res = await authFetch(
-        `${API_URL}/api/automations/history?ruleId=${ruleId}&limit=1`,
-      );
-      if (!res.ok) return;
-      const entries = await res.json();
-      if (entries.length > 0) {
-        setLastFired(entries[0].timestamp);
-      }
-    } catch {
-      // Non-critical — last fired just shows "—"
-    }
-  }, [ruleId]);
-
-  // Fetch execution history for custom component
-  const fetchExecutionHistory = useCallback(async () => {
-    if (!ruleId) return;
-    try {
-      const res = await authFetch(
-        `${API_URL}/api/automations/history?ruleId=${ruleId}&limit=10`,
-      );
-      if (!res.ok) return;
-      const entries: ExecutionEntry[] = await res.json();
-      setExecutionHistory(entries);
-    } catch {
-      // Non-critical
-    }
-  }, [ruleId]);
-
   // The authenticated socket snapshot contains devices only. Recover rule
   // updates missed before authentication or while the socket was down.
   useEffect(() => {
@@ -293,31 +282,39 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
   }, [mode, ruleId, reconcileSequence]);
 
   useEffect(() => {
-    if (mode === "status" && ruleId) {
-      void fetchRule();
-      void fetchLastFired();
-      void fetchExecutionHistory();
-    }
-  }, [mode, ruleId, fetchRule, fetchLastFired, fetchExecutionHistory]);
+    if (mode === "status" && ruleId) void fetchRule();
+  }, [mode, ruleId, fetchRule]);
 
-  // Poll for last fired updates every 10s in status mode
+  // Initial history also supplies the most recent execution. A delayed HTTP
+  // snapshot must never replace a newer live event.
   useEffect(() => {
     if (mode !== "status" || !ruleId) return;
-    const interval = setInterval(async () => {
+    const request = new AbortController();
+    const { signal } = request;
+    let pending = false;
+    async function readHistory(limit: number) {
+      if (pending) return;
+      pending = true;
       try {
-        const res = await authFetch(
-          `${API_URL}/api/automations/history?ruleId=${ruleId}&limit=1`,
-        );
+        const res = await authFetch(`${API_URL}/api/automations/history?ruleId=${ruleId}&limit=${limit}`, { signal });
         if (!res.ok) return;
-        const entries = await res.json();
-        if (entries.length > 0) {
-          setLastFired(entries[0].timestamp);
-        }
+        const entries: ExecutionEntry[] = await res.json();
+        if (signal.aborted || !Array.isArray(entries)) return;
+        if (limit === 10) setExecutionHistory(entries);
+        const time = entries[0]?.timestamp;
+        if (Number.isFinite(time)) setLastFired(previous => Math.max(previous ?? 0, time));
       } catch {
-        // Silently degrade
+        // History is optional. Retain the last observed execution.
+      } finally {
+        pending = false;
       }
-    }, 10_000);
-    return () => clearInterval(interval);
+    }
+    void readHistory(10);
+    const interval = setInterval(() => { void readHistory(1); }, 10_000);
+    return () => {
+      request.abort();
+      clearInterval(interval);
+    };
   }, [mode, ruleId]);
 
   // A confirmed save can outlive the tab. Only update the original binding,
@@ -329,9 +326,9 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
     updatePaneConfig(paneId, { ...current.config, ...patch });
   }, [paneId, ruleId, updatePaneConfig]);
 
-  // ── Save handler (setup mode) ──
-  const handleSave = useCallback(async () => {
-    if (!name.trim() || saving || !triggerIsConfigured(triggerType, triggerTopic, cronExpression, triggerValid)) return;
+  // The editor shortcut and the button share a synchronous submission lock.
+  const handleSave = () => {
+    if (!name.trim() || savePending.current || saving || !triggerIsConfigured(triggerType, triggerTopic, cronExpression, triggerValid)) return;
     if (isDemoDraft) {
       if (paneId) {
         updatePaneConfig(paneId, {
@@ -347,151 +344,129 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
       setDraftSavedAt(Date.now());
       return;
     }
+    const editing = mode === "editing";
+    if (isPublicVisitor || (editing && (!ruleId || serverRevisionAtOpen.current === null))) return;
+    savePending.current = true;
     setSaving(true);
     setErrors([]);
-    try {
-      const res = await authFetch(`${API_URL}/api/automations`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: name.trim(),
-          triggerTopic: triggerCarriesPattern(triggerType) ? triggerTopic.trim() : undefined,
-          triggerType,
-          cronExpression: triggerType === "cron" ? cronExpression : undefined,
-          ruleType: "script",
-          project: projectSource,
-          // A non-admin author binds the automation's scope to the tab this pane
-          // lives on (the pane's owning tab, falling back to the active tab).
-          // Admins author unrestricted, so no owning tab is sent.
-          ...(isAdmin
-            ? {}
-            : { tabId: panes.find((p) => p.id === paneId)?.tabId ?? activeTabId ?? undefined }),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        if (res.status === 400 && data.details) {
-          setErrors(data.details);
-        }
-        return;
-      }
-      const newer = draft.markSaved(draftPayload);
-      if (newer) {
-        const newKey = `${userId}:pane:${data.id}`;
-        await putAutomationDraft({ key: newKey, baseline: JSON.stringify(draftPayload), payload: newer, savedAt: Date.now() });
-        await deleteAutomationDraft(draftKey);
-        setErrors([{ line: 0, column: 0, message: "The submitted version was saved, but newer edits were retained as a local recovery draft. Reopen the editor to recover them." }]);
-      }
-      // Success — store ruleId and name, then transition
-      updateSavedBinding({ ruleId: data.id, ruleName: name.trim() });
-    } catch {
-      // Network error — could add toast here
-    } finally {
-      setSaving(false);
-    }
-  // `draft`, `draftPayload`, `draftKey` and `userId` are deliberately excluded.
-  // The first two are rebuilt on every render, so listing them would recreate
-  // this callback on each keystroke; the payload's constituent values (name,
-  // triggerTopic, triggerType, cronExpression, projectSource) are already
-  // dependencies, so the callback still invalidates when the content changes.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [name, triggerTopic, triggerType, cronExpression, triggerValid, projectSource, saving, paneId, config, updatePaneConfig, updateSavedBinding, panes, activeTabId, isAdmin, isDemoDraft]);
+    void submit(editing);
+  };
 
-  // ── Update handler (editing mode) ──
-  const handleUpdate = useCallback(async () => {
-    if (!name.trim() || saving || !ruleId || !triggerIsConfigured(triggerType, triggerTopic, cronExpression, triggerValid)) return;
-    if (isPublicVisitor) {
-      setErrors([]);
-      setMode("status");
-      return;
-    }
-    setSaving(true);
-    setErrors([]);
+  async function submit(editing: boolean) {
+    const owner = reserveDraftKey(draftKey);
+    // A token refresh preserves ownership. Logout permanently ends it, even
+    // if the same account logs back in before the response arrives.
+    const unsubscribe = useAuthStore.subscribe((state, previous) => {
+      if (state.user?.id !== previous.user?.id || (previous.isAuthenticated && !state.isAuthenticated)) {
+        owner.release();
+      }
+    });
     try {
-      const mutationId = createMutationId();
-      localMutationIds.current.add(mutationId);
-      const res = await authFetch(`${API_URL}/api/automations/${ruleId}`, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Aeolus-Mutation-Id": mutationId,
-          ...(rule?.ruleType === "script" && serverRevisionAtOpen.current != null
-            ? { "If-Match": `"${serverRevisionAtOpen.current}"` }
-            : {}),
-        },
+      const mutationId = editing ? createMutationId() : null;
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (mutationId) {
+        localMutationIds.current.add(mutationId);
+        headers["X-Aeolus-Mutation-Id"] = mutationId;
+        headers["If-Match"] = `"${serverRevisionAtOpen.current}"`;
+      }
+      const url = `${API_URL}/api/automations`;
+      const res = await authFetch(editing ? `${url}/${ruleId}` : url, {
+        method: editing ? "PUT" : "POST",
+        headers,
         body: JSON.stringify({
           name: name.trim(),
           triggerTopic: triggerCarriesPattern(triggerType) ? triggerTopic.trim() : undefined,
           triggerType,
           cronExpression: triggerType === "cron" ? cronExpression : undefined,
-          ...(rule?.ruleType === "script" ? { project: projectSource } : {}),
+          project: projectSource,
+          // Scope new non-admin rules to the pane's owning tab.
+          ...(!editing && { ruleType: "script", tabId: isAdmin ? undefined : paneTabId ?? undefined }),
         }),
       });
       const data = await res.json();
+      if (!owner.current()) return;
       if (!res.ok) {
-        if (res.status === 400 && data.details) {
-          setErrors(data.details);
-        } else if (data.error) {
-          setErrors([{ line: 0, column: 0, message: data.error }]);
+        if (mutationId) localMutationIds.current.delete(mutationId);
+        if (res.status === 400 && Array.isArray(data?.details) && data.details.length &&
+            data.details.every((item: TranspileError) => typeof item?.message === "string")) {
+          setErrors(data.details.map((item: TranspileError) => ({
+            message: item.message, path: typeof item.path === "string" ? item.path : undefined,
+            line: Number.isInteger(item.line) ? item.line : 0, column: Number.isInteger(item.column) ? item.column : 0,
+          })));
+          return;
         }
-        return;
+        if (res.status === 409 || res.status === 400 || res.status === 403) {
+          const message = typeof data?.error === "string" ? data.error : "Save refused. Check your access and the current automation.";
+          setErrors([{ line: 0, column: 0, message }]);
+          return;
+        }
+        throw new Error("Save unconfirmed");
       }
-      const newer = draft.markSaved(draftPayload);
+      if (data?.success !== true || typeof data.id !== "string" || !data.id.trim() ||
+          !Number.isSafeInteger(data.revision) || data.revision < 1 ||
+          (editing && (data.id !== ruleId || data.revision <= serverRevisionAtOpen.current!))) {
+        throw new Error("Save unconfirmed");
+      }
+
+      const newer = draft.markSaved(draftPayload, `${userId}:pane:${data.id}`);
       if (newer) {
-        serverRevisionAtOpen.current = data.revision ?? serverRevisionAtOpen.current;
+        serverRevisionAtOpen.current = data.revision;
         savedProjectJson.current = JSON.stringify(draftPayload.project);
         setErrors([{ line: 0, column: 0, message: "The submitted version was saved, but newer edits remain in this editor. Save again when ready." }]);
-        return;
+        if (!editing && mounted.current) {
+          // Preserve this session before the dashboard's synchronous binding
+          // update. A storage failure must never turn the next save into POST.
+          flushSync(() => {
+            onCreated(data.id);
+            setRule({ id: data.id, name: name.trim(), topic: triggerTopic, triggerType,
+              cronExpression, revision: data.revision, ruleType: "script", enabled: true });
+            setMode("editing");
+          });
+        }
+      } else if (editing) {
+        setMode("status");
       }
-      // Success — refresh and go back to status
-      setMode("status");
-      // Update pane header with new name
-      updateSavedBinding({ ruleName: name.trim() });
+      if (!editing) updateSavedBinding({ ruleId: data.id, ruleName: name.trim() });
+      else if (!newer) updateSavedBinding({ ruleName: name.trim() });
     } catch {
-      // Network error
+      if (owner.current()) {
+        setErrors([{ line: 0, column: 0, message: "Could not confirm the save. Check the automation list before trying again." }]);
+      }
     } finally {
+      unsubscribe();
+      owner.release();
+      savePending.current = false;
       setSaving(false);
     }
-  // `draft` and `draftPayload` excluded for the same reason as createRule above:
-  // both are per-render objects, and the values they are built from are already
-  // listed here.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [name, triggerTopic, triggerType, cronExpression, triggerValid, projectSource, rule, saving, ruleId, updateSavedBinding, isPublicVisitor]);
+  }
 
-  // ── Toggle handler ──
   // Enabling an automation that carries a package goes through the activation screen.
   const [activating, setActivating] = useState(false);
-  const handleToggle = useCallback(async () => {
-    if (!rule || toggling) return;
-    const newEnabled = !rule.enabled;
-    if (newEnabled && rule.package) {
+  const handleToggle = () => {
+    if (!rule || loading || toggling || togglePending.current) return;
+    const enabled = !rule.enabled;
+    if (enabled && rule.package) {
       setActivating(true);
       return;
     }
+    togglePending.current = true;
+    setToggleError(null);
     setToggling(true);
-    // Optimistic update
-    setRule({ ...rule, enabled: newEnabled });
-    try {
-      const res = await authFetch(`${API_URL}/api/automations/${rule.id}/toggle`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled: newEnabled }),
-      });
-      if (!res.ok) {
-        // Revert
-        setRule({ ...rule, enabled: !newEnabled });
-      }
-    } catch {
-      setRule({ ...rule, enabled: !newEnabled });
-    } finally {
+    setRule({ ...rule, enabled });
+    void requestAutomationToggle(rule.id, enabled).then(confirmed => {
+      if (!mounted.current) return;
+      if (!confirmed) setToggleError("Could not confirm the change. Check the current automation status.");
+      // Read the authoritative state. Rolling back to the captured rule can
+      // erase a newer revision already received through an invalidation.
+      togglePending.current = false;
       setToggling(false);
-    }
-  }, [rule, toggling]);
-
+      void fetchRule();
+    });
+  };
 
   // ── Enter editing mode ──
   const handleEdit = useCallback(async () => {
-    if (loading || saving || rule?.ruleType !== "script") return;
+    if (loading || saving || togglePending.current || rule?.ruleType !== "script") return;
     const signal = startRead();
     setProjectLoadError(null);
     try {
@@ -541,9 +516,6 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
 
   const saveDisabled = !name.trim() || saving || !triggerIsConfigured(triggerType, triggerTopic, cronExpression, triggerValid);
 
-  // NOTE: The former Ctrl+S `handleEditorSave` bridge is gone — the Project
-  // editor receives `onSave` (handleSave / handleUpdate) directly below.
-
   // NOTE: The custom-component privileged callbacks (control / publish / read /
   // save / saveAndFire / fire) formerly defined here are now handled by the shared
   // host SdkBroker (frontend/src/sandbox/sandbox-host.ts). Custom UI runs inside an
@@ -556,6 +528,7 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
 
   // ── Status Mode ──
   if (mode === "status") {
+    const toggleWarning = toggleError && <div role="alert" className="text-xs text-[#FCA5A5]">{toggleError}</div>;
     // Only the first load blanks the pane. A refresh (an invalidation, a reconnect, a
     // restore) keeps the loaded view, and any dialog open over it, mounted.
     if (loading && !rule) {
@@ -571,6 +544,7 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
         <div className="h-full flex flex-col items-center justify-center gap-3 text-center p-4">
           <AlertTriangle size={24} className="text-[#F59E0B]" />
           <div className="text-sm text-[#E6EDF3]">Rule not found</div>
+          {toggleWarning}
           <div className="text-xs text-[#6B7785]">
             The linked automation may have been deleted externally.
           </div>
@@ -590,6 +564,7 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
         <div className="h-full flex flex-col items-center justify-center gap-3 text-center p-4">
           <AlertTriangle size={24} className="text-[#EF4444]" />
           <div className="text-sm text-[#E6EDF3]">{fetchError}</div>
+          {toggleWarning}
           <button
             onClick={() => { void fetchRule(); }}
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors"
@@ -648,7 +623,7 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
             {rule.ruleType === "script" && (
               <button
                 onClick={() => { void handleEdit(); }}
-                disabled={loading || saving}
+                disabled={loading || saving || toggling}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg text-[#9AA6B2] hover:text-[#E6EDF3] hover:bg-elevated/50 border border-[#2A3441] transition-colors"
               >
                 <Pencil size={12} />
@@ -658,6 +633,7 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
           </div>
         </div>
 
+        {toggleWarning}
         {projectLoadError && (
           <div role="alert" className="text-xs text-[#FCA5A5]">{projectLoadError}</div>
         )}
@@ -680,7 +656,7 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
         <div className="flex items-center gap-2">
           <button
             onClick={handleToggle}
-            disabled={toggling}
+            disabled={toggling || loading}
             className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
               rule.enabled
                 ? "bg-[#22C55E]/15 text-[#22C55E] border-[#22C55E]/30 hover:bg-[#22C55E]/25"
@@ -790,7 +766,7 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
             project={projectSource}
             projectKey={rule?.id || ruleId || paneId || "new-automation"}
             onChange={setProjectSource}
-            onSave={isPublicVisitor && !isDemoDraft ? undefined : mode === "setup" ? handleSave : handleUpdate}
+            onSave={isPublicVisitor && !isDemoDraft ? undefined : handleSave}
             errors={errors}
             readOnly={isPublicVisitor && !isDemoDraft}
             liveState={ruleState}
@@ -821,7 +797,7 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
           ) : (
             <>
               <button
-                onClick={mode === "setup" ? handleSave : handleUpdate}
+                onClick={handleSave}
                 disabled={saveDisabled}
                 className="flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
               >
@@ -829,7 +805,7 @@ function AutomationPaneSession({ config, paneId, ruleId }: Props & { ruleId: str
                 {isDemoDraft ? "Keep Draft" : "Save Automation"}
               </button>
               {isEditing && (
-                <button onClick={() => setMode("status")} className="flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg text-[#9AA6B2] hover:text-[#E6EDF3] hover:bg-elevated/50 border border-[#2A3441] transition-colors">
+                <button disabled={saving} onClick={() => setMode("status")} className="flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg text-[#9AA6B2] hover:text-[#E6EDF3] hover:bg-elevated/50 border border-[#2A3441] transition-colors">
                   <X size={12} /> Cancel
                 </button>
               )}

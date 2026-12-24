@@ -82,7 +82,7 @@ describe("automation draft recovery", () => {
     rerender({ payload: edited });
     await act(async () => { await vi.advanceTimersByTimeAsync(550); });
     expect(storage.put).toHaveBeenCalledWith(expect.objectContaining({ payload: edited }));
-    act(() => result.current.markSaved(edited));
+    await act(async () => { result.current.markSaved(edited); });
     expect(storage.remove).toHaveBeenCalledWith("user-a:page:rule-1");
   });
 
@@ -96,6 +96,54 @@ describe("automation draft recovery", () => {
     expect(storage.put).toHaveBeenCalledWith(expect.objectContaining({
       baseline: JSON.stringify(server), payload: edited,
     }));
+    expect(storage.remove).not.toHaveBeenCalled();
+  });
+
+  it("keeps the submitted baseline for later autosaves under the confirmed identity", async () => {
+    const { result, rerender } = renderHook(({ key, payload }) =>
+      useAutomationDraft({ key, enabled: true, payload, restore: vi.fn() }),
+      { initialProps: { key: "setup", payload: server } });
+    await act(async () => {});
+    const submitted = { ...server, name: "Submitted" };
+    rerender({ key: "setup", payload: edited });
+    await act(async () => { result.current.markSaved(submitted, "created"); });
+    expect(storage.put).toHaveBeenCalledWith(expect.objectContaining({
+      key: "created", baseline: JSON.stringify(submitted), payload: edited,
+    }));
+    expect(storage.remove).toHaveBeenCalledWith("setup");
+    rerender({ key: "created", payload: edited });
+    await act(async () => {});
+    expect(result.current.recovery).toBeNull();
+    expect(result.current.serverBaseline).toBe(JSON.stringify(submitted));
+    vi.useFakeTimers();
+    const later = { ...edited, name: "Later" };
+    rerender({ key: "created", payload: later });
+    await act(async () => { await vi.advanceTimersByTimeAsync(550); });
+    expect(storage.put).toHaveBeenLastCalledWith(expect.objectContaining({
+      key: "created", baseline: JSON.stringify(submitted), payload: later,
+    }));
+  });
+
+  it("does not delete the setup draft after another editor has reused its key during transfer", async () => {
+    let stored!: () => void;
+    storage.put.mockReturnValueOnce(new Promise<void>(resolve => { stored = resolve; }));
+    const view = renderHook(({ payload }) => useDraftHarness(payload), { initialProps: { payload: server } });
+    view.rerender({ payload: edited });
+    await act(async () => { view.result.current.markSaved(server, "created"); });
+    view.unmount();
+    const next = renderHook(() => useDraftHarness(server));
+    next.unmount();
+    await act(async () => { stored(); });
+    expect(storage.remove).not.toHaveBeenCalled();
+  });
+
+  it("retains the previous draft if migration fails", async () => {
+    const { result, rerender } = renderHook(({ payload }) => useDraftHarness(payload), { initialProps: { payload: server } });
+    storage.put.mockRejectedValue(new Error("quota"));
+    rerender({ payload: edited });
+    await act(async () => { result.current.markSaved(server, "created"); });
+    expect(storage.put).toHaveBeenCalledWith(expect.objectContaining({ key: "created", payload: edited }));
+    expect(result.current.storageError).toBe(true);
     expect(storage.remove).not.toHaveBeenCalled();
   });
 

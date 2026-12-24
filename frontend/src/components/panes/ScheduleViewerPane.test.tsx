@@ -1,11 +1,16 @@
 // frontend/src/components/panes/ScheduleViewerPane.test.tsx — Cron schedule viewer
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import type { PaneConfig } from "../../types/dashboard";
 
 const { mockAuthFetch } = vi.hoisted(() => ({ mockAuthFetch: vi.fn() }));
 vi.mock("../../lib/auth-fetch", () => ({ authFetch: mockAuthFetch }));
+
+vi.mock("../packages/ActivationDialog", () => ({
+  ActivationDialog: ({ automationId, onClose }: { automationId: string; onClose: () => void }) =>
+    <button onClick={onClose}>Review {automationId}</button>,
+}));
 
 import { ScheduleViewerPane } from "./ScheduleViewerPane";
 
@@ -22,6 +27,126 @@ const AUTOMATIONS = [
 describe("ScheduleViewerPane", () => {
   beforeEach(() => {
     mockAuthFetch.mockReset();
+  });
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("shows schedules without waiting for history and does not lose other rows on a partial read", async () => {
+    mockAuthFetch.mockImplementation(async (url: string) => {
+      if (!url.includes("/history")) return jsonResponse(AUTOMATIONS);
+      if (url.includes("a1")) return new Promise(() => {});
+      return jsonResponse([{ timestamp: 1000 }]);
+    });
+    await act(async () => { render(<ScheduleViewerPane config={{}} />); });
+    expect(screen.getByText("Hourly Report")).toBeInTheDocument();
+    expect(screen.getByText(/Last fired/)).toHaveTextContent(new Date(1000).toLocaleString());
+    expect(mockAuthFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("discards older list replies and history, including when abort is ignored", async () => {
+    vi.useFakeTimers();
+    let finishList!: (value: Response) => void;
+    let finishHistory!: (value: Response) => void;
+    const oldList = new Promise<Response>(resolve => { finishList = resolve; });
+    const oldHistory = new Promise<Response>(resolve => { finishHistory = resolve; });
+    const current = { ...AUTOMATIONS[0], name: "Latest", enabled: false };
+    let lists = 0;
+    let histories = 0;
+    mockAuthFetch.mockImplementation(async (url: string) => {
+      if (url.includes("/history")) return ++histories === 1 ? oldHistory : jsonResponse([{ timestamp: 90000 }]);
+      if (++lists === 1) return jsonResponse([AUTOMATIONS[0]]);
+      if (lists === 2) return oldList;
+      return jsonResponse([current]);
+    });
+    const view = render(<ScheduleViewerPane config={{}} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(screen.getByText("Latest")).toBeInTheDocument();
+    await act(async () => {
+      finishList(jsonResponse([AUTOMATIONS[0]]));
+      finishHistory(jsonResponse([{ timestamp: 1000 }]));
+    });
+    expect(screen.getByText("Latest")).toBeInTheDocument();
+    expect(screen.getByText(/Last fired/)).toHaveTextContent(new Date(90000).toLocaleString());
+    expect(histories).toBe(2);
+    view.unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(lists).toBe(3);
+  });
+
+  it("ignores a poll started before a confirmed change", async () => {
+    vi.useFakeTimers();
+    let finish!: (value: Response) => void;
+    let polls = 0;
+    let enabled = true;
+    mockAuthFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes("/history")) return jsonResponse([]);
+      if (init?.method === "PATCH") {
+        enabled = false;
+        return jsonResponse({ success: true, enabled });
+      }
+      if (++polls === 2) return new Promise(resolve => { finish = resolve; });
+      return jsonResponse([{ ...AUTOMATIONS[0], enabled }]);
+    });
+    await act(async () => { render(<ScheduleViewerPane config={{}} />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    await act(async () => { fireEvent.click(screen.getByText("Disable")); });
+    await act(async () => finish(jsonResponse([AUTOMATIONS[0]])));
+    expect(screen.getByRole("button", { name: "Enable" })).toBeEnabled();
+  });
+
+  it.each(["offline", "forbidden", "wrong receipt"])("shows %s toggle failures and recovers only by GET", async failure => {
+    let reads = 0;
+    mockAuthFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes("/history")) return jsonResponse([]);
+      if (init?.method === "PATCH") {
+        if (failure === "offline") throw new Error("private reason");
+        return jsonResponse({ success: true, enabled: true }, failure === "forbidden" ? 403 : 200);
+      }
+      if (++reads === 2) return jsonResponse([null]);
+      return jsonResponse([AUTOMATIONS[0]]);
+    });
+    render(<ScheduleViewerPane config={{}} />);
+    fireEvent.click(await screen.findByText("Disable"));
+    await act(async () => {});
+    expect(screen.getByText(/could not confirm|could not disable/i)).toBeInTheDocument();
+    expect(screen.getByText("Disable")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /refresh schedules/i }));
+    await waitFor(() => expect(screen.getByText("Disable")).toBeEnabled());
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+    expect(reads).toBe(3);
+  });
+
+  it("blocks duplicate clicks before React commits pending state", async () => {
+    let writes = 0;
+    mockAuthFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes("/history")) return jsonResponse([]);
+      if (init?.method === "PATCH") {
+        if (++writes === 1) fireEvent.click(screen.getByText("Disable"));
+        return jsonResponse({ success: true, enabled: false });
+      }
+      return jsonResponse([{ ...AUTOMATIONS[0], enabled: !writes }]);
+    });
+    render(<ScheduleViewerPane config={{}} />);
+    fireEvent.click(await screen.findByText("Disable"));
+    await act(async () => {});
+    expect(writes).toBe(1);
+    expect(screen.getByText("Enable")).toBeEnabled();
+  });
+
+  it("keeps package activation behind review even after a failed poll", async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    mockAuthFetch.mockImplementation(async (url: string) => {
+      if (url.includes("/history")) return jsonResponse([]);
+      if (++reads === 2) return jsonResponse({}, 503);
+      return jsonResponse([{ ...AUTOMATIONS[1], package: { installed: true } }]);
+    });
+    await act(async () => { render(<ScheduleViewerPane config={{}} />); });
+    fireEvent.click(screen.getByText("Enable"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(screen.getByText("Review a2")).toBeInTheDocument();
+    expect(screen.getByText("Nightly Backup")).toBeInTheDocument();
+    expect(mockAuthFetch.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
   });
 
   it("shows loading state initially", () => {
@@ -51,7 +176,8 @@ describe("ScheduleViewerPane", () => {
   it("shows error state when fetch fails", async () => {
     mockAuthFetch.mockRejectedValue(new Error("Network down"));
     render(<ScheduleViewerPane config={{} as PaneConfig} />);
-    expect(await screen.findByText("Network down")).toBeInTheDocument();
+    expect(await screen.findByText("Failed to load schedules.")).toBeInTheDocument();
+    expect(screen.queryByText("Network down")).not.toBeInTheDocument();
   });
 
   it("filters by search text", async () => {

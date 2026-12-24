@@ -1,8 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   readAutomationDraft, putAutomationDraft, deleteAutomationDraft,
   type DraftSnapshot,
 } from "../lib/automation-drafts";
+
+// A pending save may outlive its tab. A new editor using the same draft key
+// takes ownership even if it closes again before the old response arrives.
+const pendingDraftWork = new Map<string, symbol>();
+
+export function reserveDraftKey(key: string) {
+  const operation = Symbol();
+  pendingDraftWork.set(key, operation);
+  const current = () => pendingDraftWork.get(key) === operation;
+  return {
+    current,
+    release: () => { if (current()) pendingDraftWork.delete(key); },
+  };
+}
 
 /**
  * A draft is ALWAYS opt-in on recovery: an old local copy must never silently
@@ -17,6 +31,9 @@ export function useAutomationDraft<T>({ key, enabled, payload, restore }: {
 }) {
   const serialized = JSON.stringify(payload);
   const baseline = useRef<string | null>(null);
+  // When a new automation acquires its server id, the same editor may
+  // still contain changes typed after the submitted snapshot.
+  const transfer = useRef<{ key: string; baseline: string } | null>(null);
   const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [ready, setReady] = useState(false);
   const [savedAt, setSavedAt] = useState<number | null>(null);
@@ -29,6 +46,10 @@ export function useAutomationDraft<T>({ key, enabled, payload, restore }: {
   latestPayload.current = serialized;
   latestPayloadObject.current = payload;
 
+  useLayoutEffect(() => {
+    if (enabled) pendingDraftWork.delete(key);
+  }, [enabled, key]);
+
   useEffect(() => {
     generation.current += 1;
     const current = generation.current;
@@ -39,6 +60,14 @@ export function useAutomationDraft<T>({ key, enabled, payload, restore }: {
     setRecovery(null);
     setSavedAt(null);
     if (!enabled || !key) return;
+    const moved = transfer.current;
+    transfer.current = null;
+    if (moved?.key === key) {
+      baseline.current = moved.baseline;
+      setServerBaseline(moved.baseline);
+      setReady(true);
+      return;
+    }
     const initial = serialized;
     baseline.current = initial;
     setServerBaseline(initial);
@@ -91,13 +120,14 @@ export function useAutomationDraft<T>({ key, enabled, payload, restore }: {
     setRecovery(null);
     void deleteAutomationDraft(key).catch(() => setStorageError(true));
   }, [key]);
-  const markSaved = useCallback((savedPayload: T): T | null => {
+  const markSaved = useCallback((savedPayload: T, savedKey = key): T | null => {
     if (pending.current) clearTimeout(pending.current);
     // If the user kept typing while the network request was in flight, retain
     // the newer local changes rather than clearing their recovery draft.
-    if (JSON.stringify(savedPayload) === latestPayload.current) {
-      baseline.current = latestPayload.current;
-      setServerBaseline(latestPayload.current);
+    const submitted = JSON.stringify(savedPayload);
+    baseline.current = submitted;
+    setServerBaseline(submitted);
+    if (submitted === latestPayload.current) {
       setRecovery(null);
       setSavedAt(null);
       void deleteAutomationDraft(key).catch(() => setStorageError(true));
@@ -107,8 +137,15 @@ export function useAutomationDraft<T>({ key, enabled, payload, restore }: {
     // changes typed while the request was in flight immediately, not after
     // another debounce (the editor could close or change identity now).
     const newer = latestPayloadObject.current;
-    void putAutomationDraft({ key, baseline: JSON.stringify(savedPayload), payload: newer, savedAt: Date.now() })
-      .catch(() => setStorageError(true));
+    const migration = savedKey !== key ? reserveDraftKey(key) : null;
+    if (migration) transfer.current = { key: savedKey, baseline: submitted };
+    const savedAt = Date.now();
+    void putAutomationDraft({ key: savedKey, baseline: submitted, payload: newer, savedAt })
+      .then(() => {
+        if (migration?.current()) return deleteAutomationDraft(key);
+      })
+      .catch(() => setStorageError(true))
+      .finally(() => migration?.release());
     return newer;
   }, [key]);
 
