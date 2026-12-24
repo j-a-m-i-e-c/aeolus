@@ -28,9 +28,6 @@ vi.mock("../store/device-store", () => ({
   useDeviceStore: (selector: (s: any) => unknown) => selector(deviceState),
 }));
 
-// Keep real tab validation and updates without loading the pane component tree.
-vi.mock("../lib/pane-registry", () => ({ PANE_REGISTRY: {} }));
-
 vi.mock("../store/data-store-store", () => ({
   useDataStoreStore: (selector: (s: any) => unknown) => selector(dataStoreState),
 }));

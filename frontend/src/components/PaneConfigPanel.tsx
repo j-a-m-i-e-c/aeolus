@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { X, Save } from "lucide-react";
 import type { PaneConfig } from "../types/dashboard";
 import { useDashboardStore } from "../store/dashboard-store";
-import { getPaneEntry } from "../lib/pane-registry";
+import { getPaneMetadata } from "../lib/pane-metadata";
 
 interface PaneConfigPanelProps {
   paneId: string;
@@ -80,7 +80,7 @@ export function PaneConfigPanel({ paneId, paneType, config, onClose }: PaneConfi
     onClose();
   };
 
-  const entry = getPaneEntry(paneType);
+  const entry = getPaneMetadata(paneType);
   const displayName = entry?.displayName ?? paneType;
 
   // Determine if this pane type has configurable fields

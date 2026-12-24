@@ -18,154 +18,36 @@ import { StateHistoryPane } from "../components/panes/StateHistoryPane";
 import { ScheduleViewerPane } from "../components/panes/ScheduleViewerPane";
 import { MetricsPane } from "../components/panes/MetricsPane";
 import { MetricsChartsPane } from "../components/panes/MetricsChartsPane";
+import { isPaneType, PANE_METADATA, type PaneType, type PaneMetadata } from "./pane-metadata";
 
-export interface PaneRegistryEntry {
+export interface PaneRegistryEntry extends PaneMetadata {
   component: ComponentType<{ config: PaneConfig; paneId?: string }>;
-  displayName: string;
-  defaultIcon: string;
-  defaultConfig: PaneConfig;
-  defaultSize: { w: number; h: number };
-  category: "controls" | "automations" | "monitoring" | "system";
 }
 
-export const PANE_REGISTRY: Record<string, PaneRegistryEntry> = {
-  // ── Controls ──
-  "hue-control": {
-    component: HueControlPane,
-    displayName: "Hue Lights",
-    defaultIcon: "lightbulb",
-    defaultConfig: {},
-    defaultSize: { w: 12, h: 6 },
-    category: "controls",
-  },
-  "kasa-control": {
-    component: KasaControlPane,
-    displayName: "Kasa Devices",
-    defaultIcon: "plug",
-    defaultConfig: {},
-    defaultSize: { w: 12, h: 6 },
-    category: "controls",
-  },
-  "trigger-button": {
-    component: TriggerButtonPane,
-    displayName: "Trigger Button",
-    defaultIcon: "zap",
-    defaultConfig: { triggerName: "my-trigger", label: "Fire!", color: "primary" },
-    defaultSize: { w: 4, h: 3 },
-    category: "controls",
-  },
-
-  // ── Automations ──
-  "automation": {
-    component: AutomationPane,
-    displayName: "Automation",
-    defaultIcon: "code",
-    defaultConfig: { ruleId: "" },
-    defaultSize: { w: 6, h: 9 },
-    category: "automations",
-  },
-  "automation-rules": {
-    component: AutomationRulesPane,
-    displayName: "Automation List",
-    defaultIcon: "git-branch",
-    defaultConfig: {},
-    defaultSize: { w: 12, h: 8 },
-    category: "automations",
-  },
-  // ── Monitoring ──
-  "sensor-panel": {
-    component: SensorPanelPane,
-    displayName: "Sensor Panel",
-    defaultIcon: "thermometer",
-    defaultConfig: {},
-    defaultSize: { w: 12, h: 4 },
-    category: "monitoring",
-  },
-  "mqtt-inspector": {
-    component: MqttInspectorPane,
-    displayName: "MQTT Inspector",
-    defaultIcon: "radio",
-    defaultConfig: {},
-    defaultSize: { w: 6, h: 5 },
-    category: "monitoring",
-  },
-  "topic-tree": {
-    component: TopicTreePane,
-    displayName: "Topic Tree",
-    defaultIcon: "folder-tree",
-    defaultConfig: {},
-    defaultSize: { w: 6, h: 5 },
-    category: "monitoring",
-  },
-  "event-log": {
-    component: EventLogPane,
-    displayName: "Event Log",
-    defaultIcon: "scroll-text",
-    defaultConfig: {},
-    defaultSize: { w: 12, h: 4 },
-    category: "monitoring",
-  },
-  "state-history": {
-    component: StateHistoryPane,
-    displayName: "State History",
-    defaultIcon: "line-chart",
-    defaultConfig: { timeRange: "1h" },
-    defaultSize: { w: 6, h: 5 },
-    category: "monitoring",
-  },
-  "schedule-viewer": {
-    component: ScheduleViewerPane,
-    displayName: "Cron Schedule Viewer",
-    defaultIcon: "calendar-clock",
-    defaultConfig: {},
-    defaultSize: { w: 6, h: 6 },
-    category: "monitoring",
-  },
-  "metrics": {
-    component: MetricsPane,
-    displayName: "Metrics",
-    defaultIcon: "activity",
-    defaultConfig: {},
-    defaultSize: { w: 12, h: 5 },
-    category: "monitoring",
-  },
-  "metrics-charts": {
-    component: MetricsChartsPane,
-    displayName: "Metrics History",
-    defaultIcon: "bar-chart-3",
-    defaultConfig: {},
-    defaultSize: { w: 12, h: 6 },
-    category: "monitoring",
-  },
-  "data-collection": {
-    component: DataCollectionPane,
-    displayName: "Data Collection",
-    defaultIcon: "database",
-    defaultConfig: { collection: "" },
-    defaultSize: { w: 6, h: 5 },
-    category: "monitoring",
-  },
-
-  // ── System ──
-  "system-stats": {
-    component: SystemStatsPane,
-    displayName: "System Stats",
-    defaultIcon: "server",
-    defaultConfig: {},
-    defaultSize: { w: 12, h: 3 },
-    category: "system",
-  },
-  "connectors-page": {
-    component: ConnectorsPane,
-    displayName: "Connectors",
-    defaultIcon: "plug",
-    defaultConfig: {},
-    defaultSize: { w: 12, h: 8 },
-    category: "system",
-  },
+// Adding or removing a pane in the catalogue requires a matching renderer here.
+const renderers: Record<PaneType, PaneRegistryEntry["component"]> = {
+  "hue-control": HueControlPane,
+  "kasa-control": KasaControlPane,
+  "trigger-button": TriggerButtonPane,
+  "automation": AutomationPane,
+  "automation-rules": AutomationRulesPane,
+  "sensor-panel": SensorPanelPane,
+  "mqtt-inspector": MqttInspectorPane,
+  "topic-tree": TopicTreePane,
+  "event-log": EventLogPane,
+  "state-history": StateHistoryPane,
+  "schedule-viewer": ScheduleViewerPane,
+  "metrics": MetricsPane,
+  "metrics-charts": MetricsChartsPane,
+  "data-collection": DataCollectionPane,
+  "system-stats": SystemStatsPane,
+  "connectors-page": ConnectorsPane,
 };
 
-/** Look up a registry entry by pane type. Returns undefined for unknown types. */
+export const PANE_REGISTRY: Record<string, PaneRegistryEntry> = Object.fromEntries(
+  (Object.keys(PANE_METADATA) as PaneType[]).map(type => [type, { ...PANE_METADATA[type], component: renderers[type] }]),
+);
+
 export function getPaneEntry(paneType: string): PaneRegistryEntry | undefined {
-  return PANE_REGISTRY[paneType];
+  return isPaneType(paneType) ? PANE_REGISTRY[paneType] : undefined;
 }

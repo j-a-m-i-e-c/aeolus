@@ -2,6 +2,9 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
+// Store initialization and defaults must work without loading React pane renderers.
+vi.mock("../lib/pane-registry", () => { throw new Error("Dashboard store loaded the pane registry"); });
+
 // Stub persistence + automation deletion so debounced saves and side effects are inert.
 vi.mock("../lib/api-client", () => ({
   fetchLayout: vi.fn(),

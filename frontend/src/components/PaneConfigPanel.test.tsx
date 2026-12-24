@@ -10,11 +10,6 @@ vi.mock("../store/dashboard-store", () => ({
   useDashboardStore: (selector: (s: any) => unknown) => selector(dashboardState),
 }));
 
-vi.mock("../lib/pane-registry", () => ({
-  getPaneEntry: (type: string) =>
-    ({ displayName: `Display ${type}` }),
-}));
-
 import { PaneConfigPanel } from "./PaneConfigPanel";
 
 function renderPanel(paneType: string, config: PaneConfig = {}, onClose = vi.fn()) {
@@ -31,7 +26,7 @@ describe("PaneConfigPanel", () => {
 
   it("shows the pane display name in the header", () => {
     renderPanel("mqtt-inspector");
-    expect(screen.getByText("Configure: Display mqtt-inspector")).toBeInTheDocument();
+    expect(screen.getByText("Configure: MQTT Inspector")).toBeInTheDocument();
   });
 
   it("shows a no-config message for pane types without fields", () => {
