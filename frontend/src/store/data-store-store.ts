@@ -1,7 +1,12 @@
 // frontend/src/store/data-store-store.ts — Zustand store for Data Store state
 
 import { create } from "zustand";
+import { useAuthStore } from "./auth-store";
+import {
+  type BucketChange, acceptsRecord, compareNames, insertChartPoint, insertRecord, liveQuery, mergeBuckets, mergeEntries, mergeRecords, withBucketCount,
+} from "./data-store-snapshot";
 import { API_URL } from "../lib/env";
+import { authFetch } from "../lib/auth-fetch";
 
 // ---- Types ----
 
@@ -97,7 +102,6 @@ export const CHART_MAX_POINTS = 1000;
 // ---- API helpers ----
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const { authFetch } = await import("../lib/auth-fetch");
   const res = await authFetch(`${API_URL}${path}`, {
     headers: { "Content-Type": "application/json" },
     ...options,
@@ -130,31 +134,25 @@ async function queryRecords(
   );
 }
 
-/**
- * Add a live observation to the chart's series without misrepresenting it.
- *
- * A complete series is a plain newest-first list, so a new record goes on the front
- * and the oldest falls off the bound. A *sampled* series is one representative per
- * bucket over a fixed range, and a live record is a raw observation past its right
- * edge — so only one such point is kept. Prepending them without limit would grow
- * unbounded, and dropping buckets off the left to make room would silently shrink the
- * range the axis still claims to show.
- */
-function appendLivePoint(
-  record: DataRecord,
-  series: DataRecord[],
-  sampling: RangeSampling | null,
-): DataRecord[] {
-  if (!sampling) return [record, ...series].slice(0, CHART_MAX_POINTS);
-  const newest = series[0];
-  return newest && newest.timestamp > sampling.to
-    ? [record, ...series.slice(1)]
-    : [record, ...series];
-}
-
 // ---- State interface ----
 
+type Resource = "config" | "stats" | "collections" | "buckets" | "entries" | "table" | "chart";
+type ReadOwners = Partial<Record<Resource, symbol>>;
+
 interface DataStoreState {
+  reads: ReadOwners;
+  tableQuery?: QueryOptions;
+  chartQuery?: QueryOptions;
+  // Bounded live arrivals during each snapshot, independent of the previous query.
+  tableArrivals: DataRecord[];
+  chartArrivals: DataRecord[];
+  // Only a full entry read proves which keys are present. A collapsed
+  // bucket may have been seen for the first time on the socket.
+  loadedBucket: string | null;
+  changedKeys: Map<string, number> | null;
+  changedBuckets: Map<string, BucketChange> | null;
+  removedDuringList: Set<string> | null;
+
   // Config & status
   config: DataStoreConfig | null;
   enabled: boolean;
@@ -219,23 +217,38 @@ interface DataStoreState {
   removeCollection: (name: string) => void;
 }
 
+// Each call owns one view, even when the selection and query are identical.
+// Keep ownership in the store so resetting it invalidates every outstanding read.
+function beginRead(resource: Resource, updates: Partial<DataStoreState> = {}) {
+  const owner = Symbol(resource);
+  useDataStoreStore.setState((s) => ({ ...updates, reads: { ...s.reads, [resource]: owner } }));
+  return () => useDataStoreStore.getState().reads[resource] === owner;
+}
+
+function resetCollection(reads: ReadOwners) {
+  return {
+    reads: { ...reads, table: undefined, chart: undefined },
+    tableQuery: undefined, chartQuery: undefined,
+    tableArrivals: [], chartArrivals: [],
+    records: [], recordsTotal: 0, recordsPage: 0, recordsLoading: false,
+    chartRecords: [], chartTotal: 0, chartSampling: null, chartLoading: false,
+  };
+}
+
 // ---- Store ----
 
 export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   // Initial state
+  ...resetCollection({}),
+  loadedBucket: null,
+  changedKeys: null,
+  changedBuckets: null,
+  removedDuringList: null,
   config: null,
   enabled: false,
   stats: null,
   collections: [],
   selectedCollection: null,
-  records: [],
-  recordsTotal: 0,
-  recordsLoading: false,
-  recordsPage: 0,
-  chartRecords: [],
-  chartTotal: 0,
-  chartLoading: false,
-  chartSampling: null,
   latestRecordByCollection: {},
   sharedStateBuckets: [],
   selectedSharedStateBucket: null,
@@ -246,31 +259,52 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   // ---- Actions ----
 
   fetchConfig: async () => {
+    const current = beginRead("config");
     try {
       const config = await request<DataStoreConfig>("/api/data-store/config");
-      set({ config, enabled: config.enabled });
+      if (current()) set({ config, enabled: config.enabled });
     } catch (err) {
-      console.warn("[data-store-store] Failed to fetch config:", err);
+      if (current()) console.warn("[data-store-store] Failed to fetch config:", err);
     }
   },
 
   fetchCollections: async () => {
+    const current = beginRead("collections", { removedDuringList: new Set() });
     try {
       const collections = await request<CollectionMetadata[]>("/api/data-store/collections");
-      set({ collections });
+      if (!current()) return;
+      // A deletion can race the very first list read. Discard just those
+      // names, keeping the other collections even if the response is older.
+      const removed = get().removedDuringList;
+      set({
+        collections: removed?.size ? collections.filter(c => !removed.has(c.name)) : collections,
+        removedDuringList: null,
+      });
     } catch (err) {
+      if (!current()) return;
+      set({ removedDuringList: null });
       console.warn("[data-store-store] Failed to fetch collections:", err);
     }
   },
 
   fetchRecords: async (collection, options) => {
-    set({ recordsLoading: true });
+    const { selectedCollection } = get();
+    if (selectedCollection !== null && selectedCollection !== collection) return;
+    const tableQuery = liveQuery(options);
+    const current = beginRead("table", { recordsLoading: true, tableQuery, tableArrivals: [] });
     try {
-      const result = await queryRecords(collection, options);
-      set({ records: result.records, recordsTotal: result.total, recordsLoading: false });
+      const snapshot = await queryRecords(collection, options);
+      if (!current()) return;
+      // Historical pages have no live head. Their response total is authoritative
+      // because the page cannot identify which new IDs the server already counted.
+      const result = mergeRecords(snapshot, get().tableArrivals, tableQuery.limit ?? RECORDS_PAGE_SIZE);
+      set({ records: result.records, recordsTotal: result.total, recordsLoading: false, tableArrivals: [] });
     } catch (err) {
+      if (!current()) return;
       console.warn("[data-store-store] Failed to fetch records:", err);
-      set({ records: [], recordsTotal: 0, recordsLoading: false });
+      const arrivals = get().tableArrivals;
+      const records = arrivals.slice(0, tableQuery.limit ?? RECORDS_PAGE_SIZE);
+      set({ records, recordsTotal: arrivals.length, recordsLoading: false, tableArrivals: [] });
     }
   },
 
@@ -280,21 +314,27 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
    * dataset only by its page — changing one must never move the other.
    */
   fetchChartRecords: async (collection, options) => {
-    set({ chartLoading: true });
+    const { selectedCollection } = get();
+    if (selectedCollection !== null && selectedCollection !== collection) return;
+    const chartQuery = liveQuery(options);
+    const current = beginRead("chart", { chartLoading: true, chartQuery, chartArrivals: [] });
     try {
-      const result = await queryRecords(collection, {
-        maxPoints: CHART_MAX_POINTS,
-        ...options,
-      });
+      const snapshot = await queryRecords(collection, { maxPoints: CHART_MAX_POINTS, ...options });
+      if (!current()) return;
+      const result = mergeRecords(snapshot, get().chartArrivals, chartQuery.maxPoints ?? CHART_MAX_POINTS);
       set({
+        chartArrivals: [],
         chartRecords: result.records,
         chartTotal: result.total,
         chartSampling: result.sampling ?? null,
         chartLoading: false,
       });
     } catch (err) {
+      if (!current()) return;
       console.warn("[data-store-store] Failed to fetch chart records:", err);
-      set({ chartRecords: [], chartTotal: 0, chartSampling: null, chartLoading: false });
+      const arrivals = get().chartArrivals;
+      const chartRecords = arrivals.slice(0, chartQuery.maxPoints ?? CHART_MAX_POINTS);
+      set({ chartRecords, chartTotal: arrivals.length, chartSampling: null, chartLoading: false, chartArrivals: [] });
     }
   },
 
@@ -302,49 +342,77 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   // /api/data-store/buckets aliases: Shared State is a core facility, so its API
   // must not read as a corner of historical storage (ADR-0016).
   fetchSharedStateBuckets: async () => {
+    const current = beginRead("buckets", { changedBuckets: new Map() });
     try {
-      const sharedStateBuckets = await request<SharedStateBucket[]>("/api/shared-state");
-      set({ sharedStateBuckets });
+      let snapshot = await request<SharedStateBucket[]>("/api/shared-state");
+      if (!current()) return;
+      const changes = get().changedBuckets;
+      if (snapshot.some(row => changes?.get(row.bucket) === "uncertain")) {
+        // An ambiguous delete cannot tell us how many other keys survived.
+        // Reconcile once, even if more events arrive during that request.
+        const fallback = mergeBuckets(snapshot, get().sharedStateBuckets, changes);
+        set({ changedBuckets: new Map() });
+        try {
+          snapshot = await request<SharedStateBucket[]>("/api/shared-state");
+        } catch {
+          snapshot = fallback;
+        }
+        if (!current()) return;
+      }
+      const { changedBuckets, sharedStateBuckets: live } = get();
+      set({ sharedStateBuckets: mergeBuckets(snapshot, live, changedBuckets), changedBuckets: null });
     } catch (err) {
+      if (!current()) return;
+      set({ changedBuckets: null });
       console.warn("[data-store-store] Failed to fetch Shared State buckets:", err);
     }
   },
 
   fetchSharedStateEntries: async (bucket) => {
+    const selected = get().selectedSharedStateBucket;
+    if (selected !== null && selected !== bucket) return;
+    const current = beginRead("entries", { changedKeys: new Map(), loadedBucket: null });
     try {
       const sharedStateEntries = await request<SharedStateEntry[]>(
         `/api/shared-state/${encodeURIComponent(bucket)}`,
       );
-      set({ sharedStateEntries });
+      if (!current()) return;
+      const { changedKeys, changedBuckets, sharedStateEntries: live, sharedStateBuckets } = get();
+      const entries = changedKeys ? mergeEntries(sharedStateEntries, live, changedKeys) : sharedStateEntries;
+      set({
+        sharedStateEntries: entries,
+        loadedBucket: bucket,
+        sharedStateBuckets: withBucketCount(sharedStateBuckets, bucket, entries.length),
+        changedBuckets: changedBuckets && new Map(changedBuckets).set(bucket, "counted"),
+        changedKeys: null,
+      });
     } catch (err) {
+      if (!current()) return;
       console.warn("[data-store-store] Failed to fetch Shared State entries:", err);
-      set({ sharedStateEntries: [] });
+      const { changedKeys, sharedStateEntries } = get();
+      set({ sharedStateEntries: sharedStateEntries.filter(row => changedKeys?.has(row.key)), changedKeys: null });
     }
   },
 
   fetchStats: async () => {
+    const current = beginRead("stats");
     try {
       const stats = await request<DataStoreStats>("/api/data-store/stats");
-      set({ stats });
+      if (current()) set({ stats });
     } catch (err) {
-      console.warn("[data-store-store] Failed to fetch stats:", err);
+      if (current()) console.warn("[data-store-store] Failed to fetch stats:", err);
     }
   },
 
   selectCollection: (name) => {
-    set({
-      selectedCollection: name,
-      records: [],
-      recordsTotal: 0,
-      recordsPage: 0,
-      chartRecords: [],
-      chartTotal: 0,
-      chartSampling: null,
-    });
+    set((s) => ({ selectedCollection: name, ...resetCollection(s.reads) }));
   },
 
   selectSharedStateBucket: (name) => {
-    set({ selectedSharedStateBucket: name, sharedStateEntries: [] });
+    set((s) => ({
+      selectedSharedStateBucket: name, sharedStateEntries: [], changedKeys: null, loadedBucket: null,
+      reads: { ...s.reads, entries: undefined },
+    }));
   },
 
   /**
@@ -369,29 +437,38 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
             // Keep the list key-ordered, matching how the server returns it, so a
             // new key does not appear in an arbitrary position.
             : [...prev.sharedStateEntries, { key, value, updatedAt: timestamp }].sort((a, b) =>
-                a.key.localeCompare(b.key),
+                compareNames(a.key, b.key),
               );
 
       // The key count only moves when a key appears or disappears, not when a
       // value is overwritten. Without the expanded entries to compare against, a
       // write to a collapsed bucket cannot be told apart from a create — so the
       // count is left alone and corrected by the next fetch, rather than guessed.
-      const keyDelta = deleted ? -1 : isExpanded && !existing ? 1 : 0;
-      const known = prev.sharedStateBuckets.some((b) => b.bucket === bucket);
+      const known = prev.sharedStateBuckets.find(b => b.bucket === bucket);
+      const complete = isExpanded && !prev.changedKeys && known?.keyCount === prev.sharedStateEntries.length;
+      const keyDelta = deleted ? -1 : complete && !existing ? 1 : 0;
 
+      const counted = isExpanded && prev.loadedBucket === bucket;
       let sharedStateBuckets = prev.sharedStateBuckets;
-      if (keyDelta !== 0 && known) {
+      if (counted) {
+        sharedStateBuckets = withBucketCount(sharedStateBuckets, bucket, sharedStateEntries.length);
+      } else if (keyDelta !== 0 && known) {
         sharedStateBuckets = prev.sharedStateBuckets
           .map((b) => (b.bucket === bucket ? { ...b, keyCount: Math.max(0, b.keyCount + keyDelta) } : b))
           // A bucket with no keys left no longer exists, matching the server's view.
           .filter((b) => b.keyCount > 0);
       } else if (!known && !deleted) {
         sharedStateBuckets = [...prev.sharedStateBuckets, { bucket, keyCount: 1 }].sort((a, b) =>
-          a.bucket.localeCompare(b.bucket),
+          compareNames(a.bucket, b.bucket),
         );
       }
 
-      return { sharedStateEntries, sharedStateBuckets };
+      const changedKeys = isExpanded && prev.changedKeys
+        ? new Map(prev.changedKeys).set(key, timestamp)
+        : prev.changedKeys;
+      const change: BucketChange = counted ? "counted" : deleted ? "uncertain" : "written";
+      const changedBuckets = prev.changedBuckets && new Map(prev.changedBuckets).set(bucket, change);
+      return { sharedStateEntries, sharedStateBuckets, changedKeys, changedBuckets };
     });
   },
 
@@ -401,29 +478,46 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
    * and silently keeping it strands the table on a page the range may not have.
    */
   setTimeRange: (range) => {
-    set({ timeRange: range, recordsPage: 0 });
+    if (range === get().timeRange) return get().setRecordsPage(0);
+    set((s) => ({ timeRange: range, ...resetCollection(s.reads) }));
   },
 
   setRecordsPage: (page) => {
-    set({ recordsPage: Math.max(0, page) });
+    const recordsPage = Math.max(0, page);
+    if (recordsPage === get().recordsPage) return;
+    set((s) => ({
+      recordsPage, records: [], recordsLoading: false, tableArrivals: [], tableQuery: undefined,
+      reads: { ...s.reads, table: undefined },
+    }));
   },
 
   addRealtimeRecord: (collection, record) => {
     const state = get();
+    if (state.latestRecordByCollection[collection]?.id === record.id) return;
     if (state.selectedCollection === collection) {
       // The table shows one page of a newest-first query, so a live record only
       // belongs on page 0; prepending it while the user reads an older page would
       // both misplace it and push that page past its size. The total still moves
       // so the pagination footer stays honest.
-      const onFirstPage = state.recordsPage === 0;
+      const onFirstPage = state.recordsPage === 0 && !state.tableQuery?.offset;
+      const table = acceptsRecord(record, state.tableQuery, state.records, state.tableArrivals);
+      const chart = acceptsRecord(record, state.chartQuery, state.chartRecords, state.chartArrivals);
       set({
-        records: onFirstPage
-          ? [record, ...state.records].slice(0, RECORDS_PAGE_SIZE)
+        tableArrivals: state.recordsLoading && table && onFirstPage
+          ? insertRecord(state.tableArrivals, record, CHART_MAX_POINTS)
+          : state.tableArrivals,
+        chartArrivals: state.chartLoading && chart
+          ? insertRecord(state.chartArrivals, record, CHART_MAX_POINTS)
+          : state.chartArrivals,
+        records: table && onFirstPage
+          ? insertRecord(state.records, record, state.tableQuery?.limit ?? RECORDS_PAGE_SIZE)
           : state.records,
-        recordsTotal: state.recordsTotal + 1,
+        recordsTotal: state.recordsTotal + Number(table),
         // The chart tracks the live edge of the range regardless of table paging.
-        chartRecords: appendLivePoint(record, state.chartRecords, state.chartSampling),
-        chartTotal: state.chartTotal + 1,
+        chartRecords: chart
+          ? insertChartPoint(state.chartRecords, record, state.chartQuery?.maxPoints ?? CHART_MAX_POINTS, state.chartSampling)
+          : state.chartRecords,
+        chartTotal: state.chartTotal + Number(chart),
       });
     }
     // Publish the latest record for this collection so any data-collection pane
@@ -435,7 +529,7 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
     set((prev) => ({
       collections: prev.collections.map((c) =>
         c.name === collection
-          ? { ...c, recordCount: c.recordCount + 1, newestRecord: record.timestamp }
+          ? { ...c, recordCount: c.recordCount + 1, newestRecord: Math.max(c.newestRecord ?? record.timestamp, record.timestamp) }
           : c,
       ),
     }));
@@ -443,20 +537,31 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
 
   removeCollection: (name) => {
     set((prev) => {
-      const updates: Partial<DataStoreState> = {
+      const latestRecordByCollection = { ...prev.latestRecordByCollection };
+      delete latestRecordByCollection[name];
+      return {
         collections: prev.collections.filter((c) => c.name !== name),
+        latestRecordByCollection,
+        removedDuringList: prev.removedDuringList ? new Set(prev.removedDuringList).add(name) : null,
+        ...(prev.selectedCollection === name
+          ? { selectedCollection: null, ...resetCollection(prev.reads) }
+          : {}),
       };
-      // Clear selection if the removed collection was selected
-      if (prev.selectedCollection === name) {
-        updates.selectedCollection = null;
-        updates.records = [];
-        updates.recordsTotal = 0;
-        updates.recordsPage = 0;
-        updates.chartRecords = [];
-        updates.chartTotal = 0;
-        updates.chartSampling = null;
-      }
-      return updates;
     });
   },
 }));
+
+// An ordinary token renewal preserves the view. Signing out or changing the
+// authenticated identity must also invalidate in-flight reads, even on A → B → A.
+useAuthStore.subscribe((next, prev) => {
+  const changed = next.isAuthenticated !== prev.isAuthenticated || next.user?.id !== prev.user?.id
+    || next.user?.role !== prev.user?.role || next.user?.groupId !== prev.user?.groupId;
+  if (!changed) return;
+  const hadConfigRead = useDataStoreStore.getState().reads.config !== undefined;
+  useDataStoreStore.setState(useDataStoreStore.getInitialState(), true);
+  // Changing scope during refresh keeps the authenticated shell mounted. Its
+  // mount effects will not run again to bootstrap the Data page.
+  if (next.isAuthenticated && prev.isAuthenticated && hadConfigRead) {
+    void useDataStoreStore.getState().fetchConfig();
+  }
+});

@@ -27,7 +27,7 @@ const authState: {
 vi.mock("./store/auth-store", () => ({
   useAuthStore: Object.assign(
     (selector: (s: typeof authState) => unknown) => selector(authState),
-    { getState: () => authState },
+    { getState: () => authState, subscribe: vi.fn() },
   ),
 }));
 
