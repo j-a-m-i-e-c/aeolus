@@ -149,8 +149,7 @@ export class ExecutionGate {
       );
       if (sameKeyActive) {
         if (queue.length >= this.config.maxQueuePerRule) {
-          if (!request.reportsOwnDrops) this.deps.onDrop?.(request.ruleId, request.deviceId, request.topic);
-          return { status: "dropped", reason: "queue_full" };
+          return this.dropFullQueue(request);
         }
         this.dedupKeys.add(dedupKey);
         queue.push({ request, dedupKey, enqueuedAt: Date.now() });
@@ -159,7 +158,7 @@ export class ExecutionGate {
       }
     } else if (this.dedupKeys.has(dedupKey)) {
       // Discrete/manual requests retain the existing duplicate suppression.
-      this.deps.onSuppress?.(request.ruleId, request.deviceId, request.topic);
+      void this.notifySafely(() => this.deps.onSuppress?.(request.ruleId, request.deviceId, request.topic));
       return { status: "suppressed", reason: "duplicate" };
     }
 
@@ -170,8 +169,7 @@ export class ExecutionGate {
 
     // At capacity — attempt to queue under the rule's limit.
     if (queue.length >= this.config.maxQueuePerRule) {
-      if (!request.reportsOwnDrops) this.deps.onDrop?.(request.ruleId, request.deviceId, request.topic);
-      return { status: "dropped", reason: "queue_full" };
+      return this.dropFullQueue(request);
     }
 
     this.dedupKeys.add(dedupKey);
@@ -307,7 +305,15 @@ export class ExecutionGate {
     }
   }
 
-  private async notifySafely(notify: () => void): Promise<void> {
+  private dropFullQueue(request: ExecutionRequest): AdmitResult {
+    if (!request.reportsOwnDrops) {
+      void this.notifySafely(() => this.deps.onDrop?.(request.ruleId, request.deviceId, request.topic));
+    }
+    return { status: "dropped", reason: "queue_full" };
+  }
+
+  // Hooks may return any value, including a promise whose rejection we own.
+  private async notifySafely(notify: () => unknown): Promise<void> {
     try {
       await notify();
     } catch {

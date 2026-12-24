@@ -1,6 +1,7 @@
 // src/api/routes/metrics.routes.ts — Split route registration for metrics endpoints
 
 import { Router } from "express";
+import { asyncHandler } from "../middleware/async-handler.js";
 import type { Registry } from "prom-client";
 import { metricsAuthGuard } from "../../metrics/metrics-auth.js";
 
@@ -44,7 +45,7 @@ interface MetricsSummary {
 export function createPrometheusMetricsRoute(metricsService: MetricsServiceLike): Router {
   const router = Router();
 
-  router.get("/metrics", metricsAuthGuard, async (_request, response) => {
+  router.get("/metrics", metricsAuthGuard, asyncHandler(async (_request, response) => {
     try {
       const registry = metricsService.getRegistry();
       const metrics = await registry.metrics();
@@ -53,7 +54,7 @@ export function createPrometheusMetricsRoute(metricsService: MetricsServiceLike)
     } catch {
       response.status(500).json({ error: "Failed to collect metrics" });
     }
-  });
+  }));
 
   return router;
 }
@@ -68,7 +69,7 @@ export function createPrometheusMetricsRoute(metricsService: MetricsServiceLike)
 export function createMetricsSummaryRoute(metricsService: MetricsServiceLike): Router {
   const router = Router();
 
-  router.get("/summary", async (_request, response) => {
+  router.get("/summary", asyncHandler(async (_request, response) => {
     try {
       const registry = metricsService.getRegistry();
       const summary = await buildMetricsSummary(registry);
@@ -76,7 +77,7 @@ export function createMetricsSummaryRoute(metricsService: MetricsServiceLike): R
     } catch {
       response.status(500).json({ error: "Failed to collect metrics summary" });
     }
-  });
+  }));
 
   return router;
 }

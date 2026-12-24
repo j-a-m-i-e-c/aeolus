@@ -1,6 +1,7 @@
 // src/api/routes/system.routes.ts — Read-only host system diagnostics
 
 import { Router } from "express";
+import { asyncHandler } from "../middleware/async-handler.js";
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
@@ -228,7 +229,7 @@ export function createSystemRoutes(deps: SystemRouteDeps = {}): Router {
    * POST /api/system/version/check — explicit, admin-only release lookup.
    * Update checks never run merely because somebody opened the System page.
    */
-  router.post("/version/check", requireAdmin, async (_req, res) => {
+  router.post("/version/check", requireAdmin, asyncHandler(async (_req, res) => {
     const local = readLocalVersionInfo();
     const checkedAt = new Date().toISOString();
     try {
@@ -266,7 +267,7 @@ export function createSystemRoutes(deps: SystemRouteDeps = {}): Router {
         error: `Release check failed: ${(err as Error).message}`,
       });
     }
-  });
+  }));
 
   return router;
 }

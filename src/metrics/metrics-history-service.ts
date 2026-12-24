@@ -120,12 +120,11 @@ export class MetricsHistoryService {
     else startupCleanup?.();
 
     this.samplingTimer = setInterval(() => {
-      this.sampleOnce();
+      if (this.sampling) return;
+      this.sampleOnce().catch(err => this.logger.error({ err }, "Scheduled metrics sample failed"));
     }, this.config.samplingIntervalMs);
 
-    this.aggregationTimer = setInterval(() => {
-      this.aggregateOnce();
-    }, this.config.aggregationIntervalMs);
+    this.aggregationTimer = setInterval(() => this.runScheduledAggregation(), this.config.aggregationIntervalMs);
 
     this.logger.info(
       {
@@ -191,7 +190,7 @@ export class MetricsHistoryService {
       this.sampling = null;
       if (this.aggregationRequested) {
         this.aggregationRequested = false;
-        this.aggregateOnce();
+        this.runScheduledAggregation();
       }
     });
     return this.sampling;
@@ -365,6 +364,14 @@ export class MetricsHistoryService {
     }
   }
 
+  private runScheduledAggregation(): void {
+    try {
+      this.aggregateOnce();
+    } catch (err) {
+      this.logger.error({ err }, "Scheduled metrics aggregation failed");
+    }
+  }
+
   /** Finalize elapsed windows after any coincident sampling tick has settled. */
   aggregateOnce(): void {
     if (!this.dataStore.isEnabled()) {
@@ -383,7 +390,7 @@ export class MetricsHistoryService {
     if (this.isRunning() && now % this.config.aggregationIntervalMs === 0) {
       this.boundaryTimer ??= setTimeout(() => {
         this.boundaryTimer = null;
-        this.aggregateOnce();
+        this.runScheduledAggregation();
       }, 1);
       return;
     }
