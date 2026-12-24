@@ -64,6 +64,20 @@ describe("closed metrics windows", () => {
     expect(f.records("http").map(row => row.payload.totalRequests)).toEqual([30, 0]);
   });
 
+  it("does not close a window when the clock changes during the boundary check", async () => {
+    f.sampler.start();
+    await f.sample(240);
+    await f.sample(270, 7);
+    time(300);
+    vi.spyOn(Date, "now").mockReturnValueOnce(299_999);
+    f.sampler.aggregateOnce();
+    await f.sample(300, 23);
+    time(301);
+    await f.sampler.dispose();
+    expect(f.records("http").map(row => row.payload.totalRequests)).toEqual([30]);
+    expect(f.records("automations").map(row => row.payload.totalExecutions)).toEqual([30]);
+  });
+
   it("assigns the ending sample once, pins row time and survives repeated shutdown and restart", async () => {
     await f.sample(270);
     await f.sample(300, 30);

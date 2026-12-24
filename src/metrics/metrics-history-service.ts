@@ -117,7 +117,7 @@ export class MetricsHistoryService {
 
     // Recover the previous process's elapsed windows before retention removes
     // their live samples. Do not close a partial window during shutdown.
-    if (this.dataStore.isEnabled()) this.aggregateClosedWindows();
+    if (this.dataStore.isEnabled()) this.aggregateClosedWindows(Date.now());
 
     this.samplingTimer = setInterval(() => {
       this.sampleOnce();
@@ -377,18 +377,21 @@ export class MetricsHistoryService {
     }
     // Node may run the aggregation timer before a sample due at the exact
     // same millisecond. Allow the inclusive final millisecond to finish.
-    if (this.isRunning() && Date.now() % this.config.aggregationIntervalMs === 0) {
+    // Use this same instant for alignment so we cannot cross the boundary
+    // between checking the clock and selecting the windows to commit.
+    const now = Date.now();
+    if (this.isRunning() && now % this.config.aggregationIntervalMs === 0) {
       this.boundaryTimer ??= setTimeout(() => {
         this.boundaryTimer = null;
         this.aggregateOnce();
       }, 1);
       return;
     }
-    this.aggregateClosedWindows();
+    this.aggregateClosedWindows(now);
   }
 
-  private aggregateClosedWindows(): void {
-    const through = alignToWindow(Date.now(), this.config.aggregationIntervalMs);
+  private aggregateClosedWindows(now: number): void {
+    const through = alignToWindow(now, this.config.aggregationIntervalMs);
     const summarize = {
       system: (samples: Sample[]) => this.aggregateSystem(samples),
       mqtt: (samples: Sample[]) => this.aggregateMqtt(samples),
