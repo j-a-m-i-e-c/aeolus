@@ -16,6 +16,9 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
       - name: Require tag to match package version
         run: |
           tag="${GITHUB_REF_NAME#v}"
@@ -23,21 +26,22 @@ jobs:
           echo "tag=$tag package.json=$pkg"
           test "$tag" = "$pkg"
       - run: npm ci
+      - name: Install dashboard dependencies for typed lint
+        run: npm ci --prefix frontend
       - name: Lint
         run: npx eslint . --max-warnings 0
-      - run: npx tsc --noEmit
-      - name: Backend tests with coverage gate
-        # The seven Docker-gated suites run serially in the dedicated release step
-        # below; running them here too starves their setup hooks of CPU. The remaining
-        # broker-free __integration__ suites stay in this pass because the 90% branch
-        # threshold depends on them. See the longer note in ci.yml; the exclusion list
-        # is shared via package.json.
-        run: npm run test:coverage:no-broker
+      - name: Check backend, test fixtures and Playwright types
+        run: npm run typecheck
+      - name: Run backend coverage and operational tests
+        run: |
+          npm run test:coverage:no-broker
+          npm run test:radar
+          npm run test:e2e-safety
+          npm run test:h5-harness
       - run: npm run build
       - name: Frontend checks
         working-directory: frontend
         run: |
-          npm ci
           npx tsc --noEmit -p tsconfig.json
           npm run test:coverage
           npm run build
@@ -45,14 +49,14 @@ jobs:
         run: docker pull eclipse-mosquitto:2
       - name: Broker-backed integration tests
         run: npm run test:integration
-      - name: Install Chromium for sandbox boundary
+      - name: Install Chromium for dashboard checks
         run: npx playwright install --with-deps chromium
       # The browser suite refuses the everyday stack. Use the same isolated
       # project, ports and data volume as pull requests, including on failure.
       - name: Start disposable E2E stack
         run: make e2e-up
-      - name: Verify custom UI iframe boundary in Chromium
-        run: npx playwright test e2e/sandbox-boundary.spec.ts --project=chromium
+      - name: Verify iframe isolation, draft recovery, storage and installs in Chromium
+        run: bash scripts/e2e/verify-dashboard.sh
       - name: Scan disposable stack logs before printing
         if: failure()
         run: |

@@ -2,7 +2,7 @@ import tseslint from "typescript-eslint";
 import reactHooks from "eslint-plugin-react-hooks";
 import reactRefresh from "eslint-plugin-react-refresh";
 
-export const promiseRules = {
+const promiseRules = {
   "@typescript-eslint/no-floating-promises": "error",
   "@typescript-eslint/no-misused-promises": "error",
   "@typescript-eslint/await-thenable": "error",
@@ -71,6 +71,15 @@ export default tseslint.config(
     files: ["e2e/**/*.ts", "playwright.config.ts"],
     languageOptions: {
       parserOptions: { project: "./e2e/tsconfig.json", tsconfigRootDir: import.meta.dirname },
+    },
+    rules: promiseRules,
+  },
+  // Use the dashboard project for its own React, router and editor types.
+  {
+    files: ["frontend/src/**/*.{ts,tsx}"],
+    ignores: ["frontend/src/**/*.test.{ts,tsx}", "frontend/src/**/*.d.ts"],
+    languageOptions: {
+      parserOptions: { project: "./frontend/tsconfig.json", tsconfigRootDir: import.meta.dirname },
     },
     rules: promiseRules,
   },
