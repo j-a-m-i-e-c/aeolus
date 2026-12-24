@@ -113,6 +113,13 @@ export function createAutomationRoutes(
     }
   }
 
+  function assertEditableProject(req: import("express").Request, id: string): void {
+    const existing = queryRuleById(db, id);
+    if (!existing) throw new NotFoundError(`Automation rule ${id} not found`);
+    assertMayMutateAuthority(req, existing);
+    if (existing.rule_type !== "script") throw new BadRequestError("Only script automations can use Automation Projects");
+  }
+
   /** GET /api/automations/snippets — return the snippet catalog */
   router.get("/snippets", (req, res) => {
     const mode = req.query.mode === "ui" ? "ui" : "logic";
@@ -159,6 +166,17 @@ export function createAutomationRoutes(
     res.json(project);
   });
 
+  // Check the same authority as a project save without transferring the local
+  // draft. A later save still goes through its own permission and revision checks.
+  router.get("/:id/draft-access", (_req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    next();
+  }, requireAutomation("write"), (req, res) => {
+    const id = req.params.id as string;
+    assertEditableProject(req, id);
+    res.json({ automationId: id, userId: req.user!.userId });
+  });
+
   /**
    * PUT /api/automations/:id/project — compile and atomically replace a project.
    * The authored file tree is persisted separately while the existing
@@ -166,10 +184,7 @@ export function createAutomationRoutes(
    */
   router.put("/:id/project", requireAutomation("write"), validate({ body: automationProjectSchema, params: automationIdParamsSchema }), asyncHandler(async (req, res) => {
     const id = req.params.id as string;
-    const existing = queryRuleById(db, id);
-    if (!existing) throw new NotFoundError(`Automation rule ${id} not found`);
-    assertMayMutateAuthority(req, existing);
-    if (existing.rule_type !== "script") throw new BadRequestError("Only script automations can use Automation Projects");
+    assertEditableProject(req, id);
     const expectedRevision = requireIfMatchRevision(req);
 
     const compiled = await compileProjectForSave(req.body);

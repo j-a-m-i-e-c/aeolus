@@ -91,6 +91,7 @@ describe("AutomationsPage", () => {
     // create unrestricted automations and need no owning-tab selection). Scoped
     // non-admin authoring is covered by its own test below.
     useAuthStore.setState({
+      isAuthenticated: true, session: Symbol(),
       user: { id: "admin", username: "admin", role: "admin", groupId: null },
     });
     usePermissionsStore.setState({ accessibleTabs: [], loaded: true });
@@ -487,8 +488,128 @@ describe("AutomationsPage", () => {
     expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
   });
 
+  it("keeps an inaccessible setup draft when the author creates a different rule on a writable tab", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    const user = { id: "u1", username: "alice", role: "user" as const, groupId: "g1" };
+    const accessibleTabs = [{ tabId: "tab-x", permission: "write" as const }];
+    useAuthStore.setState({ user, isAuthenticated: true });
+    usePermissionsStore.setState({ accessibleTabs, loaded: true });
+    useDashboardStore.setState({
+      tabs: [{ id: "tab-x", name: "Tab X", icon: "layout", order: 0, pinned: false, createdAt: 1 }],
+    });
+    const stored = {
+      key: "u1:page:new", baseline: "{}", savedAt: 1,
+      payload: {
+        name: "Original", ownerTabId: "tab-y", topic: "old", triggerType: "mqtt", cronExpression: "",
+        project: { logicEntry: "logic/index.ts", uiEntry: null, files: [{ path: "logic/index.ts", content: "// keep" }] },
+      },
+    };
+    await draftStorage.putAutomationDraft(stored);
+    mockAuthFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/auth/me")) return jsonResponse({ ...user, accessibleTabs });
+      if (init?.method === "POST") return jsonResponse({ id: "created", revision: 1, success: true });
+      return jsonResponse([]);
+    });
+    render(<AutomationsPage />);
+    await screen.findByText("No automation rules");
+    await openPanel();
+    await screen.findByText(/could not confirm access/i);
+    expect(screen.queryByRole("button", { name: "Restore local draft" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "New rule" } });
+    fireEvent.change(screen.getByLabelText("Trigger Topic"), { target: { value: "motion/x" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Create Automation" })); });
+    await waitFor(() => expect(screen.queryByTestId("project-editor")).not.toBeInTheDocument());
+    expect(JSON.parse(lastCallWithMethod("POST")![1].body)).toMatchObject({ name: "New rule", tabId: "tab-x" });
+    expect(await draftStorage.readAutomationDraft(stored.key)).toEqual(stored);
+  });
+
+  it.each([
+    { success: false, id: "r2", revision: 2 },
+    { success: true, id: "r2", revision: 1 },
+    { success: true, id: "r2", revision: 3 },
+    { success: true, id: "other", revision: 2 },
+  ])("keeps a local edit when the save receipt is invalid (%o)", async receipt => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("Script Rule"));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Unsaved" } });
+    await screen.findByText(/Local recovery draft saved/i, {}, { timeout: 3000 });
+    const before = await draftStorage.readAutomationDraft("admin:page:r2");
+    expect(before?.payload).toMatchObject({ name: "Unsaved" });
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse(receipt));
+    fireEvent.click(screen.getByRole("button", { name: "Update Automation" }));
+    await screen.findByText(/could not confirm the save/i);
+    expect(await draftStorage.readAutomationDraft("admin:page:r2")).toEqual(before);
+  });
+
+  it("keeps a different tab's snapshot when the first tab gets a valid save reply", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("Script Rule"));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "First tab" } });
+    await screen.findByText(/Local recovery draft saved/i, {}, { timeout: 3000 });
+    const first = await draftStorage.readAutomationDraft<{ name: string }>("admin:page:r2");
+    expect(first?.payload.name).toBe("First tab");
+    let finish!: (res: Response) => void;
+    mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Update Automation" }));
+    // The tabs share IndexedDB, not React state. Even equal timestamps can collide.
+    const second = { ...first!, payload: { ...first!.payload, name: "Other tab" } };
+    await draftStorage.putAutomationDraft(second);
+    await act(async () => finish(jsonResponse({ success: true, id: "r2", revision: 2 })));
+    await waitFor(() => expect(screen.queryByTestId("project-editor")).not.toBeInTheDocument());
+    expect(await draftStorage.readAutomationDraft(second.key)).toEqual(second);
+  });
+
+  it("keeps a reopened editor's autosave when the previous page receives a late save reply", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    const first = render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("Script Rule"));
+    await screen.findByTestId("project-editor");
+    let finish!: (res: Response) => void;
+    mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Update Automation" }));
+    expect(lastCallWithMethod("PUT")).toBeTruthy();
+    first.unmount();
+
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("Script Rule"));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Newer local edit" } });
+    await screen.findByText(/Local recovery draft saved/i, {}, { timeout: 3000 });
+    const newer = await draftStorage.readAutomationDraft("admin:page:r2");
+    expect(newer?.payload).toMatchObject({ name: "Newer local edit" });
+    await act(async () => finish(jsonResponse({ success: true, id: "r2", revision: 2 })));
+    expect(await draftStorage.readAutomationDraft("admin:page:r2")).toEqual(newer);
+  });
+
+  it("keeps edits made before the initial local read finishes when the user's role changes", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    let finish!: () => void;
+    const reading = new Promise<undefined>(resolve => { finish = () => resolve(undefined); });
+    const read = vi.spyOn(draftStorage, "readAutomationDraft").mockReturnValueOnce(reading);
+    try {
+      const page = render(<AutomationsPage />);
+      fireEvent.click(await screen.findByText("Script Rule"));
+      fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Early local edit" } });
+      expect(read).toHaveBeenCalledWith("admin:page:r2");
+      const user = useAuthStore.getState().user!;
+      act(() => useAuthStore.setState({ user: { ...user, role: "user", groupId: "next" }, session: Symbol() }));
+      page.unmount();
+      await act(async () => finish());
+      await waitFor(async () => {
+        const stored = await draftStorage.readAutomationDraft("admin:page:r2");
+        expect(stored?.payload).toMatchObject({ name: "Early local edit" });
+      });
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("only restores a local schedule on request and submits it against the open revision", async () => {
     vi.stubGlobal("indexedDB", new IDBFactory());
+    const original = mockAuthFetch.getMockImplementation()!;
+    mockAuthFetch.mockImplementation((url: string, init?: RequestInit) =>
+      url.endsWith("/r2/draft-access") ? Promise.resolve(jsonResponse({ userId: "admin", automationId: "r2" })) : original(url, init));
     const project = {
       logicEntry: "logic/index.ts", uiEntry: null,
       files: [{ path: "logic/index.ts", content: "// restored source" }],
@@ -506,10 +627,10 @@ describe("AutomationsPage", () => {
     expect(screen.getByLabelText("Name")).toHaveValue("Script Rule");
     expect(screen.getByText(/server version changed since this draft/i)).toBeInTheDocument();
     fireEvent.click(restore);
-    expect(screen.getByLabelText("Name")).toHaveValue("Night shift");
+    await waitFor(() => expect(screen.getByLabelText("Name")).toHaveValue("Night shift"));
     expect(lastCallWithMethod("PUT")).toBeUndefined();
 
-    mockAuthFetch.mockResolvedValueOnce(jsonResponse({ id: "r2", revision: 2 }));
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse({ success: true, id: "r2", revision: 2 }));
     fireEvent.click(screen.getByRole("button", { name: "Update Automation" }));
     await waitFor(() => expect(screen.queryByTestId("project-editor")).not.toBeInTheDocument());
     const [url, init] = lastCallWithMethod("PUT")!;
@@ -626,11 +747,11 @@ describe("AutomationsPage", () => {
       id: "r2", revision: 2, deleted: false, mutationId: first.headers["X-Aeolus-Mutation-Id"],
     }));
     expect(screen.queryByText(/changed in another browser/i)).not.toBeInTheDocument();
-    await act(async () => finish(jsonResponse({ id: "r2", revision: 2 })));
+    await act(async () => finish(jsonResponse({ success: true, id: "r2", revision: 2 })));
     expect(name).toHaveValue("Still editing");
     expect(screen.getByText(/newer edits are still open/i)).toBeInTheDocument();
 
-    mockAuthFetch.mockResolvedValueOnce(jsonResponse({ id: "r2", revision: 3 }));
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse({ success: true, id: "r2", revision: 3 }));
     fireEvent.click(screen.getByText("project-editor-save"));
     await waitFor(() => expect(screen.queryByTestId("project-editor")).not.toBeInTheDocument());
     const [url, second] = lastCallWithMethod("PUT")!;
@@ -758,7 +879,7 @@ describe("AutomationsPage", () => {
       mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
       fireEvent.click(screen.getByRole("button", { name: "Create Automation" }));
       fireEvent.change(name, { target: { value: "Newer edit" } });
-      await act(async () => finish(jsonResponse({ id: "created", revision: 1 })));
+      await act(async () => finish(jsonResponse({ success: true, id: "created", revision: 1 })));
       expect(name).toHaveValue("Newer edit");
       expect(screen.getByText(/saved.*newer edits/i)).toBeInTheDocument();
       await saveFirstRevisionByShortcut("created");
@@ -784,7 +905,7 @@ describe("AutomationsPage", () => {
     fireEvent.click(screen.getByText("project-editor-save"));
     expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
     const shortcut = screen.getByText("project-editor-save");
-    await act(async () => finish(jsonResponse({ id: "new", revision: 1 })));
+    await act(async () => finish(jsonResponse({ success: true, id: "new", revision: 1 })));
     fireEvent.click(shortcut);
     expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
     expect(shortcut).not.toBeInTheDocument();

@@ -41,8 +41,9 @@ import {
   type AutomationTriggerType,
   type TranspileError,
 } from "./automation-authoring";
-import { useAutomationDraft } from "../hooks/useAutomationDraft";
-import { putAutomationDraft, deleteAutomationDraft } from "../lib/automation-drafts";
+import { reserveDraftKey, useAutomationDraft } from "../hooks/useAutomationDraft";
+import { isAutomationSaveReceipt } from "../lib/automation-save";
+import { canRecoverDraft } from "../lib/draft-access";
 import { AutomationDraftBanner } from "./AutomationDraftBanner";
 import { authFetch } from "../lib/auth-fetch";
 import { useAuthStore } from "../store/auth-store";
@@ -161,8 +162,11 @@ export function AutomationsPage() {
   const localMutationIds = useRef(new Set<string>());
   const draftKey = `${userId}:page:${editingRuleId || "new"}`;
   const draftPayload = { name: scriptName, topic: scriptTriggerTopic, triggerType, cronExpression, project: projectSource, ownerTabId };
+  const checkDraft = useCallback((saved: { ownerTabId: string }) =>
+    canRecoverDraft(userId, editingRuleId, saved.ownerTabId), [userId, editingRuleId]);
   const draft = useAutomationDraft({
     key: draftKey,
+    confirmAccess: checkDraft,
     enabled: showForm,
     payload: draftPayload,
     restore: (saved) => {
@@ -328,7 +332,10 @@ export function AutomationsPage() {
     setTranspileErrors([]);
 
     setPending("saving");
+    const session = useAuthStore.getState().session;
+    const owner = reserveDraftKey(draftKey);
     const isEditing = !!editingRuleId;
+    const revision = serverRevisionAtOpen.current;
     const url = isEditing
       ? `${API_URL}/api/automations/${editingRuleId}`
       : `${API_URL}/api/automations`;
@@ -342,8 +349,8 @@ export function AutomationsPage() {
         headers: {
           "Content-Type": "application/json",
           "X-Aeolus-Mutation-Id": mutationId,
-          ...(isEditing && serverRevisionAtOpen.current != null
-            ? { "If-Match": `"${serverRevisionAtOpen.current}"` }
+          ...(isEditing && revision != null
+            ? { "If-Match": `"${revision}"` }
             : {}),
         },
         body: JSON.stringify({
@@ -370,24 +377,17 @@ export function AutomationsPage() {
         return;
       }
 
-      const saved = await res.json() as { id: string; revision: number };
-      const newer = draft.markSaved(draftPayload);
+      const saved: unknown = await res.json();
+      if (!owner.current() || session !== useAuthStore.getState().session) return;
+      if (!isAutomationSaveReceipt(saved, editingRuleId, revision)) throw new Error("Invalid save receipt");
+      const newer = draft.markSaved(draftPayload, `${userId}:page:${saved.id}`);
       if (newer) {
         // The server has committed the write. A local recovery failure
         // must never turn the next update back into a second create.
         serverRevisionAtOpen.current = saved.revision;
         savedProjectJson.current = JSON.stringify(draftPayload.project);
         setProjectLoadError("The submitted version was saved. Newer edits are still open and need saving.");
-        if (!isEditing) {
-          setEditingRuleId(saved.id);
-          const newKey = `${userId}:page:${saved.id}`;
-          try {
-            await putAutomationDraft({ key: newKey, baseline: JSON.stringify(draftPayload), payload: newer, savedAt: Date.now() });
-            await deleteAutomationDraft(draftKey);
-          } catch {
-            setProjectLoadError("The submitted version was saved. Local recovery failed. Save or copy your newer edits before leaving.");
-          }
-        }
+        if (!isEditing) setEditingRuleId(saved.id);
         void fetchRules();
         return;
       }
@@ -397,6 +397,7 @@ export function AutomationsPage() {
     } catch {
       setProjectLoadError("Could not confirm the save. Check the automation list before retrying.");
     } finally {
+      owner.release();
       setPending(null);
     }
   };
@@ -605,6 +606,7 @@ export function AutomationsPage() {
               conflict={draft.recovery.baseline !== draft.serverBaseline}
               onRestore={draft.recover} onDiscard={draft.discardRecovery} />}
             {draft.savedAt && !draft.recovery && <p role="status" className="text-[10px] text-[#73D99A]">Local recovery draft saved {new Date(draft.savedAt).toLocaleTimeString()}</p>}
+            {draft.accessError && <p role="alert" className="text-xs text-amber-400">Could not confirm access to local drafts. Reopen the editor to check again.</p>}
             {draft.storageError && <p role="alert" className="text-xs text-amber-400">Local draft storage is unavailable. Save or copy your work before leaving.</p>}
             <div className="rounded-lg border border-[#2A3441] bg-background p-3">
               <AutomationAuthoringFields

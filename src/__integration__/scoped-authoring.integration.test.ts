@@ -82,6 +82,55 @@ describe("Scoped automation authoring (integration)", () => {
 
   afterEach(() => cleanup({ databases: [db] }));
 
+  describe("local project draft access", () => {
+    const check = (id: string, token = userToken()) =>
+      request(app).get(`/api/automations/${id}/draft-access`).set("Authorization", `Bearer ${token}`);
+
+    async function createScript(token = userToken()) {
+      const res = await request(app).post("/api/automations").set("Authorization", `Bearer ${token}`).send({
+        name: "Draft target", ruleType: "script", triggerType: "none", tabId: "tab-a",
+        project: { files: [{ path: "logic/index.ts", content: "export default function run() {}" }] },
+      });
+      expect(res.status).toBe(200);
+      return res.body.id as string;
+    }
+
+    it("confirms only the current user and project without changing the revision", async () => {
+      const id = await createScript();
+      const res = await check(id);
+      expect(res.status).toBe(200);
+      expect(res.headers["cache-control"]).toContain("no-store");
+      expect(res.body).toEqual({ automationId: id, userId: "u-user" });
+      expect(db.prepare("SELECT revision FROM automation_rules WHERE id = ?").get(id)).toEqual({ revision: 1 });
+    });
+
+    it("rechecks write access after a downgrade or revocation", async () => {
+      const id = await createScript();
+      const token = userToken();
+      expect((await check(id, token)).status).toBe(200);
+      db.prepare("UPDATE group_tab_assignments SET permission = 'read' WHERE tab_id = 'tab-a'").run();
+      expect((await request(app).get(`/api/automations/${id}/project`).set("Authorization", `Bearer ${token}`)).status).toBe(200);
+      expect((await check(id, token)).status).toBe(403);
+      db.prepare("DELETE FROM group_tab_assignments WHERE tab_id = 'tab-a'").run();
+      expect((await check(id, token)).status).toBe(403);
+    });
+
+    it("requires admin authority on an unrestricted project exposed on a writable tab", async () => {
+      const id = await createScript(adminToken());
+      db.prepare("INSERT INTO automation_tab_assignments (automation_id, tab_id) VALUES (?, ?)").run(id, "tab-a");
+      expect((await check(id)).status).toBe(403);
+      expect((await check(id, adminToken())).body).toEqual({ automationId: id, userId: "u-admin" });
+    });
+
+    it("rejects missing targets and form rules even for an admin", async () => {
+      expect((await check("missing", adminToken())).status).toBe(404);
+      const form = await request(app).post("/api/automations").set("Authorization", `Bearer ${adminToken()}`)
+        .send(formRule("Form"));
+      expect(form.status).toBe(200);
+      expect((await check(form.body.id, adminToken())).status).toBe(400);
+    });
+  });
+
   it("binds an admin-created automation as unrestricted", async () => {
     const res = await request(app)
       .post("/api/automations")

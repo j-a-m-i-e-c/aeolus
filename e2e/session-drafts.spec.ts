@@ -210,6 +210,37 @@ test.describe("ADR-0025 — resilient sessions and local draft recovery", () => 
     await expect.poll(() => draftKeys(page), { timeout: 15_000 }).toEqual([]);
   });
 
+  test("withholds a draft if write access is lost between the offer and Restore", async ({ page, request }) => {
+    test.slow();
+    await ensureAdmin(page);
+    const seeded = await seedBaseline(request);
+    await openEditor(page);
+    await replaceActiveContent(page, editedLogic(LOCAL_MARKER));
+    await expect(draftSaved(page)).toBeVisible({ timeout: 15_000 });
+    const keys = await draftKeys(page);
+    expect(keys).toHaveLength(1);
+    await page.reload();
+    await openEditor(page);
+    await expect(draftBanner(page)).toBeVisible({ timeout: 15_000 });
+
+    // Deny the second check only. The real API served the initial offer.
+    const access = "**/api/automations/*/draft-access";
+    await page.route(access, route => route.fulfill({ status: 403, json: { error: "Forbidden" } }));
+    await page.getByRole("button", { name: "Restore local draft" }).click();
+    await expect(page.getByText(/Could not confirm access to local drafts/)).toBeVisible();
+    await expect(draftBanner(page)).toBeHidden();
+    await expect(page.locator(".monaco-editor").first()).toContainText(SERVER_MARKER);
+    expect(await draftKeys(page)).toEqual(keys);
+    expect(await readProjectSource(request, seeded)).toContain(SERVER_MARKER);
+
+    await page.unroute(access);
+    await page.reload();
+    await openEditor(page);
+    await page.getByRole("button", { name: "Restore local draft" }).click();
+    await expect(page.locator(".monaco-editor").first()).toContainText(LOCAL_MARKER);
+    expect(await readProjectSource(request, seeded)).toContain(SERVER_MARKER);
+  });
+
   test("discards a rejected draft and leaves the server version in place", async ({ page, request }) => {
     test.slow();
 

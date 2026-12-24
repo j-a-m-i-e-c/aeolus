@@ -8,9 +8,11 @@ const storage = vi.hoisted(() => ({
 }));
 vi.mock("../lib/automation-drafts", () => ({
   readAutomationDraft: (...args: unknown[]) => storage.read(...args),
+  putDraftIfNewer: (...args: unknown[]) => storage.put(...args),
   putAutomationDraft: (...args: unknown[]) => storage.put(...args),
   deleteAutomationDraft: (...args: unknown[]) => storage.remove(...args),
 }));
+import { useAuthStore } from "../store/auth-store";
 import { useAutomationDraft } from "./useAutomationDraft";
 
 interface Payload { name: string; project: { files: Array<{ path: string; content: string }> } }
@@ -24,8 +26,10 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
-function useDraftHarness(payload: Payload, restore = vi.fn()) {
-  return useAutomationDraft({ key: "user-a:page:rule-1", enabled: true, payload, restore });
+const allow = async () => true;
+
+function useDraftHarness(payload: Payload, restore = vi.fn(), confirmAccess = allow) {
+  return useAutomationDraft({ key: "user-a:page:rule-1", enabled: true, payload, restore, confirmAccess });
 }
 
 describe("automation draft recovery", () => {
@@ -44,7 +48,7 @@ describe("automation draft recovery", () => {
     await waitFor(() => expect(result.current.recovery?.savedAt).toBe(100));
     expect(restore).not.toHaveBeenCalled();
     expect(storage.put).not.toHaveBeenCalled();
-    act(() => result.current.recover());
+    await act(async () => { result.current.recover(); });
     expect(restore).toHaveBeenCalledWith(edited);
   });
 
@@ -72,7 +76,7 @@ describe("automation draft recovery", () => {
     const { result } = renderHook(() => useDraftHarness(server));
     await waitFor(() => expect(result.current.recovery).not.toBeNull());
     act(() => result.current.discardRecovery());
-    expect(storage.remove).toHaveBeenCalledWith("user-a:page:rule-1");
+    expect(storage.remove).toHaveBeenCalledWith("user-a:page:rule-1", expect.objectContaining({ payload: edited }));
   });
 
   it("debounces changed projects and clears only a successfully saved version", async () => {
@@ -83,7 +87,7 @@ describe("automation draft recovery", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(550); });
     expect(storage.put).toHaveBeenCalledWith(expect.objectContaining({ payload: edited }));
     await act(async () => { result.current.markSaved(edited); });
-    expect(storage.remove).toHaveBeenCalledWith("user-a:page:rule-1");
+    expect(storage.remove).toHaveBeenCalledWith("user-a:page:rule-1", expect.objectContaining({ payload: edited }));
   });
 
   it("preserves newer edits made while an earlier snapshot was being saved", async () => {
@@ -101,7 +105,7 @@ describe("automation draft recovery", () => {
 
   it("keeps the submitted baseline for later autosaves under the confirmed identity", async () => {
     const { result, rerender } = renderHook(({ key, payload }) =>
-      useAutomationDraft({ key, enabled: true, payload, restore: vi.fn() }),
+      useAutomationDraft({ key, enabled: true, payload, restore: vi.fn(), confirmAccess: allow }),
       { initialProps: { key: "setup", payload: server } });
     await act(async () => {});
     const submitted = { ...server, name: "Submitted" };
@@ -110,7 +114,7 @@ describe("automation draft recovery", () => {
     expect(storage.put).toHaveBeenCalledWith(expect.objectContaining({
       key: "created", baseline: JSON.stringify(submitted), payload: edited,
     }));
-    expect(storage.remove).toHaveBeenCalledWith("setup");
+    expect(storage.remove).toHaveBeenCalledWith("setup", null);
     rerender({ key: "created", payload: edited });
     await act(async () => {});
     expect(result.current.recovery).toBeNull();
@@ -173,5 +177,69 @@ describe("automation draft recovery", () => {
     rerender({ payload: edited });
     act(() => { result.current.markSaved(server); });
     await waitFor(() => expect(result.current.storageError).toBe(true));
+  });
+});
+
+describe("edits at a change of permissions", () => {
+  const user = { id: "user-a", username: "a", role: "user" as const, groupId: "a" };
+  beforeEach(() => useAuthStore.setState({ user, isAuthenticated: true }));
+  afterEach(() => { act(() => useAuthStore.setState(useAuthStore.getInitialState(), true)); });
+
+  it.each([{ ...user, groupId: "b" }, { ...user, role: "admin" as const }])(
+    "finishes only the latest pending edit for the original user on a scope change to %o", async next => {
+      const view = renderHook(({ payload }) => useDraftHarness(payload), { initialProps: { payload: server } });
+      await act(async () => {});
+      vi.useFakeTimers();
+      view.rerender({ payload: { ...edited, name: "first" } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      view.rerender({ payload: edited });
+      act(() => useAuthStore.setState({ user: { ...user }, accessToken: "renewed" }));
+      expect(storage.put).not.toHaveBeenCalled();
+      act(() => useAuthStore.setState({ user: next, session: Symbol() }));
+      view.unmount();
+      expect(storage.put).toHaveBeenCalledTimes(1);
+      expect(storage.put).toHaveBeenCalledWith(expect.objectContaining({
+        key: "user-a:page:rule-1", baseline: JSON.stringify(server), payload: edited,
+      }));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(storage.put).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([null, { ...user, id: "another" }])("does not flush an unrelated login transition (%o)", async next => {
+    const view = renderHook(({ payload }) => useDraftHarness(payload), { initialProps: { payload: server } });
+    await act(async () => {});
+    vi.useFakeTimers();
+    view.rerender({ payload: edited });
+    act(() => useAuthStore.setState({ user: next, isAuthenticated: !!next }));
+    view.unmount();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(storage.put).not.toHaveBeenCalled();
+  });
+
+  it("does not offer or overwrite an inaccessible draft", async () => {
+    storage.read.mockResolvedValue({ key: "user-a:page:rule-1", payload: edited, savedAt: 1 });
+    const denied = vi.fn().mockResolvedValue(false);
+    const view = renderHook(({ payload }) => useDraftHarness(payload, vi.fn(), denied), { initialProps: { payload: server } });
+    await act(async () => {});
+    expect(view.result.current.recovery).toBeNull();
+    expect(denied).toHaveBeenCalledOnce();
+    vi.useFakeTimers();
+    view.rerender({ payload: { ...edited, name: "local" } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+    expect(storage.put).not.toHaveBeenCalled();
+  });
+
+  it("checks again on Restore and never applies the payload after revocation", async () => {
+    storage.read.mockResolvedValue({ key: "user-a:page:rule-1", payload: edited, savedAt: 1 });
+    const restore = vi.fn();
+    const check = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const view = renderHook(() => useDraftHarness(server, restore, check));
+    await waitFor(() => expect(view.result.current.recovery).not.toBeNull());
+    await act(async () => { view.result.current.recover(); });
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(restore).not.toHaveBeenCalled();
+    expect(view.result.current.recovery).toBeNull();
+    expect(storage.remove).not.toHaveBeenCalled();
   });
 });

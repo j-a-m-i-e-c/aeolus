@@ -10,6 +10,7 @@ import { IDBFactory } from "fake-indexeddb";
 import {
   readAutomationDraft,
   putAutomationDraft,
+  putDraftIfNewer,
   deleteAutomationDraft,
   type DraftSnapshot,
 } from "./automation-drafts";
@@ -49,6 +50,14 @@ beforeEach(() => {
 });
 
 describe("automation draft store", () => {
+  it("fills an empty key during an opening read but never replaces an unseen snapshot", async () => {
+    const key = "a:page:new";
+    const existing = snapshot(key, "first", 1);
+    await putDraftIfNewer(existing, true);
+    await putDraftIfNewer(snapshot(key, "second", 2), true);
+    expect(await readAutomationDraft(key)).toEqual(existing);
+  });
+
   describe("round trip", () => {
     it("returns a stored snapshot unchanged", async () => {
       const draft = snapshot("user-a:page:rule-1", "// local edit", 1234);
@@ -218,5 +227,25 @@ describe("automation draft store", () => {
 
       await expect(putAutomationDraft(snapshot("user-a:page:rule-1", "// cannot land"))).rejects.toBeTruthy();
     });
+  });
+});
+
+describe("handing a pending write to the next editor", () => {
+  const key = "user-a:pane:r1";
+
+  it("reads the last queued save on immediate remount", async () => {
+    const pending = putAutomationDraft(snapshot(key, "first", 1));
+    const latest = putAutomationDraft(snapshot(key, "later", 2));
+    const observed = await readAutomationDraft(key);
+    await Promise.all([pending, latest]);
+    expect(observed).toEqual(snapshot(key, "later", 2));
+  });
+
+  it("will not replace another tab's newer recovery record", async () => {
+    await putAutomationDraft(snapshot(key, "newer", 200));
+    await putDraftIfNewer(snapshot(key, "stale", 100));
+    expect(await readAutomationDraft(key)).toEqual(snapshot(key, "newer", 200));
+    await putDraftIfNewer(snapshot(key, "fresh", 300));
+    expect(await readAutomationDraft(key)).toEqual(snapshot(key, "fresh", 300));
   });
 });
