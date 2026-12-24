@@ -4,6 +4,7 @@ import type { CommandService, ActionDescriptor } from "./command-service.js";
 import type { AutomationScopeResolver, AuthorizationScope } from "./automation-scope-resolver.js";
 import type { CommandIntent, ConfirmationTier } from "./command-lifecycle.js";
 import { isConfirmationTier } from "./completion-tier.js";
+import { completedBeforeDeadline } from "./completion-deadline.js";
 import type { CommandResultCollector } from "./command-result-collector.js";
 import type { AutomationEventService } from "./automation-event-service.js";
 import type { CommandHistoryStore } from "./command-history-store.js";
@@ -47,7 +48,7 @@ export type SandboxFailureReason = "runtime" | "timeout" | "memory" | "unavailab
  */
 export type SandboxExecutionResult =
   | { success: true; dataWriteFailed?: true }
-  | { success: false; error: string; reason: SandboxFailureReason; dataWriteFailed?: true };
+  | { success: false; error: string; reason: SandboxFailureReason; completionTimedOut?: true; dataWriteFailed?: true };
 
 /**
  * Classify a thrown isolate error into a failure reason, honoring chronological
@@ -428,71 +429,21 @@ const EXECUTION_TIMEOUT_MS = 5000;
  */
 export const ACTION_DRAIN_BUDGET_MS = 30_000;
 
-/**
- * Await the settling of every in-flight device-action promise, bounded by
- * `budgetMs` (Req 11.1, 11.2, 11.7).
- *
- * The set is drained in a loop rather than a single `Promise.allSettled`
- * snapshot because the async `automation()` body registers further action
- * promises as it progresses (each awaited action can dispatch the next); every
- * settled promise removes itself from the set, so the loop terminates once the
- * body has issued and settled all of its actions. On budget expiry the drain
- * returns without throwing — the still-pending actions' results are simply not
- * counted (they were not yet confirmed).
- */
-async function drainInFlight(
-  inFlight: Set<Promise<unknown>>,
-  budgetMs: number,
-): Promise<void> {
-  const deadline = Date.now() + budgetMs;
-  while (inFlight.size > 0) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const budget = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, remaining);
-    });
-    await Promise.race([Promise.allSettled([...inFlight]), budget]);
-    if (timer !== undefined) clearTimeout(timer);
-  }
+/** A timeout ends the wait. It cannot revoke work already handed to a device. */
+function completionTimeout(previousError?: string): SandboxExecutionResult {
+  const message = "Automation completion timed out. A device may still act. Check device state before retrying.";
+  return {
+    success: false,
+    reason: "timeout",
+    completionTimedOut: true,
+    error: previousError ? message + " " + previousError : message,
+  };
 }
 
-/**
- * Await `promise`, but give up once the shared completion `deadline`
- * (a `Date.now()`-relative timestamp) passes. Used for the first stage of the
- * two-stage completion wait in {@link Sandbox.execute} — deterministically
- * awaiting the `automation()` body promise bridged out of the isolate.
- *
- * `promise` is expected to never reject (the caller attaches a `.catch`), so this
- * never rejects either; on deadline expiry it simply returns while the underlying
- * work may still be settling (mirrors {@link drainInFlight}'s truthful, non-throwing
- * budget-expiry behaviour, Req 11.7).
- */
-async function awaitUntilDeadline(promise: Promise<unknown>, deadline: number): Promise<void> {
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const budget = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, remaining);
-  });
-  try {
-    await Promise.race([promise.then(() => undefined), budget]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
-
-/**
- * Register an in-flight action promise so {@link drainInFlight} can await it,
- * removing it from the set once it settles. The promise bodies (see
- * {@link Sandbox.setDevicesRefs}) never reject, so no rejection handling is
- * required here.
- */
 function registerInFlight(inFlight: Set<Promise<unknown>>, promise: Promise<unknown>): void {
   inFlight.add(promise);
-  void promise.finally(() => {
-    inFlight.delete(promise);
-  });
+  const remove = () => inFlight.delete(promise);
+  void promise.then(remove, remove);
 }
 
 /**
@@ -876,9 +827,9 @@ export class Sandbox {
    * Execute compiled JS in an isolated V8 context.
    *
    * Resolves a {@link SandboxExecutionResult} for every outcome and never
-   * rejects (Req 1.7). Success maps to `{ success: true }`; runtime throws,
-   * the 5 s timeout, and the 32 MB memory limit map to a classified failure;
-   * an unavailable isolated-vm runtime maps to `reason: "unavailable"`.
+   * rejects (Req 1.7). Runtime errors, the 5 s CPU limit, the 30 s completion
+   * deadline and the 32 MB memory limit each produce a classified failure.
+   * An unavailable isolated-vm runtime maps to `reason: "unavailable"`.
    *
    * After the synchronous script body returns, a TWO-STAGE, budget-bounded
    * completion wait closes the await gap (Req 11.1, 11.2, 11.7): stage 1 awaits
@@ -919,6 +870,7 @@ export class Sandbox {
       return false;
     };
     let completionDeadline: number | undefined;
+    let outcome: SandboxExecutionResult;
 
     try {
       isolate = new ivm.Isolate({ memoryLimit: ISOLATE_MEMORY_MB });
@@ -980,54 +932,24 @@ export class Sandbox {
       const script = await isolate.compileScript(compiledJs);
       await script.run(ivmContext, { timeout: EXECUTION_TIMEOUT_MS });
 
-      // Close the await gap with a TWO-STAGE, budget-bounded completion wait
-      // (Req 11.1, 11.2, 11.7). isolated-vm runs a classic script with no top-level
-      // await, so `script.run()` resolves as soon as the synchronous body returns —
-      // before the async work it kicked off has settled. Both stages run inside the
-      // collector's AsyncLocalStorage context established by
-      // AutomationEngine.executeScriptRule(). Only receipts available before the
-      // engine closes the collector are included in this execution.
-      //
-      // Stage 1 — automation() bodies: await the bridged `__awaitAutomations`
-      // promise, which resolves only once every automation() body has run to
-      // completion (all SEQUENTIAL actions awaited in order). This is deterministic,
-      // unlike the size-based `drainInFlight` loop: between two sequential actions
-      // the in-flight set is momentarily empty — action N settles and removes itself
-      // before isolated-vm bridges the awaited continuation back into the isolate and
-      // the automation() loop resumes to register action N+1 — so a size-based loop
-      // alone can exit early and re-introduce the await gap for multi-action scripts.
-      //
-      // Stage 2 — imperative stragglers: `drainInFlight` then covers scripts that call
-      // devices.action()/devices.actionAll() directly WITHOUT automation() (and any
-      // promises still settling). registerInFlight tracks those.
-      //
-      // Both stages share ONE budget: a single deadline bounds the total async
-      // completion wait to ACTION_DRAIN_BUDGET_MS, so a never-settling action cannot
-      // make execute() hang. On budget expiry each stage returns truthfully without
-      // throwing (execute() never rejects — Req 1.7/11.6).
-      completionDeadline = Date.now() + ACTION_DRAIN_BUDGET_MS;
-
-      // Stage 1: deterministic automation()-body completion.
-      const awaitAutomationsRef = await ivmContext.global.get("__awaitAutomations", {
-        reference: true,
-      });
-      // A command receipt cannot tell us whether the rest of its Logic ran.
-      // Keep the body failure as data so we still drain outstanding receipts
-      // within the same deadline and execute() never rejects.
-      let outcome: SandboxExecutionResult = { success: true };
-      const automationBodies = (
-        awaitAutomationsRef.apply(undefined, [], { result: { promise: true } }) as Promise<unknown>
-      ).catch((err: unknown) => {
-        const cause = err instanceof Error ? err : new Error(typeof err === "string" ? err : "automation() body rejected");
-        outcome = { success: false, ...classifySandboxError(cause, isolate?.isDisposed ?? false) };
-      });
-      await awaitUntilDeadline(automationBodies, completionDeadline);
-      awaitAutomationsRef.release();
-
-      // Stage 2: imperative straggler drain with the REMAINING shared budget.
-      const remainingBudget = Math.max(0, completionDeadline - Date.now());
-      await drainInFlight(inFlight, remainingBudget);
-      return { ...outcome, ...warning };
+      // An isolated classic script returns before async Logic finishes. Share
+      // one monotonic deadline across the body and any unawaited commands.
+      completionDeadline = performance.now() + ACTION_DRAIN_BUDGET_MS;
+      const ref = await ivmContext.global.get("__awaitAutomations", { reference: true });
+      try {
+        let failure: ReturnType<typeof classifySandboxError> | undefined;
+        const bodies = (ref.apply(undefined, [], { result: { promise: true } }) as Promise<unknown>)
+          .catch((err: unknown) => {
+            const cause = err instanceof Error ? err : new Error(typeof err === "string" ? err : "automation() body rejected");
+            failure = classifySandboxError(cause, isolate?.isDisposed ?? false);
+          });
+        const completed = await completedBeforeDeadline(bodies, inFlight, completionDeadline);
+        if (!completed) outcome = completionTimeout(failure?.error);
+        else if (failure) outcome = { success: false, ...failure };
+        else outcome = { success: true };
+      } finally {
+        ref.release();
+      }
     } catch (err) {
       const wasDisposed = isolate?.isDisposed ?? false;
       const { reason, error } = classifySandboxError(err as Error, wasDisposed);
@@ -1035,7 +957,7 @@ export class Sandbox {
         { ruleId, reason, error },
         `Sandbox execution error for rule ${ruleId}`,
       );
-      return { success: false, reason, error, ...warning };
+      outcome = { success: false, reason, error };
     } finally {
       if (isolate) {
         try {
@@ -1044,12 +966,17 @@ export class Sandbox {
           // Isolate may already be disposed after OOM
         }
       }
-      // A required write can throw out of the top-level script before the
-      // normal drain. Stop Logic first, then collect already-issued commands.
-      if (warning.dataWriteFailed && completionDeadline === undefined && inFlight.size > 0) {
-        await drainInFlight(inFlight, ACTION_DRAIN_BUDGET_MS);
+    }
+
+    // A required write can stop top-level Logic before the normal wait.
+    // The isolate is already disposed. Only previously issued commands remain.
+    if (warning.dataWriteFailed && completionDeadline === undefined && inFlight.size > 0) {
+      const deadline = performance.now() + ACTION_DRAIN_BUDGET_MS;
+      if (!await completedBeforeDeadline(Promise.resolve(), inFlight, deadline)) {
+        outcome = completionTimeout(outcome.success ? undefined : outcome.error);
       }
     }
+    return { ...outcome, ...warning };
   }
 
   /**
