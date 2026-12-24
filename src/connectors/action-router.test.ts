@@ -71,7 +71,7 @@ describe("ActionRouter", () => {
     instances = new Map();
     deviceRegistry = {
       getById: vi.fn(), getRegistration: vi.fn().mockReturnValue(Symbol()),
-      watchRegistrations: () => ({ changed: () => false, observed: () => false, stop: vi.fn() }),
+      watchRegistrations: () => ({ changed: () => false, observedAt: () => undefined, stop: vi.fn() }),
     };
     connectorRegistry = { getModule: vi.fn().mockReturnValue(null) };
     emitDeviceEvent = vi.fn();
