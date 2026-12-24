@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { useAuthStore } from "../../store/auth-store";
 import { CollectionDetail } from "./CollectionDetail";
+import { CollectionsTab } from "./CollectionsTab";
 import { CHART_MAX_POINTS, useDataStoreStore } from "../../store/data-store-store";
 
 const mockAuthFetch = vi.hoisted(() => vi.fn());
@@ -237,6 +238,35 @@ describe("CollectionDetail", () => {
     ).toBeInTheDocument();
   });
 
+  it.each(["energy-daily", "_metrics:live:cpu"])("moves focus on explicit navigation for %s, never on refresh", name => {
+    const user = name === "energy-daily";
+    const label = user ? /energy-daily/ : /cpu/;
+    const collection = makeCollection({ name });
+    useDataStoreStore.setState({ enabled: true, selectedCollection: null, collections: [collection] });
+    render(<CollectionsTab onConfigure={vi.fn()} />);
+    const card = () => screen.getByRole("button", { name: label });
+    expect(card()).not.toHaveFocus();
+    card().focus();
+    fireEvent.click(card());
+    expect(screen.getByRole("button", { name: "All collections" })).toHaveFocus();
+
+    const edit = screen.getByRole("button", { name: "Edit" });
+    edit.focus();
+    // An observability card groups live and history even when history first appears here.
+    const updated = [{ ...collection, recordCount: 1210 }];
+    if (!user) updated.push(makeCollection({ name: "_metrics:history:cpu" }));
+    act(() => useDataStoreStore.setState({ collections: updated }));
+    expect(edit).toHaveFocus();
+    click("All collections");
+    expect(card()).toHaveFocus();
+
+    const create = screen.getByRole("button", { name: "New Collection" });
+    create.focus();
+    act(() => useDataStoreStore.setState({ collections: [] }));
+    act(() => useDataStoreStore.setState({ collections: [collection] }));
+    expect(create).toHaveFocus();
+  });
+
   it("navigates back via a labelled control that clears the selected collection", () => {
     render(<CollectionDetail />);
     fireEvent.click(screen.getByRole("button", { name: /All collections/i }));
@@ -384,10 +414,24 @@ describe("CollectionDetail", () => {
     expect(state().collections).toEqual([]);
   });
 
-  it("dismisses the delete confirmation on Cancel", () => {
+  it.each(["Cancel", "Escape"])("focuses the safe choice and returns to Delete on %s", action => {
     render(<CollectionDetail />);
-    fireEvent.click(screen.getByRole("button", { name: /^Delete$/i }));
-    fireEvent.click(screen.getByRole("button", { name: /^Cancel$/i }));
+    const remove = screen.getByRole("button", { name: "Delete" });
+    remove.focus();
+    fireEvent.click(remove);
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+    const warning = /energy-daily.*permanently remove all/i;
+    expect(cancel).toHaveAccessibleDescription(warning);
+    const confirm = screen.getByRole("button", { name: "Delete Forever" });
+    expect(confirm).toHaveAccessibleDescription(warning);
+    confirm.focus();
+    act(() => state().addRealtimeRecord("energy-daily", record(7, { kWh: 10 })));
+    expect(confirm).toHaveFocus();
+    if (action === "Escape") fireEvent.keyDown(confirm, { key: "Escape" });
+    else fireEvent.click(cancel);
+    expect(remove).toHaveFocus();
+    expect(writes()).toHaveLength(0);
     expect(
       screen.queryByText(/Are you sure you want to delete/i),
     ).not.toBeInTheDocument();

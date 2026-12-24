@@ -1,6 +1,6 @@
 // frontend/src/pages/data-store/CollectionDetail.tsx — Detail view with chart, record table, and management controls
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState, type Ref } from "react";
 import {
   ArrowLeft,
   Download,
@@ -20,14 +20,19 @@ import { RecordTable } from "./RecordTable";
 import { useCollectionExport } from "./useCollectionExport";
 import { useReadOnlyDemo } from "../../hooks/useReadOnlyDemo";
 
-export function CollectionDetail() {
+interface Navigation {
+  backRef?: Ref<HTMLButtonElement>;
+  onBack?: () => void;
+}
+
+export function CollectionDetail(navigation: Navigation) {
   const collection = useDataStoreStore(s => s.collections.find(c => c.name === s.selectedCollection));
   if (!collection) return null;
   // Keep drafts with their collection, including across live record-count updates.
-  return <Detail key={`${collection.name}:${collection.generation ?? collection.createdAt}`} collection={collection} />;
+  return <Detail key={`${collection.name}:${collection.generation ?? collection.createdAt}`} collection={collection} {...navigation} />;
 }
 
-function Detail({ collection }: { collection: CollectionMetadata }) {
+function Detail({ collection, backRef, onBack }: { collection: CollectionMetadata } & Navigation) {
   const readOnly = useReadOnlyDemo();
   const selectedCollection = collection.name;
   const { exportCsv, status: exportStatus } = useCollectionExport(collection);
@@ -50,6 +55,8 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
   const timeRange = useDataStoreStore((s) => s.timeRange);
 
   const [showEdit, setShowEdit] = useState(false);
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  const deleteWarning = useId();
   const [deleteTarget, setDeleteTarget] = useState<CollectionMetadata | null>(null);
   const deleteChanged = deleteTarget !== null && deleteTarget.revision !== collection.revision;
   const showDeleteConfirm = deleteTarget !== null && !deleteChanged;
@@ -101,7 +108,16 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
     }
   }, [selectedCollection, timeRange, fetchChartRecords]);
 
-  const handleBack = () => selectCollection(null);
+  const handleBack = () => {
+    onBack?.();
+    selectCollection(null);
+  };
+
+  const cancelDelete = () => {
+    if (pending) return;
+    setDeleteTarget(null);
+    deleteButton.current?.focus();
+  };
 
   const handleSaveEdit = async () => {
     if (!staleDraft && await changeCollection(collection, patch)) {
@@ -121,6 +137,7 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
           as decoration, so this is a labelled control on its own row where the
           eye lands before the collection name. */}
       <button
+        ref={backRef}
         onClick={handleBack}
         className="inline-flex items-center gap-2 text-[#BFE8FF] hover:text-white bg-[#3BA4FF]/10 hover:bg-[#3BA4FF]/20 border border-[#3BA4FF]/35 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors shadow-sm"
       >
@@ -159,6 +176,8 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
             </button>
             <button
               disabled={locked}
+              ref={deleteButton}
+              aria-expanded={showDeleteConfirm}
               onClick={() => setDeleteTarget(collection)}
               className="flex items-center gap-1.5 text-[#EF4444] hover:text-[#EF4444]/80 border border-[#30363D] rounded-lg px-3 py-1.5 text-xs transition-colors"
             >
@@ -281,8 +300,11 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
 
       {/* Delete confirmation */}
       {!readOnly && showDeleteConfirm && (
-        <div className="bg-[#EF4444]/5 border border-[#EF4444]/20 rounded-xl p-4 space-y-3">
-          <p className="text-sm text-[#E6EDF3]">
+        <div
+          className="bg-[#EF4444]/5 border border-[#EF4444]/20 rounded-xl p-4 space-y-3"
+          onKeyDown={event => { if (event.key === "Escape") cancelDelete(); }}
+        >
+          <p id={deleteWarning} className="text-sm text-[#E6EDF3]">
             Are you sure you want to delete{" "}
             <span className="font-semibold">{collection.name}</span>? This will
             permanently remove all {collection.recordCount.toLocaleString()}{" "}
@@ -290,6 +312,7 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
           </p>
           <div className="flex items-center gap-2">
             <button
+              aria-describedby={deleteWarning}
               onClick={() => { void handleDelete(); }}
               disabled={locked}
               className="flex items-center gap-1.5 bg-[#EF4444] hover:bg-[#EF4444]/90 text-white rounded-lg px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50"
@@ -302,8 +325,10 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
               Delete Forever
             </button>
             <button
+              autoFocus
+              aria-describedby={deleteWarning}
               disabled={pending}
-              onClick={() => setDeleteTarget(null)}
+              onClick={cancelDelete}
               className="text-[#9AA6B2] hover:text-[#E6EDF3] border border-[#30363D] rounded-lg px-3 py-1.5 text-xs transition-colors"
             >
               Cancel

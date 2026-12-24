@@ -57,10 +57,11 @@ export function RecordTable({
 
         {/* Pagination controls */}
         <div className="flex items-center gap-2">
-          <span className="text-[10px] text-[#6B7785]">
+          <span aria-live="polite" aria-atomic="true" className="text-[10px] text-[#6B7785]">
             Page {page + 1} of {totalPages}
           </span>
           <button
+            aria-label="Previous page of records"
             onClick={() => onPageChange(page - 1)}
             disabled={!hasPrev}
             className="p-1 rounded text-[#9AA6B2] hover:text-[#E6EDF3] disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
@@ -68,6 +69,7 @@ export function RecordTable({
             <ChevronLeft size={14} />
           </button>
           <button
+            aria-label="Next page of records"
             onClick={() => onPageChange(page + 1)}
             disabled={!hasNext}
             className="p-1 rounded text-[#9AA6B2] hover:text-[#E6EDF3] disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
@@ -124,7 +126,7 @@ export function RecordTable({
                     {formatTimestamp(record.timestamp)}
                   </td>
                   {payloadKeys.map((key) => {
-                    const val = record.payload[key];
+                    const val = Object.hasOwn(record.payload, key) ? record.payload[key] : undefined;
                     return (
                       <td
                         key={key}

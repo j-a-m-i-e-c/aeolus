@@ -134,24 +134,38 @@ test("a missed deletion notification cannot let a stale confirmation delete a re
   }
 });
 
-test("a signed-in operator can download a collection as CSV", async ({ page, request }) => {
+test("a signed-in operator can inspect readings and download CSV with the keyboard", async ({ page, request }) => {
   const { headers, restore } = await prepareStorage(request);
   const name = `export-${randomUUID()}`;
   const url = `${store}/collections/${name}`;
   try {
-    const timestamp = Date.now();
+    const timestamp = Date.now() - 1000;
+    const earlier = await request.post(`${url}/records`, { headers, data: { timestamp: timestamp - 500, payload: { reading: 0 } } });
+    expect(earlier.status()).toBe(201);
     const created = await request.post(`${url}/records`, { headers, data: { timestamp, payload: { reading: 42 } } });
     expect(created.status()).toBe(201);
     await page.goto("/data-store");
     await page.getByRole("button", { name: /^Collections\b/ }).click();
-    await page.getByRole("button", { name }).click();
+    const card = page.getByRole("button", { name });
+    await card.press("Enter");
+    const back = page.getByRole("button", { name: "All collections" });
+    await expect(back).toBeFocused();
+    const chart = page.getByRole("slider", { name: "Collection readings" });
+    await page.getByRole("button", { name: "reading", exact: true }).press("Tab");
+    await expect(chart).toBeFocused();
+    await page.keyboard.press("Home");
+    await expect(chart).toHaveAttribute("aria-valuetext", /reading 0$/);
+    await page.keyboard.press("ArrowRight");
+    await expect(chart).toHaveAttribute("aria-valuetext", /reading 42$/);
 
     const [file] = await Promise.all([
       page.waitForEvent("download"),
-      page.getByRole("button", { name: "Export CSV" }).click(),
+      page.getByRole("button", { name: "Export CSV" }).press("Space"),
     ]);
     expect(file.suggestedFilename()).toBe(`${name}.csv`);
-    expect(await readFile(await file.path(), "utf8")).toBe(`timestamp,reading\n${timestamp},42\n`);
+    expect(await readFile(await file.path(), "utf8")).toBe(`timestamp,reading\n${timestamp},42\n${timestamp - 500},0\n`);
+    await back.press("Enter");
+    await expect(card).toBeFocused();
   } finally {
     expect.soft([200, 404]).toContain((await request.delete(url, { headers })).status());
     await restore();

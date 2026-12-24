@@ -5,6 +5,7 @@
 // lives HERE rather than in front of the whole Data page: Shared Automation State is
 // core and must remain browseable whether or not history is being recorded (ADR-0016).
 
+import { useLayoutEffect, useRef, useState } from "react";
 import { Clock3, Layers } from "lucide-react";
 import { useDataStoreStore } from "../../store/data-store-store";
 import { CollectionList } from "./CollectionList";
@@ -13,6 +14,14 @@ import { CollectionDetail } from "./CollectionDetail";
 export function CollectionsTab({ onConfigure }: { onConfigure: () => void }) {
   const enabled = useDataStoreStore((s) => s.enabled);
   const selectedCollection = useDataStoreStore((s) => s.selectedCollection);
+
+  // Only an explicit card or Back activation should move focus. A refresh
+  // can also change the selection or remount a card with the same name.
+  const [navigation, setNavigation] = useState<{ card?: string }>();
+  const destination = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (navigation) destination.current?.focus();
+  }, [navigation]);
 
   if (!enabled) {
     return (
@@ -47,5 +56,7 @@ export function CollectionsTab({ onConfigure }: { onConfigure: () => void }) {
     );
   }
 
-  return selectedCollection ? <CollectionDetail /> : <CollectionList />;
+  return selectedCollection
+    ? <CollectionDetail backRef={destination} onBack={() => setNavigation({ card: selectedCollection })} />
+    : <CollectionList cardRef={destination} returnTo={navigation?.card} onOpen={() => setNavigation({})} />;
 }
