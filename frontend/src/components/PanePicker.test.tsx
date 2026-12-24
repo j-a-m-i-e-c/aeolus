@@ -9,20 +9,12 @@ vi.mock("../store/dashboard-store", () => ({
   useDashboardStore: (sel: (s: { addPane: typeof mockAddPane }) => unknown) => sel({ addPane: mockAddPane }),
 }));
 
-vi.mock("../lib/pane-registry", () => ({
-  PANE_REGISTRY: {
-    "device-grid": { displayName: "Device Grid", defaultIcon: "grid", category: "controls", component: () => null },
-    "topic-tree": { displayName: "Topic Tree", defaultIcon: "list-tree", category: "monitoring", component: () => null },
-    automation: { displayName: "Automation", defaultIcon: "zap", category: "automations", component: () => null },
-  },
-}));
-
 import { PanePicker } from "./PanePicker";
 
 describe("PanePicker", () => {
   it("renders available pane types (excluding 'automation')", () => {
     render(<PanePicker tabId="tab-1" onClose={() => {}} />);
-    expect(screen.getByText("Device Grid")).toBeInTheDocument();
+    expect(screen.getByText("Sensor Panel")).toBeInTheDocument();
     expect(screen.getByText("Topic Tree")).toBeInTheDocument();
     // "automation" is excluded from the picker
     expect(screen.queryByText("Automation")).not.toBeInTheDocument();
@@ -31,8 +23,8 @@ describe("PanePicker", () => {
   it("calls addPane and onClose when a pane type is selected", () => {
     const onClose = vi.fn();
     render(<PanePicker tabId="tab-1" onClose={onClose} />);
-    fireEvent.click(screen.getByText("Device Grid"));
-    expect(mockAddPane).toHaveBeenCalledWith("tab-1", "device-grid");
+    fireEvent.click(screen.getByText("Sensor Panel"));
+    expect(mockAddPane).toHaveBeenCalledWith("tab-1", "sensor-panel");
     expect(onClose).toHaveBeenCalled();
   });
 
@@ -40,7 +32,7 @@ describe("PanePicker", () => {
     const onClose = vi.fn();
     render(<PanePicker tabId="tab-1" onClose={onClose} />);
     // The close button is inside the header
-    fireEvent.click(screen.getByRole("button", { name: "" })); // X icon button
+    fireEvent.click(screen.getByRole("button", { name: "Close pane picker" })); // X icon button
     expect(onClose).toHaveBeenCalled();
   });
 

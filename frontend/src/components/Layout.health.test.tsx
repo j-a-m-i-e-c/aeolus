@@ -8,8 +8,6 @@ import { SystemPage } from "./SystemPage";
 import { SystemHealth } from "./SystemHealth";
 import { SystemStatsPane } from "./panes/SystemStatsPane";
 
-vi.mock("../lib/pane-registry", () => ({ PANE_REGISTRY: {} }));
-
 const healthy: HealthStatus = {
   mqtt: "connected", deviceCount: 27, ruleCount: 9, uptime: 5400, timestamp: "2026-12-24T10:00:30Z",
 };

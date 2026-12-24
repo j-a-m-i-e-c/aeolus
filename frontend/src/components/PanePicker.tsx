@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "react";
 import * as icons from "lucide-react";
 import { X } from "lucide-react";
-import { PANE_REGISTRY } from "../lib/pane-registry";
+import { PANE_METADATA, type PaneMetadata } from "../lib/pane-metadata";
 import { useDashboardStore } from "../store/dashboard-store";
 
 // ---------------------------------------------------------------------------
@@ -27,7 +27,7 @@ interface PanePickerProps {
   onClose: () => void;
 }
 
-const paneEntries = Object.entries(PANE_REGISTRY);
+const paneEntries = Object.entries(PANE_METADATA);
 
 const CATEGORY_LABELS: Record<string, { label: string; icon: string }> = {
   controls: { label: "Controls", icon: "toggle-right" },
@@ -42,15 +42,17 @@ const CATEGORY_ORDER = ["controls", "automations", "monitoring", "system"];
 const EXCLUDED_FROM_PICKER = new Set(["automation"]);
 
 function groupByCategory() {
-  const groups: Record<string, Array<[string, (typeof PANE_REGISTRY)[string]]>> = {};
+  const groups: Record<string, Array<[string, PaneMetadata]>> = {};
   for (const [key, entry] of paneEntries) {
     if (EXCLUDED_FROM_PICKER.has(key)) continue;
-    const cat = entry.category || "system";
+    const cat = entry.category;
     if (!groups[cat]) groups[cat] = [];
     groups[cat].push([key, entry]);
   }
   return groups;
 }
+
+const groups = groupByCategory();
 
 export function PanePicker({ tabId, onClose }: PanePickerProps) {
   const addPane = useDashboardStore((s) => s.addPane);
@@ -92,6 +94,7 @@ export function PanePicker({ tabId, onClose }: PanePickerProps) {
           <h3 className="text-sm font-semibold text-[#E6EDF3]">Browse Panes</h3>
           <button
             onClick={onClose}
+            aria-label="Close pane picker"
             className="p-1 rounded text-[#6B7785] hover:text-[#9AA6B2] hover:bg-elevated transition-colors"
           >
             <X size={16} />
@@ -101,7 +104,7 @@ export function PanePicker({ tabId, onClose }: PanePickerProps) {
         {/* Pane type grid — grouped by category */}
         <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-1">
           {CATEGORY_ORDER.map((cat) => {
-            const items = groupByCategory()[cat];
+            const items = groups[cat];
             if (!items || items.length === 0) return null;
             const catInfo = CATEGORY_LABELS[cat];
             return (

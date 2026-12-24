@@ -391,14 +391,10 @@ If your connector has device-specific controls that don't fit the generic Device
 1. Create `frontend/src/components/panes/MyConnectorPane.tsx`
 2. Filter devices from the store by `integration === "my-connector"`
 3. Render connector-specific controls (use `HueControlPane.tsx` or `KasaControlPane.tsx` as reference)
-4. Register it in `frontend/src/lib/pane-registry.ts`:
+4. Add the defaults to `PANE_METADATA` in `frontend/src/lib/pane-metadata.ts`.
 
 ```typescript
-import { MyConnectorPane } from "../components/panes/MyConnectorPane";
-
-// Add to the PANE_REGISTRY object:
 "my-connector-control": {
-  component: MyConnectorPane,
   displayName: "My Connector",
   defaultIcon: "radio",           // lucide-react icon name
   defaultConfig: {},
@@ -407,7 +403,8 @@ import { MyConnectorPane } from "../components/panes/MyConnectorPane";
 },
 ```
 
-5. The pane now appears in the Add Pane picker under the Controls category
+5. Import `MyConnectorPane` into `frontend/src/lib/pane-registry.ts` and add `"my-connector-control": MyConnectorPane` to `renderers`. TypeScript checks that every pane has a renderer.
+6. Verify that the pane appears under Controls in the picker and opens with the expected size and configuration.
 
 ### Pane component pattern
 
