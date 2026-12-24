@@ -195,7 +195,7 @@ function smoothPath(points: { x: number; y: number }[], tension: number = 0.3): 
 export function TimeSeriesChart({ records, total, sampling, loading }: TimeSeriesChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(600);
-  const [tooltip, setTooltip] = useState<TooltipData | null>(null);
+  const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
   const [hiddenFields, setHiddenFields] = useState<Set<string>>(new Set());
 
   const timeRange = useDataStoreStore((s) => s.timeRange);
@@ -310,48 +310,37 @@ export function TimeSeriesChart({ records, total, sampling, loading }: TimeSerie
     return labels;
   }, [xMin, xMax, chartW, mapX]);
 
-  // Hover handler
-  const handleMouseMove = useCallback(
-    (e: React.MouseEvent<SVGSVGElement>) => {
-      const svg = e.currentTarget;
-      const rect = svg.getBoundingClientRect();
-      const mouseX = e.clientX - rect.left;
-      const mouseY = e.clientY - rect.top;
+  const handleMouseMove = (event: React.MouseEvent<SVGSVGElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    setHover({ x: event.clientX - rect.left, y: event.clientY - rect.top });
+  };
 
-      const ts = xMin + ((mouseX - PADDING.left) / chartW) * (xMax - xMin);
-
-      const values: TooltipData["values"] = [];
-      for (const s of series) {
-        if (s.points.length === 0) continue;
-        let closest = s.points[0];
-        let minDist = Math.abs(s.points[0].timestamp - ts);
-        for (const p of s.points) {
-          const dist = Math.abs(p.timestamp - ts);
-          if (dist < minDist) {
-            minDist = dist;
-            closest = p;
-          }
+  // One tooltip has one timestamp. Pick the nearest visible observation first,
+  // then include only fields actually observed at that time. Store just the
+  // pointer so a live refresh or legend change cannot retain old readings.
+  const tooltip = useMemo<TooltipData | null>(() => {
+    if (!hover || loading || chartW <= 0) return null;
+    const target = xMin + ((hover.x - PADDING.left) / chartW) * (xMax - xMin);
+    let timestamp: number | undefined;
+    let nearest = Infinity;
+    for (const { points } of series) {
+      for (const point of points) {
+        const distance = Math.abs(point.timestamp - target);
+        if (distance < nearest) {
+          timestamp = point.timestamp;
+          nearest = distance;
         }
-        values.push({ field: s.field, value: closest.value, color: s.color });
       }
+    }
+    if (timestamp === undefined) return null;
 
-      if (values.length > 0) {
-        let closestTs = sorted[0]?.timestamp ?? ts;
-        let minDist = Infinity;
-        for (const entry of sorted) {
-          const dist = Math.abs(entry.timestamp - ts);
-          if (dist < minDist) {
-            minDist = dist;
-            closestTs = entry.timestamp;
-          }
-        }
-        setTooltip({ x: mouseX, y: mouseY, values, timestamp: closestTs });
-      }
-    },
-    [xMin, xMax, chartW, series, sorted],
-  );
-
-  const handleMouseLeave = useCallback(() => setTooltip(null), []);
+    const values: TooltipData["values"] = [];
+    for (const { field, color, points } of series) {
+      const sample = points.find(point => point.timestamp === timestamp);
+      if (sample) values.push({ field, color, value: sample.value });
+    }
+    return { ...hover, timestamp, values };
+  }, [hover, loading, xMin, xMax, chartW, series]);
 
   const toggleField = (field: string) => {
     setHiddenFields((prev) => {
@@ -458,7 +447,7 @@ export function TimeSeriesChart({ records, total, sampling, loading }: TimeSerie
           height={CHART_HEIGHT}
           className="block"
           onMouseMove={handleMouseMove}
-          onMouseLeave={handleMouseLeave}
+          onMouseLeave={() => setHover(null)}
           style={{ cursor: "crosshair" }}
         >
           <defs>

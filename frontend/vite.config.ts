@@ -49,24 +49,12 @@ export default defineConfig({
         "src/vite-env.d.ts",
         "src/**/*.d.ts",
         "src/types/**",
-        // Browser/rendering-heavy support modules excluded from the aggregate threshold;
-        // critical behaviour is covered by focused tests and selected Playwright flows.
-        "src/components/AutomationProjectEditor.tsx", // Monaco editor (multi-file project tree)
-        "src/lib/monaco-setup.ts", // Monaco worker/env wiring
-        "src/pages/data-store/TimeSeriesChart.tsx", // SVG chart
-        "src/components/FlowDiagram.tsx", // node/edge flow diagram
         "src/components/panes/types.ts", // type-only module
-        // Complex interactive pages are excluded from the aggregate threshold because
-        // jsdom is a poor fit for Monaco, drag-and-drop and browser-heavy workflows.
-        // Their logic is covered by focused component/unit tests where practical,
-        // with selected critical flows additionally exercised by Playwright.
-        "src/components/SystemPage.tsx", // system diagnostics + Docker controls
-        "src/components/TabLayout.tsx", // drag-and-drop pane layout (DnD API not in jsdom)
-        "src/components/Sidebar.tsx", // nav + tab DnD (DnD API not in jsdom)
-        "src/pages/data-store/SettingsPanel.tsx", // config forms
-        "src/pages/data-store/SetupWizard.tsx", // multi-step wizard
-        "src/pages/data-store/CollectionDetail.tsx", // chart + query interaction
-        "src/pages/data-store/CollectionList.tsx", // list + modals
+        // Count page and chart logic even where tests substitute a browser API.
+        // The project editor and flow diagram still need more direct coverage.
+        "src/components/AutomationProjectEditor.tsx", // Monaco editor and project tree
+        "src/lib/monaco-setup.ts", // Monaco worker wiring
+        "src/components/FlowDiagram.tsx", // SVG diagram
         // Sandbox runtime/host — requires real iframe + MessagePort (exercised by
         // Playwright e2e, not jsdom unit tests). The pure logic (rpc-types, sdk-broker,
         // sdk-client, module-loader, shim, sandbox-pool) IS unit-tested.

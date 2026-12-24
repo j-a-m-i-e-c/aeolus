@@ -169,7 +169,16 @@ pattern with `src/` would silently leave the group empty.
 
 The automation line threshold is lower because broad coverage instrumentation excludes the native isolate boundary. The surrounding runtime and lifecycle are tested normally, while a focused Linux integration test executes a real `isolated-vm` Sandbox without relying on coverage instrumentation.
 
-Frontend thresholds from `frontend/vite.config.ts` are 90% for lines, statements, functions and branches over the included jsdom-suitable source.
+Frontend thresholds from `frontend/vite.config.ts` are 90% for lines, statements,
+functions and branches. The aggregate includes Data Store management and charts,
+the System page, the sidebar and tab layout. The component tests check behaviour
+such as stale responses, permission changes, display of sampled data and layout
+updates. Browser tests separately exercise real gestures and rendering. Playwright
+runs do not add to the Vitest coverage counts.
+
+The aggregate still excludes app bootstrap, the Monaco editor and its worker
+setup, the flow diagram and the iframe runtime and host components. Review those
+exclusions as the relevant component and browser tests evolve.
 
 ## Common commands
 

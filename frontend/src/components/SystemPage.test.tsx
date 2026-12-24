@@ -81,6 +81,25 @@ describe("SystemPage", () => {
     expect(await screen.findByLabelText("Execution history")).toHaveValue(7);
   });
 
+  it("checks releases only on request and prevents a second check while waiting", async () => {
+    routeAuthFetch();
+    render(<SystemPage />);
+    const check = await screen.findByRole("button", { name: "Check releases" });
+    const checks = () => mockAuthFetch.mock.calls.filter(([url]) => url.endsWith("/api/system/version/check"));
+    expect(checks()).toHaveLength(0);
+
+    let finish!: (response: ReturnType<typeof jsonResponse>) => void;
+    mockAuthFetch.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(check);
+    expect(check).toBeDisabled();
+    fireEvent.click(check);
+    expect(checks()).toEqual([[expect.any(String), expect.objectContaining({ method: "POST" })]]);
+
+    finish(jsonResponse({ ...VERSION_INFO, latestVersion: "v1.3.0", updateAvailable: true }));
+    expect(await screen.findByText("Release v1.3.0 available")).toBeInTheDocument();
+    expect(check).toBeEnabled();
+  });
+
   it("shows the error state when the system request fails", async () => {
     routeAuthFetch(() => jsonResponse({}, false, 500));
     render(<SystemPage />);
@@ -269,6 +288,8 @@ describe("SystemPage", () => {
     expect(screen.queryByText("System Information Unavailable")).not.toBeInTheDocument();
     expect(screen.queryByText("Application Logs")).not.toBeInTheDocument();
     expect(screen.queryByText("History retention")).not.toBeInTheDocument();
+    expect(await screen.findByText(VERSION_INFO.commit)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Check releases" })).not.toBeInTheDocument();
 
     // The admin-only diagnostics/logs endpoints are never called.
     const calledUrls = mockAuthFetch.mock.calls.map((c) => c[0] as string);

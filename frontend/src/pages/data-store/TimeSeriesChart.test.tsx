@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 
 const store = vi.hoisted(() => ({
   timeRange: "24h",
@@ -63,6 +63,76 @@ describe("TimeSeriesChart", () => {
       { id: 2, collection: "c", timestamp: start + days * 86_400_000, tags: {}, payload: { header: 60 } },
     ];
   }
+
+  it("distinguishes a partial window from a sampled range and retires old totals during loading", () => {
+    const records = spanningRecords(1);
+    const sampling = { from: records[0].timestamp, to: records[1].timestamp, bucketMs: 3_600_000 };
+    const { rerender } = render(<TimeSeriesChart records={records} total={48} />);
+    expect(screen.getByText("Showing 2 of 48 observations over 24 hours")).toBeInTheDocument();
+
+    rerender(<TimeSeriesChart records={records} total={48} sampling={sampling} />);
+    expect(screen.getByText(/2 points sampled across 24 hours.*one per 1 hour of 48 observations/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "7d" }));
+    expect(store.setTimeRange).toHaveBeenCalledWith("7d");
+    rerender(<TimeSeriesChart records={records} total={48} sampling={sampling} loading />);
+    expect(screen.getByText("Loading observations…")).toBeInTheDocument();
+    expect(screen.queryByText(/48 observations/)).not.toBeInTheDocument();
+  });
+
+  it("shows the nearest observation for visible series when records arrive newest first", () => {
+    const records = spanningRecords(1).reverse().map((r) => ({
+      ...r, payload: { ...r.payload, pressure: 25 },
+    }));
+    const { container } = render(<TimeSeriesChart records={records} />);
+    const chart = container.querySelector("svg")!;
+    const pressure = screen.getByRole("button", { name: "pressure" });
+    fireEvent.click(pressure);
+    fireEvent.mouseMove(chart, { clientX: 60, clientY: 90 });
+    expect(screen.getByText("58.00")).toBeInTheDocument();
+    expect(screen.queryByText("pressure:")).not.toBeInTheDocument();
+
+    fireEvent.click(pressure);
+    fireEvent.mouseMove(chart, { clientX: 560, clientY: 90 });
+    expect(screen.getByText("60.00")).toBeInTheDocument();
+    expect(screen.getByText("25.00")).toBeInTheDocument();
+    fireEvent.mouseLeave(chart);
+    expect(screen.queryByText("header:")).not.toBeInTheDocument();
+  });
+
+  it("labels only fields observed at the selected time, including simultaneous samples", () => {
+    const [first, last] = spanningRecords(1);
+    const records = [
+      first,
+      { ...last, payload: { pressure: 15.34 } },
+      { ...last, id: 3, payload: { flow: 7.32 } },
+    ];
+    const { container } = render(<TimeSeriesChart records={records} />);
+    const chart = container.querySelector("svg")!;
+    fireEvent.mouseMove(chart, { clientX: 560, clientY: 90 });
+    expect(screen.getByText("15.34")).toBeInTheDocument();
+    expect(screen.getByText("7.32")).toBeInTheDocument();
+    expect(screen.queryByText("header:")).not.toBeInTheDocument();
+
+    fireEvent.mouseMove(chart, { clientX: 60, clientY: 90 });
+    expect(screen.getByText("58.00")).toBeInTheDocument();
+    expect(screen.queryByText("pressure:")).not.toBeInTheDocument();
+    expect(screen.queryByText("flow:")).not.toBeInTheDocument();
+  });
+
+  it("updates a stationary hover when observations or visible series change", () => {
+    const records = spanningRecords(1);
+    const { container, rerender } = render(<TimeSeriesChart records={records} />);
+    fireEvent.mouseMove(container.querySelector("svg")!, { clientX: 560, clientY: 90 });
+    expect(screen.getByText("60.00")).toBeInTheDocument();
+
+    rerender(<TimeSeriesChart records={records} loading />);
+    expect(screen.queryByText("header:")).not.toBeInTheDocument();
+    rerender(<TimeSeriesChart records={[{ ...records[1], payload: { pressure: 22.4 } }]} />);
+    expect(screen.queryByText("60.00")).not.toBeInTheDocument();
+    expect(screen.getByText("22.40")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "pressure" }));
+    expect(screen.queryByText("pressure:")).not.toBeInTheDocument();
+  });
 
   // A time-only axis label on a multi-day range renders as "8:00 AM" repeated with
   // nothing to say which day each tick is. Harmless while the chart only drew the
