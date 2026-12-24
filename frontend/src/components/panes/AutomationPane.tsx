@@ -26,7 +26,11 @@ import { CommandEvidenceInspector } from "../CommandEvidenceInspector";
 import { ActivationDialog } from "../packages/ActivationDialog";
 import { DeploymentHistoryDialog } from "../deployments/DeploymentHistoryDialog";
 import type { RuntimeStatus } from "../../lib/deployment-api";
-import { createDefaultAutomationProject, describeAutomationTrigger, isAutomationTriggerType, matchingAutomationProject, parseAuthoringErrors, triggerCarriesPattern, triggerIsConfigured, type AutomationTriggerType, type TranspileError } from "../automation-authoring";
+import {
+  createDefaultAutomationProject, describeAutomationTrigger, isAutomationTriggerType,
+  matchingAutomationProject, parseSaveRefusal, requireSaveRefusal, triggerCarriesPattern,
+  triggerIsConfigured, type AutomationTriggerType, type TranspileError,
+} from "../automation-authoring";
 import { SandboxHost } from "../../sandbox/SandboxHost";
 import type { PropsPayload } from "../../sandbox/rpc-types";
 import { useAutomationHistory } from "./useAutomationHistory";
@@ -362,17 +366,12 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
       if (!owner.current()) return;
       if (!res.ok) {
         if (mutationId) localMutationIds.current.delete(mutationId);
-        const diagnostics = res.status === 400 ? parseAuthoringErrors(data?.details) : [];
-        if (diagnostics.length) {
-          setErrors(diagnostics);
-          return;
-        }
-        if (res.status === 409 || res.status === 400 || res.status === 403) {
-          const message = typeof data?.error === "string" ? data.error : "Save refused. Check your access and the current automation.";
-          setErrors([{ line: 0, column: 0, message }]);
-          return;
-        }
-        throw new Error("Save unconfirmed");
+        const reason = requireSaveRefusal(res.status);
+        const { diagnostics, message } = parseSaveRefusal(reason, data);
+        setErrors(diagnostics.length ? diagnostics : [{
+          line: 0, column: 0, message: message ?? "Save refused. Check your access and the current automation.",
+        }]);
+        return;
       }
       if (!isAutomationSaveReceipt(data, editing ? ruleId : null, revision)) throw new Error("Save unconfirmed");
 

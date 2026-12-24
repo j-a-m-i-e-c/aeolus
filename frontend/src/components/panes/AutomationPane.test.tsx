@@ -532,7 +532,10 @@ describe("AutomationPane — status mode", () => {
 
   it.each([
     [409, { error: "Revision conflict" }, "Revision conflict"],
+    [403, { error: "Write access required", details: [{ message: "Not a compile error" }] }, "Write access required"],
+    [400, { error: "Missing trigger", details: [null] }, "Missing trigger"],
     [400, { details: [{ line: 4, column: 1, message: "Invalid project source" }] }, "Invalid project source"],
+    [408, { error: "Timed out", details: [{ message: "Not a compile error" }] }, /could not confirm the save/i],
   ] as const)("retains unsaved cron changes after a %i without a forced write", async (status, body, message) => {
     const save = await openEditor({ ...RULE, triggerType: "cron", cronExpression: "0 9 * * *" });
     fireEvent.change(screen.getByDisplayValue("My Rule"), { target: { value: "Local schedule" } });

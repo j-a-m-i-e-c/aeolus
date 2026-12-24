@@ -957,10 +957,13 @@ describe("AutomationsPage", () => {
     await openPanel();
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Unsaved rule" } });
     fireEvent.change(screen.getByLabelText("Trigger Topic"), { target: { value: "sensor/x" } });
-    mockAuthFetch.mockResolvedValueOnce(jsonResponse({ details: { unexpected: true } }, status));
+    const response = jsonResponse({ error: "Untrusted reason", details: { unexpected: true } }, status);
+    mockAuthFetch.mockResolvedValueOnce(response);
     fireEvent.click(screen.getByRole("button", { name: "Create Automation" }));
-    const expected = status === 400 || status === 403 ? /Save refused/ : /Could not confirm the save/;
-    expect(await screen.findByText(expected)).toHaveAttribute("role", "alert");
+    const refused = status === 400 || status === 403;
+    expect(await screen.findByText(refused ? /Save refused/ : /Could not confirm the save/)).toHaveAttribute("role", "alert");
+    expect(screen.queryByText("Untrusted reason")).toBeNull();
+    expect(response.bodyUsed).toBe(refused);
     expect(screen.getByLabelText("Name")).toHaveValue("Unsaved rule");
     expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
   });
