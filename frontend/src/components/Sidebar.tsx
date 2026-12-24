@@ -3,7 +3,7 @@
 import { AeolusLogo } from "./AeolusLogo";
 import { AeolusWordmark } from "./AeolusWordmark";
 import { useDeviceStore } from "../store/device-store";
-import { useDashboardStore, tabNameToSlug } from "../store/dashboard-store";
+import { availableTabSlug, useDashboardStore, tabNameToSlug } from "../store/dashboard-store";
 import { useDataStoreStore } from "../store/data-store-store";
 import { useAuthStore } from "../store/auth-store";
 import { usePermissionsStore } from "../store/permissions-store";
@@ -49,6 +49,16 @@ const ICON_CHOICES = [
 interface SidebarProps {
   mobileOpen?: boolean;
   onClose?: () => void;
+}
+
+function isComposing(event: React.KeyboardEvent) {
+  return event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+}
+
+function tabNameError(name: string) {
+  return tabNameToSlug(name)
+    ? "A tab with this name already exists"
+    : "Use a letter (A–Z), number or hyphen in the tab name.";
 }
 
 export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
@@ -155,15 +165,13 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
 
   // ---- Add tab handlers ----
 
-  const newTabSlug = tabNameToSlug(newTabName);
-  const RESERVED_SLUGS = new Set(["dashboard", "connectors", "data-store", "security", "library"]);
-  const existingSlugs = new Set(tabs.map((t) => tabNameToSlug(t.name)));
-  const isNameTaken = !!newTabSlug && (existingSlugs.has(newTabSlug) || RESERVED_SLUGS.has(newTabSlug));
+  const canAdd = !!availableTabSlug(newTabName, tabs);
+  const showAddError = !canAdd && !!newTabName.trim();
 
   const handleAddSubmit = () => {
-    if (!newTabName.trim() || isNameTaken) return;
-    const slug = tabNameToSlug(newTabName);
-    addTab(newTabName, newTabIcon);
+    if (!canAdd) return;
+    const slug = addTab(newTabName, newTabIcon);
+    if (!slug) return;
     setNewTabName("");
     setNewTabIcon("cpu");
     setShowAddForm(false);
@@ -172,6 +180,7 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
   };
 
   const handleAddKeyDown = (e: React.KeyboardEvent) => {
+    if (isComposing(e)) return;
     if (e.key === "Enter") handleAddSubmit();
     if (e.key === "Escape") {
       setShowAddForm(false);
@@ -187,14 +196,13 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
     setRenameValue(currentName);
   };
 
+  const canRename = renamingTabId !== null && !!availableTabSlug(renameValue, tabs, renamingTabId);
+
   const confirmRename = () => {
-    if (renamingTabId && renameValue.trim()) {
+    if (renamingTabId && canRename) {
       const tab = tabs.find((t) => t.id === renamingTabId);
-      const wasActive = tab && isTabActive({ ...tab, pinned: false });
-      renameTab(renamingTabId, renameValue);
-      // Navigate to the new slug if this tab was active
-      if (wasActive) {
-        const newSlug = tabNameToSlug(renameValue);
+      const newSlug = renameTab(renamingTabId, renameValue);
+      if (newSlug && tab && isTabActive(tab)) {
         navigate(`/tab/${newSlug}`, { replace: true });
         onClose?.();
       }
@@ -203,8 +211,10 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
     setRenameValue("");
   };
 
-  const handleRenameKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter") confirmRename();
+  const handleRenameKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isComposing(e)) return;
+    // Blur is the single commit path. Keep focus for corrections on invalid Enter.
+    if (e.key === "Enter" && canRename) e.currentTarget.blur();
     if (e.key === "Escape") {
       setRenamingTabId(null);
       setRenameValue("");
@@ -281,7 +291,13 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
         className={`group flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
           isActive ? "bg-elevated text-[#E6EDF3]" : "text-[#6B7785] hover:text-[#9AA6B2] hover:bg-elevated/50"
         } ${isDragOver ? "border border-primary/50" : ""} ${dragTabId === tab.id ? "opacity-50" : ""}`}
-        onClick={() => { navigate(getTabRoute(tab)); onClose?.(); }}
+        onClick={(event) => {
+          // A double-click sends two clicks before rename. Pushing the old
+          // slug again would leave a dead history entry after the rename.
+          if (event.detail > 1) return;
+          if (!isActive) navigate(getTabRoute(tab));
+          onClose?.();
+        }}
         onDoubleClick={!isPinned && canEditTabs ? () => startRename(tab.id, tab.name) : undefined}
         draggable={!isPinned && canEditTabs}
         onDragStart={!isPinned && canEditTabs ? (e) => handleDragStart(e, tab.id) : undefined}
@@ -302,16 +318,23 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
         </span>
 
         {isRenaming ? (
-          <input
-            ref={renameRef}
-            type="text"
-            value={renameValue}
-            onChange={(e) => setRenameValue(e.target.value)}
-            onKeyDown={handleRenameKeyDown}
-            onBlur={confirmRename}
-            className="flex-1 bg-transparent border-b border-primary text-[#E6EDF3] text-sm outline-none min-w-0"
-            onClick={(e) => e.stopPropagation()}
-          />
+          <div className="flex-1 min-w-0">
+            <input
+              ref={renameRef}
+              type="text"
+              aria-label="Rename tab"
+              aria-invalid={!canRename}
+              aria-describedby={canRename ? undefined : "rename-tab-error"}
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value)}
+              onKeyDown={handleRenameKeyDown}
+              onBlur={confirmRename}
+              className="w-full bg-transparent border-b border-primary text-[#E6EDF3] text-sm outline-none"
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+            />
+            {!canRename && <p id="rename-tab-error" className="text-xs text-[#EF7777]">{tabNameError(renameValue)}</p>}
+          </div>
         ) : (
           <>
             <span className="flex-1 truncate">{tab.name}</span>
@@ -366,14 +389,15 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
               ref={addNameRef}
               type="text"
               placeholder="Tab name…"
+              aria-label="Tab name"
+              aria-invalid={showAddError}
+              aria-describedby={showAddError ? "add-tab-error" : undefined}
               value={newTabName}
               onChange={(e) => setNewTabName(e.target.value)}
               onKeyDown={handleAddKeyDown}
-              className={`w-full bg-transparent border-b text-[#E6EDF3] text-sm outline-none py-1 ${isNameTaken ? "border-[#EF4444]" : "border-[#2A3441] focus:border-primary"}`}
+              className={`w-full bg-transparent border-b text-[#E6EDF3] text-sm outline-none py-1 ${showAddError ? "border-[#EF4444]" : "border-[#2A3441] focus:border-primary"}`}
             />
-            {isNameTaken && (
-              <p className="text-[10px] text-[#EF4444]">A tab with this name already exists</p>
-            )}
+            {showAddError && <p id="add-tab-error" className="text-xs text-[#EF7777]">{tabNameError(newTabName)}</p>}
             <div className="grid grid-cols-8 gap-1">
               {ICON_CHOICES.map((iconName) => (
                 <button
@@ -393,7 +417,7 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
             <div className="flex gap-2">
               <button
                 onClick={handleAddSubmit}
-                disabled={isNameTaken || !newTabName.trim()}
+                disabled={!canAdd}
                 className="flex-1 text-xs px-2 py-1 rounded bg-primary/20 text-primary hover:bg-primary/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Add

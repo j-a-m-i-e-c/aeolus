@@ -28,8 +28,9 @@ interface DashboardState {
   layoutConflict: boolean;
 
   // Tab actions
-  addTab: (name: string, icon: string) => void;
-  renameTab: (tabId: string, name: string) => void;
+  // Return the accepted local slug, or null if the layout rejected the edit.
+  addTab: (name: string, icon: string) => string | null;
+  renameTab: (tabId: string, name: string) => string | null;
   reorderTabs: (orderedIds: string[]) => void;
   deleteTab: (tabId: string) => void;
   setActiveTab: (tabId: string) => void;
@@ -82,7 +83,14 @@ export function tabNameToSlug(name: string): string {
 }
 
 /** Reserved slugs that cannot be used for custom tabs */
-const RESERVED_SLUGS = new Set(["dashboard", "connectors", "data-store", "security"]);
+const RESERVED_SLUGS = new Set(["dashboard", "connectors", "data-store", "security", "library"]);
+
+export function availableTabSlug(name: string, tabs: readonly Tab[], renamingId?: string): string | null {
+  const slug = tabNameToSlug(name);
+  if (!slug || RESERVED_SLUGS.has(slug)) return null;
+  if (tabs.some((tab) => tab.id !== renamingId && tabNameToSlug(tab.name) === slug)) return null;
+  return slug;
+}
 
 export const useDashboardStore = create<DashboardState>((set, get) => ({
   tabs: [],
@@ -95,14 +103,9 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
   // ---- Tab actions ----
 
   addTab: (name, icon) => {
-    if (!name.trim()) return;
     const state = get();
-    const slug = tabNameToSlug(name);
-
-    // Reject empty slugs, reserved names, and duplicates
-    if (!slug || RESERVED_SLUGS.has(slug)) return;
-    const existingSlugs = new Set(state.tabs.map((t) => tabNameToSlug(t.name)));
-    if (existingSlugs.has(slug)) return;
+    const slug = availableTabSlug(name, state.tabs);
+    if (!slug) return null;
 
     const newTab: Tab = {
       id: generateId(),
@@ -114,24 +117,19 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
     };
     set({ tabs: [...state.tabs, newTab], activeTabId: newTab.id });
     debouncedPersist(get);
+    return slug;
   },
 
   renameTab: (tabId, name) => {
-    if (!name.trim()) return;
-    const state = get();
-    const slug = tabNameToSlug(name);
-
-    // Reject empty slugs, reserved names, and duplicates (excluding the tab being renamed)
-    if (!slug || RESERVED_SLUGS.has(slug)) return;
-    const existingSlugs = new Set(
-      state.tabs.filter((t) => t.id !== tabId).map((t) => tabNameToSlug(t.name)),
-    );
-    if (existingSlugs.has(slug)) return;
+    const { tabs } = get();
+    const slug = availableTabSlug(name, tabs, tabId);
+    if (!slug || !tabs.some((tab) => tab.id === tabId)) return null;
 
     set((s) => ({
       tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, name: name.trim() } : t)),
     }));
     debouncedPersist(get);
+    return slug;
   },
 
   reorderTabs: (orderedIds) => {

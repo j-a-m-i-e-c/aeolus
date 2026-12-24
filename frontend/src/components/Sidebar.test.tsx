@@ -7,7 +7,6 @@ const {
   mockNavigate,
   mockLocation,
   deviceState,
-  dashboardState,
   dataStoreState,
   authState,
   permissionsState,
@@ -16,7 +15,6 @@ const {
   mockNavigate: vi.fn(),
   mockLocation: { pathname: "/dashboard" } as { pathname: string },
   deviceState: {} as any,
-  dashboardState: {} as any,
   dataStoreState: {} as any,
   authState: {} as any,
   permissionsState: {} as any,
@@ -32,15 +30,8 @@ vi.mock("../store/device-store", () => ({
   useDeviceStore: (selector: (s: any) => unknown) => selector(deviceState),
 }));
 
-// tabNameToSlug is used directly by the component; provide a real implementation.
-function tabNameToSlug(name: string): string {
-  return name.trim().toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");
-}
-
-vi.mock("../store/dashboard-store", () => ({
-  useDashboardStore: (selector: (s: any) => unknown) => selector(dashboardState),
-  tabNameToSlug,
-}));
+// Keep real tab validation and updates without loading the pane component tree.
+vi.mock("../lib/pane-registry", () => ({ PANE_REGISTRY: {} }));
 
 vi.mock("../store/data-store-store", () => ({
   useDataStoreStore: (selector: (s: any) => unknown) => selector(dataStoreState),
@@ -59,6 +50,9 @@ vi.mock("../lib/api-client", () => ({
 }));
 
 import { Sidebar } from "./Sidebar";
+import { useDashboardStore } from "../store/dashboard-store";
+
+const dashboard = () => useDashboardStore.getState();
 
 function makeTab(overrides: Record<string, unknown> = {}) {
   return {
@@ -73,10 +67,10 @@ function makeTab(overrides: Record<string, unknown> = {}) {
 }
 
 const PINNED = [
-  { id: "default-dashboard", name: "Dashboard", icon: "home", order: 0, pinned: true },
-  { id: "default-connectors", name: "Connectors", icon: "server", order: 1, pinned: true },
-  { id: "default-data-store", name: "Data Store", icon: "database", order: 2, pinned: true },
-  { id: "default-security", name: "Security", icon: "shield", order: 3, pinned: true },
+  { id: "default-dashboard", name: "Dashboard", icon: "home", order: 0, pinned: true, createdAt: 0 },
+  { id: "default-connectors", name: "Connectors", icon: "server", order: 1, pinned: true, createdAt: 0 },
+  { id: "default-data-store", name: "Data Store", icon: "database", order: 2, pinned: true, createdAt: 0 },
+  { id: "default-security", name: "Security", icon: "shield", order: 3, pinned: true, createdAt: 0 },
 ];
 
 function resetState() {
@@ -85,12 +79,13 @@ function resetState() {
     health: { mqtt: "connected" },
     setHealth: vi.fn(),
   });
-  Object.assign(dashboardState, {
+  const initial = useDashboardStore.getInitialState();
+  useDashboardStore.setState({
+    ...initial,
     tabs: [...PINNED],
-    addTab: vi.fn(),
-    renameTab: vi.fn(),
-    reorderTabs: vi.fn(),
-    deleteTab: vi.fn(),
+    addTab: vi.fn(initial.addTab),
+    renameTab: vi.fn(initial.renameTab),
+    deleteTab: vi.fn(initial.deleteTab),
   });
   Object.assign(dataStoreState, {
     config: { enabled: true },
@@ -109,6 +104,7 @@ function resetState() {
 
 describe("Sidebar", () => {
   beforeEach(() => {
+    vi.useFakeTimers();
     resetState();
     mockNavigate.mockReset();
     mockLocation.pathname = "/dashboard";
@@ -118,6 +114,8 @@ describe("Sidebar", () => {
   });
 
   afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
     vi.clearAllMocks();
   });
 
@@ -131,7 +129,7 @@ describe("Sidebar", () => {
   });
 
   it("shows the Library only to an admin, linked to its page", () => {
-    dashboardState.tabs = [...PINNED, { id: "default-library", name: "Library", icon: "package", order: 4, pinned: true }];
+    useDashboardStore.setState({ tabs: [...PINNED, { id: "default-library", name: "Library", icon: "package", order: 4, pinned: true, createdAt: 0 }] });
     const { unmount } = render(<Sidebar />);
     fireEvent.click(screen.getByText("Library"));
     expect(mockNavigate).toHaveBeenCalledWith("/library");
@@ -162,10 +160,11 @@ describe("Sidebar", () => {
   });
 
   it("renders custom tabs and navigates to their slug route on click", () => {
-    dashboardState.tabs = [...PINNED, makeTab({ id: "c1", name: "Living Room" })];
+    useDashboardStore.setState({ tabs: [...PINNED, makeTab({ id: "c1", name: "Living Room" })] });
     render(<Sidebar />);
-    fireEvent.click(screen.getByText("Living Room"));
-    expect(mockNavigate).toHaveBeenCalledWith("/tab/living-room");
+    fireEvent.click(screen.getByText("Living Room"), { detail: 1 });
+    fireEvent.click(screen.getByText("Living Room"), { detail: 2 });
+    expect(mockNavigate).toHaveBeenCalledExactlyOnceWith("/tab/living-room");
   });
 
   it("hides the Security tab and Add Tab control for non-admin users", () => {
@@ -182,11 +181,11 @@ describe("Sidebar", () => {
 
   it("filters custom tabs by permission for non-admin users", () => {
     authState.user = { username: "bob", role: "viewer" };
-    dashboardState.tabs = [
+    useDashboardStore.setState({ tabs: [
       ...PINNED,
       makeTab({ id: "c1", name: "Allowed" }),
       makeTab({ id: "c2", name: "Denied", order: 1 }),
-    ];
+    ] });
     permissionsState.accessibleTabs = [{ tabId: "c1", permission: "read" }];
     render(<Sidebar />);
     expect(screen.getByText("Allowed")).toBeInTheDocument();
@@ -199,12 +198,12 @@ describe("Sidebar", () => {
     const input = screen.getByPlaceholderText("Tab name…");
     fireEvent.change(input, { target: { value: "Garage" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    expect(dashboardState.addTab).toHaveBeenCalledWith("Garage", "cpu");
+    expect(dashboard().addTab).toHaveBeenCalledWith("Garage", "cpu");
     expect(mockNavigate).toHaveBeenCalledWith("/tab/garage");
   });
 
   it("blocks duplicate tab names with a warning and disabled Add button", () => {
-    dashboardState.tabs = [...PINNED, makeTab({ id: "c1", name: "Living Room" })];
+    useDashboardStore.setState({ tabs: [...PINNED, makeTab({ id: "c1", name: "Living Room" })] });
     render(<Sidebar />);
     fireEvent.click(screen.getByRole("button", { name: "Add Tab" }));
     fireEvent.change(screen.getByPlaceholderText("Tab name…"), {
@@ -212,7 +211,59 @@ describe("Sidebar", () => {
     });
     expect(screen.getByText("A tab with this name already exists")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add" })).toBeDisabled();
-    expect(dashboardState.addTab).not.toHaveBeenCalled();
+    expect(dashboard().addTab).not.toHaveBeenCalled();
+  });
+
+  it("keeps the add form open when the name has no URL slug", () => {
+    const onClose = vi.fn();
+    render(<Sidebar onClose={onClose} />);
+    fireEvent.click(screen.getByRole("button", { name: "Add Tab" }));
+    const input = screen.getByPlaceholderText("Tab name…");
+    fireEvent.change(input, { target: { value: "!!!" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(input).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Add" })).toBeDisabled();
+    expect(dashboard().tabs).toEqual(PINNED);
+
+    fireEvent.change(input, { target: { value: "  New Room! " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(mockNavigate).toHaveBeenCalledExactlyOnceWith("/tab/new-room");
+    expect(dashboard().tabs.at(-1)?.name).toBe("New Room!");
+  });
+
+  it("stays in the add form if the layout rejects a previously available name", () => {
+    vi.mocked(dashboard().addTab).mockReturnValueOnce(null);
+    render(<Sidebar />);
+    fireEvent.click(screen.getByRole("button", { name: "Add Tab" }));
+    const input = screen.getByLabelText("Tab name");
+    fireEvent.change(input, { target: { value: "Garage" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(input).toHaveFocus();
+  });
+
+  it.each(["Enter", "Escape"])("ignores %s during composition in both tab inputs", (key) => {
+    useDashboardStore.setState({ tabs: [...PINNED, makeTab()] });
+    render(<Sidebar />);
+    fireEvent.click(screen.getByRole("button", { name: "Add Tab" }));
+    const add = screen.getByLabelText("Tab name");
+    fireEvent.change(add, { target: { value: "Room" } });
+    fireEvent.keyDown(add, { key, isComposing: true });
+    fireEvent.keyDown(add, { key, keyCode: 229 });
+    expect(add).toHaveFocus();
+    expect(dashboard().addTab).not.toHaveBeenCalled();
+    fireEvent.keyDown(add, { key: "Escape" });
+
+    fireEvent.doubleClick(screen.getByText("Living Room"));
+    const rename = screen.getByLabelText("Rename tab");
+    fireEvent.change(rename, { target: { value: "Room" } });
+    fireEvent.keyDown(rename, { key, isComposing: true });
+    fireEvent.keyDown(rename, { key, keyCode: 229 });
+    expect(rename).toHaveFocus();
+    expect(dashboard().renameTab).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
   });
 
   it("cancels the add-tab form without creating a tab", () => {
@@ -220,36 +271,112 @@ describe("Sidebar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add Tab" }));
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByPlaceholderText("Tab name…")).not.toBeInTheDocument();
-    expect(dashboardState.addTab).not.toHaveBeenCalled();
+    expect(dashboard().addTab).not.toHaveBeenCalled();
   });
 
   it("renames a custom tab on double-click + Enter (admin only)", () => {
-    dashboardState.tabs = [...PINNED, makeTab({ id: "c1", name: "Living Room" })];
+    useDashboardStore.setState({ tabs: [...PINNED, makeTab({ id: "c1", name: "Living Room" })] });
     render(<Sidebar />);
     fireEvent.doubleClick(screen.getByText("Living Room"));
     const input = screen.getByDisplayValue("Living Room");
     fireEvent.change(input, { target: { value: "Lounge" } });
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(dashboardState.renameTab).toHaveBeenCalledWith("c1", "Lounge");
+    expect(dashboard().renameTab).toHaveBeenCalledWith("c1", "Lounge");
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  describe("renaming the active tab", () => {
+    beforeEach(() => {
+      mockLocation.pathname = "/tab/living-room";
+      useDashboardStore.setState({ tabs: [
+        ...PINNED, makeTab(), makeTab({ id: "t2", name: "Kitchen" }),
+      ], activeTabId: "t1" });
+    });
+
+    it("avoids adding the old URL to history on the clicks preceding a double-click", () => {
+      render(<Sidebar />);
+      const label = screen.getByText("Living Room");
+      fireEvent.click(label, { detail: 1 });
+      fireEvent.click(label, { detail: 2 });
+      fireEvent.doubleClick(label);
+      expect(mockNavigate).not.toHaveBeenCalled();
+      const rename = screen.getByLabelText("Rename tab");
+      fireEvent.change(rename, { target: { value: "Family Room" } });
+      fireEvent.keyDown(rename, { key: "Enter" });
+      expect(mockNavigate).toHaveBeenCalledExactlyOnceWith("/tab/family-room", { replace: true });
+    });
+
+    it.each(["Kitchen!", "Dashboard", "!!!"])("stays on the original tab when %s is rejected", (name) => {
+      const onClose = vi.fn();
+      render(<Sidebar onClose={onClose} />);
+      fireEvent.doubleClick(screen.getByText("Living Room"));
+      const input = screen.getByDisplayValue("Living Room");
+      fireEvent.change(input, { target: { value: name } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(mockNavigate).not.toHaveBeenCalled();
+      expect(input).toHaveFocus();
+      expect(input).toHaveAttribute("aria-invalid", "true");
+      fireEvent.blur(input);
+      expect(mockNavigate).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByText("Living Room")).toBeVisible();
+      expect(dashboard().activeTabId).toBe("t1");
+    });
+
+    it.each(["Enter", "blur"])("commits exactly once on %s", (action) => {
+      const onClose = vi.fn();
+      render(<Sidebar onClose={onClose} />);
+      fireEvent.doubleClick(screen.getByText("Living Room"));
+      const input = screen.getByDisplayValue("Living Room");
+      fireEvent.change(input, { target: { value: "  Reading Room! " } });
+      if (action === "Enter") fireEvent.keyDown(input, { key: "Enter" });
+      else fireEvent.blur(input);
+      expect(dashboard().renameTab).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("Reading Room!")).toBeVisible();
+      expect(mockNavigate).toHaveBeenCalledExactlyOnceWith("/tab/reading-room", { replace: true });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("only navigates after the layout accepts the rename", () => {
+      vi.mocked(dashboard().renameTab).mockReturnValueOnce(null);
+      render(<Sidebar />);
+      fireEvent.doubleClick(screen.getByText("Living Room"));
+      const input = screen.getByLabelText("Rename tab");
+      fireEvent.change(input, { target: { value: "Sun Room" } });
+      fireEvent.blur(input);
+      expect(mockNavigate).not.toHaveBeenCalled();
+      expect(screen.getByText("Living Room")).toBeVisible();
+    });
+
+    it("cancels without committing on Escape", () => {
+      render(<Sidebar />);
+      fireEvent.doubleClick(screen.getByText("Living Room"));
+      const input = screen.getByDisplayValue("Living Room");
+      fireEvent.change(input, { target: { value: "Kitchen 2" } });
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(screen.getByText("Living Room")).toBeVisible();
+      expect(dashboard().renameTab).not.toHaveBeenCalled();
+      expect(mockNavigate).not.toHaveBeenCalled();
+    });
   });
 
   it("deletes a custom tab after confirmation", () => {
-    dashboardState.tabs = [...PINNED, makeTab({ id: "c1", name: "Living Room" })];
+    useDashboardStore.setState({ tabs: [...PINNED, makeTab({ id: "c1", name: "Living Room" })] });
     render(<Sidebar />);
     const tab = screen.getByText("Living Room").closest("div") as HTMLElement;
     const delBtn = within(tab).getByTitle("Delete tab");
     fireEvent.click(delBtn);
     expect(window.confirm).toHaveBeenCalled();
-    expect(dashboardState.deleteTab).toHaveBeenCalledWith("c1");
+    expect(dashboard().deleteTab).toHaveBeenCalledWith("c1");
   });
 
   it("does not delete when confirmation is dismissed", () => {
     window.confirm = vi.fn(() => false);
-    dashboardState.tabs = [...PINNED, makeTab({ id: "c1", name: "Living Room" })];
+    useDashboardStore.setState({ tabs: [...PINNED, makeTab({ id: "c1", name: "Living Room" })] });
     render(<Sidebar />);
     const tab = screen.getByText("Living Room").closest("div") as HTMLElement;
     fireEvent.click(within(tab).getByTitle("Delete tab"));
-    expect(dashboardState.deleteTab).not.toHaveBeenCalled();
+    expect(dashboard().deleteTab).not.toHaveBeenCalled();
   });
 
   it("marks the Data tab when historical Collections are off, not the whole area", () => {
