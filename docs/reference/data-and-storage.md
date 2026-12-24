@@ -107,8 +107,22 @@ indefinitely:
 ### History retention
 
 Execution history keeps 1 to 3650 days, or everything. The default is seven days. An
-admin changes it on the System page (`GET`/`PUT /api/system/retention`); the value is
-stored in `system_settings` and survives restarts and upgrades.
+admin changes it on the System page. Aeolus stores the value in `system_settings`
+across restarts and upgrades.
+
+Read `GET /api/system/retention` before changing the period. Send the returned
+`executionHistoryDays` as `expectedExecutionHistoryDays` alongside the proposed new
+`executionHistoryDays` in `PUT /api/system/retention`. Either field may be `null`
+to mean forever. Aeolus compares the reviewed value with the current setting
+in the same SQLite transaction as the write. A mismatch returns `409` without
+changing the setting or running cleanup. The comparison checks the current value
+only, so it cannot detect an intervening change that has already been reversed.
+
+Older clients that omit the expectation still write unconditionally. The dashboard
+always supplies it. If the request conflicts or its outcome is uncertain, refresh
+retention to compare the latest setting with your proposed period before saving
+again. A missing reply can mean cleanup has already run. Refreshing reads the
+setting without resending the change.
 
 Retention runs at startup, every six hours, and straight after the setting is saved
 (`src/core/housekeeping.ts`), so it applies even to a backend that is restarted often.

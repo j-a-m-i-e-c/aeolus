@@ -8,6 +8,7 @@ import path from "node:path";
 import { execSync } from "node:child_process";
 import { getRecentLogs } from "../../log-buffer.js";
 import { requireAdmin } from "../../auth/auth-middleware.js";
+import { ConflictError } from "../middleware/error-handler.js";
 import { validate } from "../middleware/validate.js";
 import { retentionSettingsBodySchema } from "../schemas/system.schemas.js";
 import type { RetentionSettingsStore } from "../../core/retention-settings.js";
@@ -132,7 +133,7 @@ export function createSystemRoutes(deps: SystemRouteDeps = {}): Router {
 
     /** GET /api/system/retention — how long automation execution logs are kept (admin only). */
     router.get("/retention", requireAdmin, (_req, res) => {
-      res.json(settings.get());
+      res.set("Cache-Control", "no-store").json(settings.get());
     });
 
     /**
@@ -140,7 +141,9 @@ export function createSystemRoutes(deps: SystemRouteDeps = {}): Router {
      * Shortening it prunes old execution logs immediately. Never affects command evidence.
      */
     router.put("/retention", requireAdmin, validate({ body: retentionSettingsBodySchema }), (req, res) => {
-      const updated = settings.set(req.body);
+      const { executionHistoryDays, expectedExecutionHistoryDays } = req.body;
+      const updated = settings.set({ executionHistoryDays }, expectedExecutionHistoryDays);
+      if (!updated) throw new ConflictError("History retention changed. Review the current setting before saving again.");
       applyNow();
       res.json(updated);
     });
