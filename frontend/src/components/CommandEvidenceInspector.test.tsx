@@ -114,6 +114,15 @@ function renderInspector(props: Partial<React.ComponentProps<typeof CommandEvide
 /** Attributes of the rendered proof cards, in render order. */
 const proofCards = () => screen.queryAllByTestId("proof-card");
 
+// Live cards are visible before the first history response. Wait for a field
+// available only in the saved record before checking the merged result.
+async function waitForRecordedCommand() {
+  await waitFor(() => {
+    expect(proofCards()).toHaveLength(1);
+    expect(proofCards()[0]!.dataset.intent).toBe("Open the header valve");
+  });
+}
+
 describe("CommandEvidenceInspector", () => {
   beforeEach(() => {
     mockAuthFetch.mockReset();
@@ -415,7 +424,7 @@ describe("CommandEvidenceInspector", () => {
       ]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       const card = proofCards()[0]!;
       expect(card.dataset.lifecycle).toBe("OBSERVED");
       expect(card.dataset.terminal).toBe("2500");
@@ -437,7 +446,7 @@ describe("CommandEvidenceInspector", () => {
       ]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       const card = proofCards()[0]!;
       expect(card.dataset.failureKind).toBe("not-observed");
       expect(card.dataset.error).toBe("tachometer never reached speed");
@@ -473,7 +482,7 @@ describe("CommandEvidenceInspector", () => {
       setLive([live({ executionId: "exec-live" })]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       expect(proofCards()[0]!.dataset.execution).toBe("exec-live");
     });
 
@@ -482,7 +491,7 @@ describe("CommandEvidenceInspector", () => {
       setLive([live({ executionId: "exec-live" })]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       expect(proofCards()[0]!.dataset.execution).toBe("exec-durable");
     });
 
@@ -512,7 +521,7 @@ describe("CommandEvidenceInspector", () => {
       ]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       const transitions = JSON.parse(proofCards()[0]!.dataset.transitions!);
       expect(transitions).toHaveLength(2);
       // The repeat did not erase the richer durable copy.
@@ -527,7 +536,7 @@ describe("CommandEvidenceInspector", () => {
       setLive([live({ transitions: [{ toState: "ACKNOWLEDGED", timestamp: 2_000 }] })]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       const transitions = JSON.parse(proofCards()[0]!.dataset.transitions!);
       expect(transitions.map((t: { toState: string }) => t.toState)).toEqual([
         "ACKNOWLEDGED",
@@ -550,7 +559,7 @@ describe("CommandEvidenceInspector", () => {
       setLive([live({ transitions: [] })]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       const transitions = JSON.parse(proofCards()[0]!.dataset.transitions!);
       expect(transitions).toHaveLength(1);
     });
@@ -560,7 +569,7 @@ describe("CommandEvidenceInspector", () => {
       setLive([live({ transitions: [{ toState: "OBSERVED", timestamp: 2_000 }] })]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       const transitions = JSON.parse(proofCards()[0]!.dataset.transitions!);
       expect(transitions).toEqual([{ toState: "OBSERVED", timestamp: 2_000 }]);
     });
@@ -579,7 +588,7 @@ describe("CommandEvidenceInspector", () => {
       setLive([live({ transitions: [] })]);
       renderInspector();
 
-      await waitFor(() => expect(proofCards()).toHaveLength(1));
+      await waitForRecordedCommand();
       const transitions = JSON.parse(proofCards()[0]!.dataset.transitions!);
       expect(transitions[0].toState).toBe("REQUESTED");
     });
