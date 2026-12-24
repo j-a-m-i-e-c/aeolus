@@ -66,11 +66,11 @@ export class StateHistory {
     });
   }
 
-  /** Get history for a device within a time range, newest first */
-  getHistoryRange(deviceId: string, from: number, to: number): HistoryEntry[] {
+  /** Newest first, inclusive. SQLite LIMIT -1 preserves uncapped range reads. */
+  getHistoryRange(deviceId: string, from: number, to: number, limit = -1): HistoryEntry[] {
     const rows = this.db.prepare(
-      "SELECT device_id, state, timestamp FROM device_history WHERE device_id = ? AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC"
-    ).all(deviceId, from, to) as Array<{ device_id: string; state: string; timestamp: number }>;
+      "SELECT device_id, state, timestamp FROM device_history WHERE device_id = ? AND timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC LIMIT ?"
+    ).all(deviceId, from, to, limit) as Array<{ device_id: string; state: string; timestamp: number }>;
 
     return rows.flatMap((row) => {
       const state = safeJsonParse<Record<string, unknown>>(

@@ -4,29 +4,23 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { LineChart, RefreshCw, Trash2 } from "lucide-react";
 import type { PaneConfig } from "../../types/dashboard";
 import { useDeviceStore } from "../../store/device-store";
-import { fetchDeviceHistory, clearDeviceHistory, clearAllDeviceHistory, type HistoryEntry } from "../../lib/api-client";
+import { fetchDeviceHistory, clearDeviceHistory, clearAllDeviceHistory, type HistoryEntry, type HistoryWindow } from "../../lib/api-client";
 import { StateHistoryChart } from "../StateHistoryChart";
 
 interface StateHistoryPaneConfig {
   deviceId?: string;
-  timeRange?: "15m" | "1h" | "6h" | "24h";
+  timeRange?: keyof typeof TIME_RANGES;
 }
 
-const TIME_RANGES: { label: string; value: StateHistoryPaneConfig["timeRange"] }[] = [
-  { label: "15m", value: "15m" },
-  { label: "1h", value: "1h" },
-  { label: "6h", value: "6h" },
-  { label: "24h", value: "24h" },
-];
+const TIME_RANGES = { "15m": 15 * 60_000, "1h": 3_600_000, "6h": 6 * 3_600_000, "24h": 24 * 3_600_000 };
+const RANGE_LIMIT = 500;
+const EMPTY_HISTORY: HistoryEntry[] = [];
 
-function timeRangeToLimit(range: StateHistoryPaneConfig["timeRange"]): number {
-  switch (range) {
-    case "15m": return 30;
-    case "1h": return 60;
-    case "6h": return 100;
-    case "24h": return 200;
-    default: return 60;
-  }
+function SnapshotTime({ at }: { at: number }) {
+  const date = new Date(at);
+  return <time dateTime={date.toISOString()}>{date.toLocaleString([], {
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  })}</time>;
 }
 
 interface Props {
@@ -45,10 +39,11 @@ export function StateHistoryPane({ config }: Props) {
   // Keep the requested ID through a registry refresh, but never show or
   // clear its history under a selector that cannot identify the device.
   const selectedDeviceId = Object.hasOwn(devices, requestedDeviceId) ? requestedDeviceId : "";
-  const [timeRange, setTimeRange] = useState<StateHistoryPaneConfig["timeRange"]>(
+  const [timeRange, setTimeRange] = useState<keyof typeof TIME_RANGES>(
     paneConfig.timeRange ?? "1h",
   );
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [snapshot, setSnapshot] = useState<{ entries: HistoryEntry[]; bounds: HistoryWindow } | null>(null);
+  const history = snapshot?.entries ?? EMPTY_HISTORY;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -80,13 +75,18 @@ export function StateHistoryPane({ config }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const limit = timeRangeToLimit(timeRange);
-      const data = await fetchDeviceHistory(selectedDeviceId, limit, request.signal);
-      if (!request.signal.aborted) setHistory(data);
+      const to = Date.now();
+      const bounds = { from: to - (TIME_RANGES[timeRange] ?? TIME_RANGES["1h"]), to, rangeLimit: RANGE_LIMIT };
+      const data = await fetchDeviceHistory(selectedDeviceId, bounds, request.signal);
+      // Keep the previous plot on its old axis until the new read completes.
+      // Older servers support from/to but ignore the optional range limit.
+      if (request.signal.aborted) return;
+      const entries = data.filter(row => row.timestamp >= bounds.from && row.timestamp <= to).slice(0, RANGE_LIMIT);
+      setSnapshot({ entries, bounds });
     } catch (err) {
       if (request.signal.aborted) return;
       setError((err as Error).message);
-      setHistory([]);
+      setSnapshot(null);
     } finally {
       if (!request.signal.aborted) setLoading(false);
     }
@@ -95,7 +95,7 @@ export function StateHistoryPane({ config }: Props) {
   // Clear the previous selection before the browser paints its new label.
   useLayoutEffect(() => {
     selection.current = { deviceId: selectedDeviceId };
-    setHistory([]);
+    setSnapshot(null);
     setError(null);
     void loadHistory();
     const interval = selectedDeviceId ? setInterval(() => { void loadHistory(); }, 30_000) : undefined;
@@ -126,7 +126,7 @@ export function StateHistoryPane({ config }: Props) {
       activeRead.current?.abort();
       setLoading(false);
       setError(null);
-      setHistory([]);
+      setSnapshot(null);
     } catch (err) {
       if (selection.current === origin) setError((err as Error).message);
     } finally {
@@ -156,18 +156,19 @@ export function StateHistoryPane({ config }: Props) {
 
         {/* Time range selector */}
         <div className="flex items-center rounded-lg border border-[#2A3441] overflow-hidden">
-          {TIME_RANGES.map((tr) => (
+          {(Object.keys(TIME_RANGES) as Array<keyof typeof TIME_RANGES>).map(range => (
             <button
-              key={tr.value}
-              onClick={() => setTimeRange(tr.value)}
+              key={range}
+              onClick={() => setTimeRange(range)}
+              aria-pressed={timeRange === range}
               className="px-3 py-1.5 text-xs font-medium transition-all duration-200"
               style={{
                 fontFamily: "Inter, sans-serif",
-                background: timeRange === tr.value ? "#3BA4FF" : "transparent",
-                color: timeRange === tr.value ? "#0B0F14" : "#9AA6B2",
+                background: timeRange === range ? "#3BA4FF" : "transparent",
+                color: timeRange === range ? "#0B0F14" : "#9AA6B2",
               }}
             >
-              {tr.label}
+              {range}
             </button>
           ))}
         </div>
@@ -218,6 +219,15 @@ export function StateHistoryPane({ config }: Props) {
         )}
       </div>
 
+      {history.length > 0 && !error && (
+        <p className="text-xs text-[#A7B6C5]">
+          {history.length === RANGE_LIMIT && "Showing the latest "}{history.length} retained {history.length === 1 ? "snapshot" : "snapshots"} ·{" "}
+          <SnapshotTime at={history[history.length - 1].timestamp} />
+          {history.length > 1 && <> – <SnapshotTime at={history[0].timestamp} /></>}
+          {history.length === RANGE_LIMIT && " · Earlier snapshots may be omitted."}
+        </p>
+      )}
+
       {/* Chart area */}
       <div className="flex-1 min-h-0 relative">
         {!selectedDeviceId ? (
@@ -230,7 +240,7 @@ export function StateHistoryPane({ config }: Props) {
             <span className="text-sm text-[#EF4444]">{error}</span>
           </div>
         ) : (
-          <StateHistoryChart data={history} height={240} />
+          <StateHistoryChart data={history} bounds={snapshot?.bounds} height={240} />
         )}
       </div>
     </div>

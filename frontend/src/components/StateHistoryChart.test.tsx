@@ -91,6 +91,44 @@ describe("StateHistoryChart", () => {
     expect(readings[0].timestamp).toBe(NOW);
   });
 
+  it("plots sparse readings at their positions on a fixed window and leaves distant hover areas empty", () => {
+    const bounds = { from: NOW - 60 * 60_000, to: NOW };
+    const rows = [sample(45, { temperature: 10 }), sample(15, { temperature: 20 })];
+    const { container, rerender } = render(<StateHistoryChart data={rows} bounds={bounds} />);
+    const svg = container.querySelector("svg")!;
+    const axis = svg.querySelector("line")!;
+    const left = Number(axis.getAttribute("x1"));
+    const right = Number(axis.getAttribute("x2"));
+    const dots = [...svg.querySelectorAll("circle")];
+    expect(dots.map(dot => (Number(dot.getAttribute("cx")) - left) / (right - left))).toEqual([0.25, 0.75]);
+    const labels = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    expect(screen.getByText(labels.format(bounds.from))).toBeVisible();
+    expect(screen.getByText(labels.format(bounds.to))).toBeVisible();
+    for (const clientX of [left, (left + right) / 2, right]) {
+      hover(dots[0]);
+      expect(screen.getByText(clock(rows[0]))).toBeVisible();
+      fireEvent.mouseMove(svg, { clientX });
+      expect(screen.queryByText("temperature:")).not.toBeInTheDocument();
+    }
+    hover(dots[1]);
+    expect(screen.getByText("20.0")).toBeVisible();
+    rerender(<StateHistoryChart data={rows} bounds={{ from: NOW - 86_400_000, to: NOW }} />);
+    expect(screen.queryByText("temperature:")).not.toBeInTheDocument();
+  });
+
+  it("places an isolated sample near its real endpoint and distinguishes an empty window", () => {
+    const bounds = { from: NOW - 60 * 60_000, to: NOW };
+    const { container, rerender } = render(<StateHistoryChart data={[]} bounds={bounds} />);
+    expect(screen.getByText("No retained snapshots in this range")).toBeVisible();
+    rerender(<StateHistoryChart data={[sample(0, { status: "idle" })]} bounds={bounds} />);
+    expect(screen.getByText("No numeric readings in this range")).toBeVisible();
+    rerender(<StateHistoryChart data={[sample(0, { temperature: 4 })]} bounds={bounds} />);
+    const dot = container.querySelector("circle")!;
+    expect(dot.getAttribute("cx")).toBe(container.querySelector("line")!.getAttribute("x2"));
+    hover(dot);
+    expect(screen.getByText("4.0")).toBeVisible();
+  });
+
   it("only inspects the selected measurements, skipping unavailable fields", () => {
     const { container } = render(<StateHistoryChart fields={["humidity", "wind"]} data={[
       sample(120, { temperature: 34, humidity: 51.25 }),

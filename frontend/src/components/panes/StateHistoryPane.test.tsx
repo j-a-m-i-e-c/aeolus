@@ -27,8 +27,8 @@ vi.mock("../../lib/api-client", () => ({
 }));
 
 vi.mock("../StateHistoryChart", () => ({
-  StateHistoryChart: ({ data }: { data: unknown[] }) => (
-    <div data-testid="history-chart">points:{data.length}</div>
+  StateHistoryChart: ({ data, bounds }: { data: unknown[]; bounds?: { from: number; to: number } }) => (
+    <div data-testid="history-chart" data-from={bounds?.from} data-to={bounds?.to}>points:{data.length}</div>
   ),
 }));
 
@@ -51,8 +51,13 @@ function renderPane(config: PaneConfig = {}) {
   render(<StateHistoryPane config={config} />);
 }
 
-const first = [{ deviceId: "d1", state: { temp: 20 }, timestamp: 1 }];
-const second = [1, 2].map(timestamp => ({ deviceId: "d2", state: { humidity: 60 }, timestamp }));
+const NOW = Date.UTC(2026, 11, 22, 13);
+function windowFor(minutes: number) {
+  return { from: NOW - minutes * 60_000, to: NOW, rangeLimit: 500 };
+}
+
+const first = [{ deviceId: "d1", state: { temp: 20 }, timestamp: NOW }];
+const second = [1, 2].map(age => ({ deviceId: "d2", state: { humidity: 60 }, timestamp: NOW - age * 1000 }));
 
 function heldRequest() {
   let resolve!: (value: unknown) => void;
@@ -63,6 +68,7 @@ function heldRequest() {
 
 describe("StateHistoryPane", () => {
   beforeEach(() => {
+    vi.spyOn(Date, "now").mockReturnValue(NOW);
     Object.assign(deviceState, { devices: {} });
     mockFetchHistory.mockReset().mockResolvedValue([]);
     mockClearDevice.mockReset().mockResolvedValue({ success: true, deleted: 1 });
@@ -72,6 +78,7 @@ describe("StateHistoryPane", () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+    vi.restoreAllMocks();
   });
 
   it("prompts to select a device when none is available", () => {
@@ -90,10 +97,10 @@ describe("StateHistoryPane", () => {
   it("auto-selects the first device and loads its history", async () => {
     deviceState.devices = { d1: device({ id: "d1", name: "Thermostat" }) };
     mockFetchHistory.mockResolvedValue([
-      { deviceId: "d1", state: { temp: 20 }, timestamp: 1 },
+      { deviceId: "d1", state: { temp: 20 }, timestamp: NOW },
     ]);
     renderPane();
-    await waitFor(() => expect(mockFetchHistory).toHaveBeenCalledWith("d1", 60, expect.any(AbortSignal)));
+    await waitFor(() => expect(mockFetchHistory).toHaveBeenCalledWith("d1", windowFor(60), expect.any(AbortSignal)));
     expect(await screen.findByTestId("history-chart")).toHaveTextContent("points:1");
   });
 
@@ -118,7 +125,7 @@ describe("StateHistoryPane", () => {
     deviceState.devices = { d1: device(), d2: sensor };
     rerender(<StateHistoryPane config={config} />);
     await screen.findByText("points:0");
-    expect(mockFetchHistory).toHaveBeenLastCalledWith("d1", 60, expect.any(AbortSignal));
+    expect(mockFetchHistory).toHaveBeenLastCalledWith("d1", windowFor(60), expect.any(AbortSignal));
   });
 
   it("drops the previous chart when the pane is rebound in place", async () => {
@@ -129,7 +136,7 @@ describe("StateHistoryPane", () => {
     rerender(<StateHistoryPane config={{ deviceId: "d2", timeRange: "6h" }} />);
     expect(screen.queryByText("points:1")).not.toBeInTheDocument();
     await screen.findByText("points:2");
-    expect(mockFetchHistory).toHaveBeenLastCalledWith("d2", 100, expect.any(AbortSignal));
+    expect(mockFetchHistory).toHaveBeenLastCalledWith("d2", windowFor(360), expect.any(AbortSignal));
   });
 
   it.each(["d2", "missing"])("honours a binding to %s arriving with the first device list", async id => {
@@ -139,21 +146,84 @@ describe("StateHistoryPane", () => {
     const available = id === "d2";
     expect(screen.getByRole("combobox", { name: "History device" })).toHaveValue(available ? id : "");
     expect(mockFetchHistory).toHaveBeenCalledTimes(available ? 1 : 0);
-    if (available) expect(mockFetchHistory).toHaveBeenCalledWith("d2", 100, expect.any(AbortSignal));
+    if (available) expect(mockFetchHistory).toHaveBeenCalledWith("d2", windowFor(360), expect.any(AbortSignal));
   });
 
-  it("uses the configured time range to choose the fetch limit", async () => {
+  it("uses the full configured 24-hour interval", async () => {
     deviceState.devices = { d1: device({ id: "d1" }) };
     renderPane({ deviceId: "d1", timeRange: "24h" } as PaneConfig);
-    await waitFor(() => expect(mockFetchHistory).toHaveBeenCalledWith("d1", 200, expect.any(AbortSignal)));
+    await waitFor(() => expect(mockFetchHistory).toHaveBeenCalledWith("d1", windowFor(1440), expect.any(AbortSignal)));
   });
 
-  it("refetches with a new limit when the time range button changes", async () => {
+  it("refetches the selected interval when the time range button changes", async () => {
     deviceState.devices = { d1: device({ id: "d1" }) };
     renderPane({ deviceId: "d1" } as PaneConfig);
-    await waitFor(() => expect(mockFetchHistory).toHaveBeenCalledWith("d1", 60, expect.any(AbortSignal)));
+    await waitFor(() => expect(mockFetchHistory).toHaveBeenCalledWith("d1", windowFor(60), expect.any(AbortSignal)));
     fireEvent.click(screen.getByText("15m"));
-    await waitFor(() => expect(mockFetchHistory).toHaveBeenCalledWith("d1", 30, expect.any(AbortSignal)));
+    await waitFor(() => expect(mockFetchHistory).toHaveBeenCalledWith("d1", windowFor(15), expect.any(AbortSignal)));
+  });
+
+  it("keeps exact boundary readings but excludes stale and future samples", async () => {
+    deviceState.devices = { d1: device() };
+    const { from, to } = windowFor(15);
+    mockFetchHistory.mockResolvedValue([to + 1, to, from, from - 1].map(timestamp => ({ ...first[0], timestamp })));
+    renderPane({ deviceId: "d1", timeRange: "15m" });
+    const chart = await screen.findByText("points:2");
+    expect(chart).toHaveAttribute("data-from", String(from));
+    expect(chart).toHaveAttribute("data-to", String(to));
+    const summary = screen.getByText(/2 retained snapshots/);
+    expect([...summary.querySelectorAll("time")].map(t => t.dateTime)).toEqual(
+      [from, to].map(t => new Date(t).toISOString()),
+    );
+  });
+
+  it("keeps the previous axis until a refresh completes and ages offline readings out", async () => {
+    deviceState.devices = { d1: device() };
+    const pending = heldRequest();
+    mockFetchHistory.mockResolvedValueOnce(first).mockReturnValueOnce(pending.promise);
+    renderPane({ deviceId: "d1" });
+    const chart = await screen.findByText("points:1");
+    expect(screen.getByText(/1 retained snapshot/)).toBeVisible();
+    const later = NOW + 3_600_001;
+    vi.mocked(Date.now).mockReturnValue(later);
+    fireEvent.click(screen.getByTitle("Refresh"));
+    expect(chart).toHaveAttribute("data-to", String(NOW));
+    expect(mockFetchHistory).toHaveBeenLastCalledWith("d1", { from: NOW + 1, to: later, rangeLimit: 500 }, expect.any(AbortSignal));
+    await act(async () => pending.resolve([]));
+    expect(chart).toHaveAttribute("data-to", String(later));
+    expect(chart).toHaveTextContent("points:0");
+    expect(screen.queryByText(/retained snapshot/)).not.toBeInTheDocument();
+  });
+
+  it("moves the window on each poll and ignores a superseded response for the same range", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      deviceState.devices = { d1: device() };
+      const old = heldRequest();
+      mockFetchHistory.mockReturnValueOnce(old.promise).mockResolvedValueOnce(first);
+      renderPane({ deviceId: "d1" });
+      const signal = mockFetchHistory.mock.calls[0][2];
+      vi.mocked(Date.now).mockReturnValue(NOW + 30_000);
+      await act(async () => vi.advanceTimersByTimeAsync(30_000));
+      expect(signal.aborted).toBe(true);
+      const chart = screen.getByTestId("history-chart");
+      expect(chart).toHaveAttribute("data-to", String(NOW + 30_000));
+      await act(async () => old.resolve([]));
+      expect(chart).toHaveTextContent("points:1");
+      expect(chart).toHaveAttribute("data-from", String(NOW + 30_000 - 3_600_000));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds a dense response even from an older server and flags possible truncation", async () => {
+    deviceState.devices = { d1: device() };
+    mockFetchHistory.mockResolvedValue(Array.from({ length: 501 }, (_, i) => ({ ...first[0], timestamp: NOW - i * 5000 })));
+    renderPane({ deviceId: "d1" });
+    await screen.findByText("points:500");
+    const summary = screen.getByText(/500 retained snapshots/);
+    expect(summary).toHaveTextContent("Earlier snapshots may be omitted");
+    expect(summary.querySelector("time")?.dateTime).toBe(new Date(NOW - 499 * 5000).toISOString());
   });
 
   it.each(["success", "failure"])("ignores a delayed %s from the previous device", async (outcome) => {
@@ -249,7 +319,7 @@ describe("StateHistoryPane", () => {
   it("clears the selected device's history after confirmation", async () => {
     deviceState.devices = { d1: device({ id: "d1", name: "Thermostat" }) };
     mockFetchHistory.mockResolvedValue([
-      { deviceId: "d1", state: { temp: 20 }, timestamp: 1 },
+      { deviceId: "d1", state: { temp: 20 }, timestamp: NOW },
     ]);
     renderPane({ deviceId: "d1" } as PaneConfig);
     const clearBtn = await screen.findByTitle(/Clear history for/i);

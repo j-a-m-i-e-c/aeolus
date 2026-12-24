@@ -205,8 +205,16 @@ export interface HistoryEntry {
   timestamp: number;
 }
 
-export async function fetchDeviceHistory(deviceId: string, limit?: number, signal?: AbortSignal): Promise<HistoryEntry[]> {
-  const params = limit ? `?limit=${limit}` : '';
+export interface HistoryWindow {
+  from: number;
+  to: number;
+  rangeLimit: number;
+}
+
+export async function fetchDeviceHistory(deviceId: string, query?: number | HistoryWindow, signal?: AbortSignal): Promise<HistoryEntry[]> {
+  const params = typeof query === "object"
+    ? `?from=${query.from}&to=${query.to}&rangeLimit=${query.rangeLimit}`
+    : query ? `?limit=${query}` : "";
   return request<HistoryEntry[]>(`${devicePath(deviceId)}/history${params}`, { signal });
 }
 

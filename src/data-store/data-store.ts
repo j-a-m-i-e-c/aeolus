@@ -560,9 +560,9 @@ export class DataStore {
    * which is what makes SQLite take the remaining bare columns from the very row that
    * supplied the maximum.
    *
-   * Cost is one indexed scan of the matching rows with grouping in SQLite; only the
-   * survivors are serialised, so a dense collection is bounded by `maxPoints` in
-   * memory and JSON regardless of how much it holds.
+   * Group only row IDs and timestamps. For an untagged query SQLite can use the
+   * collection/time index without loading the JSON for every matching row. Fetch
+   * the chosen rows by primary key in the same statement and snapshot.
    */
   private sampleRange(
     whereStr: string,
@@ -578,11 +578,15 @@ export class DataStore {
     // integer is the bucket index; the offset is never negative because the range
     // start is either the caller's `from` (which the WHERE clause enforces) or the
     // smallest matching timestamp.
-    const sql = `SELECT id, collection, payload, tags, MAX(timestamp) as ts
-       FROM ds_records
-       WHERE ${whereStr}
-       GROUP BY CAST((timestamp - ?) / ? AS INTEGER)
-       ORDER BY ts DESC`;
+    const sql = `SELECT r.id, r.collection, r.payload, r.tags, sample.ts
+       FROM (
+         SELECT id, MAX(timestamp) AS ts
+         FROM ds_records
+         WHERE ${whereStr}
+         GROUP BY CAST((timestamp - ?) / ? AS INTEGER)
+       ) AS sample
+       JOIN ds_records AS r ON r.id = sample.id
+       ORDER BY sample.ts DESC`;
 
     const rows = this.db.prepare(sql).all(...whereParams, rangeFrom, bucketMs) as Array<{
       id: number;

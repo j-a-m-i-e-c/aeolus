@@ -45,6 +45,19 @@ validated and sanitized: QoS must be `0`/`1`/`2`, the acknowledgement response
 topic must be a concrete topic (no `+`/`#`), and unknown fields are dropped. A
 non-MQTT device returns `400`.
 
+### Device history reads
+
+`GET /api/devices/:id/history` returns retained snapshots newest first.
+Without a time range, `limit` defaults to 50 and is capped at 500.
+Supply both `from` and `to` in Unix milliseconds to include both endpoints.
+Range reads still return every matching snapshot unless you specify
+`rangeLimit`. The older `limit` parameter has no effect on a range.
+
+For example, `?from=1750000000000&to=1750000900000&rangeLimit=100` returns
+up to the newest 100 matching snapshots in that 15-minute interval.
+`rangeLimit` accepts positive integers up to an effective maximum of 500.
+It requires integer bounds with `from` no later than `to`.
+
 ### Device IDs in requests
 
 Pass the exact device ID from the registry to dashboard and SDK controls.
