@@ -823,13 +823,12 @@ export class CommandHistoryStore {
         timestamp: now,
         success: false,
         failureKind: "interrupted",
-        error: "Process restarted while the command was in flight; live confirmation wait was lost",
+        error: "Aeolus restarted with no final outcome recorded for this command",
         terminal: true,
-        // Says plainly that the outcome is unknown rather than negative: the
-        // physical command may well have taken effect, and nothing observed it.
+        // A live observation may have succeeded even if its history write failed.
         details: {
           reason:
-            "Aeolus restarted while this command was in flight, so its outcome was never observed. No command was replayed.",
+            "The final outcome was not recorded before restart. Aeolus did not replay the command.",
         },
       });
       reconciled += 1;

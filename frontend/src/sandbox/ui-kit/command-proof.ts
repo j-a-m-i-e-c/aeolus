@@ -85,6 +85,8 @@ export interface CommandProof {
   settled: boolean;
   /** True only when it satisfied its required tier. */
   proven: boolean;
+  /** What was last recorded before restart, only for interrupted commands. */
+  interruptionNote?: string;
   /** "Transfer Pump → Transfer Flow Meter", or just the actuator when nothing observed it. */
   chain: string;
   /** Exactly four stages, REQUESTED first. */
@@ -306,6 +308,7 @@ function unreachedLabel(stage: ProofStage, status: ProofStageStatus, ctx: ProofC
 // ── Status resolution ────────────────────────────────────────────────────────
 
 interface ProofContext {
+  interrupted: boolean;
   transportKind: string;
   targetDeviceName: string;
   observedDeviceName: string;
@@ -382,7 +385,10 @@ function resolveStages(
     }
 
     let status: ProofStageStatus;
-    if (failure && stage === failedStage) {
+    if (ctx.interrupted && required.get(stage)) {
+      // Restart closes the record without establishing which physical step failed.
+      status = "not-recorded";
+    } else if (failure && stage === failedStage) {
       status = "failed";
     } else if (failure && failedRank >= 0 && rank > failedRank) {
       // Everything past the break genuinely never came up.
@@ -420,13 +426,15 @@ export function commandProof(evidence: unknown): CommandProof | null {
   const requested = asText(record.requestedTier);
   const ceiling = asText(record.capabilityCeiling);
   const settled = toFiniteNumber(record.terminalAt) !== null;
-  const proven = settled && record.success === true;
+  const interrupted = settled && lifecycleState === "FAILED" && record.failureKind === "interrupted";
+  const proven = settled && !interrupted && record.success === true;
 
   const conditionText = describeCondition(record.conditionSpec);
   const targetDeviceName = asText(record.targetDeviceName);
   const observedDeviceName = asText(record.observedDeviceName);
 
   const ctx: ProofContext = {
+    interrupted,
     transportKind: asText(record.transportKind),
     targetDeviceName,
     observedDeviceName,
@@ -440,6 +448,9 @@ export function commandProof(evidence: unknown): CommandProof | null {
 
   const { reached, failure } = readTransitions(record);
   const stages = resolveStages(reached, failure, settled, ctx);
+  // Older restart reasons assert the outcome was never observed. Only the lack
+  // of a durable final outcome is known, even when an ACK was recorded.
+  const lastStage = interrupted ? stages.filter((stage) => stage.status === "reached").at(-1) : undefined;
 
   // A clamp is the ask exceeding what the DEVICE can prove, measured against the
   // recorded ceiling. Comparing the ask to the effective tier alone cannot tell "the
@@ -467,8 +478,13 @@ export function commandProof(evidence: unknown): CommandProof | null {
       ? "IN FLIGHT"
       : proven
         ? (TIER_HEADLINES[tier] ?? "PROVEN")
-        : (FAILURE_HEADLINES[lifecycleState] ?? "NOT PROVEN"),
-    mark: !settled ? "○" : proven ? "✓" : "✕",
+        : interrupted ? "INTERRUPTED" : (FAILURE_HEADLINES[lifecycleState] ?? "NOT PROVEN"),
+    mark: !settled ? "○" : proven ? "✓" : interrupted ? "?" : "✕",
+    ...(interrupted ? {
+      interruptionNote: "Final outcome unknown after restart." +
+        (lastStage ? ` Last recorded stage was ${lastStage.state}.` : "") +
+        " Check device state before retrying.",
+    } : {}),
     settled,
     proven,
     chain:
@@ -565,7 +581,7 @@ export function proofStageProps(stage: CommandProofStage): ProofStageVisual {
 
 /** Style for a {@link CommandProof} headline, matching the stage colours. */
 export function proofHeadlineProps(proof: CommandProof): Record<string, string | number> {
-  const color = !proof.settled
+  const color = !proof.settled || proof.interruptionNote
     ? tokens.color.warning
     : proof.proven
       ? tokens.color.success

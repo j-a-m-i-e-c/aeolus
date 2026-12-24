@@ -96,7 +96,7 @@ function GroupMember({ proof, expanded }: { proof: CommandProof; expanded: boole
       {/* Why this command stopped where it did. Shown unexpanded as well: a member
           that proved less than the one above it should say so without the reader
           having to open anything, or the group reads as an unexplained inconsistency. */}
-      {!expanded && proof.settled && !proof.proven && (
+      {!expanded && proof.settled && !proof.proven && !proof.interruptionNote && (
         <div style={{ color: tokens.color.textMuted, fontSize: 10, marginTop: 2 }}>
           {proof.stages.find((stage) => stage.status === "failed")?.label ?? ""}
         </div>
@@ -110,6 +110,12 @@ function GroupMember({ proof, expanded }: { proof: CommandProof; expanded: boole
                 stage.status === "unavailable" ||
                 stage.status === "not-required"),
           )?.label ?? ""}
+        </div>
+      )}
+
+      {proof.interruptionNote && (
+        <div style={{ color: tokens.color.warning, fontSize: 10.5, marginTop: 3 }}>
+          {proof.interruptionNote}
         </div>
       )}
 
@@ -200,7 +206,7 @@ export function CommandExecutionCard({
             fontWeight: 850,
             letterSpacing: ".08em",
             whiteSpace: "nowrap",
-            color: !group.settled
+            color: !group.settled || group.mark === "?"
               ? tokens.color.warning
               : group.proven
                 ? tokens.color.success

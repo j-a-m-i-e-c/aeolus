@@ -205,6 +205,42 @@ describe("CommandProofCard", () => {
     expect(screen.getByText(/Asked for observed/)).toBeInTheDocument();
   });
 
+  it.each(["REQUESTED", "DISPATCHED", "ACKNOWLEDGED"])(
+    "shows an unknown outcome after restart at %s without inventing a failed stage",
+    (lastStage) => {
+      const stages = observedEvidence().transitions;
+      const evidence = observedEvidence({
+        lifecycleState: "FAILED", success: false, failureKind: "interrupted",
+        transitions: [
+          ...stages.slice(0, stages.findIndex((entry) => entry.toState === lastStage) + 1),
+          transition("FAILED", 2_400, { reason: "Its outcome was never observed." }),
+        ],
+      });
+
+      render(<CommandProofCard evidence={evidence} />);
+      expect(screen.getByText("? INTERRUPTED")).toBeInTheDocument();
+      expect(screen.getByText(/Final outcome unknown after restart/)).toHaveTextContent(
+        `Last recorded stage was ${lastStage}. Check device state before retrying.`,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "View proof" }));
+      expect(screen.getAllByText("Not recorded for this command").length).toBeGreaterThan(0);
+      expect(screen.queryByText(/Dispatch failed|Never proven|never observed|Waiting for/)).toBeNull();
+      if (lastStage === "ACKNOWLEDGED") {
+        expect(screen.getByText("Transfer Pump acknowledged the command")).toBeInTheDocument();
+      }
+    },
+  );
+
+  it("does not infer a stage from a restart record with no transition history", () => {
+    const record = observedEvidence({
+      lifecycleState: "FAILED", success: false, failureKind: "interrupted", transitions: [],
+    });
+    render(<CommandProofCard evidence={commandProof(record)} />);
+    expect(screen.getByText(/Final outcome unknown after restart/)).toBeInTheDocument();
+    expect(screen.queryByText(/Last recorded stage/)).toBeNull();
+  });
+
   it("reports where proof stopped on a failure", () => {
     render(
       <CommandProofCard

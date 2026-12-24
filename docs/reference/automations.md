@@ -466,12 +466,18 @@ Completion of the configured wait is recorded by the durable `terminal_at` colum
 
 ### Restart semantics (no physical replay)
 
-`PendingCommandTracker` is in-memory, so a restart loses live confirmation
-waits. At startup Aeolus reconciles any command record whose configured completion wait was still unresolved
-(`terminal_at IS NULL`): it becomes lifecycle-final `FAILED` with failure reason
-`interrupted` and a matching transition row. Aeolus never re-dispatches or
-replays a physical command after a restart — reconciliation only corrects the
-audit trail. Reconciliation is idempotent.
+`PendingCommandTracker` keeps live confirmation waits in memory. At startup
+Aeolus closes every unfinished record (`terminal_at IS NULL`) with
+`lifecycleState: "FAILED"` and `failureKind: "interrupted"`. It preserves
+the earlier transitions and appends one restart entry. Repeating startup
+adds no further entries to a closed record.
+
+The command inspector shows **Interrupted** with the last recorded stage
+when available. The final physical outcome is unknown. For example, a pump
+may have acknowledged a start command and a flow meter may have reported
+flow, but the final history write could have failed. The saved acknowledgement
+still stands. Aeolus never replays a physical command during recovery.
+Check the device or an independent measurement before deciding to retry.
 
 ## Automation events
 
