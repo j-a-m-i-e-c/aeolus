@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { useAuthStore } from "./auth-store";
 import {
-  acceptsRecord, insertChartPoint, insertRecord, liveQuery, mergeEntries, mergeRecords,
+  acceptsRecord, insertChartPoint, insertRecord, liveQuery, mergeEntries, mergeRecords, withBucketCount,
 } from "./data-store-snapshot";
 import { API_URL } from "../lib/env";
 import { authFetch } from "../lib/auth-fetch";
@@ -146,7 +146,8 @@ interface DataStoreState {
   // Bounded live arrivals during each snapshot, independent of the previous query.
   tableArrivals: DataRecord[];
   chartArrivals: DataRecord[];
-  changedKeys: Set<string> | null;
+  changedKeys: Map<string, number> | null;
+  removedDuringList: Set<string> | null;
 
   // Config & status
   config: DataStoreConfig | null;
@@ -236,6 +237,7 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   // Initial state
   ...resetCollection({}),
   changedKeys: null,
+  removedDuringList: null,
   config: null,
   enabled: false,
   stats: null,
@@ -261,12 +263,21 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   },
 
   fetchCollections: async () => {
-    const current = beginRead("collections");
+    const current = beginRead("collections", { removedDuringList: new Set() });
     try {
       const collections = await request<CollectionMetadata[]>("/api/data-store/collections");
-      if (current()) set({ collections });
+      if (!current()) return;
+      // A deletion can race the very first list read. Discard just those
+      // names, keeping the other collections even if the response is older.
+      const removed = get().removedDuringList;
+      set({
+        collections: removed?.size ? collections.filter(c => !removed.has(c.name)) : collections,
+        removedDuringList: null,
+      });
     } catch (err) {
-      if (current()) console.warn("[data-store-store] Failed to fetch collections:", err);
+      if (!current()) return;
+      set({ removedDuringList: null });
+      console.warn("[data-store-store] Failed to fetch collections:", err);
     }
   },
 
@@ -333,15 +344,19 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   fetchSharedStateEntries: async (bucket) => {
     const selected = get().selectedSharedStateBucket;
     if (selected !== null && selected !== bucket) return;
-    const current = beginRead("entries", { changedKeys: new Set() });
+    const current = beginRead("entries", { changedKeys: new Map() });
     try {
       const sharedStateEntries = await request<SharedStateEntry[]>(
         `/api/shared-state/${encodeURIComponent(bucket)}`,
       );
       if (!current()) return;
-      const { changedKeys, sharedStateEntries: live } = get();
+      const { changedKeys, sharedStateEntries: live, sharedStateBuckets } = get();
+      const entries = changedKeys ? mergeEntries(sharedStateEntries, live, changedKeys) : sharedStateEntries;
       set({
-        sharedStateEntries: changedKeys ? mergeEntries(sharedStateEntries, live, changedKeys) : sharedStateEntries,
+        sharedStateEntries: entries,
+        sharedStateBuckets: changedKeys?.size
+          ? withBucketCount(sharedStateBuckets, bucket, entries.length)
+          : sharedStateBuckets,
         changedKeys: null,
       });
     } catch (err) {
@@ -417,7 +432,7 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
       }
 
       const changedKeys = isExpanded && prev.changedKeys
-        ? new Set(prev.changedKeys).add(key)
+        ? new Map(prev.changedKeys).set(key, timestamp)
         : prev.changedKeys;
       return { sharedStateEntries, sharedStateBuckets, changedKeys };
     });
@@ -490,13 +505,12 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
     set((prev) => {
       const latestRecordByCollection = { ...prev.latestRecordByCollection };
       delete latestRecordByCollection[name];
-      const reads = { ...prev.reads, collections: undefined };
       return {
         collections: prev.collections.filter((c) => c.name !== name),
         latestRecordByCollection,
-        reads,
+        removedDuringList: prev.removedDuringList ? new Set(prev.removedDuringList).add(name) : null,
         ...(prev.selectedCollection === name
-          ? { selectedCollection: null, ...resetCollection(reads) }
+          ? { selectedCollection: null, ...resetCollection(prev.reads) }
           : {}),
       };
     });

@@ -1,5 +1,5 @@
 // Merge an HTTP snapshot with changes delivered over the socket since that read began.
-import type { DataRecord, QueryOptions, RangeSampling, SharedStateEntry } from "./data-store-store";
+import type { DataRecord, QueryOptions, RangeSampling, SharedStateBucket, SharedStateEntry } from "./data-store-store";
 
 interface Snapshot {
   records: DataRecord[];
@@ -31,17 +31,28 @@ export function mergeRecords(snapshot: Snapshot, live: DataRecord[], bound: numb
 export function mergeEntries(
   snapshot: SharedStateEntry[],
   live: SharedStateEntry[],
-  changed: Set<string>,
+  changed: ReadonlyMap<string, number>,
 ): SharedStateEntry[] {
   if (!changed.size) return snapshot;
   const merged = new Map(snapshot.map((row) => [row.key, row]));
   const current = new Map(live.map((row) => [row.key, row]));
-  for (const key of changed) {
+  for (const [key, timestamp] of changed) {
+    // A delete can precede a recreation already present in the snapshot.
+    if ((merged.get(key)?.updatedAt ?? 0) > timestamp) continue;
     const row = current.get(key);
-    if (!row) merged.delete(key);
-    else if (row.updatedAt >= (merged.get(key)?.updatedAt ?? 0)) merged.set(key, row);
+    if (row) merged.set(key, row);
+    else merged.delete(key);
   }
   return [...merged.values()].sort((a, b) => a.key.localeCompare(b.key));
+}
+
+/** The expanded bucket response contains every key, including concurrent edits after merging. */
+export function withBucketCount(
+  buckets: SharedStateBucket[], bucket: string, keyCount: number,
+): SharedStateBucket[] {
+  const others = buckets.filter(item => item.bucket !== bucket);
+  if (!keyCount) return others;
+  return [...others, { bucket, keyCount }].sort((a, b) => a.bucket.localeCompare(b.bucket));
 }
 
 /** Add one live row in timestamp order. A device can backfill an older reading. */

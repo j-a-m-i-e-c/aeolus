@@ -311,3 +311,45 @@ it("invalidates an old scope's outstanding config and entries on an in-place gro
   await Promise.all(pending);
   expect(state()).toMatchObject({ config: { enabled: false }, selectedSharedStateBucket: null, sharedStateEntries: [] });
 });
+
+it.each([true, false])("retains unrelated collections during deletion (snapshot includes removed name: %s)", async (included) => {
+  const reply = deferredResponse();
+  const pending = state().fetchCollections();
+  state().removeCollection("removed");
+  reply(included ? [{ name: "removed" }, { name: "kept" }] : [{ name: "kept" }]);
+  await pending;
+  expect(state().collections.map(c => c.name)).toEqual(["kept"]);
+
+  // A later read may legitimately include a newly created collection of the same name.
+  const refreshed = deferredResponse();
+  const next = state().fetchCollections();
+  refreshed([{ name: "kept" }, { name: "removed" }]);
+  await next;
+  expect(state().collections.map(c => c.name)).toEqual(["kept", "removed"]);
+});
+
+it("counts a live edit of an existing key once when the expanded bucket loads", async () => {
+  useDataStoreStore.setState({ sharedStateBuckets: [{ bucket: "b", keyCount: 1 }] });
+  state().selectSharedStateBucket("b");
+  const reply = deferredResponse();
+  const pending = state().fetchSharedStateEntries("b");
+  state().applySharedStateChange({ bucket: "b", key: "k", deleted: false, value: 3, timestamp: 3 });
+  reply([entry("k", 1)]);
+  await pending;
+  expect(state().sharedStateEntries).toEqual([entry("k", 3)]);
+  expect(state().sharedStateBuckets).toEqual([{ bucket: "b", keyCount: 1 }]);
+  state().applySharedStateChange({ bucket: "b", key: "k", deleted: true, timestamp: 4 });
+  expect(state().sharedStateBuckets).toEqual([]);
+});
+
+it("keeps a recreated key in a snapshot newer than a buffered deletion", async () => {
+  useDataStoreStore.setState({ sharedStateBuckets: [{ bucket: "b", keyCount: 1 }] });
+  state().selectSharedStateBucket("b");
+  const reply = deferredResponse();
+  const pending = state().fetchSharedStateEntries("b");
+  state().applySharedStateChange({ bucket: "b", key: "k", deleted: true, timestamp: 3 });
+  reply([entry("k", 4)]);
+  await pending;
+  expect(state().sharedStateEntries).toEqual([entry("k", 4)]);
+  expect(state().sharedStateBuckets).toEqual([{ bucket: "b", keyCount: 1 }]);
+});
