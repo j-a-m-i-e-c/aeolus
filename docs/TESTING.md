@@ -167,7 +167,7 @@ pattern with `src/` would silently leave the group empty.
 | `src/data-store/` | 80% | global | global |
 | `src/automations/` | 50% | global | global |
 
-The automation line threshold is lower because broad coverage instrumentation excludes the native isolate boundary. The surrounding runtime and lifecycle are tested normally, while a focused Linux integration test executes a real `isolated-vm` Sandbox without relying on coverage instrumentation.
+The automation minimum applies to the directory as a whole. It includes the TypeScript host code in `sandbox.ts`. Native `isolated-vm` internals are outside the TypeScript report. Linux CI exercises the real isolate, and local tests that need the native module can skip when it is unavailable.
 
 Frontend thresholds from `frontend/vite.config.ts` are 90% for lines, statements,
 functions and branches. The aggregate includes Data Store management and charts,
