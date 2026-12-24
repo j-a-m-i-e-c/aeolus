@@ -71,7 +71,7 @@ describe("ActionRouter", () => {
     instances = new Map();
     deviceRegistry = {
       getById: vi.fn(), getRegistration: vi.fn().mockReturnValue(Symbol()),
-      watchRegistrations: () => ({ changed: () => false, stop: vi.fn() }),
+      watchRegistrations: () => ({ changed: () => false, observed: () => false, stop: vi.fn() }),
     };
     connectorRegistry = { getModule: vi.fn().mockReturnValue(null) };
     emitDeviceEvent = vi.fn();
@@ -459,7 +459,7 @@ describe("ActionRouter", () => {
       expect(result.success).toBe(true);
       expect(emitDeviceEvent).toHaveBeenCalledWith(expect.objectContaining({
         state: expect.objectContaining({ on: false }),
-      }));
+      }), "optimistic");
     });
 
     it("emits optimistic state with merged params for non-toggle", async () => {
@@ -478,7 +478,7 @@ describe("ActionRouter", () => {
       expect(result.success).toBe(true);
       expect(emitDeviceEvent).toHaveBeenCalledWith(expect.objectContaining({
         state: expect.objectContaining({ brightness: 80 }),
-      }));
+      }), "optimistic");
     });
 
     it("handles delete action — removes device from registry", async () => {
@@ -576,7 +576,7 @@ describe("ActionRouter", () => {
       expect(router.getActionCatalog(device.id)).toContainEqual(expect.objectContaining({ type: "toggle" }));
       const result = await router.executeAction(device.id, { type: "toggle", deviceId: device.id, params: {} });
       expect(result).toEqual({ success: true });
-      expect(emitDeviceEvent).toHaveBeenCalledWith(expect.objectContaining({ state: { on: true } }));
+      expect(emitDeviceEvent).toHaveBeenCalledWith(expect.objectContaining({ state: { on: true } }), "optimistic");
       expect(device.state.on).toBe(false);
     });
 

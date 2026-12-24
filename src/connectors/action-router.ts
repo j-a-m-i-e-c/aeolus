@@ -10,6 +10,11 @@ import type { MqttService } from "../mqtt/mqtt-service.js";
 import type { ManagedInstance } from "./connector-manager.js";
 import logger from "../logger.js";
 
+function isOlderReading(inventory: number, current: number): boolean {
+  // A connector may report zero when the time of observation is unknown.
+  return Number.isFinite(inventory) && Number.isFinite(current) && inventory > 0 && inventory < current;
+}
+
 /**
  * Routes device actions to the correct connector and performs pre-flight
  * validation against each device's resolved Action_Catalog.
@@ -26,7 +31,7 @@ export class ActionRouter {
     private readonly instances: Map<string, ManagedInstance>,
     private readonly deviceRegistry: DeviceRegistry,
     private readonly registry: ConnectorRegistry,
-    private readonly emitDeviceEvent: (device: Device) => void,
+    private readonly emitDeviceEvent: (device: Device, source: "inventory" | "optimistic") => void,
   ) {}
 
   /**
@@ -70,10 +75,13 @@ export class ActionRouter {
         if (watch.changed(device.id)) continue;
         const current = this.deviceRegistry.getById(device.id);
         if (current && this.resolveOwningInstance(current) !== instance) continue;
+        // Filter before publishing. Undoing a stale registry write afterwards
+        // would still let the event reach automations.
+        if (current && watch.observed(device.id) && isOlderReading(device.lastSeen, current.lastSeen)) continue;
         // Keep legacy registrations stable, including the rename target. A
         // newly discovered device must be attributed to the discovering owner.
         const connectorInstanceId = current ? current.connectorInstanceId : instance.record.id;
-        this.emitDeviceEvent({ ...device, connectorInstanceId });
+        this.emitDeviceEvent({ ...device, connectorInstanceId }, "inventory");
       }
     } catch {
       // Optional inventory refresh cannot undo a successful rename.
@@ -197,7 +205,7 @@ export class ActionRouter {
             ...current,
             state: updatedState,
             lastSeen: Date.now(),
-          });
+          }, "optimistic");
 
           logger.debug(
             { deviceId, actionType: action.type, integration: device.integration },
