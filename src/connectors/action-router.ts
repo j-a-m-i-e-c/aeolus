@@ -57,6 +57,33 @@ export class ActionRouter {
     return undefined;
   }
 
+  private async refreshAfterRename(instance: ManagedInstance, stillCurrent: () => boolean): Promise<void> {
+    const { signal } = instance.poll.abort;
+    const watch = this.deviceRegistry.watchRegistrations();
+    // Stop tracking on disable even if a third-party discovery never settles.
+    signal.addEventListener("abort", watch.stop, { once: true });
+    try {
+      const discovered = await instance.connector.discoverDevices(signal);
+      for (const device of discovered) {
+        if (signal.aborted || !stillCurrent()) break;
+        // Recheck for every entry. Event listeners can change the next device.
+        if (watch.changed(device.id)) continue;
+        const current = this.deviceRegistry.getById(device.id);
+        if (current && this.resolveOwningInstance(current) !== instance) continue;
+        // Keep legacy registrations stable, including the rename target. A
+        // newly discovered device must be attributed to the discovering owner.
+        const connectorInstanceId = current ? current.connectorInstanceId : instance.record.id;
+        this.emitDeviceEvent({ ...device, connectorInstanceId });
+      }
+    } catch {
+      // Optional inventory refresh cannot undo a successful rename.
+      logger.warn({ instanceId: instance.record.id }, "Re-discovery after rename failed");
+    } finally {
+      signal.removeEventListener("abort", watch.stop);
+      watch.stop();
+    }
+  }
+
   /**
    * Route an action to the correct connector based on the device's integration field.
    *
@@ -152,15 +179,7 @@ export class ActionRouter {
           }
 
           if (action.type === "rename") {
-            try {
-              const discovered = await instance.connector.discoverDevices();
-              for (const d of discovered) {
-                if (!stillCurrent()) break;
-                this.emitDeviceEvent(d);
-              }
-            } catch (err) {
-              logger.warn({ error: (err as Error).message }, "Re-discovery after rename failed");
-            }
+            await this.refreshAfterRename(instance, stillCurrent);
             return { success: true };
           }
 

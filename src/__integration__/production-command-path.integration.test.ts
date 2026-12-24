@@ -537,6 +537,74 @@ describe("Production command-path composition (integration)", () => {
       });
     });
 
+    it.each(["removed", "replaced", "transferred", "newly registered", "transient"])(
+      "skips a %s sibling in a delayed rename inventory but publishes current devices",
+      async change => {
+        const owner = manager.getConnectorInstance(hueId)!;
+        const target = { ...registry.getById("dev-hue")!, connectorInstanceId: hueId };
+        const sibling = { ...target, id: "second-light", state: { brightness: 20 } };
+        const unchanged = { ...target, id: "third-light" };
+        registry.registerDevice(target);
+        registry.registerDevice(unchanged);
+        if (change !== "newly registered" && change !== "transient") registry.registerDevice(sibling);
+
+        const started = gate();
+        const finish = gate();
+        vi.mocked(owner.discoverDevices).mockImplementationOnce(async () => {
+          started.release();
+          await finish.promise;
+          return [sibling, target, unchanged, { ...target, id: "new-light" }];
+        });
+        const issued = manager.executeAction(target.id, { type: "rename", deviceId: target.id, params: { name: "Study" } });
+        await started.promise;
+        if (change === "removed" || change === "replaced") registry.remove(sibling.id);
+        if (change !== "removed") {
+          registry.registerDevice({
+            ...sibling, state: { brightness: 85 },
+            connectorInstanceId: change === "transferred" ? await manager.enable("hue", {}) : hueId,
+          });
+        }
+        if (change === "transient") registry.remove(sibling.id);
+        const current = registry.getById(sibling.id);
+
+        const published: string[] = [];
+        eventBus.on(DEVICE_STATE_CHANGE, event => published.push(event.deviceId));
+        finish.release();
+        expect(await issued).toMatchObject({ success: true });
+        expect(registry.getById(sibling.id)).toBe(current);
+        expect(published).toEqual([target.id, unchanged.id, "new-light"]);
+      },
+    );
+
+    it("rechecks siblings after synchronous events and preserves legacy target ownership", async () => {
+      const owner = manager.getConnectorInstance(hueId)!;
+      const target = registry.getById("dev-hue")!;
+      const sibling = { ...target, id: "second-light" };
+      const other = await manager.enable("hue", {});
+      const foreign = { ...target, id: "foreign", connectorInstanceId: other };
+      registry.registerDevice(sibling);
+      registry.registerDevice(foreign);
+      vi.mocked(owner.discoverDevices).mockResolvedValueOnce([
+        target, sibling, { ...foreign, connectorInstanceId: hueId },
+        { ...target, id: "new-light", connectorInstanceId: other },
+      ]);
+      const published: string[] = [];
+      eventBus.on(DEVICE_STATE_CHANGE, event => {
+        published.push(event.deviceId);
+        if (event.deviceId === target.id) registry.remove(sibling.id);
+      });
+      const issued = manager.executeAction(target.id, { type: "rename", deviceId: target.id, params: { name: "Study" } });
+      expect(await issued).toMatchObject({ success: true });
+      expect(published).toEqual([target.id, "new-light"]);
+      expect(registry.getById(target.id)?.connectorInstanceId).toBeUndefined();
+      expect(registry.getById(sibling.id)).toBeUndefined();
+      expect(registry.getById(foreign.id)).toBe(foreign);
+      expect(registry.getById("new-light")?.connectorInstanceId).toBe(hueId);
+      await manager.disable(hueId);
+      expect(registry.getById("new-light")).toBeUndefined();
+      expect(registry.getById(foreign.id)).toBe(foreign);
+    });
+
     it.each(["delete", "toggle"])("still applies %s across ordinary telemetry without reverting other fields", async type => {
       const owner = manager.getConnectorInstance(hueId)!;
       const finish = gate();

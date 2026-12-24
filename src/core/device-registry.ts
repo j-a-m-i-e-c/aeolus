@@ -72,6 +72,7 @@ export class DeviceRegistry {
   // In-memory identities follow registrations, not telemetry snapshots. A
   // remove/re-discover cycle can reuse the same id, name and connector.
   private readonly registrations = new Map<string, symbol>();
+  private readonly registrationWatches = new Set<Set<string>>();
   /** Exact MQTT state topic → device ID. Unlike the legacy slug, this is lossless. */
   private mqttDeviceIdsByTopic = new Map<string, string>();
   private db: DatabaseType;
@@ -103,7 +104,7 @@ export class DeviceRegistry {
           };
         }
         this.devices.set(device.id, device);
-        this.registrations.set(device.id, Symbol());
+        this.changeRegistration(device.id, true);
         if (device.integration === "mqtt" && device.topic) {
           this.mqttDeviceIdsByTopic.set(device.topic, device.id);
         }
@@ -124,6 +125,26 @@ export class DeviceRegistry {
   /** Compare across an await before applying a result to the current registration. */
   getRegistration(id: string): symbol | undefined {
     return this.registrations.get(id);
+  }
+
+  /**
+   * An outstanding full inventory does not yet know the ids it will return.
+   * Track only changed registrations, including devices added and then removed
+   * in the same interval. Ordinary telemetry leaves the registration intact.
+   */
+  watchRegistrations() {
+    const changed = new Set<string>();
+    this.registrationWatches.add(changed);
+    return {
+      changed: (id: string) => changed.has(id),
+      stop: () => { this.registrationWatches.delete(changed); },
+    };
+  }
+
+  private changeRegistration(id: string, present: boolean): void {
+    if (present) this.registrations.set(id, Symbol());
+    else this.registrations.delete(id);
+    for (const watch of this.registrationWatches) watch.add(id);
   }
 
   /** Return the MQTT device registered for this exact state topic, if any. */
@@ -193,7 +214,7 @@ export class DeviceRegistry {
 
     this.devices.set(device.id, device);
     if (!existing || existing.connectorInstanceId !== device.connectorInstanceId) {
-      this.registrations.set(device.id, Symbol());
+      this.changeRegistration(device.id, true);
     }
     if (device.integration === "mqtt" && device.topic) {
       this.mqttDeviceIdsByTopic.set(device.topic, device.id);
@@ -225,7 +246,7 @@ export class DeviceRegistry {
     })();
 
     this.devices.delete(id);
-    this.registrations.delete(id);
+    this.changeRegistration(id, false);
     if (device.integration === "mqtt" && device.topic) {
       this.mqttDeviceIdsByTopic.delete(device.topic);
     }
@@ -236,7 +257,7 @@ export class DeviceRegistry {
   registerDevice(device: Device): void {
     this.persistNow(device);
     this.devices.set(device.id, device);
-    this.registrations.set(device.id, Symbol());
+    this.changeRegistration(device.id, true);
     if (device.integration === "mqtt" && device.topic) {
       this.mqttDeviceIdsByTopic.set(device.topic, device.id);
     }
