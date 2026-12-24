@@ -12,6 +12,13 @@ import { authFetch } from "../lib/auth-fetch";
 
 const mockAuthFetch = vi.mocked(authFetch);
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
+
 describe("metrics-store", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -90,6 +97,94 @@ describe("metrics-store", () => {
 
       expect(useMetricsStore.getState().error).toBeNull();
     });
+  });
+
+  it.each(["success", "refusal", "rejection"])("ignores a late %s after a newer summary", async outcome => {
+    const stale = deferred<Response>();
+    const current = { ...mockSummary, devices: { registeredCount: 42 } };
+    mockAuthFetch.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(Response.json(current));
+    const first = useMetricsStore.getState().fetchSummary();
+    await useMetricsStore.getState().fetchSummary();
+    const updated = useMetricsStore.getState().lastUpdated;
+    await vi.advanceTimersByTimeAsync(1000);
+    if (outcome === "rejection") stale.reject(new Error("late"));
+    else stale.resolve(Response.json(mockSummary, { status: outcome === "refusal" ? 503 : 200 }));
+    await first;
+    expect(useMetricsStore.getState()).toMatchObject({
+      summary: current, error: null, loading: false, lastUpdated: updated,
+    });
+  });
+
+  it("does not let a late body publish after its pane closes", async () => {
+    const body = deferred<typeof mockSummary>();
+    const reading = deferred<void>();
+    const response = Response.json({});
+    vi.spyOn(response, "json").mockImplementation(() => {
+      reading.resolve();
+      return body.promise;
+    });
+    mockAuthFetch.mockResolvedValueOnce(response);
+    useMetricsStore.getState().startPolling();
+    await reading.promise;
+    useMetricsStore.getState().stopPolling();
+    expect(vi.getTimerCount()).toBe(0);
+    body.resolve(mockSummary);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useMetricsStore.getState()).toMatchObject({
+      summary: null, lastUpdated: null, loading: false, error: null,
+    });
+  });
+
+  it("allows a slow poll to finish without starting a competing request", async () => {
+    const slow = deferred<Response>();
+    mockAuthFetch.mockReturnValueOnce(slow.promise);
+    useMetricsStore.getState().startPolling();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+    slow.resolve(Response.json(mockSummary));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useMetricsStore.getState().summary).toEqual(mockSummary);
+  });
+
+  it("recovers after a stalled read and ignores its eventual completion", async () => {
+    const stalled = deferred<Response>();
+    mockAuthFetch.mockReturnValueOnce(stalled.promise).mockImplementation(async () => Response.json(mockSummary));
+    useMetricsStore.getState().startPolling();
+    const signal = mockAuthFetch.mock.calls[0][1]?.signal;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(signal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(useMetricsStore.getState().summary).toEqual(mockSummary);
+    stalled.resolve(Response.json({ ...mockSummary, devices: { registeredCount: 0 } }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useMetricsStore.getState().summary).toEqual(mockSummary);
+  });
+
+  it("keeps the last usable reading when a response would break a card", async () => {
+    mockAuthFetch.mockResolvedValueOnce(Response.json(mockSummary))
+      .mockResolvedValueOnce(Response.json({ ...mockSummary, mqtt: { connected: true } }));
+    await useMetricsStore.getState().fetchSummary();
+    await useMetricsStore.getState().fetchSummary();
+    expect(useMetricsStore.getState().error).toBeTruthy();
+    expect(useMetricsStore.getState().summary).toEqual(mockSummary);
+  });
+
+  it("shares one timer and keeps it until the last pane closes", async () => {
+    mockAuthFetch.mockImplementation(async () => Response.json(mockSummary));
+    const { startPolling, stopPolling } = useMetricsStore.getState();
+    startPolling();
+    startPolling();
+    try {
+      expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      stopPolling();
+    }
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(mockAuthFetch).toHaveBeenCalledTimes(3);
+    stopPolling();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(mockAuthFetch).toHaveBeenCalledTimes(3);
+    expect(useMetricsStore.getState().summary).toBeNull();
   });
 
   describe("startPolling", () => {

@@ -54,6 +54,7 @@ describe("metrics history observations", () => {
     }));
     await mount(url => rows(url.includes("system") ? records : []));
     const memory = card("Memory Usage");
+    expect(within(memory).getByText("120 MiB")).toBeInTheDocument();
     const plot = within(memory).getByRole("img", { name: /21 samples · 10 min span/ });
     expect(endpoints("Memory Usage")).toEqual([now - 60 * minute, now]);
     // 300px SVG with 12px side margins. Each measured time has its own mark.

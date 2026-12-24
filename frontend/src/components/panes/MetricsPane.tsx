@@ -44,7 +44,7 @@ function SkeletonCard() {
 }
 
 export function MetricsPane({ config: _config, paneId: _paneId }: Props) {
-  const { summary, loading, error, startPolling, stopPolling } = useMetricsStore();
+  const { summary, loading, error, lastUpdated, startPolling, stopPolling } = useMetricsStore();
 
   useEffect(() => {
     startPolling();
@@ -78,6 +78,12 @@ export function MetricsPane({ config: _config, paneId: _paneId }: Props) {
 
   return (
     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 p-4">
+      {error && (
+        <p role="status" className="col-span-full text-sm text-amber-300">
+          Refresh failed. Showing the last successful reading{lastUpdated != null && ` from ${new Date(lastUpdated).toLocaleString()}`}.
+        </p>
+      )}
+      <p className="col-span-full text-sm text-[#9AA6B2]">Rates are averages since the server started.</p>
       <MetricCard
         label="MQTT Messages/sec"
         value={summary.mqtt.messagesReceivedRate.toFixed(1)}
@@ -112,7 +118,7 @@ export function MetricsPane({ config: _config, paneId: _paneId }: Props) {
       />
       <MetricCard
         label="Memory"
-        value={`${summary.system.memoryUsageMb.toFixed(1)} MB`}
+        value={`${summary.system.memoryUsageMb.toFixed(1)} MiB`}
       />
     </div>
   );

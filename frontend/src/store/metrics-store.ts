@@ -40,7 +40,19 @@ export interface MetricsState {
   stopPolling(): void;
 }
 
-let pollingIntervalId: ReturnType<typeof setInterval> | null = null;
+let pollingIntervalId: ReturnType<typeof setInterval> | undefined;
+let readers = 0;
+let current: AbortController | undefined;
+
+function isSummary(value: unknown): value is MetricsSummary {
+  if (typeof value !== "object" || !value) return false;
+  const { mqtt, devices, automations, websocket, system } = value as Partial<MetricsSummary>;
+  return typeof mqtt?.connected === "boolean" && [
+    mqtt.messagesReceivedRate, mqtt.messagesPublishedRate, devices?.registeredCount,
+    automations?.executionRate, automations?.activeRules, automations?.errorRate,
+    websocket?.activeConnections, system?.uptimeSeconds, system?.memoryUsageMb, system?.eventLoopLagMs,
+  ].every(Number.isFinite);
+}
 
 export const useMetricsStore = create<MetricsState>((set, get) => ({
   summary: null,
@@ -49,40 +61,59 @@ export const useMetricsStore = create<MetricsState>((set, get) => ({
   lastUpdated: null,
 
   fetchSummary: async () => {
+    current?.abort();
+    const request = new AbortController();
+    current = request;
+    const { signal } = request;
     set({ loading: true });
+    // Let a slow read finish across a tick, but a hung response must not
+    // stop the live pane from trying again indefinitely.
+    const deadline = setTimeout(() => {
+      if (signal.aborted) return;
+      request.abort();
+      set({ loading: false, error: "Metrics request timed out" });
+    }, 2 * POLLING_INTERVAL_MS);
+    signal.addEventListener("abort", () => clearTimeout(deadline), { once: true });
     try {
-      const response = await authFetch(`${API_URL}/api/metrics/summary`);
+      const response = await authFetch(`${API_URL}/api/metrics/summary`, { signal });
+      const data: unknown = await response.json().catch(() => null);
+      if (signal.aborted) return;
       if (!response.ok) {
-        const body = await response.json().catch(() => ({ error: response.statusText }));
-        set({ error: body.error || `Request failed: ${response.status}`, loading: false });
-        return;
+        const message = data && typeof data === "object" && "error" in data && typeof data.error === "string"
+          ? data.error : null;
+        throw new Error(message || response.statusText || `Request failed: ${response.status}`);
       }
-      const data: MetricsSummary = await response.json();
+      if (!isSummary(data)) throw new Error("Invalid metrics summary");
       set({ summary: data, error: null, lastUpdated: Date.now(), loading: false });
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to fetch metrics summary";
+      if (signal.aborted) return;
+      const message = error instanceof Error && error.message ? error.message : "Failed to fetch metrics summary";
       set({ error: message, loading: false });
+    } finally {
+      clearTimeout(deadline);
+      if (current === request) current = undefined;
     }
   },
 
   startPolling: () => {
-    // Fetch immediately
-    get().fetchSummary();
-
-    // Clear any existing interval before starting a new one
-    if (pollingIntervalId !== null) {
-      clearInterval(pollingIntervalId);
-    }
-
-    pollingIntervalId = setInterval(() => {
-      get().fetchSummary();
-    }, POLLING_INTERVAL_MS);
+    readers++;
+    if (readers > 1) return;
+    // fetchSummary reports failures through the store. All panes share
+    // one immediate read and one timer, even across dashboard tabs.
+    const poll = () => {
+      if (!get().loading) void get().fetchSummary();
+    };
+    pollingIntervalId = setInterval(poll, POLLING_INTERVAL_MS);
+    poll();
   },
 
   stopPolling: () => {
-    if (pollingIntervalId !== null) {
-      clearInterval(pollingIntervalId);
-      pollingIntervalId = null;
-    }
+    if (readers > 0) readers--;
+    if (readers > 0) return;
+    clearInterval(pollingIntervalId);
+    pollingIntervalId = undefined;
+    current?.abort();
+    current = undefined;
+    set({ summary: null, loading: false, error: null, lastUpdated: null });
   },
 }));

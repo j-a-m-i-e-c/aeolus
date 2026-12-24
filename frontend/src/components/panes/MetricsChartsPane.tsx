@@ -16,7 +16,7 @@ interface Props {
 /** Chart definitions mapping metric keys to display labels and units */
 const COMMON_CHARTS = [
   { key: "mqttMessageRate", label: "MQTT Message Rate", unit: "msg/s" },
-  { key: "memoryUsageMb", label: "Memory Usage", unit: "MB" },
+  { key: "memoryUsageMb", label: "Memory Usage", unit: "MiB" },
   { key: "eventLoopLagMs", label: "Event Loop Lag", unit: "ms" },
 ] as const;
 

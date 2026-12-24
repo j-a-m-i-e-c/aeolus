@@ -71,11 +71,20 @@ describe("MetricsPane", () => {
     metricsState.summary = makeSummary();
     renderPane();
     expect(screen.getByText("MQTT Messages/sec")).toBeInTheDocument();
+    expect(screen.getByText(/averages since the server started/)).toBeInTheDocument();
     expect(screen.getByText("12.3")).toBeInTheDocument();
     expect(screen.getByText("Devices")).toBeInTheDocument();
     expect(screen.getByText("7")).toBeInTheDocument();
     expect(screen.getByText("MQTT Connected")).toBeInTheDocument();
     expect(screen.getByText("Yes")).toBeInTheDocument();
+  });
+
+  it("marks retained values as stale after a failed refresh", () => {
+    metricsState.summary = makeSummary();
+    metricsState.error = "Offline";
+    renderPane();
+    expect(screen.getByRole("status")).toHaveTextContent(/last successful/i);
+    expect(screen.getByText("12.3")).toBeInTheDocument();
   });
 
   it("formats uptime into days/hours/minutes", () => {
@@ -85,7 +94,7 @@ describe("MetricsPane", () => {
     renderPane();
     // 90061s = 1d 1h 1m
     expect(screen.getByText("1d 1h 1m")).toBeInTheDocument();
-    expect(screen.getByText("64.0 MB")).toBeInTheDocument();
+    expect(screen.getByText("64.0 MiB")).toBeInTheDocument();
   });
 
   it("renders nothing when there is no summary and not loading/error", () => {
