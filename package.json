@@ -25,6 +25,7 @@
     "sim": "tsx src/simulator/index.ts",
     "sim:watch": "tsx watch src/simulator/index.ts",
     "test": "vitest run",
+    "lint:dashboard-async": "eslint --config eslint.dashboard.config.js frontend/src",
     "typecheck": "tsc --noEmit && npm run typecheck:tests && tsc -p e2e/tsconfig.json",
     "typecheck:tests": "tsc -p tsconfig.tests.json",
     "test:coverage": "vitest run --coverage",
