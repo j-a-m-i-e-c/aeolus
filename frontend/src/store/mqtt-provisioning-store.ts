@@ -43,12 +43,19 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return res.json();
 }
 
+function hasIdentity(item: Pick<MqttCredential, "id" | "username" | "deviceName">): boolean {
+  return [item?.id, item?.username, item?.deviceName].every(value => typeof value === "string" && value.trim() !== "");
+}
+
 // ---- State interface ----
 
 interface MqttProvisioningState {
   level: SecurityLevel;
   sharedCredential: { username: string; password: string } | null;
   credentials: MqttCredentialListItem[];
+  credentialListStatus: "idle" | "loading" | "ready" | "error";
+  credentialWritePending: boolean;
+  unconfirmedWrite: "creation" | "revocation" | null;
   loading: boolean;
   brokerManagementAvailable: boolean;
 
@@ -62,11 +69,16 @@ interface MqttProvisioningState {
 
 // ---- Store ----
 
-export const useMqttProvisioningStore = create<MqttProvisioningState>((set) => ({
+let credentialRead = 0;
+
+export const useMqttProvisioningStore = create<MqttProvisioningState>((set, get) => ({
   // Initial state
   level: "open",
   sharedCredential: null,
   credentials: [],
+  credentialListStatus: "idle",
+  credentialWritePending: false,
+  unconfirmedWrite: null,
   loading: false,
   brokerManagementAvailable: false,
 
@@ -121,55 +133,67 @@ export const useMqttProvisioningStore = create<MqttProvisioningState>((set) => (
   },
 
   createCredential: async (deviceName) => {
-    set({ loading: true });
+    if (get().credentialWritePending) throw new Error("Credential update already in progress");
+    credentialRead++;
+    set({ loading: true, credentialWritePending: true });
     try {
-      const credential = await request<MqttCredential>(
-        "/api/mqtt/provisioning/credentials",
-        {
-          method: "POST",
-          body: JSON.stringify({ deviceName }),
-        },
-      );
-      // Refresh the credentials list after creation
-      const credentials = await request<MqttCredentialListItem[]>(
-        "/api/mqtt/provisioning/credentials",
-      );
-      set({ credentials, loading: false });
+      const credential = await request<MqttCredential>("/api/mqtt/provisioning/credentials", {
+        method: "POST",
+        body: JSON.stringify({ deviceName }),
+      });
+      if (!hasIdentity(credential) || typeof credential.password !== "string" || !credential.password.trim()) {
+        throw new Error("Incomplete credential response");
+      }
+      // The password exists only in this response. Hand it straight to the
+      // dialog even if the metadata refresh stalls or fails.
+      void get().fetchCredentials();
       return credential;
     } catch (err) {
-      console.warn("[mqtt-provisioning-store] Failed to create credential:", err);
-      set({ loading: false });
+      // A lost response does not prove the write failed. Only a new list
+      // request may replace this warning, never an earlier snapshot.
+      credentialRead++;
+      set({ credentialListStatus: "idle", unconfirmedWrite: "creation" });
       throw err;
+    } finally {
+      set({ credentialWritePending: false, loading: get().credentialListStatus === "loading" });
     }
   },
 
   revokeCredential: async (id) => {
-    set({ loading: true });
+    if (get().credentialWritePending) return;
+    credentialRead++;
+    set({ loading: true, credentialWritePending: true });
     try {
-      await request<void>(`/api/mqtt/provisioning/credentials/${encodeURIComponent(id)}`, {
+      const result = await request<{ success: boolean }>(`/api/mqtt/provisioning/credentials/${encodeURIComponent(id)}`, {
         method: "DELETE",
       });
-      // Remove from local state
-      set((prev) => ({
-        credentials: prev.credentials.filter((c) => c.id !== id),
-        loading: false,
-      }));
-    } catch (err) {
-      console.warn("[mqtt-provisioning-store] Failed to revoke credential:", err);
-      set({ loading: false });
+      if (result?.success !== true) throw new Error("Revocation was not confirmed");
+      set((prev) => ({ credentials: prev.credentials.filter((c) => c.id !== id) }));
+      // A pending snapshot may still contain the revoked row.
+      if (get().credentialListStatus === "loading") void get().fetchCredentials();
+    } catch {
+      credentialRead++;
+      set({ credentialListStatus: "idle", unconfirmedWrite: "revocation" });
+    } finally {
+      set({ credentialWritePending: false, loading: get().credentialListStatus === "loading" });
     }
   },
 
   fetchCredentials: async () => {
-    set({ loading: true });
+    const read = ++credentialRead;
+    set({ loading: true, credentialListStatus: "loading" });
     try {
-      const credentials = await request<MqttCredentialListItem[]>(
-        "/api/mqtt/provisioning/credentials",
-      );
-      set({ credentials, loading: false });
-    } catch (err) {
-      console.warn("[mqtt-provisioning-store] Failed to fetch credentials:", err);
-      set({ loading: false });
+      const rows = await request<MqttCredentialListItem[]>("/api/mqtt/provisioning/credentials");
+      if (read !== credentialRead) return;
+      if (!Array.isArray(rows) || !rows.every(row => hasIdentity(row)
+        && Number.isSafeInteger(row.createdAt) && Number.isFinite(new Date(row.createdAt).getTime()))) {
+        throw new Error("Invalid credential list");
+      }
+      const credentials = rows.map(({ id, deviceName, username, createdAt }) => ({ id, deviceName, username, createdAt }));
+      set({ credentials, credentialListStatus: "ready", unconfirmedWrite: null, loading: get().credentialWritePending });
+    } catch {
+      if (read !== credentialRead) return;
+      set({ credentialListStatus: "error", loading: get().credentialWritePending });
     }
   },
 }));
