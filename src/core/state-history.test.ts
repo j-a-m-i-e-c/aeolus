@@ -153,6 +153,26 @@ describe("StateHistory", () => {
       expect(entries[2].timestamp).toBe(2000);
     });
 
+    it("limits only matching rows, includes both boundaries and preserves the full legacy read", () => {
+      const history = new StateHistory(db, 1000, 0);
+      for (let t = 0; t < 505; t++) history.record("dense", { t }, t);
+      history.record("other", { t: 503 }, 503);
+      const bounded = history.getHistoryRange("dense", 2, 503, 500);
+      expect(bounded).toHaveLength(500);
+      expect(bounded[0].timestamp).toBe(503);
+      expect(bounded.at(-1)?.timestamp).toBe(4);
+      expect(history.getHistoryRange("dense", 2, 503)).toHaveLength(502);
+      expect(history.getHistoryRange("dense", 2, 2, 500)).toEqual([{ deviceId: "dense", state: { t: 2 }, timestamp: 2 }]);
+    });
+
+    it("does not fill a sparse or offline window with older snapshots", () => {
+      const history = new StateHistory(db);
+      const hour = 3_600_000;
+      for (let t = 1; t <= 30; t++) history.record("sensor", { t }, t * hour);
+      expect(history.getHistoryRange("sensor", 29.75 * hour, 30 * hour, 500)).toHaveLength(1);
+      expect(history.getHistoryRange("sensor", 31 * hour, 32 * hour, 500)).toEqual([]);
+    });
+
     it("returns empty array when no entries in range", () => {
       const history = new StateHistory(db, 100, 0);
       history.record("sensor-1", { v: 1 }, 1000);

@@ -219,6 +219,15 @@ describe("api-client — remaining endpoints", () => {
     expect(mockAuthFetch.mock.calls[0][0]).toBe(`${base}/api/devices/d-9/history?limit=25`);
   });
 
+  it("passes inclusive bounds, the opt-in history cap and cancellation signal", async () => {
+    mockAuthFetch.mockResolvedValue(jsonResponse([]));
+    const { signal } = new AbortController();
+    await fetchDeviceHistory("room/temp", { from: 1000, to: 5000, rangeLimit: 500 }, signal);
+    const [url, options] = mockAuthFetch.mock.calls[0];
+    expect(url).toBe(`${base}/api/devices/room%2Ftemp/history?from=1000&to=5000&rangeLimit=500`);
+    expect(options?.signal).toBe(signal);
+  });
+
   it("fetches device history without a query when no limit is given", async () => {
     mockAuthFetch.mockResolvedValue(jsonResponse([]));
     await fetchDeviceHistory("d-9");

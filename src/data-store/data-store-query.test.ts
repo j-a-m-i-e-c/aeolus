@@ -264,6 +264,23 @@ describe("DataStore — Query Operations", () => {
       expect(result.records.length).toBeGreaterThan(30);
     });
 
+    it("returns one intact matching row per bucket across timestamp ties", () => {
+      // Two buckets [100, 109] and [110, 119]. Insert in non-time order.
+      for (const [label, timestamp] of [["first", 108], ["tie", 108], ["older", 101], ["end", 119]] as const) {
+        store.write("site", { label }, { timestamp, tags: { zone: "a", source: label } });
+      }
+      store.write("site", { label: "wrong tag" }, { timestamp: 109, tags: { zone: "b" } });
+      store.write("elsewhere", { label: "wrong collection" }, { timestamp: 109, tags: { zone: "a" } });
+      const range = { from: 100, to: 119, tags: { zone: "a" } };
+      const raw = store.query("site", range);
+      const sampled = store.query("site", { ...range, maxPoints: 2 });
+      if (!("records" in raw && "records" in sampled)) throw new Error("expected records");
+
+      expect(sampled.total).toBe(4);
+      expect(sampled.records.map(r => r.timestamp)).toEqual([119, 108]);
+      for (const record of sampled.records) expect(raw.records).toContainEqual(record);
+    });
+
     it("still honours tag filtering while sampling", () => {
       const now = 1_800_000_000_000;
       for (let i = 0; i < 300; i += 1) {

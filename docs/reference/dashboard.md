@@ -128,7 +128,16 @@ A partial window is missing observations or counter information. Older rows with
 
 ### Editing and device history
 
-The automation pane checks that the project and the displayed rule have the same ID and revision. If another editor changed the rule, the pane refreshes its metadata. Select **Edit** again to open the new revision. Device history clears the previous selection while loading a new one. Hovering a sample shows only values recorded at that timestamp.
+The automation pane checks that the project and the displayed rule have the same ID and revision. If another editor changed the rule, the pane refreshes its metadata. Select **Edit** again to open the new revision.
+
+Device history shows the selected 15 minutes, hour, six hours or day up to
+the last refresh. The chart keeps that time scale even when readings cover
+only part of it. The snapshot count and times describe the retained readings.
+The default storage limit is 100 snapshots per device. The pane displays up to
+the latest 500 in the interval and flags when earlier readings may be omitted.
+Changing devices or intervals clears the previous plot. Hover near a point
+to see only values recorded at that time. Clearing a device’s history still
+removes its entire history across all intervals.
 
 ## Live event visibility
 

@@ -252,6 +252,29 @@ describe("device.routes", () => {
       expect(body).toHaveLength(1);
     });
 
+    it("bounds only opted-in range reads and preserves legacy mixed queries", async () => {
+      mockRegistry.getById.mockReturnValue(makeDevice("dev-1"));
+      const range = "/api/devices/dev-1/history?from=0&to=1000";
+      for (const [requested, effective] of [[5, 5], [800, 500]]) {
+        const res = await request(app, "GET", `${range}&rangeLimit=${requested}`);
+        expect(res.status).toBe(200);
+        expect(mockStateHistory.getHistoryRange).toHaveBeenLastCalledWith("dev-1", 0, 1000, effective);
+      }
+      await request(app, "GET", `${range}&limit=5`);
+      expect(mockStateHistory.getHistoryRange).toHaveBeenLastCalledWith("dev-1", 0, 1000);
+      expect(mockStateHistory.getHistory).not.toHaveBeenCalled();
+    });
+
+    it.each(["to=1&rangeLimit=1", "from=5&to=2&rangeLimit=4", "from=1&to=2&rangeLimit=0", "from=1&to=2&rangeLimit=1.5"])(
+      "rejects invalid bounded queries without reading history (%s)", async query => {
+        mockRegistry.getById.mockReturnValue(makeDevice("dev-1"));
+        const res = await request(app, "GET", `/api/devices/dev-1/history?${query}`);
+        expect(res.status).toBe(400);
+        expect(mockStateHistory.getHistoryRange).not.toHaveBeenCalled();
+        expect(mockStateHistory.getHistory).not.toHaveBeenCalled();
+      },
+    );
+
     it("should respect limit parameter clamped between 1 and 500", async () => {
       const device = makeDevice("dev-1");
       mockRegistry.getById.mockReturnValue(device);

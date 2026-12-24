@@ -17,7 +17,7 @@ import type { CapabilityDescriptor } from "../../connectors/connector.interface.
 import type { StateHistory } from "../../core/state-history.js";
 import type { ActionResult } from "../../core/types.js";
 import { config } from "../../config.js";
-import { NotFoundError, ForbiddenError } from "../middleware/error-handler.js";
+import { BadRequestError, NotFoundError, ForbiddenError } from "../middleware/error-handler.js";
 import { asyncHandler } from "../middleware/async-handler.js";
 import { httpStatusForCommandResult } from "./command-status.js";
 import { validateAction } from "../middleware/validators.js";
@@ -159,6 +159,17 @@ export function createDeviceRoutes(
 
     const from = req.query.from ? Number(req.query.from) : undefined;
     const to = req.query.to ? Number(req.query.to) : undefined;
+
+    // Legacy range readers get all retained matches, even with a limit query.
+    // Opt in separately to limit the indexed read before snapshots are decoded.
+    if (req.query.rangeLimit !== undefined) {
+      const limit = Number(req.query.rangeLimit);
+      if (from === undefined || to === undefined || !Number.isSafeInteger(from) ||
+          !Number.isSafeInteger(to) || from > to || !Number.isSafeInteger(limit) || limit < 1) {
+        return next(new BadRequestError("Use integer from and to timestamps in order and a positive integer rangeLimit"));
+      }
+      return res.json(stateHistory.getHistoryRange(id, from, to, Math.min(limit, 500)));
+    }
 
     if (from !== undefined && to !== undefined) {
       return res.json(stateHistory.getHistoryRange(id, from, to));

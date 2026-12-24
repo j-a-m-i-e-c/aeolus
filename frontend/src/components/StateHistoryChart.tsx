@@ -19,6 +19,8 @@ interface StateHistoryChartProps {
   data: HistoryEntry[];
   /** Which state keys to chart. If not provided, auto-detect numeric fields. */
   fields?: string[];
+  /** Freeze the plot to the requested interval, even when only part was retained. */
+  bounds?: { from: number; to: number };
   height?: number;
 }
 
@@ -110,7 +112,7 @@ function smoothPath(points: { x: number; y: number }[], tension: number = 0.3): 
   return d;
 }
 
-export function StateHistoryChart({ data, fields, height = 280 }: StateHistoryChartProps) {
+export function StateHistoryChart({ data, fields, bounds, height = 280 }: StateHistoryChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(600);
   const [tooltip, setTooltip] = useState<TooltipData | null>(null);
@@ -159,7 +161,7 @@ export function StateHistoryChart({ data, fields, height = 280 }: StateHistoryCh
       fields ??
       detectNumericFields(
         data.map((entry) => entry.state),
-        { maxFields: SERIES_COLORS.length },
+        { maxFields: SERIES_COLORS.length, sampleLimit: data.length },
       ),
     [data, fields],
   );
@@ -199,15 +201,15 @@ export function StateHistoryChart({ data, fields, height = 280 }: StateHistoryCh
     const ticks = niceScale(dataYMin, dataYMax);
 
     return {
-      xMin: allTimes.length > 0 ? Math.min(...allTimes) : 0,
-      xMax: allTimes.length > 0 ? Math.max(...allTimes) : 1,
+      xMin: bounds?.from ?? (allTimes.length > 0 ? Math.min(...allTimes) : 0),
+      xMax: bounds?.to ?? (allTimes.length > 0 ? Math.max(...allTimes) : 1),
       yTicks: ticks,
       yMin: ticks[0],
       yMax: ticks[ticks.length - 1],
-      chartW: width - PADDING.left - PADDING.right,
+      chartW: Math.max(1, width - PADDING.left - PADDING.right),
       chartH: height - PADDING.top - PADDING.bottom,
     };
-  }, [series, width, height]);
+  }, [series, width, height, bounds]);
 
   // ── Map data to SVG coordinates ──
   const mapX = useCallback(
@@ -233,17 +235,21 @@ export function StateHistoryChart({ data, fields, height = 280 }: StateHistoryCh
   // ── X-axis time labels ──
   const xLabels = useMemo(() => {
     const now = Date.now();
+    const clock = bounds && new Intl.DateTimeFormat(undefined, {
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      ...(xMax - xMin >= 86_400_000 && { month: "short", day: "numeric" }),
+    });
     const count = Math.max(2, Math.min(6, Math.floor(chartW / 100)));
     const labels: { x: number; label: string }[] = [];
     for (let i = 0; i < count; i++) {
       const ts = xMin + (i / (count - 1)) * (xMax - xMin);
-      labels.push({ x: mapX(ts), label: formatTime(ts, now) });
+      labels.push({ x: mapX(ts), label: clock ? clock.format(ts) : formatTime(ts, now) });
     }
     return labels;
-  }, [xMin, xMax, chartW, mapX]);
+  }, [xMin, xMax, chartW, mapX, bounds]);
 
   // A readout belongs to one set of readings and one plotting area.
-  useLayoutEffect(() => setTooltip(null), [series, width, height]);
+  useLayoutEffect(() => setTooltip(null), [series, width, height, xMin, xMax]);
 
   // ── Hover handler ──
   const handleMouseMove = useCallback(
@@ -268,14 +274,20 @@ export function StateHistoryChart({ data, fields, height = 280 }: StateHistoryCh
         }
       }
 
+      // Don't extend a reading into empty parts of the requested window.
+      const x = mapX(timestamp);
+      if (bounds && Math.abs(x - mouseX) > 8) {
+        setTooltip(null);
+        return;
+      }
       const values: TooltipData["values"] = [];
       for (const { field, color, points } of series) {
         const point = points.find((p) => p.timestamp === timestamp);
         if (point) values.push({ field, value: point.value, color });
       }
-      setTooltip(values.length ? { x: mouseX, y: mouseY, values, timestamp } : null);
+      setTooltip(values.length ? { x, y: mouseY, values, timestamp } : null);
     },
-    [xMin, xMax, chartW, series, sorted],
+    [xMin, xMax, chartW, series, sorted, bounds, mapX],
   );
 
   const handleMouseLeave = useCallback(() => setTooltip(null), []);
@@ -289,7 +301,7 @@ export function StateHistoryChart({ data, fields, height = 280 }: StateHistoryCh
         style={{ height, background: BG_DARK }}
       >
         <span className="text-sm" style={{ color: TEXT_MUTED }}>
-          No history data
+          {!bounds ? "No history data" : data.length ? "No numeric readings in this range" : "No retained snapshots in this range"}
         </span>
       </div>
     );
@@ -371,7 +383,7 @@ export function StateHistoryChart({ data, fields, height = 280 }: StateHistoryCh
             key={`x-${i}`}
             x={label.x}
             y={height - 8}
-            textAnchor="middle"
+            textAnchor={i === 0 ? "start" : i === xLabels.length - 1 ? "end" : "middle"}
             fill={TEXT_MUTED}
             fontSize="11"
             fontFamily="Inter, sans-serif"
