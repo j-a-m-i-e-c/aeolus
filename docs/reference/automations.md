@@ -128,6 +128,8 @@ Authored `http.get/post` uses the same outbound policy as runtime webhook action
 
 For module-style Automation Projects, the compiler routes the exported Logic function through the same internal completion machinery used by `automation()`. The host waits for the exported function and drains in-flight device-command promises before resolving, bounded by a 30-second completion budget separate from the 5-second CPU timeout.
 
+If Logic or any tracked device command is still pending when that shared budget expires, Aeolus records the run as unsuccessful. History shows the timeout and only the command results received before the run closed, in issue order. A late result cannot change the recorded run. Aeolus does not retry the run or cancel commands already sent. **Check the device state before retrying** because a device may still act.
+
 Inside a normal `run(context)` function, `devices.action()` returns an `ActionResult`; author code decides whether to throw/return after a failed result before executing later statements. For the compatibility `automation({ actions: [...] })` helper, separate action callbacks are awaited in order and fail-fast after a logical command failure unless `continueOnFailure: true` is set.
 
 ## Logic and UI state

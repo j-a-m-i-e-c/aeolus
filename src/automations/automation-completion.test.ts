@@ -1,0 +1,141 @@
+// Exercise the real isolate, host callbacks, engine and history. Advance the
+// completion timer only once the host has installed it. Native V8 stays real.
+import { EventEmitter } from "node:events";
+import Database from "better-sqlite3";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DeviceRegistry } from "../core/device-registry.js";
+import { AUTOMATION_COMPLETED, AUTOMATION_EXECUTION_COMPLETE } from "../core/event-bus.js";
+import type { ActionResult } from "../core/types.js";
+import type { DataStore } from "../data-store/data-store.js";
+import { runMigrations } from "../db/migration-runner.js";
+import { migrations } from "../db/migrations/index.js";
+import { AutomationEngine } from "./automation-engine.js";
+import { CommandResultCollector } from "./command-result-collector.js";
+import type { CommandService } from "./command-service.js";
+import { ExecutionLog } from "./execution-log.js";
+import { ACTION_DRAIN_BUDGET_MS, Sandbox } from "./sandbox.js";
+
+const nativeAvailable = await import("isolated-vm").then(() => true, () => false);
+const context = { topic: "", deviceId: "", state: {}, timestamp: 1 };
+
+function start(compiled_js: string, executionLog = new ExecutionLog()) {
+  const bus = new EventEmitter();
+  const completed = vi.fn();
+  const metrics = vi.fn();
+  bus.on(AUTOMATION_COMPLETED, completed);
+  bus.on(AUTOMATION_EXECUTION_COMPLETE, metrics);
+  const collector = new CommandResultCollector();
+  let release!: (receipt: ActionResult) => void;
+  const held = new Promise<ActionResult>(resolve => { release = resolve; });
+  const execute = vi.fn<CommandService["execute"]>(async ({ target }) => {
+    if (target === "held") return held;
+    if (target === "bad") return { success: false, commandId: target, error: "refused" };
+    return { success: true, commandId: target };
+  });
+  const sandbox = new Sandbox({
+    collector,
+    dataStore: {
+      isEnabled: () => true,
+      write: () => { throw new Error("store full"); },
+    } as unknown as DataStore,
+    commandService: { execute } as unknown as CommandService,
+    deviceRegistry: { getAll: () => [] } as unknown as DeviceRegistry,
+  });
+  const engine = new AutomationEngine(bus, { sandbox, collector, executionLog });
+  engine.register({ id: "r", topic: "", triggerType: "none", compiled_js, action: () => {} });
+  const run = engine.fire("r", context);
+  return { engine, collector, executionLog, run, release, execute, completed, metrics };
+}
+
+describe.skipIf(!nativeAvailable)("automation completion deadline", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each([
+    ["a body without commands", "automation({actions: async () => { await new Promise(() => {}); }});", 0],
+    ["an awaited command", 'automation({actions: async () => { await devices.action("held","on"); }});', 1],
+    ["an imperative command", 'devices.action("held","on");', 1],
+  ] as const)("reports an incomplete run for %s", async (_, source, calls) => {
+    const f = start(source);
+    try {
+      await vi.waitFor(() => {
+        expect(f.execute).toHaveBeenCalledTimes(calls);
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+      });
+      await vi.advanceTimersByTimeAsync(ACTION_DRAIN_BUDGET_MS);
+      const result = await f.run;
+      expect(result.success).toBe(false);
+      expect(result.failureReason).toMatch(/completion timed out/i);
+      expect(result.commandResults).toEqual([]);
+      expect(f.executionLog.list()).toMatchObject([{ success: false, failureReason: result.failureReason, actions: [] }]);
+      expect(f.completed.mock.calls[0][0].result).toBe(result);
+      expect(f.metrics.mock.calls[0][0].status).toBe("error");
+      f.release({ success: false, commandId: "late", error: "late failure" });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(f.collector.close(result.executionId)).toEqual([]);
+      expect(f.execute).toHaveBeenCalledTimes(calls);
+      expect(f.completed).toHaveBeenCalledTimes(1);
+      expect(f.executionLog.list()).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      f.engine.dispose();
+    }
+  });
+
+  it("keeps a top-level required write failure if an issued command never settles", async () => {
+    const f = start('devices.action("held","on"); db.write("level", {}, { required: true });');
+    try {
+      await vi.waitFor(() => {
+        expect(f.execute).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+      });
+      await vi.advanceTimersByTimeAsync(ACTION_DRAIN_BUDGET_MS);
+      const result = await f.run;
+      expect(result).toMatchObject({ success: false, dataWriteFailed: true, commandResults: [] });
+      expect(result.failureReason).toContain("Required Data Store write failed");
+      expect(result.failureReason).toMatch(/completion timed out/i);
+      expect(f.execute).toHaveBeenCalledTimes(1);
+    } finally {
+      f.release({ success: true, commandId: "held" });
+      f.engine.dispose();
+    }
+  });
+
+  it("retains settled receipts when an earlier command is still outstanding", async () => {
+    const db = new Database(":memory:");
+    runMigrations(db, migrations, { skipCheckpoint: true });
+    const f = start(`automation({actions: async () => {
+      await Promise.all([devices.action("held","on"), devices.action("ok","on"), devices.action("bad","on")]);
+    }});`, new ExecutionLog(20, db));
+    try {
+      await vi.waitFor(() => {
+        expect(f.execute).toHaveBeenCalledTimes(3);
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+      });
+      await vi.advanceTimersByTimeAsync(ACTION_DRAIN_BUDGET_MS);
+      const result = await f.run;
+      expect(result.success).toBe(false);
+      expect(result.failureReason).toMatch(/completion timed out/i);
+      expect(result.failureReason).toContain("refused");
+      expect(result.failureReason).not.toMatch(/command \d/i);
+      expect(result.commandResults.map(r => r.commandId)).toEqual(["ok", "bad"]);
+      const persisted = new ExecutionLog(20, db).list();
+      expect(persisted).toMatchObject([{
+        success: false,
+        failureReason: result.failureReason,
+        actions: [{ success: true }, { success: false, error: "refused" }],
+      }]);
+      f.release({ success: true, commandId: "held" });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(new ExecutionLog(20, db).list()).toEqual(persisted);
+      expect(f.execute).toHaveBeenCalledTimes(3);
+      expect(result.commandResults).toHaveLength(2);
+      expect(f.collector.close(result.executionId)).toEqual([]);
+    } finally {
+      f.engine.dispose();
+      db.close();
+    }
+  });
+});
