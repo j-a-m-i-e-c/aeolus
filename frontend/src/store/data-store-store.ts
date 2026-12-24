@@ -154,6 +154,8 @@ interface DataStoreState {
   changedKeys: Map<string, number> | null;
   changedBuckets: Map<string, BucketChange> | null;
   removedDuringList: Set<string> | null;
+  // A pane can own a snapshot even when the shared store has never loaded.
+  paneInvalidation: { type: "deleted"; collection: string } | { type: "reset" } | null;
 
   // Config & status
   config: DataStoreConfig | null;
@@ -246,6 +248,7 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   changedKeys: null,
   changedBuckets: null,
   removedDuringList: null,
+  paneInvalidation: null,
   config: null,
   enabled: false,
   stats: null,
@@ -542,6 +545,7 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
       const latestRecordByCollection = { ...prev.latestRecordByCollection };
       delete latestRecordByCollection[name];
       return {
+        paneInvalidation: { type: "deleted", collection: name },
         collections: prev.collections.filter((c) => c.name !== name),
         latestRecordByCollection,
         removedDuringList: prev.removedDuringList ? new Set(prev.removedDuringList).add(name) : null,
@@ -560,7 +564,10 @@ useAuthStore.subscribe((next, prev) => {
     || next.user?.role !== prev.user?.role || next.user?.groupId !== prev.user?.groupId;
   if (!changed) return;
   const hadConfigRead = useDataStoreStore.getState().reads.config !== undefined;
-  useDataStoreStore.setState(useDataStoreStore.getInitialState(), true);
+  // Emit on every scope change, even when the store still holds its initial object.
+  useDataStoreStore.setState({
+    ...useDataStoreStore.getInitialState(), paneInvalidation: { type: "reset" },
+  }, true);
   // Changing scope during refresh keeps the authenticated shell mounted. Its
   // mount effects will not run again to bootstrap the Data page.
   if (next.isAuthenticated && prev.isAuthenticated && hadConfigRead) {
