@@ -1,6 +1,6 @@
 # Private polling connector example
 
-Build a simulated meter and plug outside the Aeolus checkout. Use Node 24.20 or later in the 24.x line and npm. Both packages are private prototypes. No registry publication, image change, runtime loader, dashboard or hardware is involved. In-process code has host privileges. Use trusted fixtures only.
+Build a simulated meter and plug outside the Aeolus checkout. Use Node 24.24 or later in the 24.x line and npm. Both packages are private prototypes. No registry publication, image change, runtime loader, dashboard or hardware is involved. In-process code has host privileges. Use trusted fixtures only.
 
 ## Try the standalone project
 

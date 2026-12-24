@@ -12,7 +12,7 @@ The lock command reads package metadata and records the package name, version, t
 
 ## Build the example
 
-Use Bash, tar, Node 24.20+ in the 24.x line and Docker Buildx with named build contexts. Start in a clean Aeolus checkout with `npm ci` completed. Keep the private input outside the repository.
+Use Bash, tar, Node 24.24+ in the 24.x line and Docker Buildx with named build contexts. Start in a clean Aeolus checkout with `npm ci` completed. Keep the private input outside the repository.
 
 ```bash
 set -euo pipefail
@@ -46,7 +46,7 @@ The example's default export has no transport. Both devices should be read-only.
 
 ## Repeatable validation
 
-For a Linux CI job with Node 24.20+ and a clean checkout, use these steps. They build and test the bundled example in a temporary directory. They do not publish packages, send device commands or require Docker.
+For a Linux CI job with Node 24.24+ and a clean checkout, use these steps. They build and test the bundled example in a temporary directory. They do not publish packages, send device commands or require Docker.
 
 ```bash
 npm ci

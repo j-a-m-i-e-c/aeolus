@@ -4,7 +4,7 @@ Run once on the final candidate revision. Keep F4 and F5 results separate even i
 
 ## Automated checks
 
-Use a clean Linux ARM64 checkout, Node 24.20+ in the 24.x line, Bash, tar and local Docker Buildx. See [image drill prerequisites and outputs](../../scripts/connector-sdk/README.md#repeatable-validation). From the repository root run the block as one session. Stop on failure and retain the revision and failing step. If a native dependency is unavailable, record the corresponding test as unverified.
+Use a clean Linux ARM64 checkout, Node 24.24+ in the 24.x line, Bash, tar and local Docker Buildx. See [image drill prerequisites and outputs](../../scripts/connector-sdk/README.md#repeatable-validation). From the repository root run the block as one session. Stop on failure and retain the revision and failing step. If a native dependency is unavailable, record the corresponding test as unverified.
 
 ```bash
 (

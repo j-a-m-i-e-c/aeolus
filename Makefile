@@ -131,11 +131,11 @@ sim: ## Start the demo MQTT simulator process (separate from the backend; off by
 	AEOLUS_SIMULATOR_ENABLED=true npm run sim
 
 seed-image: ## Ensure the Node image the seeder runs in is present locally
-	@if ! docker image inspect node:24.20.0-slim >/dev/null 2>&1; then \
-		echo "Fetching the node:24.20.0-slim image the seeder runs in..."; \
-		docker pull node:24.20.0-slim || { \
+	@if ! docker image inspect node:24.24.0-slim >/dev/null 2>&1; then \
+		echo "Fetching the node:24.24.0-slim image the seeder runs in..."; \
+		docker pull node:24.24.0-slim || { \
 			echo ""; \
-			echo "Error: could not pull node:24.20.0-slim, which the seeder runs in."; \
+			echo "Error: could not pull node:24.24.0-slim, which the seeder runs in."; \
 			echo "This is almost always a host DNS/connectivity problem, not an Aeolus issue."; \
 			echo "Fix and retry:"; \
 			echo "  1. Test DNS:  docker run --rm busybox nslookup production.cloudfront.docker.com"; \

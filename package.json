@@ -4,7 +4,7 @@
   "description": "Local-first edge automation platform for MQTT, physical devices, isolated TypeScript automation and custom operational UIs",
   "type": "module",
   "engines": {
-    "node": ">=24.20.0 <25"
+    "node": ">=24.24.0 <25"
   },
   "lint-staged": {
     "src/**/*.ts": [

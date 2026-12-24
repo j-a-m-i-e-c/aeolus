@@ -535,7 +535,7 @@ function suites() {
     const tar = path.join(OUT, "tree.tar");
     execFileSync("git", ["archive", "--format=tar", "-o", tar, "HEAD"], { cwd: ROOT });
     const script = `set -eo pipefail; mkdir /w && cd /w && tar xf /in/tree.tar && npm ci --no-audit --no-fund > /tmp/ci.log 2>&1 || { tail -40 /tmp/ci.log; exit 1; }; LOG_LEVEL=silent npx vitest run ${list.join(" ")} --no-file-parallelism --reporter=default --reporter=json --outputFile.json=/in/suites.json 2>&1 | tail -200`;
-    const result = spawnSync("docker", ["run", "--rm", ...PLATFORM_ARGS, "-v", `${OUT}:/in`, "node:24.20.0", "bash", "-c", script], { encoding: "utf8", timeout: 10_800_000 });
+    const result = spawnSync("docker", ["run", "--rm", ...PLATFORM_ARGS, "-v", `${OUT}:/in`, "node:24.24.0", "bash", "-c", script], { encoding: "utf8", timeout: 10_800_000 });
     output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
     ({ status, signal } = result);
     fs.rmSync(tar, { force: true });
