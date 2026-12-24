@@ -1,197 +1,127 @@
 // src/automations/sandbox.property.test.ts
-// Feature: device-action-system-uplift — Properties 12, 13
-
 import { describe, it, expect } from "vitest";
 import * as fc from "fast-check";
-import type { ActionResult, BulkActionResult, Device } from "../core/types.js";
+import type { ActionResult, Device } from "../core/types.js";
+import type { DeviceRegistry } from "../core/device-registry.js";
+import type { AutomationStateStore } from "./automation-state-store.js";
+import type { CommandService } from "./command-service.js";
+import { Sandbox, classifySandboxError, type SandboxFailureReason } from "./sandbox.js";
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
+const nativeAvailable = await import("isolated-vm").then(() => true, (error) => {
+  if (process.env.GITHUB_ACTIONS === "true") throw error;
+  return false;
+});
 
-/**
- * Simulate the __actionAllRef logic directly (without isolated-vm) so we can
- * property-test the aggregation arithmetic and dispatch filtering in isolation.
- */
-async function simulateActionAll(
-  devices: Device[],
-  filter: (device: Device) => boolean,
-  executeAction: (deviceId: string) => Promise<ActionResult>,
-): Promise<BulkActionResult> {
-  // Catch predicate throws
-  let matched: Device[];
-  try {
-    matched = devices.filter(filter);
-  } catch (err) {
-    return {
-      total: 0,
-      succeeded: 0,
-      failed: 0,
-      results: [],
-      error: (err as Error).message,
-    };
-  }
-
-  if (matched.length === 0) {
-    return { total: 0, succeeded: 0, failed: 0, results: [] };
-  }
-
-  const settled = await Promise.allSettled(
-    matched.map((device) =>
-      executeAction(device.id)
-        .then((result): { deviceId: string } & ActionResult => ({ deviceId: device.id, ...result }))
-        .catch((err): { deviceId: string } & ActionResult => ({
-          deviceId: device.id,
-          success: false,
-          error: (err as Error).message,
-        })),
-    ),
-  );
-
-  const results = settled.map((s) =>
-    s.status === "fulfilled"
-      ? s.value
-      : { deviceId: "", success: false as const, error: String(s.reason) },
-  );
-
-  const succeeded = results.filter((r) => r.success).length;
-  const failed = results.length - succeeded;
-
-  return { total: results.length, succeeded, failed, results };
-}
-
-function makeDevice(id: string): Device {
+function makeDevice(id: string, selected = true): Device {
   return {
-    id,
-    name: `Device ${id}`,
-    type: "light",
-    capabilities: [],
-    state: {},
-    integration: "mock",
-    lastSeen: Date.now(),
+    id, name: id, type: "light", capabilities: [], state: { selected },
+    integration: "mock", lastSeen: 1,
   };
 }
 
-// ─── Property 12: BulkActionResult arithmetic invariant ──────────────────────
+// Exercise both the authored predicate and the host callback. State captures
+// exactly what the script received, including a failure before any dispatch.
+async function runBulk(
+  devices: Device[],
+  predicate: string,
+  dispatch: (id: string) => Promise<ActionResult>,
+) {
+  const calls: string[] = [];
+  const execute: CommandService["execute"] = (action) => {
+    calls.push(action.target);
+    return dispatch(action.target);
+  };
+  let bulk: unknown;
+  const set: AutomationStateStore["set"] = (_rule, _key, value) => {
+    bulk = value;
+    return true;
+  };
+  const sandbox = new Sandbox({
+    commandService: { execute } as CommandService,
+    deviceRegistry: { getAll: () => devices } as DeviceRegistry,
+    stateStore: { set } as AutomationStateStore,
+  });
+  const result = await sandbox.execute(`
+    automation({ actions: async () => {
+      const outcome = await devices.actionAll(${predicate}, "on");
+      state.set("bulk", outcome);
+    } });
+  `, { topic: "", deviceId: "", state: {}, timestamp: 1 }, "rule-bulk");
+  expect(result).toEqual({ success: true });
+  return { calls, bulk };
+}
 
-// Feature: device-action-system-uplift, Property 12: BulkActionResult arithmetic invariant
-describe("Property 12: BulkActionResult arithmetic invariant", () => {
-  it("succeeded + failed === total for any mix of success/failure", async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.array(
-          fc.record({ id: fc.uuid(), succeeds: fc.boolean() }),
-          { minLength: 0, maxLength: 20 },
-        ),
-        async (deviceSpecs) => {
-          const devices = deviceSpecs.map((s) => makeDevice(s.id));
-          const successMap = new Map(deviceSpecs.map((s) => [s.id, s.succeeds]));
-
-          const executeAction = async (deviceId: string): Promise<ActionResult> => {
-            if (successMap.get(deviceId)) {
-              return { success: true };
-            }
-            return { success: false, error: "simulated failure" };
-          };
-
-          const result = await simulateActionAll(devices, () => true, executeAction);
-
-          expect(result.succeeded + result.failed).toBe(result.total);
-          expect(result.total).toBe(devices.length);
-          expect(result.results).toHaveLength(result.total);
-        },
-      ),
-      { numRuns: 200 },
-    );
+describe.skipIf(!nativeAvailable)("Properties 12 and 13: devices.actionAll through the real isolate", () => {
+  it("counts successes, refusals and rejected dispatches in issue order", async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.array(fc.constantFrom("ok", "refused", "rejected"), { maxLength: 20 }),
+      async (outcomes) => {
+        const devices = outcomes.map((_, i) => makeDevice(String(i)));
+        const { calls, bulk } = await runBulk(devices, "() => true", async (id) => {
+          // A faster second receipt must never overtake the first in the returned array.
+          if (id === "0") await new Promise<void>(resolve => setImmediate(resolve));
+          switch (outcomes[Number(id)]) {
+            case "rejected": throw new Error("offline");
+            case "refused": return { success: false, error: "refused" };
+            default: return { success: true };
+          }
+        });
+        expect(calls).toEqual(devices.map(d => d.id));
+        expect(bulk).toEqual({
+          total: outcomes.length,
+          succeeded: outcomes.filter(o => o === "ok").length,
+          failed: outcomes.filter(o => o !== "ok").length,
+          results: outcomes.map((outcome, i) => {
+            const deviceId = String(i);
+            if (outcome === "ok") return { deviceId, success: true };
+            if (outcome === "refused") return { deviceId, success: false, error: "refused" };
+            return { deviceId, success: false, error: "offline", failureKind: "execution" };
+          }),
+        });
+      },
+    ), { numRuns: 200, examples: [[["ok", "refused", "rejected"]]] });
   });
 
-  it("total === 0 when filter matches nothing", async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.array(fc.uuid(), { minLength: 0, maxLength: 10 }).map((ids) => ids.map(makeDevice)),
-        async (devices) => {
-          const result = await simulateActionAll(devices, () => false, async () => ({ success: true }));
-          expect(result.total).toBe(0);
-          expect(result.succeeded).toBe(0);
-          expect(result.failed).toBe(0);
-          expect(result.results).toHaveLength(0);
-        },
-      ),
-      { numRuns: 100 },
-    );
+  it("sends nothing for an empty selection", async () => {
+    await fc.assert(fc.asyncProperty(fc.array(fc.uuid(), { maxLength: 10 }), async ids => {
+      const result = await runBulk(ids.map(id => makeDevice(id)), "() => false", async () => ({ success: true }));
+      expect(result).toEqual({ calls: [], bulk: { total: 0, succeeded: 0, failed: 0, results: [] } });
+    }));
   });
 
-  it("returns error result when filter predicate throws", async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.string({ minLength: 1 }),
-        async (errorMessage) => {
-          const devices = [makeDevice("d1"), makeDevice("d2")];
-          const result = await simulateActionAll(
-            devices,
-            () => { throw new Error(errorMessage); },
-            async () => ({ success: true }),
-          );
+  it("reports a throwing predicate without dispatching partial matches", async () => {
+    await fc.assert(fc.asyncProperty(fc.string({ minLength: 1 }), async error => {
+      const predicate = `d => { if (d.id === "first") return true; throw new Error(${JSON.stringify(error)}); }`;
+      const result = await runBulk([makeDevice("first"), makeDevice("last")], predicate, async () => ({ success: true }));
+      expect(result).toEqual({ calls: [], bulk: { total: 0, succeeded: 0, failed: 0, results: [], error } });
+    }));
+  });
 
-          expect(result.total).toBe(0);
-          expect(result.succeeded).toBe(0);
-          expect(result.failed).toBe(0);
-          expect(result.results).toHaveLength(0);
-          expect(result.error).toBe(errorMessage);
-        },
-      ),
-      { numRuns: 100 },
-    );
+  it("dispatches each selected ID once, in first match order", async () => {
+    await fc.assert(fc.asyncProperty(
+      fc.array(fc.record({ id: fc.integer({ min: 0, max: 5 }), selected: fc.boolean() }), { minLength: 1, maxLength: 15 }),
+      async specs => {
+        const devices = specs.map(s => makeDevice(String(s.id), s.selected));
+        const expected: string[] = [];
+        for (const { id, selected } of specs) {
+          if (selected && !expected.includes(String(id))) expected.push(String(id));
+        }
+        const { calls, bulk } = await runBulk(devices, "d => d.state.selected", async () => ({ success: true }));
+        expect(calls).toEqual(expected);
+        expect(bulk).toEqual({
+          total: expected.length, succeeded: expected.length, failed: 0,
+          results: expected.map(deviceId => ({ deviceId, success: true })),
+        });
+      },
+    ), {
+      numRuns: 200,
+      examples: [[[
+        { id: 3, selected: false }, { id: 2, selected: true },
+        { id: 3, selected: true }, { id: 2, selected: true },
+      ]]],
+    });
   });
 });
-
-// ─── Property 13: actionAll dispatches only to filter-matched devices ─────────
-
-// Feature: device-action-system-uplift, Property 13: actionAll dispatches only to filter-matched devices
-describe("Property 13: actionAll dispatches only to filter-matched devices", () => {
-  it("only predicate-matching devices receive dispatch", async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.array(
-          fc.record({ id: fc.uuid(), matches: fc.boolean() }),
-          { minLength: 1, maxLength: 15 },
-        ),
-        async (deviceSpecs) => {
-          const devices = deviceSpecs.map((s) => makeDevice(s.id));
-          const matchMap = new Map(deviceSpecs.map((s) => [s.id, s.matches]));
-          const dispatched = new Set<string>();
-
-          const executeAction = async (deviceId: string): Promise<ActionResult> => {
-            dispatched.add(deviceId);
-            return { success: true };
-          };
-
-          await simulateActionAll(
-            devices,
-            (d) => matchMap.get(d.id) ?? false,
-            executeAction,
-          );
-
-          const expectedMatched = deviceSpecs.filter((s) => s.matches).map((s) => s.id);
-          const expectedNotMatched = deviceSpecs.filter((s) => !s.matches).map((s) => s.id);
-
-          // All matched devices were dispatched
-          for (const id of expectedMatched) {
-            expect(dispatched.has(id)).toBe(true);
-          }
-
-          // No non-matched devices were dispatched
-          for (const id of expectedNotMatched) {
-            expect(dispatched.has(id)).toBe(false);
-          }
-        },
-      ),
-      { numRuns: 200 },
-    );
-  });
-});
-
-// ─── Feature: verified-command-execution ─────────────────────────────────────
-
-import { classifySandboxError, type SandboxFailureReason } from "./sandbox.js";
 
 // ─── Property 1: Sandbox error classification is accurate and honors precedence ─────
 
