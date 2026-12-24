@@ -383,6 +383,19 @@ describe("producer and consumer saves", () => {
     expect(journal().entries).toHaveLength(entries);
   });
 
+  it("rejects an empty rule projection before recording any change to event approvals", async () => {
+    const { producer, subscription } = await approvedPair();
+    const entries = journal().entries.length;
+    const revision = revisionOf(producer);
+    await request(app).put(`/api/automations/${producer}`).set("Authorization", admin())
+      .set("If-Match", `"${revision}"`)
+      .send({ name: "Producer", triggerType: "none", project: { files: [{ ...LOGIC, content: "" }] } })
+      .expect(400);
+    expect(revisionOf(producer)).toBe(revision);
+    expect(rowOf(subscription.id)).toMatchObject({ status: "approved", approval_id: subscription.approvalId });
+    expect(journal().entries).toHaveLength(entries);
+  });
+
   it("PUT /:id with a new project re-evaluates like a project save", async () => {
     const { producer, subscription } = await approvedPair();
     const res = await request(app).put(`/api/automations/${producer}`).set("Authorization", admin()).set("If-Match", `"${revisionOf(producer)}"`)

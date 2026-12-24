@@ -101,6 +101,31 @@ describe("F2-D1 deployment history", () => {
   describe("capture", () => {
     beforeEach(() => start());
 
+    it.each(["project", "rule"])("rolls back a %s save if deployment capture fails", async route => {
+      const id = await create([logic("original")]);
+      const readRule = () => db.prepare("SELECT * FROM automation_rules WHERE id = ?").get(id);
+      const rule = readRule();
+      const original = readAutomationProject(db, id);
+      const files = [logic("updated")];
+      const save = () => route === "project"
+        ? putProject(id, files)
+        : putRule(id, { name: "Changed", triggerTopic: "sensor/updated", project: { files } });
+
+      db.exec(`CREATE TEMP TRIGGER reject_capture BEFORE INSERT ON project_deployments
+        BEGIN SELECT RAISE(ABORT, 'simulated history write failure'); END`);
+      await save().expect(500);
+      expect(readRule()).toEqual(rule);
+      expect(readAutomationProject(db, id)).toEqual(original);
+      expect(origins(id)).toEqual(["1:created"]);
+      expectCoherent(id);
+
+      db.exec("DROP TRIGGER reject_capture");
+      await save().expect(200);
+      expect(revisionOf(id)).toBe(2);
+      expect(origins(id)).toEqual(["1:created", "2:source"]);
+      expectCoherent(id);
+    });
+
     it("records every deployable save in its own transaction, and nothing for renames, bindings, enablement or refusals", async () => {
       const id = await create([logic("v1")]);
       expect(origins(id)).toEqual(["1:created"]);

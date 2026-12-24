@@ -38,7 +38,7 @@ import type { ProjectApiStore } from "../../project-api/publication-store.js";
 import logger from "../../logger.js";
 import { deletionReductions } from "../../event-subscriptions/event-authority.js";
 import { withEventReduction } from "../../event-subscriptions/subscription-store.js";
-import { NO_REEVALUATION, planEventReductions, withDeploymentReevaluation } from "../../event-subscriptions/re-evaluation.js";
+import { commitScriptEdit } from "./script-edit.js";
 
 // Keep the historical route imports working for existing callers.
 export { registerUiRule, loadUiRules } from "../../automations/stored-rule-registration.js";
@@ -189,22 +189,9 @@ export function createAutomationRoutes(
 
     const compiled = await compileProjectForSave(req.body);
 
-    // F3-E2: the approvals this version ends, journaled with the save as one intent.
-    const reevaluation = planEventReductions(db, id, compiled.events, Date.now(), req.user?.userId ?? "unknown", "save");
-    withDeploymentReevaluation(db, reevaluation, () => {
-      const updated = db.prepare(`UPDATE automation_rules
-        SET script_source = ?, compiled_js = ?, structured_metadata = NULL,
-            ui_source = ?, compiled_ui = ?, revision = revision + 1
-        WHERE id = ? AND revision = ?`)
-        .run(compiled.logicSource, compiled.compiledJs, compiled.uiSource, compiled.compiledUi, id, expectedRevision);
-      if (updated.changes !== 1) {
-        throw new ConflictError("This automation changed on the server while you were editing it");
-      }
-      saveAutomationProject(db, id, compiled);
-      activation.commit(id, { origin: "source", actor: req.user?.userId ?? "unknown" });
+    const runtime = commitScriptEdit(db, activation, {
+      id, expectedRevision, actor: req.user?.userId ?? "unknown", project: compiled,
     });
-
-    const runtime = activation.reconcile(id);
     const updated = queryRuleById(db, id)!;
     eventBus.emit(CONFIGURATION_INVALIDATED, {
       resource: "automation",
@@ -525,44 +512,18 @@ export function createAutomationRoutes(
         throw new BadRequestError("script UI source must be supplied through the Automation Project");
       }
       const compiledProject = project ? await compileProjectForSave(project) : null;
-      // Fall back as a whole. A new project can deliberately clear the previous UI.
-      const projection = compiledProject ?? {
-        logicSource: existing.script_source,
-        compiledJs: existing.compiled_js,
-        uiSource: existing.ui_source,
-        compiledUi: existing.compiled_ui,
-      };
-      if (!projection.logicSource || !projection.compiledJs) {
-        throw new BadRequestError("script automation has no compiled Automation Project runtime projection");
-      }
-
-      // F3-E2: only a new project changes the contracts; anything else keeps them.
-      const reevaluation = compiledProject
-        ? planEventReductions(db, id, compiledProject.events, Date.now(), req.user?.userId ?? "unknown", "save")
-        : NO_REEVALUATION;
-      withDeploymentReevaluation(db, reevaluation, () => {
-        const result = db.prepare(
-          `UPDATE automation_rules SET name = ?, trigger_topic = ?, condition_type = ?, condition_value = ?,
-             script_source = ?, compiled_js = ?, structured_metadata = ?, ui_source = ?, compiled_ui = ?,
-             trigger_type = ?, cron_expression = ?, revision = revision + 1
-           WHERE id = ? AND revision = ?`
-        ).run(
-          name || existing.name, effectiveTriggerTopic,
-          preserveOrReplace(conditionType, existing.condition_type),
-          preserveOrReplace(conditionValue, existing.condition_value),
-          projection.logicSource, projection.compiledJs, compiledProject ? null : existing.structured_metadata,
-          projection.uiSource, projection.compiledUi,
-          triggerType, effectiveCronExpression, id, expectedRevision,
-        );
-        if (result.changes !== 1) {
-          throw new ConflictError("This automation changed on the server while you were editing it");
-        }
-        if (compiledProject) saveAutomationProject(db, id, compiledProject);
-        // A trigger or condition change is deployable too; a rename alone records nothing.
-        activation.commit(id, { origin: "source", actor: req.user?.userId ?? "unknown" });
+      const runtime = commitScriptEdit(db, activation, {
+        id, expectedRevision, actor: req.user?.userId ?? "unknown", project: compiledProject,
+        rule: {
+          ...existing,
+          name: name || existing.name,
+          trigger_topic: effectiveTriggerTopic,
+          trigger_type: triggerType,
+          cron_expression: effectiveCronExpression,
+          condition_type: preserveOrReplace(conditionType, existing.condition_type),
+          condition_value: preserveOrReplace(conditionValue, existing.condition_value),
+        },
       });
-
-      const runtime = activation.reconcile(id);
       const updated = queryRuleById(db, id)!;
 
       eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "automation", id, revision: updated.revision, mutationId: mutationIdFromRequest(req) });
