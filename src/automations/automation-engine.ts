@@ -168,13 +168,14 @@ export class AutomationEngine {
   /** Register a rule */
   register(rule: Rule): void {
     if (this.gate.stopped) return;
+    this.cronTimerManager.stop(rule.id);
     this.registry.register(rule);
 
     // Emit rule registered event for MetricsService
     this.eventBus.emit(AUTOMATION_RULE_REGISTERED, { ruleId: rule.id, ruleName: rule.name || "Unnamed Rule" });
 
-    // Registration listeners can synchronously dispose the engine.
-    if (!this.gate.stopped && rule.triggerType === "cron" && rule.cronExpression) {
+    // Registration listeners can synchronously dispose the engine or replace the rule.
+    if (!this.gate.stopped && this.isCurrent(rule) && rule.triggerType === "cron" && rule.cronExpression) {
       const started = this.cronTimerManager.start(rule.id, rule.cronExpression, () => {
         const context: EventContext = {
           topic: `cron/${rule.name || rule.id}`,
