@@ -1,13 +1,13 @@
 // frontend/src/components/panes/AutomationPane.test.tsx — self-contained automation pane
 //
 // Covers the three modes (setup / status / editing) and their branches. All the
-// heavy children (Monaco editors, flow diagram, activity feed, snippet picker,
+// heavy children (Monaco editors, flow diagram, snippet picker,
 // dynamic custom component) and the zustand stores are mocked so the pane's own
 // logic — fetching, project save/update/toggle, mode transitions, error/notFound —
-// runs in jsdom.
+// runs in jsdom. The real activity feed runs with the pane.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act, cleanup } from "@testing-library/react";
 import type { PaneConfig } from "../../types/dashboard";
 
 const { mockAuthFetch } = vi.hoisted(() => ({ mockAuthFetch: vi.fn() }));
@@ -203,8 +203,9 @@ describe("AutomationPane — setup mode", () => {
       });
       expect(mockAuthFetch).not.toHaveBeenCalled();
     } finally {
+      cleanup();
       env.PUBLIC_DEMO = false;
-      act(() => useAuthStore.setState({ user: previous }));
+      useAuthStore.setState({ user: previous });
     }
   });
 
@@ -911,8 +912,9 @@ describe("AutomationPane — status mode", () => {
       if (allowed) expect(editor).toHaveAttribute("data-bindings", "r1");
       else expect(editor).not.toHaveAttribute("data-bindings");
     } finally {
+      cleanup();
       env.PUBLIC_DEMO = false;
-      act(() => useAuthStore.setState({ user: previous }));
+      useAuthStore.setState({ user: previous });
     }
   });
 
