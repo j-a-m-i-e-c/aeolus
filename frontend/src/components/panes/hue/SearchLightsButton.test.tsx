@@ -56,7 +56,7 @@ function routeFetch() {
       return {
         ok: script.start.ok,
         status: script.start.status ?? 200,
-        json: async () => script.start.body ?? {},
+        json: async () => script.start.body ?? { active: true, startedAt: 1 },
       };
     }
 
@@ -82,6 +82,20 @@ async function advance(ms: number) {
     await vi.advanceTimersByTimeAsync(ms);
   });
 }
+
+/** Pause response parsing even when a test transport ignores cancellation. */
+function stallNextBody() {
+  let resolve!: (body: unknown) => void;
+  const body = new Promise<unknown>((done) => { resolve = done; });
+  mockAuthFetch.mockResolvedValueOnce({ ok: true, json: () => body });
+  return resolve;
+}
+
+function callsTo(suffix: string) {
+  return mockAuthFetch.mock.calls.filter(([url]) => String(url).endsWith(suffix));
+}
+
+const completed = { active: false, startedAt: 1, newLights: [{ id: "7", name: "Hallway" }], error: null };
 
 describe("SearchLightsButton", () => {
   beforeEach(() => {
@@ -207,7 +221,7 @@ describe("SearchLightsButton", () => {
       const target = String(url);
       if (target.endsWith("/search-lights/status")) throw new Error("network down");
       if (target.endsWith("/search-lights") && init?.method === "POST") {
-        return { ok: true, status: 200, json: async () => ({}) };
+        return { ok: true, status: 200, json: async () => ({ active: true, startedAt: 1 }) };
       }
       return { ok: true, json: async () => ({}) };
     });
@@ -269,6 +283,124 @@ describe("SearchLightsButton", () => {
     await startSearch();
     expect(screen.queryByText("Scan interrupted")).not.toBeInTheDocument();
     expect(screen.queryByText("No new lights found.")).not.toBeInTheDocument();
+  });
+
+  it("shows a bridge refusal returned with HTTP 200 without polling or retrying", async () => {
+    script.start.body = { active: false, error: "Bridge refused the scan" };
+    render(<SearchLightsButton connectorId="hue-1" />);
+    await startSearch();
+    expect(screen.getByText("Bridge refused the scan")).toBeInTheDocument();
+    await advance(60_000);
+    expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds a stuck start and ignores a late reply during a second search", async () => {
+    const resolve = stallNextBody();
+    render(<SearchLightsButton connectorId="hue-1" />);
+    await startSearch();
+    await advance(20_000);
+    expect(screen.getByText(/search start timed out/i)).toBeInTheDocument();
+    expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button")).toBeEnabled();
+
+    await startSearch();
+    resolve({ active: true, startedAt: 2 });
+    await advance(3000);
+    expect(callsTo("/search-lights")).toHaveLength(2);
+    expect(callsTo("/status")).toHaveLength(1);
+    expect(screen.getByText(/\(37s\)/)).toBeInTheDocument();
+  });
+
+  it("allows 50 seconds from acceptance, then reports unknown status without claiming an empty scan", async () => {
+    const accept = stallNextBody();
+    render(<SearchLightsButton connectorId="hue-1" />);
+    await startSearch();
+    await advance(9000);
+    expect(callsTo("/status")).toHaveLength(0);
+    accept({ active: true, startedAt: 1 });
+    await advance(49_999);
+    expect(screen.getByRole("button")).toBeDisabled();
+    expect(callsTo("/status")).toHaveLength(16);
+    await advance(1);
+    expect(screen.getByRole("button")).toBeEnabled();
+    expect(screen.getByText(/search status timed out/i)).toBeInTheDocument();
+    expect(screen.queryByText("No new lights found.")).not.toBeInTheDocument();
+    await advance(60_000);
+    expect(callsTo("/status")).toHaveLength(16);
+    expect(callsTo("/retry")).toHaveLength(0);
+  });
+
+  it("skips ticks while a poll is pending, resumes on cadence and refreshes once", async () => {
+    script.statuses = [completed];
+    render(<SearchLightsButton connectorId="hue-1" />);
+    await startSearch();
+    const resolve = stallNextBody();
+    await advance(7000);
+    expect(callsTo("/status")).toHaveLength(1);
+    resolve({ active: true, startedAt: 1 });
+    await advance(1999);
+    expect(callsTo("/status")).toHaveLength(1);
+    await advance(1);
+    expect(screen.getByText("Hallway")).toBeInTheDocument();
+    await advance(60_000);
+    expect(callsTo("/status")).toHaveLength(2);
+    expect(callsTo("/retry")).toHaveLength(1);
+    expect(screen.queryByText(/timed out/i)).not.toBeInTheDocument();
+  });
+
+  it("ignores a completion after timeout even if the same connector starts a new scan", async () => {
+    render(<SearchLightsButton connectorId="hue-1" />);
+    await startSearch();
+    const resolve = stallNextBody();
+    await advance(50_000);
+    expect(screen.getByRole("button")).toBeEnabled();
+    await startSearch();
+    resolve(completed);
+    await advance(3000);
+    expect(screen.getByRole("button")).toBeDisabled();
+    expect(screen.queryByText("Hallway")).not.toBeInTheDocument();
+    expect(callsTo("/status")).toHaveLength(2);
+    expect(callsTo("/retry")).toHaveLength(0);
+  });
+
+  it.each(["start", "status"])("discards a pending %s when switching connectors", async (phase) => {
+    const { rerender } = render(<SearchLightsButton connectorId="hue-1" />);
+    if (phase === "status") await startSearch();
+    const resolve = stallNextBody();
+    if (phase === "start") await startSearch();
+    else await advance(3000);
+
+    rerender(<SearchLightsButton connectorId="hue-2" />);
+    expect(screen.getByRole("button")).toBeEnabled();
+    await startSearch();
+    resolve(phase === "start" ? { active: true, startedAt: 1 } : completed);
+    await advance(3000);
+    expect(callsTo("/hue-1/search-lights/status")).toHaveLength(phase === "start" ? 0 : 1);
+    expect(callsTo("/hue-2/search-lights/status")).toHaveLength(1);
+    expect(callsTo("/retry")).toHaveLength(0);
+    expect(screen.queryByText("Hallway")).not.toBeInTheDocument();
+    expect(screen.getByRole("button")).toBeDisabled();
+  });
+
+  it("never requests re-discovery for a result arriving after unmount", async () => {
+    const { unmount } = render(<SearchLightsButton connectorId="hue-1" />);
+    await startSearch();
+    const resolve = stallNextBody();
+    await advance(3000);
+    unmount();
+    resolve(completed);
+    await advance(60_000);
+    expect(mockAuthFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores a status belonging to another scan on this connector", async () => {
+    script.start.body = { active: true, startedAt: 2 };
+    script.statuses = [completed];
+    render(<SearchLightsButton connectorId="hue-1" />);
+    await startSearch();
+    await advance(3000);
+    expect(screen.getByRole("button")).toBeDisabled();
+    expect(callsTo("/retry")).toHaveLength(0);
   });
 
   it("stops polling when the pane goes away mid-scan", async () => {
