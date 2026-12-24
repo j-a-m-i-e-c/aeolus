@@ -40,8 +40,9 @@ import { SecretsUnavailableError } from "./secrets/errors.js";
 import { startSecrets } from "./secrets/startup.js";
 import { installMachineAccess, startMachineAccess } from "./access/service.js";
 import { createMqttRoutes } from "./api/routes/mqtt.routes.js";
-import { createAutomationRoutes, loadUiRules, automationExists, registerUiRule } from "./api/routes/automation.routes.js";
-import { createActivationService, type EmissionEligibility, type EmittingRun } from "./project-deployments/activation-service.js";
+import { createAutomationRoutes, automationExists } from "./api/routes/automation.routes.js";
+import { createStoredRuleActivation, loadUiRules } from "./automations/stored-rule-registration.js";
+import type { EmissionEligibility, EmittingRun } from "./project-deployments/activation-service.js";
 import { createConnectorRoutes } from "./api/routes/connector.routes.js";
 import { createResourceOwnershipStore } from "./auth/resource-ownership-store.js";
 import { createCollectionOwnershipStore } from "./auth/collection-ownership-store.js";
@@ -440,10 +441,7 @@ async function main(): Promise<void> {
   // The one activation authority (F2-D2): startup and every route share it, so runtime
   // status is one view. Startup registers each enabled automation from its verified
   // active deployment; it fires nothing and replays nothing.
-  const activation = createActivationService({
-    db, engine, deployments,
-    register: (row, generation, extras) => registerUiRule(engine, registry, commandService, row as Parameters<typeof registerUiRule>[3], conditionRegistry, generation, extras),
-  });
+  const activation = createStoredRuleActivation({ db, engine, deployments, commandService, conditionRegistry });
   // F3-E2 (§6a step 3): the journal was verified and replayed above; end every event approval
   // that no longer matches the active deployments, journaled, before anything registers.
   reconcileEventSubscriptions(db);
