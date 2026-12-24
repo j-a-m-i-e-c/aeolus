@@ -63,6 +63,74 @@ describe("CollectionDetail", () => {
     vi.restoreAllMocks();
   });
 
+  it.each(["save", "delete"])("never silently retargets an open %s to a new revision", async action => {
+    useDataStoreStore.setState({ collections: [makeCollection({ revision: 6 })] });
+    render(<CollectionDetail />);
+    click("Edit");
+    change(screen.getByRole("textbox"), "Draft");
+    if (action === "delete") click("Delete");
+    mockAuthFetch.mockResolvedValueOnce(Response.json([makeCollection({ revision: 7, description: "New" })]));
+    await act(() => state().fetchCollections());
+    expect(screen.getByRole("alert")).toHaveTextContent(/This collection changed/);
+    expect(screen.queryByText("Delete Forever")).toBeNull();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.getByRole("textbox")).toHaveValue("Draft");
+    expect(writes()).toHaveLength(0);
+    click("Keep edits for review");
+    expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each(["save", "delete"])("refreshes after a %s conflict without repeating the conditional write", async action => {
+    useDataStoreStore.setState({ collections: [makeCollection({ revision: 6 })] });
+    mockAuthFetch.mockResolvedValueOnce(new Response(null, { status: 409 }))
+      .mockResolvedValueOnce(Response.json([makeCollection({ revision: 7, description: "New" })]));
+    render(<CollectionDetail />);
+    if (action === "save") {
+      click("Edit");
+      change(screen.getByRole("textbox"), "Draft");
+      click("Save");
+    } else {
+      click("Delete");
+      click("Delete Forever");
+    }
+    await screen.findByText("New");
+    expect(screen.getByRole("alert")).toHaveTextContent(/This collection changed/);
+    expect(writes()).toHaveLength(1);
+    expect(new Headers(writes()[0][1].headers).get("If-Match")).toBe('"6"');
+    expect(screen.queryByText("Delete Forever")).toBeNull();
+  });
+
+  it.each(["conflict", "late receipt", "unselected"])("retires same-time replacement data after a %s", async scenario => {
+    const old = record(1, { old: true }, 100);
+    const replacement = makeCollection({ generation: 7, revision: 7, recordCount: 0, newestRecord: null });
+    useDataStoreStore.setState({
+      collections: [makeCollection({ generation: 4, revision: 6 })],
+      records: [old], recordsTotal: 1, chartRecords: [old], chartTotal: 1,
+      latestRecordByCollection: { "energy-daily": old },
+    });
+    if (scenario === "unselected") {
+      state().selectCollection(null);
+      mockAuthFetch.mockResolvedValueOnce(Response.json([replacement]));
+      await act(() => state().fetchCollections());
+    } else {
+      render(<CollectionDetail />);
+      const finish = holdWrite();
+      click("Delete");
+      click("Delete Forever");
+      mockAuthFetch.mockResolvedValueOnce(Response.json([replacement]));
+      if (scenario === "late receipt") await act(() => state().fetchCollections());
+      await finish(scenario === "late receipt" ? success() : new Response(null, { status: 409 }));
+    }
+    await waitFor(() => expect(state().collections).toEqual([replacement]));
+    expect(state().selectedCollection).toBeNull();
+    expect(state().records).toEqual([]);
+    expect(state().chartRecords).toEqual([]);
+    expect(state().latestRecordByCollection["energy-daily"]).toBeUndefined();
+    expect(state().paneInvalidation).toEqual({ type: "deleted", collection: "energy-daily" });
+    if (scenario === "conflict") expect(state().replacedCollection).toBe("energy-daily");
+  });
+
   it("renders nothing when no collection is selected", () => {
     state().selectCollection(null);
     const { container } = render(<CollectionDetail />);

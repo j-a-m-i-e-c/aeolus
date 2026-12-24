@@ -42,6 +42,32 @@ describe("SettingsPanel", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it("shows current limits and the rejected proposal without replaying a stale save", async () => {
+    useDataStoreStore.setState({ config: { ...original, revision: 4 } });
+    http.mockResolvedValueOnce(new Response(null, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ ...original, maxStorageMb: 650, revision: 5 }));
+    render(<SettingsPanel />);
+    editStorage();
+    click("Apply Changes");
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Storage settings changed.*800/);
+    expect(screen.getByDisplayValue("650")).toBeInTheDocument();
+    expect(methods()).toEqual(["PUT", "GET"]);
+    expect(new Headers(writes()[0][1]?.headers).get("If-Match")).toBe('"4"');
+    expect(button("Save Changes")).toBeDisabled();
+  });
+
+  it("keeps the write locked if a conflict refresh loses its revision", async () => {
+    useDataStoreStore.setState({ config: { ...original, revision: 4 } });
+    http.mockResolvedValueOnce(new Response(null, { status: 409 }))
+      .mockResolvedValueOnce(Response.json(original));
+    render(<SettingsPanel />);
+    editStorage();
+    click("Apply Changes");
+    await screen.findByRole("button", { name: "Refresh configuration" });
+    expect(button("Save Changes")).toBeDisabled();
+    expect(methods()).toEqual(["PUT", "GET"]);
+  });
+
   it("initializes the form and keeps Save disabled until a value changes", () => {
     render(<SettingsPanel />);
     expect(screen.getByDisplayValue("500")).toBeInTheDocument();

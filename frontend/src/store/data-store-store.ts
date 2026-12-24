@@ -11,14 +11,15 @@ import { authFetch } from "../lib/auth-fetch";
 // ---- Types ----
 
 export interface DataStoreConfig {
+  revision?: number;
   enabled: boolean;
   maxStorageMb: number;
   maxRecordsPerCollection: number;
   maxCollections: number;
 }
 
-export type StorageLimits = Omit<DataStoreConfig, "enabled">;
-type WriteResult = "confirmed" | "unknown" | "refused" | "forbidden";
+export type StorageLimits = Omit<DataStoreConfig, "enabled" | "revision">;
+type WriteResult = "conflict" | "confirmed" | "unknown" | "refused" | "forbidden";
 type PendingOrSettled = { status: "pending" | WriteResult; controller?: AbortController };
 type ConfigWrite = PendingOrSettled & { operation: "enable" | "save"; changes: Partial<StorageLimits> };
 
@@ -50,6 +51,8 @@ export interface DataStoreStats {
 }
 
 export interface CollectionMetadata {
+  revision?: number;
+  generation?: number;
   name: string;
   description: string | null;
   retentionDays: number | null;
@@ -139,6 +142,16 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return res.json();
 }
 
+// Read-only responses and older servers may omit the revision. Never
+// downgrade an already versioned view to unconditional writes on a refresh.
+function validRevision(revision?: number, previous?: number) {
+  return revision === undefined ? previous === undefined : Number.isSafeInteger(revision) && revision > 0;
+}
+
+function ifMatch(revision?: number): Record<string, string> {
+  return revision === undefined ? {} : { "If-Match": `"${revision}"` };
+}
+
 function validCollection(row: CollectionMetadata) {
   return row && typeof row.name === "string" && row.name.length > 0
     && Number.isFinite(row.createdAt) && Number.isFinite(row.updatedAt)
@@ -154,6 +167,7 @@ async function writeResult(send: () => Promise<Response>): Promise<WriteResult> 
   try {
     const response = await send();
     if (response.status === 403) return "forbidden";
+    if (response.status === 409) return "conflict";
     if (response.status >= 400 && response.status < 500 && response.status !== 408) return "refused";
     if (response.ok && (await response.json())?.success === true) return "confirmed";
   } catch {
@@ -219,6 +233,7 @@ interface DataStoreState {
   selectedCollection: string | null;
   // Returning to a detail view must not resubmit a write still awaiting a reply.
   collectionWrites: Map<string, CollectionWrite>;
+  replacedCollection: string | null;
 
   // Observations table for the selected collection — one page of raw records.
   records: DataRecord[];
@@ -313,6 +328,7 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   stats: null,
   collections: [],
   collectionWrites: new Map(),
+  replacedCollection: null,
   selectedCollection: null,
   latestRecordByCollection: {},
   sharedStateBuckets: [],
@@ -331,7 +347,10 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
     try {
       const config = await request<DataStoreConfig>("/api/data-store/config", { cache: "no-store" });
       if (!current()) return;
-      if (typeof config?.enabled !== "boolean" || !validStorageLimits(config, !config.enabled)) throw new Error("Invalid storage configuration");
+      if (typeof config?.enabled !== "boolean" || !validStorageLimits(config, !config.enabled)
+          || !validRevision(config.revision, get().config?.revision)) {
+        throw new Error("Invalid storage configuration");
+      }
       const write = get().configWrite;
       // If another admin enabled storage, a refused setup must never prefill
       // the settings editor with the old wizard's limits.
@@ -361,19 +380,19 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
 
     const endpoint = enabling ? "enable" : "config";
     const status = await writeResult(() => authFetch(`${API_URL}/api/data-store/${endpoint}`, {
-      method: enabling ? "POST" : "PUT", headers: { "Content-Type": "application/json" },
+      method: enabling ? "POST" : "PUT", headers: { "Content-Type": "application/json", ...ifMatch(reviewed.revision) },
       body: JSON.stringify(enabling ? { enabled: true, ...changes } : changes), signal: controller.signal,
     }));
     if (get().configWrite !== pending) return;
-    const refresh = status === "confirmed" || status === "unknown";
+    const refresh = status === "confirmed" || status === "unknown" || status === "conflict";
     set({ configWrite: { operation, status, changes }, configRead: refresh ? "loading" : "ready" });
     if (refresh) await get().fetchConfig();
   },
 
-  changeCollection: async ({ name, createdAt }, change) => {
+  changeCollection: async ({ name, createdAt, revision }, change) => {
     const { collections, collectionWrites, selectedCollection } = get();
     const previous = collectionWrites.get(name);
-    if (selectedCollection !== name || !collections.some(c => c.name === name && c.createdAt === createdAt)
+    if (selectedCollection !== name || !collections.some(c => c.name === name && c.createdAt === createdAt && c.revision === revision)
         || previous?.status === "pending" || previous?.needsRefresh) return false;
 
     if (change !== "delete" && change.description === undefined && change.retentionDays === undefined) return false;
@@ -385,8 +404,9 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
     const status = await writeResult(() => authFetch(
       `${API_URL}/api/data-store/collections/${encodeURIComponent(name)}`,
       change === "delete"
-        ? { method: "DELETE", signal: controller.signal }
-        : { method: "PATCH", signal: controller.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) },
+        ? { method: "DELETE", signal: controller.signal, headers: ifMatch(revision) }
+        : { method: "PATCH", signal: controller.signal,
+            headers: { "Content-Type": "application/json", ...ifMatch(revision) }, body: JSON.stringify(change) },
     ));
     // A socket deletion, replacement or login change retires this exact attempt.
     if (get().collectionWrites.get(name) !== pending) return false;
@@ -395,7 +415,7 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
       return true;
     }
 
-    const needsRefresh = status === "confirmed" || status === "unknown";
+    const needsRefresh = status === "confirmed" || status === "unknown" || status === "conflict";
     set({ collectionWrites: new Map(get().collectionWrites).set(name, { action: pending.action, status, needsRefresh }) });
     if (needsRefresh) void get().fetchCollections();
     return status === "confirmed";
@@ -404,20 +424,27 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   fetchCollections: async () => {
     const current = beginRead("collections", { removedDuringList: new Set(), collectionsRead: "loading" });
     try {
-      const rows = await request<CollectionMetadata[]>("/api/data-store/collections");
+      const rows = await request<CollectionMetadata[]>("/api/data-store/collections", { cache: "no-store" });
       if (!current()) return;
-      if (!Array.isArray(rows) || !rows.every(validCollection) || new Set(rows.map(row => row.name)).size !== rows.length) {
+      const previous = new Map(get().collections.map(row => [row.name, row]));
+      if (!Array.isArray(rows) || !rows.every(row => validCollection(row)
+          && validRevision(row.revision, previous.get(row.name)?.revision)
+          && validRevision(row.generation, previous.get(row.name)?.generation))
+          || new Set(rows.map(row => row.name)).size !== rows.length) {
         throw new Error("Invalid collection list");
       }
       // A deletion can race the very first list read. Discard just those
       // names, keeping the other collections even if the response is older.
       const { removedDuringList, selectedCollection, collectionWrites: writes } = get();
       const collections = removedDuringList?.size ? rows.filter(c => !removedDuringList.has(c.name)) : rows;
-      const created = new Map(collections.map(c => [c.name, c.createdAt]));
+      const latest = new Map(collections.map(c => [c.name, c]));
       // A lost delete receipt can coincide with a missed socket event. Invalidate
       // that view through the usual path, including its live records and panes.
-      for (const { name, createdAt } of get().collections) {
-        if ((name === selectedCollection || writes.has(name)) && created.get(name) !== createdAt) {
+      for (const { name, createdAt, generation } of previous.values()) {
+        const next = latest.get(name);
+        if (next?.generation !== generation ||
+            ((name === selectedCollection || writes.has(name)) && next?.createdAt !== createdAt)) {
+          if (writes.get(name)?.status === "conflict") set({ replacedCollection: name });
           get().removeCollection(name);
           if (!current()) return;
         }
@@ -553,7 +580,7 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   },
 
   selectCollection: (name) => {
-    set((s) => ({ selectedCollection: name, ...resetCollection(s.reads) }));
+    set((s) => ({ selectedCollection: name, replacedCollection: null, ...resetCollection(s.reads) }));
   },
 
   selectSharedStateBucket: (name) => {

@@ -193,7 +193,7 @@ describe("data-store.routes", () => {
       });
       expect(res.status).toBe(200);
       expect((res.body as any).success).toBe(true);
-      expect(mockDataStore.updateCollection).toHaveBeenCalledWith("sensors", { description: "Updated description" });
+      expect(mockDataStore.updateCollection).toHaveBeenCalledWith("sensors", { description: "Updated description" }, undefined);
     });
 
     it("should return 404 when collection not found", async () => {
@@ -212,7 +212,7 @@ describe("data-store.routes", () => {
       const res = await request(app, "DELETE", "/api/data-store/collections/sensors");
       expect(res.status).toBe(200);
       expect((res.body as any).success).toBe(true);
-      expect(mockDataStore.deleteCollection).toHaveBeenCalledWith("sensors");
+      expect(mockDataStore.deleteCollection).toHaveBeenCalledWith("sensors", undefined);
     });
 
     it("should return 404 when collection not found", async () => {
@@ -516,7 +516,7 @@ describe("data-store.routes", () => {
       });
       expect(res.status).toBe(200);
       expect((res.body as any).success).toBe(true);
-      expect(mockDataStore.updateConfig).toHaveBeenCalledWith({ maxStorageMb: 200 });
+      expect(mockDataStore.updateConfig).toHaveBeenCalledWith({ maxStorageMb: 200 }, undefined);
     });
 
     it("should return 400 for invalid config values", async () => {
@@ -551,7 +551,7 @@ describe("data-store.routes", () => {
         maxStorageMb: 100,
         maxRecordsPerCollection: 10000,
         maxCollections: 50,
-      });
+      }, undefined);
     });
 
     it("should return 400 when required fields are missing", async () => {

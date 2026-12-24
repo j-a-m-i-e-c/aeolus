@@ -2,8 +2,8 @@
 
 import { Router } from "express";
 import type { Request, Response, NextFunction } from "express";
-import type { DataStore } from "../../data-store/data-store.js";
-import type { QueryOptions } from "../../data-store/data-store.js";
+import { DataStoreRevisionConflict, type DataStore, type QueryOptions } from "../../data-store/data-store.js";
+import { requireIfMatchRevision } from "../middleware/revision-precondition.js";
 import type { PermissionResolver } from "../../auth/permission-resolver.js";
 import type { CollectionOwnershipStore } from "../../auth/collection-ownership-store.js";
 import { SharedStateLimitError } from "../../shared-state/shared-state-store.js";
@@ -155,6 +155,10 @@ function parseRecordQueryOptions(query: Request["query"]): QueryOptions {
  * string-matching. Anything unrecognised is forwarded unchanged.
  */
 function dataStoreErrorMapper(err: unknown, _req: Request, _res: Response, next: NextFunction): void {
+  if (err instanceof DataStoreRevisionConflict) {
+    next(new ConflictError(err.message));
+    return;
+  }
   if (err instanceof Error) {
     const msg = err.message;
     if (msg.includes("Data Store is not enabled")) {
@@ -175,6 +179,11 @@ function dataStoreErrorMapper(err: unknown, _req: Request, _res: Response, next:
     }
   }
   next(err);
+}
+
+/** Old clients omit the header. Never downgrade a malformed header to a blind write. */
+function expectedRevision(req: Request): number | undefined {
+  return req.header("if-match") === undefined ? undefined : requireIfMatchRevision(req);
 }
 
 /**
@@ -215,7 +224,7 @@ export function createDataStoreRoutes(
    * tab their group can reach.
    */
   router.get("/collections", (req, res) => {
-    const collections = dataStore.listCollections();
+    const collections = dataStore.listCollections(req.user?.role === "admin");
     if (req.user?.role === "admin" || req.user?.sessionType === "public-demo") {
       res.json(collections);
       return;
@@ -244,14 +253,14 @@ export function createDataStoreRoutes(
     if (description !== undefined) updates.description = description;
     if (retentionDays !== undefined) updates.retentionDays = retentionDays;
 
-    dataStore.updateCollection(name, updates);
+    dataStore.updateCollection(name, updates, expectedRevision(req));
     res.json({ success: true });
   }));
 
   /** DELETE /collections/:name — delete collection and all its records (admin-only) */
   router.delete("/collections/:name", requireAdmin, asyncHandler((req, res) => {
     const name = req.params.name as string;
-    dataStore.deleteCollection(name);
+    dataStore.deleteCollection(name, expectedRevision(req));
     res.json({ success: true });
   }));
 
@@ -338,14 +347,14 @@ export function createDataStoreRoutes(
   // ─── Config, Stats, Enable/Disable Endpoints ────────────────────────────────
 
   /** GET /config — return current DataStoreConfig (admin-only) */
-  router.get("/config", requireAdmin, (_req, res) => {
-    const config = dataStore.getConfig();
-    res.json(config);
+  router.get("/config", requireAdmin, (req, res) => {
+    const { revision, ...config } = dataStore.getConfig();
+    res.json(req.user?.role === "admin" ? { ...config, revision } : config);
   });
 
   /** PUT /config — update config (admin-only; positive-number constraints enforced by the schema) */
   router.put("/config", requireAdmin, validate({ body: dataStoreConfigBodySchema }), asyncHandler((req, res) => {
-    dataStore.updateConfig(req.body);
+    dataStore.updateConfig(req.body, expectedRevision(req));
     res.json({ success: true });
   }));
 
@@ -363,13 +372,13 @@ export function createDataStoreRoutes(
       maxStorageMb,
       maxRecordsPerCollection,
       maxCollections,
-    });
+    }, expectedRevision(req));
     res.json({ success: true });
   }));
 
   /** POST /disable — disable DataStore (admin-only) */
-  router.post("/disable", requireAdmin, (_req, res) => {
-    dataStore.disable();
+  router.post("/disable", requireAdmin, (req, res) => {
+    dataStore.disable(expectedRevision(req));
     res.json({ success: true });
   });
 

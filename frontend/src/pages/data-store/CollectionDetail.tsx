@@ -24,7 +24,7 @@ export function CollectionDetail() {
   const collection = useDataStoreStore(s => s.collections.find(c => c.name === s.selectedCollection));
   if (!collection) return null;
   // Keep drafts with their collection, including across live record-count updates.
-  return <Detail key={`${collection.name}:${collection.createdAt}`} collection={collection} />;
+  return <Detail key={`${collection.name}:${collection.generation ?? collection.createdAt}`} collection={collection} />;
 }
 
 function Detail({ collection }: { collection: CollectionMetadata }) {
@@ -49,12 +49,18 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
   const timeRange = useDataStoreStore((s) => s.timeRange);
 
   const [showEdit, setShowEdit] = useState(false);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<CollectionMetadata | null>(null);
+  const deleteChanged = deleteTarget !== null && deleteTarget.revision !== collection.revision;
+  const showDeleteConfirm = deleteTarget !== null && !deleteChanged;
   // Untouched or reverted fields track the latest metadata. A description
   // edit must never reapply an old retention policy, or vice versa.
   const stored = { description: collection.description ?? "", retention: collection.retentionDays?.toString() ?? "" };
   const [draft, setDraft] = useState<Partial<typeof stored>>({});
+  const [editRevision, setEditRevision] = useState(collection.revision);
+  const hasDraft = draft.description !== undefined || draft.retention !== undefined;
+  const staleDraft = hasDraft && editRevision !== collection.revision;
   const edit = (field: keyof typeof stored, value: string) => {
+    if (!hasDraft) setEditRevision(collection.revision);
     setDraft(current => ({ ...current, [field]: value === stored[field] ? undefined : value }));
   };
   const description = draft.description?.trim();
@@ -102,15 +108,15 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
   };
 
   const handleSaveEdit = async () => {
-    if (await changeCollection(collection, patch)) {
+    if (!staleDraft && await changeCollection(collection, patch)) {
       setDraft({});
       setShowEdit(false);
     }
   };
 
   const handleDelete = async () => {
-    await changeCollection(collection, "delete");
-    setShowDeleteConfirm(false);
+    if (showDeleteConfirm) await changeCollection(deleteTarget, "delete");
+    setDeleteTarget(null);
   };
 
   return (
@@ -156,7 +162,7 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
             </button>
             <button
               disabled={locked}
-              onClick={() => setShowDeleteConfirm(true)}
+              onClick={() => setDeleteTarget(collection)}
               className="flex items-center gap-1.5 text-[#EF4444] hover:text-[#EF4444]/80 border border-[#30363D] rounded-lg px-3 py-1.5 text-xs transition-colors"
             >
               <Trash2 size={12} />
@@ -166,7 +172,24 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
         )}
       </div>
 
-      {!readOnly && write && (
+      {!readOnly && !pending && (staleDraft || deleteChanged || write?.status === "conflict") && (
+        <div role="alert" className="text-xs text-amber-300">
+          This collection changed. Review the latest details before making another change.
+          {!locked && (
+            <p className="break-words">
+              Current values · {collection.description || "No description"} ·{" "}
+              {collection.retentionDays === null ? "Keep forever" : `Keep for ${collection.retentionDays} days`}
+            </p>
+          )}
+          {staleDraft && showEdit && (
+            <button className="underline" disabled={locked} onClick={() => {
+              setEditRevision(collection.revision);
+              setDeleteTarget(null);
+            }}>Keep edits for review</button>
+          )}
+        </div>
+      )}
+      {!readOnly && write && (write.status !== "conflict" || write.needsRefresh) && (
         <div role={pending || (write.status === "confirmed" && refreshing) ? "status" : "alert"} className="text-xs text-amber-300">
           {pending && (saving ? "Saving changes…" : "Deleting collection…")}
           {write.status === "forbidden" && `You do not have permission to ${write.action} this collection.`}
@@ -239,7 +262,7 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
           </div>
           <button
             onClick={() => { void handleSaveEdit(); }}
-            disabled={locked || showDeleteConfirm || Object.keys(patch).length === 0}
+            disabled={locked || showDeleteConfirm || staleDraft || Object.keys(patch).length === 0}
             className="flex items-center gap-1.5 bg-primary hover:bg-primary/90 text-white rounded-lg px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50"
           >
             {saving ? (
@@ -276,7 +299,7 @@ function Detail({ collection }: { collection: CollectionMetadata }) {
             </button>
             <button
               disabled={pending}
-              onClick={() => setShowDeleteConfirm(false)}
+              onClick={() => setDeleteTarget(null)}
               className="text-[#9AA6B2] hover:text-[#E6EDF3] border border-[#30363D] rounded-lg px-3 py-1.5 text-xs transition-colors"
             >
               Cancel

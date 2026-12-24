@@ -1,10 +1,12 @@
-import { test, expect } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { test, expect, type APIRequestContext } from "@playwright/test";
 import { API_URL } from "./constants";
 import { adminAuth } from "./helpers";
 
-test("a failed refresh cannot make the next settings edit reinstate an old record limit", async ({ page, request }) => {
+const store = `${API_URL}/api/data-store`;
+
+async function prepareStorage(request: APIRequestContext) {
   const headers = await adminAuth(request);
-  const store = `${API_URL}/api/data-store`;
   const url = `${store}/config`;
   const getConfig = async () => {
     const response = await request.get(url, { headers });
@@ -19,6 +21,15 @@ test("a failed refresh cannot make the next settings edit reinstate an old recor
     : await request.post(`${store}/enable`, { headers, data: start });
   expect(setup.ok()).toBeTruthy();
 
+  const restore = async () => {
+    expect.soft((await request.put(url, { headers, data: before })).ok()).toBeTruthy();
+    if (!enabled) expect.soft((await request.post(`${store}/disable`, { headers })).ok()).toBeTruthy();
+  };
+  return { headers, url, getConfig, restore };
+}
+
+test("a failed refresh cannot make the next settings edit reinstate an old record limit", async ({ page, request }) => {
+  const { getConfig, restore } = await prepareStorage(request);
   const changes: unknown[] = [];
   const settings = page.getByRole("button", { name: "Storage Settings" });
   const save = async () => {
@@ -59,7 +70,65 @@ test("a failed refresh cannot make the next settings edit reinstate an old recor
     await expect.poll(getConfig).toMatchObject({ maxRecordsPerCollection: 100_000, maxCollections: 60 });
     expect(changes).toEqual([{ maxRecordsPerCollection: 100_000 }, { maxCollections: 60 }]);
   } finally {
-    expect.soft((await request.put(url, { headers, data: before })).ok()).toBeTruthy();
-    if (!enabled) expect.soft((await request.post(`${store}/disable`, { headers })).ok()).toBeTruthy();
+    await restore();
+  }
+});
+
+test("a stale settings save leaves the newer limit intact and shows the unsaved proposal", async ({ page, request }) => {
+  const { headers, url, getConfig, restore } = await prepareStorage(request);
+  try {
+    await page.goto("/data-store");
+    await page.getByRole("button", { name: "Storage Settings" }).click();
+    const limit = page.getByLabel("Max Collections", { exact: true });
+    await expect(limit).toHaveValue("50");
+    await limit.fill("60");
+    await page.getByRole("button", { name: "Save Changes" }).click();
+
+    const changed = await request.put(url, { headers, data: { maxCollections: 70 } });
+    expect(changed.ok()).toBeTruthy();
+    const writes: number[] = [];
+    page.on("response", response => {
+      if (response.url() === url && response.request().method() === "PUT") writes.push(response.status());
+    });
+    await page.getByRole("button", { name: "Apply Changes" }).click();
+    const conflict = page.getByRole("alert").filter({ hasText: "Storage settings changed" });
+    await expect(conflict).toContainText("60");
+    await expect(limit).toHaveValue("70");
+    expect((await getConfig()).maxCollections).toBe(70);
+    expect(writes).toEqual([409]);
+  } finally {
+    await restore();
+  }
+});
+
+test("a missed deletion notification cannot let a stale confirmation delete a replacement collection", async ({ page, request }) => {
+  const { headers, restore } = await prepareStorage(request);
+  const name = `replace-${randomUUID()}`;
+  const url = `${store}/collections/${name}`;
+  try {
+    const created = await request.post(`${store}/collections`, { headers, data: { name } });
+    expect(created.status()).toBe(201);
+    // Lose only the live notification. All reads and mutations use the real server.
+    await page.routeWebSocket(/\/ws(?:\?|$)/, () => {});
+    await page.goto("/data-store");
+    await page.getByRole("button", { name: /^Collections\b/ }).click();
+    await page.getByRole("button", { name }).click();
+    await page.getByRole("button", { name: "Delete", exact: true }).click();
+    const confirm = page.getByRole("button", { name: "Delete Forever" });
+    await expect(confirm).toBeVisible();
+
+    expect((await request.delete(url, { headers })).ok()).toBeTruthy();
+    const replacement = await request.post(`${url}/records`, { headers, data: { payload: { reading: 42 } } });
+    expect(replacement.status()).toBe(201);
+    const conflict = page.waitForResponse(response => response.url() === url && response.request().method() === "DELETE");
+    await confirm.click();
+    expect((await conflict).status()).toBe(409);
+    await expect(confirm).toBeHidden();
+    const kept = await request.get(`${url}/records`, { headers });
+    expect(kept.ok()).toBeTruthy();
+    expect((await kept.json()).records).toMatchObject([{ payload: { reading: 42 } }]);
+  } finally {
+    expect.soft([200, 404]).toContain((await request.delete(url, { headers })).status());
+    await restore();
   }
 });

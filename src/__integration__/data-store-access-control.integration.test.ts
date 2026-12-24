@@ -127,6 +127,110 @@ describe("Data Store access control (integration)", () => {
     });
   });
 
+  describe("Optimistic concurrency for storage administrators", () => {
+    const root = "/api/data-store";
+    const collections = root + "/collections";
+    const temps = collections + "/temps";
+    const config = root + "/config";
+    const admin = () => request.agent(app).set("Authorization", `Bearer ${adminToken()}`);
+
+    async function readCollection() {
+      const result = await admin().get(collections).expect(200);
+      const row = (result.body as { name: string; revision: number; generation: number; createdAt: number }[])
+        .find(entry => entry.name === "temps")!;
+      expect(row.revision).toBeGreaterThan(0);
+      return row;
+    }
+
+    it("protects same-name replacement data even if both generations have the same timestamp", async () => {
+      const old = await readCollection();
+      const frozen = vi.spyOn(Date, "now").mockReturnValue(old.createdAt);
+      try {
+        await admin().delete(temps).expect(200);
+        await admin().post(collections).send({ name: "temps" }).expect(201);
+      } finally {
+        frozen.mockRestore();
+      }
+      await admin().post(temps + "/records").send({ payload: { temperature: 24 } }).expect(201);
+      const current = await readCollection();
+      expect(current.createdAt).toBe(old.createdAt);
+      expect(current.generation).toBeGreaterThan(old.generation);
+      expect(current.revision).toBeGreaterThan(old.revision);
+      const first = admin();
+      const stale = String(old.revision);
+      await first.patch(temps).set("If-Match", stale).send({ retentionDays: 1 }).expect(409);
+      await first.delete(temps).set("If-Match", stale).expect(409);
+      expect(await readCollection()).toEqual(current);
+      const records = await first.get(temps + "/records").expect(200);
+      expect(records.body.records).toMatchObject([{ payload: { temperature: 24 } }]);
+    });
+
+    it("rejects conflicting edits while allowing an unrelated record or collection to change", async () => {
+      const { revision, generation } = await readCollection();
+      await admin().post(temps + "/records").send({ payload: { temperature: 21 } }).expect(201);
+      await admin().patch(collections + "/secret").send({ description: "private" }).expect(200);
+      expect((await readCollection()).revision).toBe(revision);
+      const first = admin().patch(temps).set("If-Match", `"${revision}"`).send({ retentionDays: 30 });
+      const second = admin().patch(temps).set("If-Match", String(revision)).send({ retentionDays: 1 });
+      const results = await Promise.all([first, second]);
+      expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+      const winner = await readCollection();
+      expect(winner).toMatchObject({ retentionDays: results[0].status === 200 ? 30 : 1 });
+      expect(winner.revision).toBeGreaterThan(revision);
+      expect(winner.generation).toBe(generation);
+      await admin().delete(temps).set("If-Match", String(winner.revision)).expect(200);
+      await admin().delete(temps).set("If-Match", String(winner.revision)).expect(409);
+      await admin().delete(temps).expect(404);
+    });
+
+    it("treats malformed preconditions as errors and keeps admin checks first", async () => {
+      await admin().delete(temps).set("If-Match", "abc").expect(400);
+      await admin().delete(temps).set("If-Match", "").expect(428);
+      await admin().put(config).set("If-Match", "0").send({ maxCollections: 40 }).expect(400);
+      await request(app).delete(temps).set("Authorization", `Bearer ${userToken()}`)
+        .set("If-Match", "abc").expect(403);
+      const visible = await request(app).get(collections).set("Authorization", `Bearer ${userToken()}`).expect(200);
+      expect(visible.body[0]).not.toHaveProperty("revision");
+      expect(visible.body[0]).not.toHaveProperty("generation");
+    });
+
+    it("ignores client revision fields and advances the server revision on legacy writes", async () => {
+      const before = await readCollection();
+      await admin().patch(temps).send({ description: "renewed", revision: 1000 }).expect(200);
+      const current = await readCollection();
+      expect(current.revision).toBeGreaterThan(before.revision);
+      expect(current.revision).not.toBe(1000);
+      await admin().delete(temps).set("If-Match", String(before.revision)).expect(409);
+      const settings = (await admin().get(config).expect(200)).body;
+      await admin().put(config).send({ maxCollections: 48, revision: 999, enabled: false }).expect(200);
+      const updated = (await admin().get(config).expect(200)).body;
+      expect(updated).toEqual({ ...settings, revision: settings.revision + 1, maxCollections: 48 });
+    });
+
+    it("serialises configuration edits and lifecycle changes including writes by legacy clients", async () => {
+      const old = (await admin().get(config).expect(200)).body;
+      expect(old.revision).toBeGreaterThan(0);
+      const revision = String(old.revision);
+      const first = admin().put(config).set("If-Match", revision).send({ maxCollections: 37 });
+      const second = admin().put(config).set("If-Match", revision).send({ maxCollections: 38 });
+      const results = await Promise.all([first, second]);
+      expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+      const winner = (await admin().get(config).expect(200)).body;
+      expect(winner.maxCollections).toBe(results[0].status === 200 ? 37 : 38);
+      expect(winner.revision).toBeGreaterThan(old.revision);
+      await admin().post(root + "/disable").set("If-Match", revision).expect(409);
+      await admin().post(root + "/enable").set("If-Match", revision).send(old).expect(409);
+      expect((await admin().get(config)).body).toEqual(winner);
+
+      await admin().post(root + "/disable").expect(200);
+      const off = (await admin().get(config)).body;
+      expect(off.enabled).toBe(false);
+      expect(off.revision).toBeGreaterThan(winner.revision);
+      await admin().post(root + "/enable").set("If-Match", String(off.revision)).send(winner).expect(200);
+      await admin().put(config).set("If-Match", String(off.revision)).send({ maxCollections: 40 }).expect(409);
+    });
+  });
+
   describe("Non-admin collection reads are filtered (R3, R4)", () => {
     it("lists only collections surfaced by a tab the non-admin can reach", async () => {
       const res = await request(app)

@@ -219,6 +219,10 @@ describe("Public demo mode (integration)", () => {
         .set("Authorization", `Bearer ${demoToken()}`);
       expect(list.status).toBe(200);
       expect(list.body.map((c: { name: string }) => c.name)).toContain("demo-history");
+      expect(list.body[0]).not.toHaveProperty("revision");
+      const config = await request(app).get("/api/data-store/config")
+        .set("Authorization", `Bearer ${demoToken()}`).expect(200);
+      expect(config.body).not.toHaveProperty("revision");
 
       const records = await request(app)
         .get("/api/data-store/collections/demo-history/records")

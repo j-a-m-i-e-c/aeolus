@@ -37,6 +37,7 @@ export function CollectionList() {
   const selectCollection = useDataStoreStore((s) => s.selectCollection);
   const fetchCollections = useDataStoreStore((s) => s.fetchCollections);
 
+  const replaced = useDataStoreStore(s => s.replacedCollection);
   const listRead = useDataStoreStore((s) => s.collectionsRead);
   const { draft, attempt, open, close, edit, submit, dismiss } = useCollectionCreateStore();
   const creating = attempt?.status === "pending";
@@ -88,6 +89,11 @@ export function CollectionList() {
 
   return (
     <div className="space-y-6">
+      {replaced && (
+        <p role="alert" className="text-xs text-amber-300">
+          The collection “{replaced}” was removed or replaced. Your change was not applied. Review the current list.
+        </p>
+      )}
       {/* Header with New Collection button */}
       <div className="flex items-center justify-between">
         <p className="text-sm text-[#6B7785]">

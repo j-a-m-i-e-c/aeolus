@@ -9,13 +9,25 @@ This audit classifies mutable HTTP surfaces by *mutation semantics*, not simply 
 | Dashboard layout | Complete shared document (`tabs` + `panes` + derived assignments) | Singleton server revision; atomic `If-Match`; `409`; WebSocket invalidation |
 | Automation Project + authoring metadata | One authored automation document with runtime projection | Per-rule server revision; atomic `If-Match`; `409`; local draft retained; WebSocket invalidation |
 
+### Data Store administration
+
+The Data Store supports optional `If-Match` on configuration writes, setup, disable,
+collection metadata edits and deletion. Each collection has an independent revision.
+SQLite persists the revisions in reserved `ds_config` keys in the same transaction
+as each write. A durable sequence prevents a replacement collection from matching an
+old revision. Existing resources start at revision 1. Normal record appends and
+retention changes to the records leave the metadata revision untouched.
+
+Clients that omit the header still perform unconditional writes and advance the
+revision. Passive readers need a fresh read for metadata edits. Deletion retains
+the existing post-commit event. See the [API reference](../reference/api.md#data-store).
+
 ## Administrative configuration to review resource-by-resource
 
 These are configuration surfaces where two administrators can plausibly edit the same durable object. They should not automatically inherit the layout revision; each needs a narrow decision about object granularity and existing atomicity.
 
 - Connector instance configuration (`POST/PATCH/DELETE /api/connectors`).
 - Users, groups, group membership and permission assignments (`/api/auth/...`).
-- Data Store collection schema/configuration and global retention/config (`/api/data-store/collections...`, `/api/data-store/config`). Record appends are not document edits.
 - MQTT private-topic policy and broker provisioning/security configuration (`/api/mqtt/private-topics`, `/api/mqtt/provisioning`).
 - Device MQTT command profiles (`PUT /api/devices/:id/mqtt-command-profile`).
 - Automation public-demo access configuration (`PATCH /api/automations/:id/demo-access`).

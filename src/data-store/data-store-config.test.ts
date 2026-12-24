@@ -4,7 +4,8 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
 import { EventEmitter } from "node:events";
-import { DataStore } from "./data-store.js";
+import { DataStore, DataStoreRevisionConflict } from "./data-store.js";
+import { DATA_STORE_COLLECTION_DELETED, DATA_STORE_WRITE } from "../core/event-bus.js";
 
 // Mock logger
 vi.mock("../logger.js", () => ({
@@ -197,6 +198,95 @@ describe("DataStore — Schema and Config", () => {
 
       const row = db.prepare("SELECT value FROM ds_config WHERE key = 'maxCollections'").get() as { value: string };
       expect(row.value).toBe("75");
+    });
+  });
+
+  describe("durable administrative revisions", () => {
+    it("reads legacy rows without a backfill and protects automatic recreation across reloads", () => {
+      const store = new DataStore(db, eventBus, { enabled: true });
+      db.exec(`INSERT INTO ds_config VALUES ('unrelated', 'keep');
+        INSERT INTO ds_collections (name, created_at, updated_at) VALUES ('tank', 10, 10)`);
+      expect(store.getConfig().revision).toBe(1);
+      expect(store.listCollections(true)[0].revision).toBe(1);
+      expect(store.listCollections()[0]).not.toHaveProperty("revision");
+      expect(db.prepare("SELECT * FROM ds_config").all()).toEqual([{ key: "unrelated", value: "keep" }]);
+
+      store.deleteCollection("tank", 1);
+      store.write("tank", { level: 3 });
+      const observed = store.listCollections(true)[0].revision!;
+      expect(observed).toBeGreaterThan(1);
+      const restarted = new DataStore(db, eventBus, { enabled: true });
+      expect(restarted.listCollections(true)[0].revision).toBe(observed);
+      restarted.deleteCollection("tank", observed);
+      restarted.write("tank", { level: 4 });
+      expect(() => store.deleteCollection("tank", observed)).toThrow(DataStoreRevisionConflict);
+      expect(store.listCollections(true)[0].revision).toBeGreaterThan(observed);
+      expect(store.listCollections()[0].recordCount).toBe(1);
+      expect(db.prepare("SELECT key FROM ds_config").all()).toHaveLength(4);
+    });
+
+    it("checks persisted limits even when two store instances were constructed before editing", () => {
+      const first = new DataStore(db, eventBus);
+      const second = new DataStore(db, eventBus);
+      const reviewed = second.getConfig();
+      expect(reviewed).toMatchObject({ enabled: false, revision: 1 });
+      first.updateConfig({ maxStorageMb: 800 }, reviewed.revision);
+      expect(() => second.enable(reviewed, reviewed.revision)).toThrow(DataStoreRevisionConflict);
+      const latest = second.getConfig();
+      expect(latest).toEqual(first.getConfig());
+      expect(latest.maxStorageMb).toBe(800);
+      second.updateConfig({ maxCollections: 25 }, latest.revision);
+      const reloaded = new DataStore(db, eventBus).getConfig();
+      expect(reloaded).toMatchObject({ maxStorageMb: 800, maxCollections: 25 });
+      expect(reloaded.revision).toBeGreaterThan(latest.revision);
+    });
+
+    it("rolls back settings, metadata and implicit collection creation when a revision write fails", () => {
+      const store = new DataStore(db, eventBus, { enabled: true });
+      store.createCollection("tank");
+      const before = store.listCollections(true);
+      const config = store.getConfig();
+      const write = vi.fn();
+      eventBus.on(DATA_STORE_WRITE, write);
+      db.exec(`CREATE TEMP TRIGGER fail_revision BEFORE INSERT ON ds_config
+        WHEN NEW.key = 'revision:config' OR NEW.key LIKE 'revision:collection:%'
+        BEGIN SELECT RAISE(IGNORE); END`);
+      expect(() => store.disable(config.revision)).toThrow(/not saved/);
+      expect(store.isEnabled()).toBe(true);
+      expect(store.getConfig()).toEqual(config);
+      expect(() => store.updateCollection("tank", { retentionDays: 1 })).toThrow(/not saved/);
+      expect(() => store.write("new", { level: 10 })).toThrow(/not saved/);
+      expect(write).not.toHaveBeenCalled();
+      expect(store.listCollections(true)).toEqual(before);
+    });
+
+    it("keeps records and metadata if a revision cannot be removed", () => {
+      const store = new DataStore(db, eventBus, { enabled: true });
+      store.write("tank", { level: 10 });
+      const before = store.listCollections(true);
+      db.exec("CREATE TEMP TRIGGER keep_revision BEFORE DELETE ON ds_config BEGIN SELECT RAISE(IGNORE); END");
+      expect(() => store.deleteCollection("tank", before[0].revision)).toThrow(/revision was not removed/);
+      expect(store.listCollections(true)).toEqual(before);
+    });
+
+    it.each(["invalid", String(Number.MAX_SAFE_INTEGER)])("rolls back on unusable revision %s", (value) => {
+      const store = new DataStore(db, eventBus, { enabled: true });
+      db.prepare("INSERT INTO ds_config VALUES ('revision:collections', ?)").run(value);
+      expect(() => store.write("tank", { level: 3 })).toThrow(/revision/);
+      expect(store.listCollections()).toEqual([]);
+    });
+
+    it("rejects a stale delete before touching records or notifying subscribers", () => {
+      const store = new DataStore(db, eventBus, { enabled: true });
+      const removed = vi.fn();
+      eventBus.on(DATA_STORE_COLLECTION_DELETED, removed);
+      store.write("tank", { level: 10 });
+      const reviewed = store.listCollections(true)[0].revision!;
+      store.updateCollection("tank", { retentionDays: 10 });
+      db.exec("CREATE TEMP TRIGGER no_records BEFORE DELETE ON ds_records BEGIN SELECT RAISE(FAIL, 'record touched'); END");
+      expect(() => store.deleteCollection("tank", reviewed)).toThrow(DataStoreRevisionConflict);
+      expect(store.listCollections()[0].recordCount).toBe(1);
+      expect(removed).not.toHaveBeenCalled();
     });
   });
 
