@@ -8,6 +8,7 @@
 // the token caches, as a new backend process would. "Restore" puts a consistent copy
 // (VACUUM INTO) of an earlier database back and keeps the secrets volume. The MQTT test
 // runs a real Mosquitto broker in Docker and is skipped without Docker.
+import { dockerAvailable } from "../__test-helpers__/docker-available.js";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
@@ -322,14 +323,6 @@ describe("a restored database cannot bring back dashboard authority", () => {
 
 // ─── MQTT device credentials, against a real broker ──────────────────────────
 
-function dockerAvailable(): boolean {
-  try {
-    execFileSync("docker", ["version"], { stdio: "pipe", timeout: 10_000 });
-    return true;
-  } catch {
-    return false;
-  }
-}
 const describeBroker = dockerAvailable() ? describe : describe.skip;
 
 async function freePort(): Promise<number> {

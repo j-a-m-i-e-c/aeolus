@@ -12,7 +12,10 @@ import { CommandResultCollector } from "../automations/command-result-collector.
 let isolatedVmAvailable = true;
 try {
   await import("isolated-vm");
-} catch {
+} catch (error) {
+  // A broken native installation must fail hosted validation, even if other
+  // suites also make their isolate tests optional for local development.
+  if (process.env.GITHUB_ACTIONS === "true") throw error;
   isolatedVmAvailable = false;
 }
 

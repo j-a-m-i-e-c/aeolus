@@ -227,9 +227,11 @@ reset: ## Wipe database and restart fresh, BASE stack (deletes all data!)
 	@echo "     make showcase && make showcase-seed PASS=yourpass"
 
 test: ## Run backend + frontend suites WITH coverage (mirrors CI's coverage thresholds)
-# Same command CI's backend job runs, so a green `make verify` means a green backend
-# job: the Docker-gated suites are excluded here too and belong to `test-integration`.
+# Docker suites run separately in `test-integration`.
 	npm run test:coverage:no-broker
+	npm run test:radar
+	npm run test:e2e-safety
+	npm run test:h5-harness
 	cd frontend && npm run test:coverage
 
 test-integration: ## Run broker-backed integration tests (needs Docker; self-skips without it)
@@ -258,12 +260,12 @@ e2e-down: ## Stop the disposable E2E stack and delete its volume
 lint: ## Run ESLint across the repo — backend TS + frontend TSX, zero-warning gate
 	npx eslint . --max-warnings 0
 
-check: ## TypeScript type check, backend + frontend (no emit)
-	npx tsc --noEmit
+check: ## Type-check backend, tests, Playwright and frontend (no emit)
+	npm run typecheck
 	cd frontend && npx tsc --noEmit -p tsconfig.json
 
 verify: check lint test ## Full local gate — type check + lint + tests with coverage (mirrors CI: lint, backend, frontend)
-verify-all: verify test-integration ## verify + broker-backed integration tests — the complete CI mirror (needs Docker)
+verify-all: verify test-integration ## verify + broker-backed integration tests — requires Docker, browser tests run separately
 
 # Builds a throwaway image (scripts/bench/Dockerfile.project-api) and runs the Project
 # API benchmark in it. Results print to the terminal and are also written as JSON to

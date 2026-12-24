@@ -16,6 +16,7 @@
 // and the failure handling, which no filesystem assertion would catch.
 
 import { describe, it, expect, beforeAll, vi } from "vitest";
+import { dockerAvailable } from "../__test-helpers__/docker-available.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,15 +26,6 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
 const RESET_SCRIPT = readFileSync(path.join(REPO_ROOT, "demo", "operations", "reset.sh"), "utf8");
 const GOLDEN_SCRIPT = readFileSync(path.join(REPO_ROOT, "demo", "operations", "create-golden.sh"), "utf8");
 const DEPLOY_SCRIPT = readFileSync(path.join(REPO_ROOT, "demo", "operations", "deploy", "deploy-from-pc.sh"), "utf8");
-
-function dockerAvailable(): boolean {
-  try {
-    execFileSync("docker", ["version"], { stdio: "pipe", timeout: 10_000 });
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 const describeDocker = dockerAvailable() ? describe : describe.skip;
 

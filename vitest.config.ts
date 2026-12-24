@@ -1,8 +1,13 @@
 import { defineConfig } from "vitest/config";
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   test: {
     globals: true,
+    // Select individual Docker suites, so broker-free tests in the same file still run.
+    env: {
+      AEOLUS_TEST_DOCKER: mode === "no-broker" ? "skip"
+        : mode === "integration" && process.env.GITHUB_ACTIONS === "true" ? "required" : "auto",
+    },
     root: "src/",
     include: [
       "**/*.test.ts",
@@ -47,11 +52,11 @@ export default defineConfig({
         lines: 90,
         branches: 90,
         functions: 90,
-        "src/core/": { lines: 85 },
-        "src/mqtt/": { lines: 80 },
-        "src/data-store/": { lines: 80 },
-        "src/automations/": { lines: 50 },
+        "core/**/*.ts": { lines: 85 },
+        "mqtt/**/*.ts": { lines: 80 },
+        "data-store/**/*.ts": { lines: 80 },
+        "automations/**/*.ts": { lines: 50 },
       },
     },
   },
-});
+}));

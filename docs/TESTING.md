@@ -154,7 +154,10 @@ matter.
 
 ## Coverage thresholds
 
-Backend thresholds from `vitest.config.ts`:
+Backend thresholds in `vitest.config.ts` use paths relative to Vitest’s `src/`
+root. The four directory line minimums apply in addition to the aggregate gate.
+For example, `mqtt/**/*.ts` matches the MQTT implementation. Prefixing that
+pattern with `src/` would silently leave the group empty.
 
 | Scope | Lines | Branches | Functions |
 |---|---:|---:|---:|
@@ -169,6 +172,12 @@ The automation line threshold is lower because broad coverage instrumentation ex
 Frontend thresholds from `frontend/vite.config.ts` are 90% for lines, statements, functions and branches over the included jsdom-suitable source.
 
 ## Common commands
+
+Run `make check` for all four TypeScript checks. The root `npm run typecheck`
+checks the production backend, backend with tests, and Playwright (including
+its config). The frontend uses its own dependencies and includes component tests.
+The Playwright files also use type-aware ESLint rules to catch missing awaits,
+promises passed to synchronous callbacks and awaits on non-promises.
 
 Use `npm run typecheck:tests` to check backend TypeScript including the tests.
 This separate check inherits strict production settings and emits no files.
@@ -191,8 +200,7 @@ npm run typecheck:tests
 # Backend coverage, everything including the Docker-gated suites
 npm run test:coverage
 
-# Backend coverage as CI's backend job runs it: the seven Docker-gated suites are
-# excluded because the dedicated serial integration job owns them
+# Run the coverage job, including non-Docker tests from mixed suites
 npm run test:coverage:no-broker
 
 # Broker-backed integration suites, serially (needs Docker; self-skips without it)
@@ -227,13 +235,21 @@ make e2e-down
 
 ### Pushes and pull requests
 
-- repository-wide ESLint with zero warnings;
-- backend TypeScript check;
-- backend tests with coverage, excluding the seven Docker-gated suites from this parallel pass (the other `__integration__` suites stay in it, because the 90% branch threshold depends on them);
-- broker-backed integration and simulator vertical tests in a dedicated serial job;
-- frontend TypeScript check;
-- frontend tests with coverage;
+- repository-wide ESLint with zero warnings, including type-aware checks in Playwright
+- production backend, backend tests, Playwright and frontend TypeScript checks
+- parallel backend coverage with the native sandbox, SQLite and other in-process integration tests
+- radar, E2E artifact scanner and validation harness tests
+- serial integration tests with real Mosquitto, simulator and Docker reset cases
+- frontend tests with coverage
 - the custom UI iframe boundary in Chromium (`e2e/sandbox-boundary.spec.ts`) on the disposable E2E stack, after the backend and frontend jobs pass. On failure it prints container logs only if the credential scan finds no API key in them.
+
+For tests that need a container, use `dockerAvailable()` from
+`src/__test-helpers__/docker-available.ts` to select the smallest relevant
+`describe` block. The no-broker mode skips those blocks before probing Docker.
+This keeps the database restore tests in coverage while leaving the real broker
+case from the same file to serial integration. In GitHub Actions a missing
+Docker daemon fails serial integration and a failed native isolate import fails
+the real sandbox suite. Ordinary local runs can still skip unavailable services.
 
 ### Pushes to `main`
 

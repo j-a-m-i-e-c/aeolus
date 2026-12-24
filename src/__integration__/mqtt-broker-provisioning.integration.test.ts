@@ -20,6 +20,7 @@
 // skipped automatically when Docker is unavailable.
 
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { dockerAvailable } from "../__test-helpers__/docker-available.js";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -53,17 +54,7 @@ const { BrokerVerifier } = await import("../mqtt/broker-verifier.js");
 
 // ─── Docker / broker helpers ─────────────────────────────────────────────────
 
-function dockerAvailable(): boolean {
-  try {
-    execFileSync("docker", ["version"], { stdio: "pipe", timeout: 10_000 });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const DOCKER = dockerAvailable();
-const describeBroker = DOCKER ? describe : describe.skip;
+const describeBroker = dockerAvailable() ? describe : describe.skip;
 
 const CONTAINER = `aeolus-itest-mosq-${Date.now()}`;
 const BROKER_CONFIG_PATH = "/mosquitto/config/mosquitto.conf";
