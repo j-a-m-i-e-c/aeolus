@@ -177,8 +177,26 @@ function EvidencePanel({ ruleId, ruleName, onClose }: Props) {
     (state) => state.activityByRule[ruleId] ?? EMPTY_ACTIVITY,
   );
   const [history, setHistory] = useState<EvidenceRecord[]>([]);
+  const [pendingBackfill, setPendingBackfill] = useState<CommandActivity[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // A terminal event is emitted after commit. A disconnect resets the shared
+  // feed, but cannot undo a result already seen in this panel. Retain only
+  // recent results that still lack a final history row, scoped to this rule.
+  useEffect(() => {
+    const recorded = new Set(history.filter((row) => Number.isFinite(row.terminalAt)).map((row) => row.commandId));
+    setPendingBackfill((earlier) => {
+      const recent = new Map<string, CommandActivity>();
+      for (const event of [...liveActivity, ...earlier]) {
+        if (Number.isFinite(event.terminalAt) && !recorded.has(event.commandId) && !recent.has(event.commandId)) {
+          recent.set(event.commandId, event);
+        }
+      }
+      const next = [...recent.values()].slice(0, HISTORY_LIMIT);
+      return next.length === earlier.length && next.every((event, i) => event === earlier[i]) ? earlier : next;
+    });
+  }, [history, liveActivity]);
 
   const fetchHistory = useCallback(async function refresh() {
     if (!ruleId) return;
@@ -249,8 +267,8 @@ function EvidencePanel({ ruleId, ruleName, onClose }: Props) {
   }, [onClose]);
 
   const commands = useMemo(
-    () => mergeEvidence(history, liveActivity),
-    [history, liveActivity],
+    () => mergeEvidence(history, [...pendingBackfill, ...liveActivity]),
+    [history, pendingBackfill, liveActivity],
   );
   const groups = useMemo(() => groupByExecution(commands), [commands]);
   const liveInProgress = liveActivity.some((activity) =>
@@ -324,7 +342,7 @@ function EvidencePanel({ ruleId, ruleName, onClose }: Props) {
               History refresh failed. Displayed evidence may be out of date.
             </div>
           )}
-          {loading && history.length === 0 ? (
+          {loading && commands.length === 0 && !error ? (
             <div className="flex h-48 items-center justify-center gap-2 text-xs text-[#6B7785]">
               <Loader2 size={15} className="animate-spin" />
               Loading command history…

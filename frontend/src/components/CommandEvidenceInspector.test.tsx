@@ -251,6 +251,51 @@ describe("CommandEvidenceInspector", () => {
       expect(mockAuthFetch).toHaveBeenCalledTimes(2);
     });
 
+    it("retains a live terminal result across disconnect and failed refresh until history confirms it", async () => {
+      vi.useFakeTimers();
+      respondWith([durable({ lifecycleState: "ACKNOWLEDGED" })]);
+      renderInspector();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      setLive([live({ lifecycleState: "OBSERVED", terminalAt: 2_000, success: true })]);
+      expect(proofCards()[0]?.dataset.lifecycle).toBe("OBSERVED");
+      mockAuthFetch.mockRejectedValue(new Error("connection lost"));
+      setLive([]);
+      expect(proofCards()[0]?.dataset.lifecycle).toBe("OBSERVED");
+
+      act(() => useDeviceStore.getState().setDevices({}, "snapshot"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(screen.getByText(/evidence may be out of date/i)).toBeInTheDocument();
+      expect(proofCards()[0]?.dataset.lifecycle).toBe("OBSERVED");
+      expect(proofCards()[0]?.dataset.intent).toBe("Open the header valve");
+      expect(proofCards()[0]?.dataset.success).toBe("true");
+
+      respondWith([durable({
+        lifecycleState: "OBSERVED", terminalAt: 2_000, success: true, intent: "Final saved intent",
+        transitions: [{ toState: "OBSERVED", timestamp: 2_000, detail: "meter reading" }],
+      })]);
+      fireEvent.click(screen.getByLabelText("Refresh command evidence"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(proofCards()[0]?.dataset.intent).toBe("Final saved intent");
+      expect(proofCards()[0]?.dataset.transitions).toContain("meter reading");
+      expect(screen.queryByText(/evidence may be out of date/i)).toBeNull();
+    });
+
+    it("displays live evidence during overlapping failed reads even without any saved rows", async () => {
+      vi.useFakeTimers();
+      mockAuthFetch.mockImplementation(() => new Promise((_, reject) => {
+        setTimeout(() => reject(new Error("history unavailable")), 370);
+      }));
+      renderInspector();
+      for (let i = 0; i < 3; i++) {
+        setLive([live({ commandId: `done-${i}`, executionId: `exec-${i}`, terminalAt: 2_000, success: true })]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      }
+      expect(screen.getByText(/evidence may be out of date/i)).toBeInTheDocument();
+      expect(screen.queryByText(/Loading command history/)).toBeNull();
+      expect(proofCards().some((card) => card.dataset.command === "done-2")).toBe(true);
+    });
+
     it("clears the previous rule's evidence while loading the next one", async () => {
       respondWith([durable()]);
       const { rerender } = renderInspector();
