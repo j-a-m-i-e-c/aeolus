@@ -3,12 +3,10 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Cpu, HardDrive, MemoryStick, Thermometer, Wifi, Server, RefreshCw, ScrollText, ChevronDown, Activity, Zap, Info } from "lucide-react";
 import { useDeviceStore } from "../store/device-store";
-import { fetchHealth } from "../lib/api-client";
 import { authFetch } from "../lib/auth-fetch";
 import { useAuthStore } from "../store/auth-store";
 import { PUBLIC_DEMO } from "../lib/env";
 import { HistoryRetentionCard } from "./system/HistoryRetentionCard";
-import type { HealthStatus } from "../store/device-store";
 
 const API_URL = import.meta.env.VITE_API_URL || `http://${window.location.hostname}:3001`;
 
@@ -75,9 +73,7 @@ export function SystemPage() {
   const [version, setVersion] = useState<BuildVersionInfo | null>(null);
   const [checkingVersion, setCheckingVersion] = useState(false);
 
-  // Health polling (device count, rule count, uptime, MQTT status)
   const health = useDeviceStore((s) => s.health);
-  const setHealth = useDeviceStore((s) => s.setHealth);
 
   // A refresh may outlast the interval. Only a newer *completed* request
   // supersedes its result, otherwise a slow host never displays anything.
@@ -143,19 +139,6 @@ export function SystemPage() {
     const interval = setInterval(fetchInfo, 30000);
     return () => clearInterval(interval);
   }, [fetchInfo, fetchVersion]);
-
-  // Poll health alongside system info
-  useEffect(() => {
-    const poll = async () => {
-      try {
-        const data = (await fetchHealth()) as unknown as HealthStatus;
-        setHealth(data);
-      } catch {}
-    };
-    poll();
-    const interval = setInterval(poll, 30000);
-    return () => clearInterval(interval);
-  }, [setHealth]);
 
   const formatHealthUptime = (seconds: number) => {
     const h = Math.floor(seconds / 3600);

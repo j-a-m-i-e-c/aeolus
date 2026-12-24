@@ -1,5 +1,6 @@
 // frontend/src/lib/api-client.ts — HTTP client for backend API
 
+import type { HealthStatus } from "../store/device-store";
 import type { CommandResult } from "../sandbox/rpc-types";
 import { checkCommandHistory } from "./history-warning";
 import { devicePath } from "./device-path";
@@ -57,8 +58,8 @@ export async function fetchState() {
   return request<Record<string, unknown>>("/api/state");
 }
 
-export async function fetchHealth() {
-  return request<Record<string, unknown>>("/api/health");
+export async function fetchHealth(signal?: AbortSignal) {
+  return request<HealthStatus>("/api/health", { signal });
 }
 
 export async function sendAction(deviceId: string, type: string, params?: Record<string, unknown>) {

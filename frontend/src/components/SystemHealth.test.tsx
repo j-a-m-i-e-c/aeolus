@@ -1,20 +1,15 @@
-// frontend/src/components/SystemHealth.test.tsx — Health summary render + polling
+// frontend/src/components/SystemHealth.test.tsx — Health summary render
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import type { HealthStatus } from "../store/device-store";
 
-const { mockState, mockFetchHealth } = vi.hoisted(() => ({
-  mockState: { health: null as HealthStatus | null, setHealth: vi.fn() },
-  mockFetchHealth: vi.fn(),
+const { mockState } = vi.hoisted(() => ({
+  mockState: { health: null as HealthStatus | null },
 }));
 
 vi.mock("../store/device-store", () => ({
   useDeviceStore: (selector: (s: typeof mockState) => unknown) => selector(mockState),
-}));
-
-vi.mock("../lib/api-client", () => ({
-  fetchHealth: mockFetchHealth,
 }));
 
 import { SystemHealth } from "./SystemHealth";
@@ -33,14 +28,10 @@ function health(overrides: Partial<HealthStatus> = {}): HealthStatus {
 describe("SystemHealth", () => {
   beforeEach(() => {
     mockState.health = null;
-    mockState.setHealth.mockReset();
-    mockFetchHealth.mockReset();
-    mockFetchHealth.mockResolvedValue(health());
   });
 
   it("renders nothing while health is unknown", () => {
     const { container } = render(<SystemHealth />);
-    // Only the (empty) polling effect runs; no health card is shown.
     expect(container.querySelector("h2")).toBeNull();
   });
 
@@ -57,18 +48,5 @@ describe("SystemHealth", () => {
     mockState.health = health({ uptime: 120 });
     render(<SystemHealth />);
     expect(screen.getByText("2m")).toBeInTheDocument();
-  });
-
-  it("polls health on mount and stores the result", async () => {
-    render(<SystemHealth />);
-    await waitFor(() => expect(mockFetchHealth).toHaveBeenCalled());
-    await waitFor(() => expect(mockState.setHealth).toHaveBeenCalledWith(health()));
-  });
-
-  it("swallows fetch failures without crashing", async () => {
-    mockFetchHealth.mockRejectedValueOnce(new Error("network"));
-    render(<SystemHealth />);
-    await waitFor(() => expect(mockFetchHealth).toHaveBeenCalled());
-    expect(mockState.setHealth).not.toHaveBeenCalled();
   });
 });

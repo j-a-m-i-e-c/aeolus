@@ -1,31 +1,10 @@
 // frontend/src/components/SystemHealth.tsx — System health display
 
-import { useEffect } from "react";
 import { useDeviceStore } from "../store/device-store";
-import { fetchHealth } from "../lib/api-client";
-import type { HealthStatus } from "../store/device-store";
 import { Activity, Cpu, Zap } from "lucide-react";
-
-const POLL_INTERVAL = 30_000;
 
 export function SystemHealth() {
   const health = useDeviceStore((s) => s.health);
-  const setHealth = useDeviceStore((s) => s.setHealth);
-
-  useEffect(() => {
-    const poll = async () => {
-      try {
-        const data = (await fetchHealth()) as unknown as HealthStatus;
-        setHealth(data);
-      } catch {
-        // Silently fail — health is non-critical
-      }
-    };
-
-    poll();
-    const interval = setInterval(poll, POLL_INTERVAL);
-    return () => clearInterval(interval);
-  }, [setHealth]);
 
   if (!health) return null;
 

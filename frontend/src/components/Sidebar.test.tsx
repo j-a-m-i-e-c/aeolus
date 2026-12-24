@@ -10,7 +10,6 @@ const {
   dataStoreState,
   authState,
   permissionsState,
-  mockFetchHealth,
 } = vi.hoisted(() => ({
   mockNavigate: vi.fn(),
   mockLocation: { pathname: "/dashboard" } as { pathname: string },
@@ -18,7 +17,6 @@ const {
   dataStoreState: {} as any,
   authState: {} as any,
   permissionsState: {} as any,
-  mockFetchHealth: vi.fn(),
 }));
 
 vi.mock("react-router-dom", () => ({
@@ -43,10 +41,6 @@ vi.mock("../store/auth-store", () => ({
 
 vi.mock("../store/permissions-store", () => ({
   usePermissionsStore: (selector: (s: any) => unknown) => selector(permissionsState),
-}));
-
-vi.mock("../lib/api-client", () => ({
-  fetchHealth: mockFetchHealth,
 }));
 
 import { Sidebar } from "./Sidebar";
@@ -77,7 +71,6 @@ function resetState() {
   Object.assign(deviceState, {
     wsConnected: true,
     health: { mqtt: "connected" },
-    setHealth: vi.fn(),
   });
   const initial = useDashboardStore.getInitialState();
   useDashboardStore.setState({
@@ -108,8 +101,6 @@ describe("Sidebar", () => {
     resetState();
     mockNavigate.mockReset();
     mockLocation.pathname = "/dashboard";
-    // fetchHealth rejects (swallowed by the component) so no async state update leaks.
-    mockFetchHealth.mockRejectedValue(new Error("offline"));
     window.confirm = vi.fn(() => true);
   });
 
