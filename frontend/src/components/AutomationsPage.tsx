@@ -48,7 +48,7 @@ import { authFetch } from "../lib/auth-fetch";
 import { useAuthStore } from "../store/auth-store";
 import { usePermissionsStore } from "../store/permissions-store";
 import { useDashboardStore } from "../store/dashboard-store";
-import { useConfigurationInvalidationStore } from "../store/configuration-invalidation-store";
+import { useConfigurationInvalidationStore, type AutomationInvalidation } from "../store/configuration-invalidation-store";
 import { createMutationId } from "../lib/mutation-id";
 
 import { API_URL, PUBLIC_DEMO } from "../lib/env";
@@ -73,6 +73,24 @@ interface AutomationRule {
   revision: number;
   /** Present when the automation carries package metadata; installed means it came from the Library. */
   package?: { installed: boolean } | null;
+}
+
+// A partial or malformed snapshot must not unlock actions on stale rows.
+function isRuleList(rows: unknown): rows is AutomationRule[] {
+  if (!Array.isArray(rows)) return false;
+  const ids = new Set<string>();
+  return rows.every((value: unknown) => {
+    if (!value || typeof value !== "object") return false;
+    const row = value as Partial<AutomationRule>;
+    if (typeof row.id !== "string" || !row.id.trim() || ids.has(row.id)) return false;
+    ids.add(row.id);
+    return typeof row.name === "string" && typeof row.enabled === "boolean"
+      && row.source === "ui" && (row.ruleType === "script" || row.ruleType === "form")
+      && Number.isSafeInteger(row.revision)
+      && (row.topic == null || typeof row.topic === "string")
+      && (row.cronExpression == null || typeof row.cronExpression === "string")
+      && (row.package == null || typeof row.package.installed === "boolean");
+  });
 }
 
 export function AutomationsPage() {
@@ -111,13 +129,17 @@ export function AutomationsPage() {
   const [transpileErrors, setTranspileErrors] = useState<TranspileError[]>([]);
   // A synchronous guard also covers two saves before React can render
   // the disabled button. Only the current read may commit a new draft.
-  const readVersion = useRef(0);
+  const opening = useRef<{ id: string; revision: number; sequence: number } | null>(null);
   const pending = useRef<"loading" | "saving" | null>(null);
   const [busy, setBusy] = useState<typeof pending.current>(null);
-  const setPending = (value: typeof pending.current) => {
+  const setPending = useCallback((value: typeof pending.current) => {
     pending.current = value;
     setBusy(value);
-  };
+  }, []);
+  const cancelOpening = useCallback(() => {
+    opening.current = null;
+    setPending(null);
+  }, [setPending]);
   const [projectLoadError, setProjectLoadError] = useState<string | null>(null);
 
   // Editing state
@@ -150,17 +172,64 @@ export function AutomationsPage() {
     },
   });
 
-  const fetchRules = useCallback(async () => {
+  // A confirmed or uncertain change needs a newer list before that row
+  // can be acted on again. Other rules and the open draft remain usable.
+  const listVersion = useRef(0);
+  const active = useRef(true);
+  const actions = useRef(new Map<string, { action: "toggle" | "delete"; phase: "writing" | "refresh" }>());
+  const [lockedRules, setLockedRules] = useState(() => new Map(actions.current));
+  const [listStatus, setListStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const [actionErrors, setActionErrors] = useState(new Map<string, { name: string; message: string }>());
+
+  const invalidateOpening = useCallback((removed: boolean) => {
+    cancelOpening();
+    setProjectLoadError(removed
+      ? "The selected automation is no longer available."
+      : "The automation changed while loading. Select it again after the list refreshes.");
+  }, [cancelOpening]);
+
+  const checkOpening = useCallback((change: AutomationInvalidation | undefined) => {
+    const target = opening.current;
+    if (!target || !change || change.id !== target.id || change.sequence <= target.sequence) return;
+    if (change.deleted || (change.revision != null && change.revision > target.revision)) {
+      invalidateOpening(change.deleted);
+    }
+  }, [invalidateOpening]);
+
+  const fetchRules = useCallback(async (manual = false) => {
+    if (!active.current) return;
+    const version = ++listVersion.current;
+    setListStatus("loading");
     try {
       const res = await authFetch(`${API_URL}/api/automations`);
-      if (!res.ok) return;
+      if (!res.ok) throw new Error("Automation list unavailable");
       const rows: unknown = await res.json();
-      if (Array.isArray(rows)) setRules(rows);
-    } catch {}
-  }, []);
+      if (!isRuleList(rows)) throw new Error("Invalid automation list");
+      if (!active.current || version !== listVersion.current) return;
+      // An older project response can still match the row that was clicked.
+      // Invalidate only that pending switch, leaving any open draft intact.
+      const target = opening.current;
+      if (target) {
+        const latest = rows.find(row => row.id === target.id);
+        if (!latest || latest.revision !== target.revision) invalidateOpening(!latest);
+      }
+      setRules(rows);
+      setListStatus("ready");
+      for (const [id, { phase }] of actions.current) {
+        if (phase === "refresh") actions.current.delete(id);
+      }
+      setLockedRules(new Map(actions.current));
+      // A successful automatic read alone does not confirm a failed write.
+      if (manual) setActionErrors(new Map());
+    } catch {
+      if (active.current && version === listVersion.current) setListStatus("failed");
+    }
+  }, [invalidateOpening]);
 
   useEffect(() => {
-    fetchRules();
+    active.current = true;
+    void fetchRules();
+    return () => { active.current = false; opening.current = null; };
   }, [fetchRules]);
 
   useEffect(() => {
@@ -187,6 +256,7 @@ export function AutomationsPage() {
       // remote change.
       if (change.mutationId && localMutationIds.current.delete(change.mutationId)) continue;
 
+      checkOpening(change);
       if (!editingRuleId || change.id !== editingRuleId) {
         refetchList = true;
         continue;
@@ -204,7 +274,7 @@ export function AutomationsPage() {
 
     if (editorNotice) setProjectLoadError(editorNotice);
     if (refetchList) void fetchRules();
-  }, [automationSequence, editingRuleId, fetchRules]);
+  }, [automationSequence, editingRuleId, fetchRules, checkOpening]);
 
   useEffect(() => {
     if (!reconcileSequence) return;
@@ -215,25 +285,28 @@ export function AutomationsPage() {
     void fetchRules();
 
     if (!editingRuleId || !showForm) return;
+    let current = true;
     void (async () => {
       try {
         const response = await authFetch(`${API_URL}/api/automations/${editingRuleId}/project`);
+        if (!current) return;
         if (response.status === 404) {
           setProjectLoadError("This automation was deleted or is no longer available. Your local draft is retained.");
           return;
         }
         if (!response.ok) return;
         const latest = await response.json() as { revision?: number };
+        if (!current) return;
         if (Number.isInteger(latest.revision) && serverRevisionAtOpen.current != null && latest.revision! > serverRevisionAtOpen.current) {
           setProjectLoadError("This automation changed while this browser was disconnected. Your local draft is retained; reload and reconcile before saving.");
         }
       } catch {}
     })();
+    return () => { current = false; };
   }, [reconcileSequence, editingRuleId, showForm, fetchRules]);
 
   const resetAuthoring = () => {
-    readVersion.current++;
-    setPending(null);
+    cancelOpening();
     setScriptName("");
     setScriptTriggerTopic("");
     setTriggerType("mqtt");
@@ -315,12 +388,12 @@ export function AutomationsPage() {
             setProjectLoadError("The submitted version was saved. Local recovery failed. Save or copy your newer edits before leaving.");
           }
         }
-        fetchRules();
+        void fetchRules();
         return;
       }
       resetAuthoring();
       setShowForm(false);
-      fetchRules();
+      void fetchRules();
     } catch {
       setProjectLoadError("Could not confirm the save. Check the automation list before retrying.");
     } finally {
@@ -328,59 +401,89 @@ export function AutomationsPage() {
     }
   };
 
-  const deleteRule = async (id: string) => {
-    if (!window.confirm("Delete this automation? This action cannot be undone.")) return;
-    const rule = rules.find((candidate) => candidate.id === id);
-    if (!rule) return;
-    const mutationId = createMutationId();
-    localMutationIds.current.add(mutationId);
-    const res = await authFetch(`${API_URL}/api/automations/${id}`, {
-      method: "DELETE",
-      headers: {
-        "If-Match": `"${rule.revision}"`,
-        "X-Aeolus-Mutation-Id": mutationId,
-      },
-    });
-    if (res.status === 409) {
-      setProjectLoadError("This automation changed before it could be deleted. Reload the latest version and try again.");
-    }
-    await fetchRules();
-  };
-
-  // Enabling an automation that carries a package is a reviewed decision, made on the
-  // activation screen: it shows the trust notice and bindings and sends the reviewed
-  // revision. Disabling, and enabling anything else, stays a direct toggle.
   const [activationId, setActivationId] = useState<string | null>(null);
   const [exporting, setExporting] = useState<AutomationRule | null>(null);
 
-  const toggleRule = async (rule: AutomationRule) => {
+  const changeRule = async (rule: AutomationRule, action: "toggle" | "delete") => {
+    const { id, name } = rule;
+    if (actions.current.has(id)) return;
     const enabled = !rule.enabled;
-    if (enabled && rule.package) {
-      setActivationId(rule.id);
+    // Enabling a package always goes through the reviewed activation flow.
+    if (action === "toggle" && enabled && rule.package) {
+      setActivationId(id);
       return;
     }
-    const res = await authFetch(`${API_URL}/api/automations/${rule.id}/toggle`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled }),
+    if (action === "delete" && !window.confirm("Delete this automation? This action cannot be undone.")) return;
+
+    if (action === "delete" && opening.current?.id === id) cancelOpening();
+    actions.current.set(id, { action, phase: "writing" });
+    setLockedRules(new Map(actions.current));
+    setActionErrors(previous => {
+      const next = new Map(previous);
+      next.delete(id);
+      return next;
     });
-    if (res && !res.ok) {
-      const data = await res.json().catch(() => ({})) as { error?: string };
-      setProjectLoadError(data.error || `The automation could not be ${enabled ? "enabled" : "disabled"}.`);
+
+    let failure: string | undefined;
+    try {
+      if (action === "delete") {
+        const mutationId = createMutationId();
+        localMutationIds.current.add(mutationId);
+        const res = await authFetch(`${API_URL}/api/automations/${id}`, {
+          method: "DELETE",
+          headers: {
+            "If-Match": `"${rule.revision}"`,
+            "X-Aeolus-Mutation-Id": mutationId,
+          },
+        });
+        if (!res.ok) {
+          localMutationIds.current.delete(mutationId);
+          failure = res.status === 409
+            ? "This automation changed before it could be deleted. Reload the latest version and try again."
+            : "The automation could not be deleted.";
+        }
+      } else {
+        const res = await authFetch(`${API_URL}/api/automations/${id}/toggle`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({})) as { error?: unknown };
+          failure = typeof data.error === "string" && data.error
+            ? data.error
+            : `The automation could not be ${enabled ? "enabled" : "disabled"}.`;
+        }
+      }
+    } catch {
+      const operation = action === "delete" ? "deleting" : enabled ? "enabling" : "disabling";
+      failure = `Could not confirm ${operation} this automation. Check the list before trying again.`;
     }
-    fetchRules();
+    if (!active.current) return;
+    if (failure) {
+      const message = failure;
+      setActionErrors(previous => new Map(previous).set(id, { name, message }));
+    }
+    actions.current.set(id, { action, phase: "refresh" });
+    void fetchRules();
   };
 
   const openForEditing = async (rule: AutomationRule) => {
-    if (pending.current === "saving") return;
-    const version = ++readVersion.current;
+    if (pending.current === "saving" || actions.current.get(rule.id)?.action === "delete") return;
+    const request = {
+      id: rule.id, revision: rule.revision,
+      sequence: useConfigurationInvalidationStore.getState().automationSequence,
+    };
+    opening.current = request;
     setPending("loading");
     setProjectLoadError(null);
     try {
       const response = await authFetch(`${API_URL}/api/automations/${rule.id}/project`);
       if (!response.ok) throw new Error("Failed to load Automation Project");
       const loaded = await response.json() as AutomationProjectSource & { automationId: string; revision: number };
-      if (version !== readVersion.current) return;
+      // The store may already have received the event before React runs its effect.
+      checkOpening(useConfigurationInvalidationStore.getState().automationById[rule.id]);
+      if (request !== opening.current) return;
       const project = matchingAutomationProject(rule, loaded);
       if (!project) {
         setProjectLoadError("The automation changed while loading. Select it again after the list refreshes.");
@@ -399,9 +502,9 @@ export function AutomationsPage() {
       setEditingRuleId(rule.id);
       setShowForm(true);
     } catch {
-      if (version === readVersion.current) setProjectLoadError("Failed to load Automation Project source");
+      if (request === opening.current) setProjectLoadError("Failed to load Automation Project source");
     } finally {
-      if (version === readVersion.current) setPending(null);
+      if (request === opening.current) cancelOpening();
     }
   };
 
@@ -437,6 +540,22 @@ export function AutomationsPage() {
       </div>
 
       {busy === "loading" && <p role="status">Loading automation…</p>}
+      {[...actionErrors].map(([id, notice]) => (
+        <div key={id} role="alert" className="text-sm text-[#FCA5A5]">
+          <strong>{notice.name}</strong> · <span>{notice.message}</span>
+        </div>
+      ))}
+      {(listStatus !== "ready" || actionErrors.size > 0) && (
+        <div className="flex items-center gap-3 text-sm">
+          {listStatus === "failed" && (
+            <span role="alert" className="text-[#FCA5A5]">Could not refresh the automation list. Displayed rules may be out of date.</span>
+          )}
+          {listStatus === "loading" && <span role="status">Loading automation list…</span>}
+          <button type="button" className="text-primary underline" onClick={() => { void fetchRules(true); }}>
+            Refresh list
+          </button>
+        </div>
+      )}
       {projectLoadError && (
         <div
           role="alert"
@@ -508,7 +627,7 @@ export function AutomationsPage() {
                 project={projectSource}
                 projectKey={editingRuleId || `new-automation-${newProjectSession}`}
                 onChange={setProjectSource}
-                onSave={saveScript}
+                onSave={() => { void saveScript(); }}
                 errors={transpileErrors}
                 endpoints={editingRuleId && isAdmin && !PUBLIC_DEMO ? {
                   automationId: editingRuleId,
@@ -545,7 +664,7 @@ export function AutomationsPage() {
                 Cancel
               </button>
               <button
-                onClick={saveScript}
+                onClick={() => { void saveScript(); }}
                 disabled={busy !== null || !scriptName.trim() || !triggerIsConfigured(triggerType, scriptTriggerTopic, cronExpression, triggerValid)}
                 className="flex-1 py-2 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-40"
               >
@@ -558,7 +677,7 @@ export function AutomationsPage() {
 
       {/* Rules list */}
       <div className="space-y-2">
-        {rules.length === 0 ? (
+        {rules.length === 0 ? listStatus === "ready" && (
           <div className="text-center py-12 text-[#6B7785]">
             <p className="text-lg">No automation rules</p>
             <p className="text-sm mt-1">
@@ -576,7 +695,7 @@ export function AutomationsPage() {
               } ${rule.ruleType === "script" ? "cursor-pointer hover:border-primary/40" : ""}`}
               onClick={() => {
                 if (rule.ruleType === "script") {
-                  openForEditing(rule);
+                  void openForEditing(rule);
                 }
               }}
             >
@@ -640,10 +759,10 @@ export function AutomationsPage() {
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          openForEditing(rule);
+                          void openForEditing(rule);
                         }}
                         className="p-1 text-[#6B7785] hover:text-primary transition-colors"
-                        disabled={busy === "saving"}
+                        disabled={busy === "saving" || lockedRules.get(rule.id)?.action === "delete"}
                         title="Edit automation"
                       >
                         <Pencil size={14} />
@@ -652,13 +771,14 @@ export function AutomationsPage() {
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        toggleRule(rule);
+                        void changeRule(rule, "toggle");
                       }}
                       className={`p-1 rounded transition-colors ${
                         rule.enabled
                           ? "text-[#22C55E] hover:text-[#22C55E]/70"
                           : "text-[#6B7785] hover:text-[#9AA6B2]"
                       }`}
+                      disabled={lockedRules.has(rule.id)}
                       title={rule.enabled ? "Disable" : rule.package ? "Review and enable" : "Enable"}
                     >
                       {rule.enabled ? <Power size={14} /> : <PowerOff size={14} />}
@@ -666,9 +786,10 @@ export function AutomationsPage() {
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        deleteRule(rule.id);
+                        void changeRule(rule, "delete");
                       }}
                       className="p-1 text-[#6B7785] hover:text-[#EF4444] transition-colors"
+                      disabled={lockedRules.has(rule.id)}
                       title="Delete"
                     >
                       <Trash2 size={14} />
@@ -684,8 +805,8 @@ export function AutomationsPage() {
       {activationId && (
         <ActivationDialog
           automationId={activationId}
-          onClose={() => { setActivationId(null); fetchRules(); }}
-          onEnabled={() => { setActivationId(null); fetchRules(); }}
+          onClose={() => { setActivationId(null); void fetchRules(); }}
+          onEnabled={() => { setActivationId(null); void fetchRules(); }}
         />
       )}
       {exporting && (
@@ -693,8 +814,8 @@ export function AutomationsPage() {
           automationId={exporting.id}
           automationName={exporting.name}
           revision={exporting.revision}
-          onClose={() => { setExporting(null); fetchRules(); }}
-          onChanged={fetchRules}
+          onClose={() => { setExporting(null); void fetchRules(); }}
+          onChanged={() => { void fetchRules(); }}
         />
       )}
     </div>

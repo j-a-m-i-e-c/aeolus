@@ -49,10 +49,10 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 const RULES = [
   // Legacy form rule with a non-device action: no acknowledgement level applies.
-  { id: "r1", name: "Form Rule", topic: "a/b", hasCondition: false, source: "ui", ruleType: "form", enabled: true, actionType: "log" },
+  { id: "r1", revision: 1, name: "Form Rule", topic: "a/b", hasCondition: false, source: "ui", ruleType: "form", enabled: true, actionType: "log" },
   { id: "r2", revision: 1, name: "Script Rule", topic: "c/d", hasCondition: true, source: "ui", ruleType: "script", enabled: false },
   // Legacy device-directed form rule: runtime-only, no authoring surface any more.
-  { id: "r3", name: "Toggle Rule", topic: "e/f", hasCondition: false, source: "ui", ruleType: "form", enabled: false, actionType: "toggle", actionTarget: "light/x" },
+  { id: "r3", revision: 1, name: "Toggle Rule", topic: "e/f", hasCondition: false, source: "ui", ruleType: "form", enabled: false, actionType: "toggle", actionTarget: "light/x" },
 ];
 
 function jsonResponse(body: unknown, status = 200) {
@@ -300,6 +300,140 @@ describe("AutomationsPage", () => {
     });
   });
 
+  it.each([
+    ["Disable", "PATCH", /could not confirm.*disabl/i],
+    ["Delete", "DELETE", /could not confirm.*delet/i],
+  ] as const)("recovers an uncertain %s with reads only, preserving the editor", async (label, method, feedback) => {
+    const rule = { ...RULES[1], enabled: true };
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse([rule]));
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByTitle("Edit automation"));
+    const name = await screen.findByLabelText("Name");
+    fireEvent.change(name, { target: { value: "Unsaved local work" } });
+
+    mockAuthFetch.mockRejectedValueOnce(new Error("raw transport detail"))
+      .mockResolvedValueOnce(jsonResponse({}, 503))
+      .mockResolvedValueOnce(jsonResponse(method === "DELETE" ? [] : [{ ...rule, enabled: false }]));
+    fireEvent.click(screen.getByTitle(label));
+    expect(await screen.findByText(feedback)).toBeInTheDocument();
+    await screen.findByText(/could not refresh the automation list/i);
+    expect(screen.queryByText(/raw transport detail/)).not.toBeInTheDocument();
+    expect(screen.getByTitle("Disable")).toBeDisabled();
+    expect(screen.getByTitle("Delete")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh list" }));
+
+    if (method === "DELETE") {
+      await screen.findByText("No automation rules");
+      expect(lastCallWithMethod("DELETE")![1].headers["If-Match"]).toBe('"1"');
+    } else {
+      expect(await screen.findByTitle("Enable")).toBeEnabled();
+    }
+    expect(screen.queryByText(feedback)).not.toBeInTheDocument();
+    expect(name).toHaveValue("Unsaved local work");
+    expect(mockAuthFetch.mock.calls.map(([, init]) => init?.method ?? "GET"))
+      .toEqual(["GET", "GET", method, "GET", "GET"]);
+  });
+
+  it("keeps a lost toggle acknowledgement visible when the automatic read shows the original state", async () => {
+    const row = { ...RULES[1], enabled: true };
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse([row]))
+      .mockRejectedValueOnce(new Error("connection lost"))
+      .mockResolvedValueOnce(jsonResponse([row]));
+    render(<AutomationsPage />);
+    const disable = await screen.findByTitle("Disable");
+    await act(async () => { fireEvent.click(disable); });
+    expect(screen.getByRole("alert")).toHaveTextContent(/Script Rule.*could not confirm disabling/i);
+    expect(disable).toBeEnabled();
+    expect(mockAuthFetch.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["GET", "PATCH", "GET"]);
+  });
+
+  it.each([200, 503])("discards an older list response (%i) after a newer toggle refresh", async status => {
+    const rule = RULES[1];
+    let finish!: (response: Response) => void;
+    const old = new Promise<Response>(resolve => { finish = resolve; });
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse([rule])).mockReturnValueOnce(old)
+      .mockResolvedValueOnce(jsonResponse({ success: true }))
+      .mockResolvedValueOnce(jsonResponse([{ ...rule, name: "Current", enabled: true }]));
+    render(<AutomationsPage />);
+    const enable = await screen.findByTitle("Enable");
+    act(() => useConfigurationInvalidationStore.getState().noteReconcile());
+    fireEvent.click(enable);
+    await screen.findByText("Current");
+    await act(async () => finish(jsonResponse([rule], status)));
+    expect(screen.getByText("Current")).toBeInTheDocument();
+    expect(screen.getByTitle("Disable")).toBeEnabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("locks both actions on the affected rule through a stalled refresh and ignores its late failure", async () => {
+    const rule = RULES[1];
+    let reject!: (error: Error) => void;
+    const stalled = new Promise<Response>((_, fail) => { reject = fail; });
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse([rule]));
+    render(<AutomationsPage />);
+    const enable = await screen.findByTitle("Enable");
+    mockAuthFetch.mockImplementationOnce(async () => {
+      fireEvent.click(enable);
+      return jsonResponse({ success: true });
+    }).mockReturnValueOnce(stalled).mockResolvedValueOnce(jsonResponse([{ ...rule, enabled: true }]));
+    await act(async () => { fireEvent.click(enable); });
+    expect(enable).toBeDisabled();
+    expect(screen.getByTitle("Delete")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh list" }));
+    expect(await screen.findByTitle("Disable")).toBeEnabled();
+    await act(async () => reject(new Error("stale")));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(mockAuthFetch.mock.calls.map(([, init]) => init?.method ?? "GET"))
+      .toEqual(["GET", "PATCH", "GET", "GET"]);
+  });
+
+  it.each([null, {}, { ...RULES[1], revision: null }, { ...RULES[1], topic: {} }])(
+    "keeps the previous row locked after an unusable recovery list (%#)", async invalid => {
+      mockAuthFetch.mockResolvedValueOnce(jsonResponse([RULES[1]]))
+        .mockResolvedValueOnce(jsonResponse({ success: true }))
+        .mockResolvedValueOnce(jsonResponse([invalid]))
+        .mockResolvedValueOnce(jsonResponse([{ ...RULES[1], enabled: true }]));
+      render(<AutomationsPage />);
+      fireEvent.click(await screen.findByTitle("Enable"));
+      await screen.findByText(/could not refresh the automation list/i);
+      expect(screen.getByTitle("Enable")).toBeDisabled();
+      expect(screen.getByTitle("Delete")).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "Refresh list" }));
+      expect(await screen.findByTitle("Disable")).toBeEnabled();
+      expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+    },
+  );
+
+  it("reports a refused delete and never treats a failed list read as empty", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse({ error: "not a list" }))
+      .mockResolvedValueOnce(jsonResponse([RULES[1]]))
+      .mockResolvedValueOnce(jsonResponse({}, 403))
+      .mockResolvedValueOnce(jsonResponse([RULES[1]]));
+    render(<AutomationsPage />);
+    await screen.findByText(/could not refresh the automation list/i);
+    expect(screen.queryByText("No automation rules")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh list" }));
+    fireEvent.click(await screen.findByTitle("Delete"));
+    expect(await screen.findByText(/could not be deleted/i)).toBeInTheDocument();
+    expect(screen.getByTitle("Delete")).toBeEnabled();
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(1);
+  });
+
+  it("discards a late reconnect warning after the editor closes", async () => {
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByTitle("Edit automation"));
+    await screen.findByLabelText("Name");
+    let finish!: (response: Response) => void;
+    const old = new Promise<Response>(resolve => { finish = resolve; });
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse(RULES)).mockReturnValueOnce(old);
+    act(() => useConfigurationInvalidationStore.getState().noteReconcile());
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(async () => finish(jsonResponse({}, 404)));
+    expect(screen.queryByText(/deleted or is no longer available/i)).not.toBeInTheDocument();
+  });
+
   it("toggles a rule via PATCH", async () => {
     render(<AutomationsPage />);
     await screen.findByText("Form Rule");
@@ -487,6 +621,83 @@ describe("AutomationsPage", () => {
     expect(url).toMatch(/\/r2$/);
     expect(second.headers["If-Match"]).toBe('"2"');
     expect(JSON.parse(second.body).name).toBe("Still editing");
+  });
+
+  it("does not open a delayed project after a confirmed deletion removes its row", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    let finish!: (response: Response) => void;
+    const project = new Promise<Response>(resolve => { finish = resolve; });
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse([RULES[1]])).mockReturnValueOnce(project)
+      .mockResolvedValueOnce(jsonResponse({ success: true })).mockResolvedValueOnce(jsonResponse([]));
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByTitle("Edit automation"));
+    fireEvent.click(screen.getByTitle("Delete"));
+    await screen.findByText("No automation rules");
+    await act(async () => finish(jsonResponse({
+      automationId: "r2", revision: 1, files: [], logicEntry: "logic/index.ts", uiEntry: null,
+    })));
+    expect(screen.queryByText("Loading automation…")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("project-editor")).not.toBeInTheDocument();
+    expect(mockAuthFetch.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["GET", "GET", "DELETE", "GET"]);
+  });
+
+  it("blocks row and pencil reads until a pending delete is reconciled", async () => {
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    let finish!: (response: Response) => void;
+    const deletion = new Promise<Response>(resolve => { finish = resolve; });
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse([RULES[1]])).mockReturnValueOnce(deletion)
+      .mockResolvedValueOnce(jsonResponse({}, 503)).mockResolvedValueOnce(jsonResponse([]));
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByTitle("Delete"));
+    expect(screen.getByTitle("Edit automation")).toBeDisabled();
+    fireEvent.click(screen.getByText("Script Rule"));
+    await act(async () => finish(jsonResponse({ success: true })));
+    expect(screen.getByTitle("Edit automation")).toBeDisabled();
+    fireEvent.click(screen.getByText("Script Rule"));
+    fireEvent.click(screen.getByText("Refresh list"));
+    await screen.findByText("No automation rules");
+    expect(mockAuthFetch.mock.calls.some(([url]) => url.endsWith("/project"))).toBe(false);
+  });
+
+  it.each(["removed", "revised", "unchanged"])("checks the pending switch against a newer list (%s)", async state => {
+    const finish = secondRule();
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("Script Rule"));
+    const name = await screen.findByLabelText("Name");
+    fireEvent.change(name, { target: { value: "North unsaved" } });
+    fireEvent.click(screen.getByText("South"));
+    const updated = { ...RULES[1], id: "south", name: "South", revision: state === "revised" ? 8 : 7 };
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse(state === "removed" ? RULES : [...RULES, updated]));
+    await act(async () => useConfigurationInvalidationStore.getState().noteAutomation({
+      id: "r1", revision: 2, deleted: false,
+    }));
+    if (state !== "unchanged") expect(screen.queryByText("Loading automation…")).not.toBeInTheDocument();
+    await act(async () => finish(jsonResponse({
+      automationId: "south", revision: 7, files: [], logicEntry: "logic/index.ts", uiEntry: null,
+    })));
+    expect(screen.getByLabelText("Name")).toHaveValue(state === "unchanged" ? "South" : "North unsaved");
+    expect(lastCallWithMethod("PUT")).toBeUndefined();
+  });
+
+  it.each([
+    ["south", 8, false, true],
+    ["south", null, true, true],
+    ["south", 7, false, false],
+    ["r1", 9, false, false],
+  ] as const)("checks pending project ownership before the invalidated list responds (%#)", async (id, revision, deleted, stale) => {
+    const finish = secondRule();
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("South"));
+    let finishList!: (response: Response) => void;
+    mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finishList = resolve; }));
+    act(() => useConfigurationInvalidationStore.getState().noteAutomation({ id, revision, deleted }));
+    await act(async () => finish(jsonResponse({
+      automationId: "south", revision: 7, files: [], logicEntry: "logic/index.ts", uiEntry: null,
+    })));
+    expect(screen.getByText("Loading automation list…")).toBeInTheDocument();
+    expect(Boolean(screen.queryByLabelText("Name"))).toBe(!stale);
+    expect(screen.queryByText("Loading automation…")).not.toBeInTheDocument();
+    await act(async () => finishList(jsonResponse(RULES)));
   });
 
   it("refuses a newer source revision paired with outdated list metadata", async () => {

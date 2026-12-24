@@ -1,7 +1,7 @@
 // frontend/src/components/SystemPage.test.tsx — Host diagnostics page render + error paths
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { HealthStatus } from "../store/device-store";
 
 const { mockState, mockAuthFetch } = vi.hoisted(() => ({
@@ -56,13 +56,16 @@ describe("SystemPage", () => {
     });
   });
 
-  function routeAuthFetch(systemResponse = () => jsonResponse(SYSTEM_INFO)) {
+  function routeAuthFetch(
+    systemResponse = () => jsonResponse(SYSTEM_INFO),
+    logsResponse: (url: string) => ReturnType<typeof jsonResponse> = () => jsonResponse([]),
+  ) {
     mockAuthFetch.mockImplementation((url: string, options?: RequestInit) => {
       if (url.includes("/api/system/version/check") && options?.method === "POST") {
         return jsonResponse({ ...VERSION_INFO, latestVersion: "v1.2.3", updateAvailable: false, checkedAt: "now" });
       }
       if (url.includes("/api/system/version")) return jsonResponse(VERSION_INFO);
-      if (url.includes("/api/system/logs")) return jsonResponse([]);
+      if (url.includes("/api/system/logs")) return logsResponse(url);
       if (url.includes("/api/system/retention")) return jsonResponse({ executionHistoryDays: 7 });
       if (url.includes("/api/system")) return systemResponse();
       return jsonResponse({});
@@ -137,6 +140,94 @@ describe("SystemPage", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("Application logs", () => {
+    const entry = (msg: string) => ({
+      level: 50, levelLabel: "error", msg, time: "2026-04-01T12:00:00Z",
+    });
+
+    it("ignores an unfiltered response arriving after the selected level has loaded", async () => {
+      let finish!: (response: Awaited<ReturnType<typeof jsonResponse>>) => void;
+      routeAuthFetch(undefined, url => new URL(url).searchParams.get("level") === "error"
+        ? jsonResponse([entry("Filtered result")])
+        : new Promise(resolve => { finish = resolve; }));
+      render(<SystemPage />);
+      fireEvent.change(await screen.findByRole("combobox", { name: "Log level" }), { target: { value: "error" } });
+      expect(await screen.findByText("Filtered result")).toBeInTheDocument();
+
+      await act(async () => finish(await jsonResponse([entry("Earlier result")])));
+      expect(screen.getByText("Filtered result")).toBeInTheDocument();
+      expect(screen.queryByText("Earlier result")).not.toBeInTheDocument();
+    });
+
+    it.each([true, false])("keeps a manual refresh ahead of a late poll (poll success %s)", async ok => {
+      vi.useFakeTimers();
+      try {
+        routeAuthFetch();
+        await act(async () => { render(<SystemPage />); });
+        let finish!: (response: Awaited<ReturnType<typeof jsonResponse>>) => void;
+        routeAuthFetch(undefined, () => new Promise(resolve => { finish = resolve; }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+        routeAuthFetch(undefined, () => jsonResponse([entry("Latest result")]));
+        await act(async () => { fireEvent.click(screen.getByTitle("Refresh")); });
+        await act(async () => finish(await jsonResponse([entry("Old result")], ok, ok ? 200 : 503)));
+        expect(screen.getByText("Latest result")).toBeInTheDocument();
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      { body: {} },
+      { body: [null] },
+      { body: [{ ...entry("Bad message"), msg: {} }] },
+    ])("reports malformed log data as a failed read ($body)", async ({ body }) => {
+      routeAuthFetch(undefined, () => jsonResponse(body));
+      render(<SystemPage />);
+      expect(await screen.findByRole("alert")).toHaveTextContent(/could not load logs/i);
+      expect(screen.queryByText("No logs")).not.toBeInTheDocument();
+    });
+
+    it("displays slow logs even if the next poll has already started", async () => {
+      vi.useFakeTimers();
+      try {
+        routeAuthFetch(undefined, () => new Promise(resolve => {
+          setTimeout(() => resolve(jsonResponse([entry("Slow result")])), 12_000);
+        }));
+        await act(async () => { render(<SystemPage />); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+        expect(screen.getByText("Slow result")).toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("clears previous lines and warnings on a filter change and distinguishes a failed read from an empty log", async () => {
+      routeAuthFetch(undefined, () => jsonResponse([entry("Original result")]));
+      render(<SystemPage />);
+      expect(await screen.findByText("Original result")).toBeInTheDocument();
+      routeAuthFetch(undefined, () => Promise.reject(new Error("offline")));
+      fireEvent.click(screen.getByTitle("Refresh"));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/stale/i);
+      expect(screen.getByText("Original result")).toBeInTheDocument();
+
+      let finish!: (response: Awaited<ReturnType<typeof jsonResponse>>) => void;
+      routeAuthFetch(undefined, () => new Promise(resolve => { finish = resolve; }));
+      fireEvent.change(screen.getByRole("combobox", { name: "Log level" }), { target: { value: "warn" } });
+      expect(screen.queryByText("Original result")).not.toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(screen.getByText(/Loading logs/i)).toBeInTheDocument();
+      await act(async () => finish(await jsonResponse({}, false, 503)));
+      expect(screen.getByRole("alert")).toHaveTextContent(/could not load logs/i);
+      expect(screen.queryByText("No logs")).not.toBeInTheDocument();
+
+      routeAuthFetch();
+      fireEvent.click(screen.getByTitle("Refresh"));
+      expect(await screen.findByText("No logs")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
   });
 
   it("renders the health summary when health data is present", async () => {
