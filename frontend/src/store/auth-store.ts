@@ -11,7 +11,7 @@ export interface AuthUser {
 }
 
 interface AuthState {
-  /** Local login lifetime, independent of changing or reissued token strings. */
+  /** Login and permission scope, independent of ordinary token reissues. */
   session: symbol;
   accessToken: string | null;
   user: AuthUser | null;
@@ -214,8 +214,12 @@ export const useAuthStore = create<AuthState>((set, get) => {
       const current = get().user;
       if (!user) return interrupted(demo);
       if (current && current.id !== user.id) return accountChanged();
+      // A valid renewal can also grant or remove permissions. Authorize new
+      // requests with those grants, never retry an earlier request under them.
+      const changedScope = current && (current.role !== user.role || current.groupId !== user.groupId);
       if (demo || initial) startRefreshTimer(demo ? get().initDemoSession : get().refresh);
       set({
+        session: changedScope ? Symbol() : get().session,
         accessToken, user, demoSession: demo, isAuthenticated: true, needsSetup: false,
         loading: false, connectionInterrupted: false,
       });

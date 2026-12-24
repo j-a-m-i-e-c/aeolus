@@ -10,8 +10,8 @@ const state = useAuthStore.getState;
 const request = vi.fn<typeof fetch>();
 const command = () => authFetch("/api/device/action", { method: "POST", body: "{}" });
 const denied = () => new Response(null, { status: 401 });
-function token(userId: string, issued = 1) {
-  return `header.${btoa(JSON.stringify({ userId, username: userId, role: "user", iat: issued }))}.signature`;
+function token(userId: string, issued = 1, grants: { role?: string; groupId?: string } = {}) {
+  return `header.${btoa(JSON.stringify({ userId, username: userId, role: "user", iat: issued, ...grants }))}.signature`;
 }
 function session(user: string, issued = 1) {
   return Response.json({ accessToken: token(user, issued) });
@@ -95,6 +95,26 @@ describe("session ownership across API requests", () => {
     expect((await sent).status).toBe(401);
     expect(request).not.toHaveBeenCalled();
   });
+
+  it.each([{ role: "admin" }, { groupId: "different" }])(
+    "adopts refreshed scope %o without retrying any earlier command under it",
+    async grants => {
+      await login();
+      const release = delayed();
+      const late = command();
+      const renewed = token("one", 2, grants);
+      request.mockResolvedValueOnce(denied()).mockResolvedValueOnce(Response.json({ accessToken: renewed }))
+        .mockResolvedValue(Response.json({}));
+      const sent = await command();
+      release(denied());
+      expect((await late).status).toBe(401);
+      expect(sent.status).toBe(401);
+      expect(request).toHaveBeenCalledTimes(3); // Two commands and one renewal.
+      expect(state()).toMatchObject({ accessToken: renewed, user: grants, isAuthenticated: true });
+      expect((await command()).status).toBe(200);
+      expect(new Headers(request.mock.calls[3][1]?.headers).get("Authorization")).toBe(`Bearer ${renewed}`);
+    },
+  );
 
   it("isolates a new session's 401 from a previous pending refresh", async () => {
     await login();
