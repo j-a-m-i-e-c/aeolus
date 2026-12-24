@@ -49,6 +49,27 @@ describe("MQTT command preview", () => {
     expect(get).toHaveBeenCalledTimes(1);
   });
 
+  it("previews and toggles the same switch when two IDs differ by a literal percent escape", async () => {
+    const id = "switch-shop-fan%20one-state";
+    const sibling = "switch-shop-fan one-state";
+    useDeviceStore.setState({ devices: {
+      [id]: { ...light, id, type: "switch" },
+      [sibling]: { ...light, id: sibling, type: "switch" },
+    } });
+    const topic = "switch/shop/fan%20one/set";
+    get.mockResolvedValueOnce(Response.json({ ...preview, commandTopic: topic }))
+      .mockResolvedValueOnce(Response.json({ success: true }));
+    render(details(id));
+    await screen.findByText(topic);
+    fireEvent.click(screen.getByRole("button", { name: "Turn On" }));
+
+    expect(get.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      "/api/devices/switch-shop-fan%2520one-state/mqtt-command-preview",
+      "/api/devices/switch-shop-fan%2520one-state/action",
+    ]);
+    expect(get.mock.calls[1][1]?.method).toBe("POST");
+  });
+
   it("keeps shared topics and unrouteable replies visible with details collapsed", async () => {
     const payload = '{"actionType":"brightness","brightness":50,"correlationId":"<generated>","responseTopic":"workshop/ack"}';
     get.mockResolvedValueOnce(Response.json({

@@ -308,6 +308,27 @@ describe("Production command-path composition (integration)", () => {
       }
     });
 
+    it("keeps a literal percent escape and a space distinct through preview, dispatch and MQTT", async () => {
+      const names = ["fan%20one", "fan one"];
+      for (const name of names) {
+        registry.upsert({
+          deviceId: `switch-shop-${name}-state`, deviceType: "switch",
+          topic: `switch/shop/${name}/state`, timestamp: NOW, state: { on: false },
+        });
+      }
+      for (const [index, name] of names.entries()) {
+        const segment = encodeURIComponent(`switch-shop-${name}-state`);
+        const result = await preview(segment).expect(200);
+        expect(result.body.commandTopic).toBe(`switch/shop/${name}/set`);
+        expect(result.body.sharedWithVisibleDevice).toBe(false);
+        expect(mqtt.published).toHaveLength(index);
+        await request(app).post(`/api/devices/${segment}/action`).set("Authorization", `Bearer ${adminToken()}`)
+          .send({ type: "toggle" }).expect(200);
+        expect(mqtt.published[index]).toEqual({ topic: result.body.commandTopic, payload: '{"actionType":"toggle"}' });
+      }
+      expect(mqtt.published).toHaveLength(2);
+    });
+
     it("checks only visible siblings and follows live route overrides", async () => {
       const user = userToken();
       const event = { deviceId: "relay", deviceType: "switch" as const, topic: "room/relay", state: {}, timestamp: NOW };

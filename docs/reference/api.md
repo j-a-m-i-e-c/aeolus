@@ -45,6 +45,22 @@ validated and sanitized: QoS must be `0`/`1`/`2`, the acknowledgement response
 topic must be a concrete topic (no `+`/`#`), and unknown fields are dropped. A
 non-MQTT device returns `400`.
 
+### Device IDs in requests
+
+Pass the exact device ID from the registry to dashboard and SDK controls.
+If your code pre-encodes the ID before calling `control`, remove that encoding.
+The client now escapes the ID once when it builds the URL. When constructing
+a REST request yourself, encode the ID as a single path segment.
+
+| Registry ID | REST action path |
+|---|---|
+| `fan one` | `/api/devices/fan%20one/action` |
+| `fan%20one` | `/api/devices/fan%2520one/action` |
+
+The dashboard cannot address an empty ID or an ID consisting solely of `.`
+or `..` because URL parsing can remove those segments. MQTT topic names
+and command payloads are unchanged.
+
 ### MQTT command preview
 
 Open the command palette with **Ctrl+K** or **Cmd+K**, select an MQTT device
