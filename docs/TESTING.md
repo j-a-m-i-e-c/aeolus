@@ -250,7 +250,7 @@ make e2e-down
 - radar, E2E artifact scanner and validation harness tests
 - serial integration tests with real Mosquitto, simulator and Docker reset cases
 - frontend tests with coverage
-- Chromium checks for custom UI iframe isolation, session and draft recovery, storage settings and creation, and Library installs.
+- Chromium checks for project editing and recovery with and without local diagnostics, custom UI iframe isolation, session and draft recovery, storage settings and creation, and Library installs.
 
 After the backend and frontend jobs pass, [the browser job](../.github/workflows/ci.yml) runs the selected specs once against a single disposable stack. They share the authenticated setup and run serially. A first-attempt failure fails the job. The daily suite runs all specs with one retry for diagnostics. Container logs print on failure only if the credential scan finds no API key in them.
 

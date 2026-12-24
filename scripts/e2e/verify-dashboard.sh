@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 specs=(
+  e2e/automation-project.spec.ts
   e2e/sandbox-boundary.spec.ts
   e2e/session-drafts.spec.ts
   e2e/storage-settings.spec.ts
