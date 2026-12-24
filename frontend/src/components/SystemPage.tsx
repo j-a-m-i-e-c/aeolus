@@ -134,9 +134,9 @@ export function SystemPage() {
   }, [checkingVersion, isAdmin]);
 
   useEffect(() => {
-    fetchInfo();
-    fetchVersion();
-    const interval = setInterval(fetchInfo, 30000);
+    void fetchInfo();
+    void fetchVersion();
+    const interval = setInterval(() => void fetchInfo(), 30000);
     return () => clearInterval(interval);
   }, [fetchInfo, fetchVersion]);
 
@@ -156,7 +156,7 @@ export function SystemPage() {
         <div className="text-[#EF4444] text-lg font-semibold mb-2">System Information Unavailable</div>
         <div className="text-[#6B7785] text-sm">{error}</div>
         <button
-          onClick={fetchInfo}
+          onClick={() => void fetchInfo()}
           className="mt-4 px-4 py-2 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors"
         >
           Retry
@@ -198,7 +198,7 @@ export function SystemPage() {
             {isAdmin && (
               <button
                 type="button"
-                onClick={checkForUpdate}
+                onClick={() => void checkForUpdate()}
                 disabled={checkingVersion}
                 className="ml-1 text-[10px] font-semibold text-primary hover:underline disabled:opacity-50"
               >
@@ -396,11 +396,16 @@ export function SystemPage() {
 // ---------------------------------------------------------------------------
 
 interface LogEntry {
-  level: number;
   levelLabel: string;
   msg: string;
   time: string;
   [key: string]: unknown;
+}
+
+function isLogEntry(entry: unknown): entry is LogEntry {
+  if (!entry || typeof entry !== "object") return false;
+  const { time, levelLabel, msg } = entry as Partial<LogEntry>;
+  return typeof time === "string" && typeof levelLabel === "string" && typeof msg === "string";
 }
 
 const LEVEL_COLORS: Record<string, string> = {
@@ -419,30 +424,46 @@ const LEVEL_BG: Record<string, string> = {
 };
 
 function LogViewer() {
-  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [logs, setLogs] = useState<LogEntry[] | null>(null);
+  const [failed, setFailed] = useState(false);
   const [filter, setFilter] = useState<string>("all");
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [expanded, setExpanded] = useState(true);
 
+  // As with host diagnostics, allow a slow read to finish until a newer one
+  // has actually settled. Changing filters invalidates every outstanding read.
+  const reads = useRef({ issued: 0, applied: 0 });
   const fetchLogs = useCallback(async () => {
+    const request = ++reads.current.issued;
+    let entries: unknown;
     try {
       const url = filter === "all"
         ? `${API_URL}/api/system/logs?count=100`
         : `${API_URL}/api/system/logs?count=100&level=${filter}`;
       const res = await authFetch(url);
-      if (res.ok) {
-        setLogs(await res.json());
-      }
-    } catch {}
+      if (res.ok) entries = await res.json();
+    } catch {
+      // Network and decoding errors use the same warning as a failed HTTP read.
+    }
+    if (request <= reads.current.applied) return;
+    reads.current.applied = request;
+    if (Array.isArray(entries) && entries.every(isLogEntry)) {
+      setLogs(entries);
+      setFailed(false);
+    } else {
+      setFailed(true);
+    }
   }, [filter]);
 
-  // Only poll when expanded
   useEffect(() => {
     if (!expanded) return;
-    fetchLogs();
-    if (!autoRefresh) return;
-    const interval = setInterval(fetchLogs, 10000);
-    return () => clearInterval(interval);
+    const requests = reads.current;
+    void fetchLogs();
+    const interval = autoRefresh ? setInterval(() => void fetchLogs(), 10000) : undefined;
+    return () => {
+      clearInterval(interval);
+      requests.applied = requests.issued;
+    };
   }, [fetchLogs, autoRefresh, expanded]);
 
   const formatTime = (iso: string) => {
@@ -480,7 +501,12 @@ function LogViewer() {
           <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
             <select
               value={filter}
-              onChange={(e) => setFilter(e.target.value)}
+              aria-label="Log level"
+              onChange={(e) => {
+                setFilter(e.target.value);
+                setLogs(null);
+                setFailed(false);
+              }}
               className="text-[10px] bg-background border border-[#2A3441] rounded px-2 py-1 text-[#E6EDF3] focus:outline-none focus:border-primary"
             >
               <option value="all">All levels</option>
@@ -498,17 +524,22 @@ function LogViewer() {
               />
               Auto
             </label>
-            <button onClick={fetchLogs} className="text-[#6B7785] hover:text-primary transition-colors" title="Refresh">
+            <button onClick={() => void fetchLogs()} className="text-[#6B7785] hover:text-primary transition-colors" title="Refresh">
               <RefreshCw size={12} />
             </button>
           </div>
         )}
       </div>
 
-      {expanded && (
+      {expanded && failed && (
+        <p role="alert" className="mt-3 text-xs text-[#F59E0B]">
+          {logs?.length ? "Could not refresh logs. Displayed logs may be stale." : "Could not load logs. Try Refresh."}
+        </p>
+      )}
+      {expanded && (!failed || !!logs?.length) && (
         <div className="max-h-80 overflow-auto rounded-lg bg-background border border-[#2A3441] mt-3">
-        {logs.length === 0 ? (
-          <div className="text-center py-6 text-[#6B7785] text-xs">No logs</div>
+        {!logs?.length ? (
+          <div className="text-center py-6 text-[#6B7785] text-xs">{logs ? "No logs" : "Loading logs..."}</div>
         ) : (
           <div className="divide-y divide-[#2A3441]/50">
             {logs.map((entry, i) => {
