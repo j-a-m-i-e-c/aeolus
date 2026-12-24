@@ -35,6 +35,7 @@ import { ExportPackageDialog } from "./packages/ExportPackageDialog";
 import {
   createDefaultAutomationProject,
   describeAutomationTrigger,
+  matchingAutomationProject,
   triggerCarriesPattern,
   triggerIsConfigured,
   type AutomationTriggerType,
@@ -380,15 +381,13 @@ export function AutomationsPage() {
       if (!response.ok) throw new Error("Failed to load Automation Project");
       const loaded = await response.json() as AutomationProjectSource & { automationId: string; revision: number };
       if (version !== readVersion.current) return;
-      const { automationId, revision, ...project } = loaded;
-      // The list supplies the trigger and name. Never pair a newer source
-      // revision (and its If-Match token) with an older list snapshot.
-      if (automationId !== rule.id || !Number.isInteger(revision) || revision !== rule.revision) {
+      const project = matchingAutomationProject(rule, loaded);
+      if (!project) {
         setProjectLoadError("The automation changed while loading. Select it again after the list refreshes.");
         void fetchRules();
         return;
       }
-      serverRevisionAtOpen.current = revision;
+      serverRevisionAtOpen.current = rule.revision;
       savedProjectJson.current = JSON.stringify(project);
       setProjectSource(project);
       setScriptName(rule.name);

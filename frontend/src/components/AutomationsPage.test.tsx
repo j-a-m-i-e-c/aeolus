@@ -7,6 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { IDBFactory } from "fake-indexeddb";
 
 const { mockAuthFetch } = vi.hoisted(() => ({ mockAuthFetch: vi.fn() }));
 vi.mock("../lib/auth-fetch", () => ({ authFetch: mockAuthFetch }));
@@ -164,6 +165,45 @@ describe("AutomationsPage", () => {
   });
 
 
+  it.each([
+    [200, 1, false],
+    [200, 2, true],
+    [503, 2, false],
+  ] as const)("reconciles an open draft on reconnect (HTTP %i, revision %i)", async (status, revision, changed) => {
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByTitle("Edit automation"));
+    const name = await screen.findByLabelText("Name");
+    fireEvent.change(name, { target: { value: "Local changes" } });
+
+    const reads = mockAuthFetch.getMockImplementation()!;
+    mockAuthFetch.mockImplementation((url: string, init?: RequestInit) =>
+      url.endsWith("/r2/project") ? Promise.resolve(jsonResponse({ revision }, status)) : reads(url, init),
+    );
+    await act(async () => useConfigurationInvalidationStore.getState().noteReconcile());
+
+    expect(mockAuthFetch.mock.calls.filter(([url]) => url.endsWith("/r2/project"))).toHaveLength(2);
+    expect(Boolean(screen.queryByText(/changed while this browser was disconnected/i))).toBe(changed);
+    expect(name).toHaveValue("Local changes");
+    expect(lastCallWithMethod("PUT")).toBeUndefined();
+  });
+
+  it("preserves unsaved work through a same-revision refresh and a remote deletion", async () => {
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("Script Rule"));
+    const name = await screen.findByLabelText("Name");
+    fireEvent.change(name, { target: { value: "Local changes" } });
+    const store = useConfigurationInvalidationStore.getState();
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse([{ ...RULES[1], name: "Refreshed" }]));
+    act(() => store.noteAutomation({ id: "r2", deleted: false, revision: 1 }));
+    await screen.findByText("Refreshed");
+    expect(screen.queryByText(/changed in another browser/i)).not.toBeInTheDocument();
+
+    act(() => store.noteAutomation({ id: "r2", deleted: true, revision: null }));
+    expect(screen.getByText(/deleted in another browser/i)).toBeInTheDocument();
+    expect(name).toHaveValue("Local changes");
+    expect(lastCallWithMethod("PUT")).toBeUndefined();
+  });
+
   it("does not replay an older invalidation for the open editor when another automation changes", async () => {
     render(<AutomationsPage />);
     await screen.findByText("Script Rule");
@@ -279,6 +319,71 @@ describe("AutomationsPage", () => {
     vi.mocked(window.confirm).mockRestore();
   });
 
+  it("respects a cancelled delete and refreshes a changed rule after a delete conflict", async () => {
+    vi.stubGlobal("confirm", vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true));
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse([RULES[1]]))
+      .mockResolvedValueOnce(jsonResponse({}, 409))
+      .mockResolvedValueOnce(jsonResponse([{ ...RULES[1], name: "Newer version", revision: 2 }]));
+    render(<AutomationsPage />);
+    const remove = await screen.findByTitle("Delete");
+    fireEvent.click(remove);
+    expect(lastCallWithMethod("DELETE")).toBeUndefined();
+    fireEvent.click(remove);
+    await screen.findByText("Newer version");
+    expect(screen.getByText(/changed before it could be deleted/i)).toBeInTheDocument();
+    expect(lastCallWithMethod("DELETE")![1].headers["If-Match"]).toBe('"1"');
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(1);
+  });
+
+  it.each([
+    [{ error: "Revision already superseded" }, "Revision already superseded"],
+    [{}, /changed on the server/i],
+  ] as const)("retains the draft on a save conflict (%#)", async (body, message) => {
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("Script Rule"));
+    const name = await screen.findByLabelText("Name");
+    fireEvent.change(name, { target: { value: "Keep this edit" } });
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse(body, 409));
+    fireEvent.click(screen.getByText("project-editor-save"));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(name).toHaveValue("Keep this edit");
+    expect(screen.getByRole("button", { name: "Update Automation" })).toBeEnabled();
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
+  });
+
+  it("only restores a local schedule on request and submits it against the open revision", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    const project = {
+      logicEntry: "logic/index.ts", uiEntry: null,
+      files: [{ path: "logic/index.ts", content: "// restored source" }],
+    };
+    await draftStorage.putAutomationDraft({
+      key: "admin:page:r2", baseline: "{}", savedAt: Date.now(),
+      payload: {
+        name: "Night shift", topic: "old/topic", triggerType: "cron",
+        cronExpression: "0 2 * * *", project, ownerTabId: "",
+      },
+    });
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("Script Rule"));
+    const restore = await screen.findByRole("button", { name: "Restore local draft" });
+    expect(screen.getByLabelText("Name")).toHaveValue("Script Rule");
+    expect(screen.getByText(/server version changed since this draft/i)).toBeInTheDocument();
+    fireEvent.click(restore);
+    expect(screen.getByLabelText("Name")).toHaveValue("Night shift");
+    expect(lastCallWithMethod("PUT")).toBeUndefined();
+
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse({ id: "r2", revision: 2 }));
+    fireEvent.click(screen.getByRole("button", { name: "Update Automation" }));
+    await waitFor(() => expect(screen.queryByTestId("project-editor")).not.toBeInTheDocument());
+    const [url, init] = lastCallWithMethod("PUT")!;
+    expect(url).toMatch(/\/r2$/);
+    expect(init.headers["If-Match"]).toBe('"1"');
+    const payload = JSON.parse(init.body);
+    expect(payload).toMatchObject({ name: "Night shift", triggerType: "cron", cronExpression: "0 2 * * *", project });
+    expect(payload).not.toHaveProperty("triggerTopic");
+  });
+
   it("opens a script rule for editing and updates it via PUT", async () => {
     render(<AutomationsPage />);
     await screen.findByText("Script Rule");
@@ -337,6 +442,51 @@ describe("AutomationsPage", () => {
     })));
     fireEvent.click(screen.getByText("project-editor-save"));
     expect(lastCallWithMethod("PUT")![0]).toMatch(/\/r2$/);
+  });
+
+  it("ignores a late project failure after opening another editor", async () => {
+    const finish = secondRule();
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("South"));
+    fireEvent.click(screen.getByText("Script Rule"));
+    const name = await screen.findByLabelText("Name");
+    await act(async () => finish(jsonResponse({}, 503)));
+    expect(name).toHaveValue("Script Rule");
+    expect(screen.queryByText(/failed to load automation project/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Update Automation" })).toBeEnabled();
+  });
+
+  it("keeps edits typed during a save and advances the revision only after acknowledgement", async () => {
+    secondRule();
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("Script Rule"));
+    const name = await screen.findByLabelText("Name");
+    fireEvent.change(name, { target: { value: "Submitted" } });
+    let finish!: (value: Response) => void;
+    mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Update Automation" }));
+    const [, first] = lastCallWithMethod("PUT")!;
+    expect(first.headers["If-Match"]).toBe('"1"');
+    expect(JSON.parse(first.body).name).toBe("Submitted");
+    fireEvent.change(name, { target: { value: "Still editing" } });
+    fireEvent.click(screen.getByText("South"));
+    expect(mockAuthFetch.mock.calls.some(([url]) => url.endsWith("/south/project"))).toBe(false);
+
+    act(() => useConfigurationInvalidationStore.getState().noteAutomation({
+      id: "r2", revision: 2, deleted: false, mutationId: first.headers["X-Aeolus-Mutation-Id"],
+    }));
+    expect(screen.queryByText(/changed in another browser/i)).not.toBeInTheDocument();
+    await act(async () => finish(jsonResponse({ id: "r2", revision: 2 })));
+    expect(name).toHaveValue("Still editing");
+    expect(screen.getByText(/newer edits are still open/i)).toBeInTheDocument();
+
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse({ id: "r2", revision: 3 }));
+    fireEvent.click(screen.getByText("project-editor-save"));
+    await waitFor(() => expect(screen.queryByTestId("project-editor")).not.toBeInTheDocument());
+    const [url, second] = lastCallWithMethod("PUT")!;
+    expect(url).toMatch(/\/r2$/);
+    expect(second.headers["If-Match"]).toBe('"2"');
+    expect(JSON.parse(second.body).name).toBe("Still editing");
   });
 
   it("refuses a newer source revision paired with outdated list metadata", async () => {

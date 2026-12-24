@@ -1,6 +1,6 @@
 // frontend/src/components/panes/StateHistoryPane.tsx — Dashboard pane for device state history
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LineChart, RefreshCw, Trash2 } from "lucide-react";
 import type { PaneConfig } from "../../types/dashboard";
 import { useDeviceStore } from "../../store/device-store";
@@ -39,9 +39,12 @@ export function StateHistoryPane({ config }: Props) {
   const devices = useDeviceStore((s) => s.devices);
   const deviceList = useMemo(() => Object.values(devices), [devices]);
 
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string>(
+  const [requestedDeviceId, setRequestedDeviceId] = useState<string>(
     paneConfig.deviceId ?? "",
   );
+  // Keep the requested ID through a registry refresh, but never show or
+  // clear its history under a selector that cannot identify the device.
+  const selectedDeviceId = Object.hasOwn(devices, requestedDeviceId) ? requestedDeviceId : "";
   const [timeRange, setTimeRange] = useState<StateHistoryPaneConfig["timeRange"]>(
     paneConfig.timeRange ?? "1h",
   );
@@ -49,65 +52,87 @@ export function StateHistoryPane({ config }: Props) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Auto-select first device if none selected
-  useEffect(() => {
-    if (!selectedDeviceId && deviceList.length > 0) {
-      setSelectedDeviceId(deviceList[0].id);
-    }
-  }, [selectedDeviceId, deviceList]);
+  const activeRead = useRef<AbortController | null>(null);
+  const selection = useRef<{ deviceId: string } | null>(null);
+  const [clearing, setClearing] = useState(false);
 
-  // Fetch history data
+  useLayoutEffect(() => {
+    setRequestedDeviceId(paneConfig.deviceId ?? "");
+    setTimeRange(paneConfig.timeRange ?? "1h");
+  }, [paneConfig.deviceId, paneConfig.timeRange]);
+
+  // Auto-select only for an unbound pane.
+  useEffect(() => {
+    if (!requestedDeviceId && deviceList.length > 0) {
+      setRequestedDeviceId(current => current || deviceList[0].id);
+    }
+  }, [requestedDeviceId, deviceList]);
+
+  // A refresh may overlap an older poll even without a selection change.
   const loadHistory = useCallback(async () => {
-    if (!selectedDeviceId) return;
+    if (!selectedDeviceId) {
+      setLoading(false);
+      return;
+    }
+    activeRead.current?.abort();
+    const request = new AbortController();
+    activeRead.current = request;
     setLoading(true);
     setError(null);
     try {
       const limit = timeRangeToLimit(timeRange);
-      const data = await fetchDeviceHistory(selectedDeviceId, limit);
-      setHistory(data);
+      const data = await fetchDeviceHistory(selectedDeviceId, limit, request.signal);
+      if (!request.signal.aborted) setHistory(data);
     } catch (err) {
+      if (request.signal.aborted) return;
       setError((err as Error).message);
       setHistory([]);
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted) setLoading(false);
     }
   }, [selectedDeviceId, timeRange]);
 
-  // Load on mount and when selection changes
-  useEffect(() => {
-    loadHistory();
-  }, [loadHistory]);
-
-  // Auto-refresh every 30 seconds
-  useEffect(() => {
-    if (!selectedDeviceId) return;
-    const interval = setInterval(loadHistory, 30_000);
-    return () => clearInterval(interval);
+  // Clear the previous selection before the browser paints its new label.
+  useLayoutEffect(() => {
+    selection.current = { deviceId: selectedDeviceId };
+    setHistory([]);
+    setError(null);
+    void loadHistory();
+    const interval = selectedDeviceId ? setInterval(() => { void loadHistory(); }, 30_000) : undefined;
+    return () => {
+      clearInterval(interval);
+      activeRead.current?.abort();
+      selection.current = null;
+    };
   }, [selectedDeviceId, loadHistory]);
 
   const selectedDevice = selectedDeviceId ? devices[selectedDeviceId] : null;
 
-  const handleClearDevice = useCallback(async () => {
-    if (!selectedDeviceId) return;
+  const handleClear = async (scope: "device" | "all") => {
+    if (clearing || (scope === "device" && !selectedDeviceId)) return;
     const name = selectedDevice?.name ?? selectedDeviceId;
-    if (!confirm(`Clear all history for ${name}?`)) return;
+    const message = scope === "all"
+      ? "Clear history for ALL devices? This cannot be undone."
+      : `Clear all history for ${name}?`;
+    if (!confirm(message)) return;
+    // Deletes affect every range for their target. Navigation must neither
+    // cancel a confirmed delete nor clear an unrelated device's chart.
+    const origin = selection.current;
+    setClearing(true);
     try {
-      await clearDeviceHistory(selectedDeviceId);
+      if (scope === "all") await clearAllDeviceHistory();
+      else await clearDeviceHistory(selectedDeviceId);
+      if (!selection.current || (scope === "device" && selection.current.deviceId !== selectedDeviceId)) return;
+      activeRead.current?.abort();
+      setLoading(false);
+      setError(null);
       setHistory([]);
     } catch (err) {
-      setError((err as Error).message);
+      if (selection.current === origin) setError((err as Error).message);
+    } finally {
+      setClearing(false);
     }
-  }, [selectedDeviceId, selectedDevice]);
-
-  const handleClearAll = useCallback(async () => {
-    if (!confirm("Clear history for ALL devices? This cannot be undone.")) return;
-    try {
-      await clearAllDeviceHistory();
-      setHistory([]);
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  }, []);
+  };
 
   return (
     <div className="flex flex-col h-full gap-3">
@@ -115,8 +140,9 @@ export function StateHistoryPane({ config }: Props) {
       <div className="flex items-center gap-3 flex-wrap">
         {/* Device selector */}
         <select
+          aria-label="History device"
           value={selectedDeviceId}
-          onChange={(e) => setSelectedDeviceId(e.target.value)}
+          onChange={(e) => setRequestedDeviceId(e.target.value)}
           className="bg-[#1A2330] text-[#E6EDF3] text-sm border border-[#2A3441] rounded-lg px-3 py-1.5 outline-none focus:border-[#3BA4FF] transition-colors duration-200"
           style={{ fontFamily: "Inter, sans-serif" }}
         >
@@ -148,8 +174,8 @@ export function StateHistoryPane({ config }: Props) {
 
         {/* Refresh button */}
         <button
-          onClick={loadHistory}
-          disabled={loading}
+          onClick={() => { void loadHistory(); }}
+          disabled={loading || !selectedDeviceId}
           className="p-1.5 rounded-lg border border-[#2A3441] text-[#9AA6B2] hover:text-[#E6EDF3] hover:border-[#3BA4FF] transition-all duration-200 disabled:opacity-50"
           title="Refresh"
         >
@@ -159,7 +185,8 @@ export function StateHistoryPane({ config }: Props) {
         {/* Clear device history */}
         {selectedDeviceId && history.length > 0 && (
           <button
-            onClick={handleClearDevice}
+            onClick={() => { void handleClear("device"); }}
+            disabled={clearing}
             className="p-1.5 rounded-lg border border-[#2A3441] text-[#9AA6B2] hover:text-[#EF4444] hover:border-[#EF4444] transition-all duration-200"
             title={`Clear history for ${selectedDevice?.name ?? selectedDeviceId}`}
           >
@@ -172,7 +199,8 @@ export function StateHistoryPane({ config }: Props) {
 
         {/* Clear all history */}
         <button
-          onClick={handleClearAll}
+          onClick={() => { void handleClear("all"); }}
+          disabled={clearing}
           className="text-[10px] px-2 py-1 rounded-lg border border-[#2A3441] text-[#6B7785] hover:text-[#EF4444] hover:border-[#EF4444] transition-all duration-200"
           style={{ fontFamily: "Inter, sans-serif" }}
         >

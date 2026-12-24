@@ -53,8 +53,6 @@ export default defineConfig({
         // critical behaviour is covered by focused tests and selected Playwright flows.
         "src/components/AutomationProjectEditor.tsx", // Monaco editor (multi-file project tree)
         "src/lib/monaco-setup.ts", // Monaco worker/env wiring
-        "src/components/MetricSparkline.tsx", // SVG chart
-        "src/components/StateHistoryChart.tsx", // SVG chart
         "src/pages/data-store/TimeSeriesChart.tsx", // SVG chart
         "src/components/FlowDiagram.tsx", // node/edge flow diagram
         "src/components/panes/types.ts", // type-only module
@@ -64,18 +62,15 @@ export default defineConfig({
         // with selected critical flows additionally exercised by Playwright.
         "src/components/SystemPage.tsx", // system diagnostics + Docker controls
         "src/components/ConnectorsPage.tsx", // multi-step setup wizards
-        "src/components/AutomationsPage.tsx", // Monaco + script execution
         "src/components/DeviceDetail.tsx", // device action execution
         "src/components/TabLayout.tsx", // drag-and-drop pane layout (DnD API not in jsdom)
         "src/components/Sidebar.tsx", // nav + tab DnD (DnD API not in jsdom)
-        "src/components/panes/AutomationPane.tsx", // TODO: has tests but ~75% func coverage; close gap then remove
         "src/components/panes/HueControlPane.tsx", // color picker + sliders
         "src/pages/UserManagementPage.tsx", // admin CRUD modals
         "src/pages/data-store/SettingsPanel.tsx", // config forms
         "src/pages/data-store/SetupWizard.tsx", // multi-step wizard
         "src/pages/data-store/CollectionDetail.tsx", // chart + query interaction
         "src/pages/data-store/CollectionList.tsx", // list + modals
-        "src/components/panes/StateHistoryPane.tsx", // time-series chart interaction
         // Sandbox runtime/host — requires real iframe + MessagePort (exercised by
         // Playwright e2e, not jsdom unit tests). The pure logic (rpc-types, sdk-broker,
         // sdk-client, module-loader, shim, sandbox-pool) IS unit-tested.
