@@ -1,5 +1,6 @@
 // frontend/src/pages/data-store/SetupWizard.tsx — Setup wizard for enabling the Data Store
 
+import { StorageConflict } from "./StorageConflict";
 import { useState, useEffect, useId } from "react";
 import { Database, HardDrive, Settings, Check, Info, Cpu, Share2 } from "lucide-react";
 import { useDataStoreStore, validStorageLimits, type StorageLimits } from "../../store/data-store-store";
@@ -34,6 +35,13 @@ function getTierLabel(diskGb: number): string {
 }
 
 export function SetupWizard() {
+  // A disabled store can still have limits saved by another administrator.
+  // A new revision must not silently inherit a previous revision's proposal.
+  const revision = useDataStoreStore(s => s.config?.revision);
+  return <SetupForm key={revision} />;
+}
+
+function SetupForm() {
   const id = useId();
   const readOnly = useReadOnlyDemo();
   const current = useDataStoreStore(s => s.config);
@@ -53,8 +61,8 @@ export function SetupWizard() {
   });
 
   const [config, setConfig] = useState<StorageLimits>(() => ({
-    ...getRecommendedDefaults(systemInfo.diskAvailableGb),
-    ...setup?.changes,
+    ...(current?.revision && validStorageLimits(current) ? current : getRecommendedDefaults(systemInfo.diskAvailableGb)),
+    ...(locked && setup?.status !== "conflict" && setup?.changes),
   }));
   const valid = validStorageLimits(config);
 
@@ -253,6 +261,7 @@ export function SetupWizard() {
       {!valid && <p role="alert" className="text-xs text-amber-300">
         Enter a positive storage limit up to 10,000 MB, 1 to 10,000,000 whole records per collection and 1 to 1,000 whole collections.
       </p>}
+      <StorageConflict />
       {read === "loading" && <p role="status">Refreshing configuration…</p>}
       {read === "failed" && (
         <p role="alert" className="text-xs text-amber-300">
@@ -262,7 +271,7 @@ export function SetupWizard() {
           <button className="underline" onClick={() => { void fetchConfig(); }}>Refresh configuration</button>
         </p>
       )}
-      {read === "ready" && setup && !enabling && !current?.enabled && (
+      {read === "ready" && setup && setup.status !== "conflict" && !enabling && !current?.enabled && (
         <p role="alert" className="text-xs text-amber-300">
           {setup.status === "forbidden" && "You do not have permission to enable historical Collections."}
           {setup.status === "refused" && "The server refused to enable historical Collections."}

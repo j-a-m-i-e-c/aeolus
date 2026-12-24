@@ -50,6 +50,34 @@ describe("SetupWizard", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  it.each(["conflict", "refresh"])("shows the retained limits when disabled setup changes during a %s", async scenario => {
+    useDataStoreStore.setState({ config: { ...defaults, enabled: false, revision: 2, maxRecordsPerCollection: 140000 } });
+    read.mockResolvedValueOnce(Response.json({ ...defaults, enabled: false, revision: 3, maxRecordsPerCollection: 170000 }));
+    await open();
+    change("140000", "1000");
+    if (scenario === "conflict") {
+      enable.mockResolvedValueOnce(new Response(null, { status: 409 }));
+      click(submit);
+      expect(await screen.findByRole("alert")).toHaveTextContent(/Storage settings changed.*1000/);
+    } else {
+      await act(() => state().fetchConfig());
+    }
+    await screen.findByDisplayValue("170000");
+    expect(methods()).toEqual(scenario === "conflict" ? ["POST", "GET"] : ["GET"]);
+  });
+
+  it("keeps the other admin's limits when setup loses a race", async () => {
+    useDataStoreStore.setState({ config: { ...defaults, enabled: false, revision: 2 } });
+    enable.mockResolvedValueOnce(new Response(null, { status: 409 }));
+    read.mockResolvedValueOnce(Response.json({ ...defaults, maxCollections: 70, revision: 3 }));
+    await open();
+    click(submit);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Storage settings changed/);
+    expect(screen.getByDisplayValue("70")).toBeInTheDocument();
+    expect(methods()).toEqual(["POST", "GET"]);
+    expect(new Headers(requests()[0][1]?.headers).get("If-Match")).toBe('"2"');
+  });
+
   it("renders the wizard header, history-only explanation and recommended defaults", async () => {
     await open();
     expect(screen.getByRole("heading", { name: "Record historical observations" })).toBeInTheDocument();

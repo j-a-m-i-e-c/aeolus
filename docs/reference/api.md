@@ -284,6 +284,31 @@ names, 5,000 total entries, or a name containing `/`, `+` or `#`. See
 | `POST` | `/api/data-store/enable` | Enable and configure historical Collections |
 | `POST` | `/api/data-store/disable` | Disable historical Collections |
 
+For an administrator, `GET /api/data-store/config` includes a positive integer
+`revision`, even before setup. Each row from `GET /api/data-store/collections`
+has its own metadata revision. To protect an edit, send the revision from the
+view you reviewed as an HTTP header such as `If-Match: "7"`.
+
+- Use the configuration revision for `PUT /config`, `POST /enable` and `POST /disable`.
+- Use the collection revision for `PATCH` or `DELETE` on `/collections/:name`.
+  Admin list entries also include `generation`, which stays fixed across metadata
+  edits. Recreating a collection under the same name changes both values, even
+  if its creation timestamp repeats. Discard cached records for the old generation.
+  Appending or pruning records leaves metadata revisions unchanged. A successful
+  delete removes all records in the collection, including those appended since review.
+
+The server compares the revision and commits the change in one transaction.
+A stale revision or a missing collection on a conditional write returns
+`409 Conflict` without applying the change. Fetch the current resource and
+review it before submitting again. Malformed revisions return `400` and an
+empty header returns `428`. A successful write still returns `{ "success": true }`.
+Read the resource again for its current revision.
+
+Existing clients that omit the header can still write unconditionally. Those
+changes advance the revision too. A revision in the JSON body does not guard
+the request. Older servers may ignore the header, so check for revision support
+in the read response before relying on conflict protection.
+
 `/api/data-store/buckets`, `/api/data-store/buckets/:bucket` and
 `/api/data-store/buckets/:bucket/:key` remain as **deprecated** aliases over the same
 Shared State store. They are only reachable while the Data Store is enabled, which has

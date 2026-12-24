@@ -94,6 +94,30 @@ export interface DataStoreStats {
   storagePercent: number;
 }
 
+// Revisions use the existing key/value table. Legacy databases begin at 1,
+// with no startup writes. Keep a single durable sequence for collections so
+// reusing a deleted name cannot resurrect a revision, even within one ms.
+const CONFIG_REVISION = "revision:config";
+const COLLECTION_SEQUENCE = "revision:collections";
+const COLLECTION_PREFIX = "revision:collection:";
+const GENERATION_PREFIX = "generation:collection:";
+
+export class DataStoreRevisionConflict extends Error {}
+
+function readRevision(value: string | null | undefined): number {
+  if (value == null) return 1;
+  const revision = Number(value);
+  if (!Number.isSafeInteger(revision) || revision < 1 || String(revision) !== value) {
+    throw new Error("Invalid stored Data Store revision");
+  }
+  return revision;
+}
+
+function nextRevision(revision: number): string {
+  if (revision >= Number.MAX_SAFE_INTEGER) throw new Error("Data Store revision limit reached");
+  return String(revision + 1);
+}
+
 // ─── Defaults ────────────────────────────────────────────────────────────────
 
 const DEFAULT_CONFIG: DataStoreConfig = {
@@ -138,7 +162,7 @@ export class DataStore {
   ) {
     this.initSchema();
     this.config = { ...DEFAULT_CONFIG, ...config };
-    this.loadConfig();
+    this.config = this.readConfig().config;
     this.sharedState = sharedState ?? new SharedStateStore(db, eventBus);
   }
 
@@ -195,32 +219,30 @@ export class DataStore {
 
   // ─── Config Management ───────────────────────────────────────────────────
 
-  /**
-   * Load config from the ds_config table into memory.
-   * Missing keys fall back to the defaults (or constructor overrides).
-   */
-  private loadConfig(): void {
-    const rows = this.db.prepare("SELECT key, value FROM ds_config").all() as Array<{ key: string; value: string }>;
-
-    for (const row of rows) {
-      const key = row.key;
-      const raw = row.value;
-
+  /** Pair current settings and their revision in one SQLite snapshot. */
+  private readConfig(): { config: DataStoreConfig; revision: number } {
+    const rows = this.db.prepare(`
+      SELECT key, value FROM ds_config
+      WHERE key IN ('enabled', 'maxStorageMb', 'maxRecordsPerCollection', 'maxCollections', ?)
+    `).all(CONFIG_REVISION) as Array<{ key: string; value: string }>;
+    const config = { ...this.config };
+    let revision = 1;
+    for (const { key, value } of rows) {
       switch (key) {
         case "enabled":
-          this.config.enabled = raw === "true";
+          config.enabled = value === "true";
           break;
         case "maxStorageMb":
-          this.config.maxStorageMb = Number(raw);
-          break;
         case "maxRecordsPerCollection":
-          this.config.maxRecordsPerCollection = Number(raw);
-          break;
         case "maxCollections":
-          this.config.maxCollections = Number(raw);
+          config[key] = Number(value);
+          break;
+        case CONFIG_REVISION:
+          revision = readRevision(value);
           break;
       }
     }
+    return { config, revision };
   }
 
   /** Persist a single config key to the ds_config table. */
@@ -231,15 +253,26 @@ export class DataStore {
     if (result.changes !== 1) throw new Error(`Data Store setting was not saved: ${key}`);
   }
 
-  /** Publish new limits only when all their keys have committed together. */
-  private persistConfig(next: DataStoreConfig): void {
-    this.db.transaction(() => {
-      this.saveConfigKey("enabled", String(next.enabled));
-      this.saveConfigKey("maxStorageMb", String(next.maxStorageMb));
-      this.saveConfigKey("maxRecordsPerCollection", String(next.maxRecordsPerCollection));
-      this.saveConfigKey("maxCollections", String(next.maxCollections));
-    })();
-    this.config = next;
+  /** Compare, merge and write under the same lock. Publish only after commit. */
+  private persistConfig(changes: Partial<DataStoreConfig> | "disable", expectedRevision?: number): void {
+    this.config = this.db.transaction(() => {
+      const { config, revision } = this.readConfig();
+      if (expectedRevision !== undefined && expectedRevision !== revision) {
+        throw new DataStoreRevisionConflict("Storage settings changed. Review the current settings.");
+      }
+      if (changes === "disable") {
+        config.enabled = false;
+        this.saveConfigKey("enabled", "false");
+      } else {
+        Object.assign(config, changes);
+        this.saveConfigKey("enabled", String(config.enabled));
+        this.saveConfigKey("maxStorageMb", String(config.maxStorageMb));
+        this.saveConfigKey("maxRecordsPerCollection", String(config.maxRecordsPerCollection));
+        this.saveConfigKey("maxCollections", String(config.maxCollections));
+      }
+      this.saveConfigKey(CONFIG_REVISION, nextRevision(revision));
+      return config;
+    }).immediate();
   }
 
   /** Returns whether the Data Store is currently enabled. */
@@ -248,26 +281,26 @@ export class DataStore {
   }
 
   /** Enable the Data Store with the provided configuration. */
-  enable(config: DataStoreConfig): void {
-    this.persistConfig({ ...config, enabled: true });
+  enable(config: DataStoreConfig, expectedRevision?: number): void {
+    this.persistConfig({ ...config, enabled: true }, expectedRevision);
     logger.info("Data Store enabled");
   }
 
   /** Disable the Data Store. Existing data is preserved. */
-  disable(): void {
-    this.db.transaction(() => this.saveConfigKey("enabled", "false"))();
-    this.config.enabled = false;
+  disable(expectedRevision?: number): void {
+    this.persistConfig("disable", expectedRevision);
     logger.info("Data Store disabled");
   }
 
   /** Return the current configuration. */
-  getConfig(): DataStoreConfig {
-    return { ...this.config };
+  getConfig(): DataStoreConfig & { revision: number } {
+    const { config, revision } = this.readConfig();
+    return { ...config, revision };
   }
 
   /** Update one or more config fields and persist. */
-  updateConfig(partial: Partial<DataStoreConfig>): void {
-    this.persistConfig({ ...this.config, ...partial });
+  updateConfig(partial: Partial<DataStoreConfig>, expectedRevision?: number): void {
+    this.persistConfig(partial, expectedRevision);
     logger.info({ config: this.config }, "Data Store config updated");
   }
 
@@ -650,6 +683,27 @@ export class DataStore {
 
   // ─── Collection Management ─────────────────────────────────────────────────
 
+  /** Called only inside the transaction changing the collection metadata. */
+  private checkCollectionRevision(name: string, expectedRevision?: number): void {
+    if (expectedRevision === undefined) return;
+    const row = this.db.prepare(`
+      SELECT v.value FROM ds_collections c
+      LEFT JOIN ds_config v ON v.key = ? || c.name WHERE c.name = ?
+    `).get(COLLECTION_PREFIX, name) as { value: string | null } | undefined;
+    if (!row || readRevision(row.value) !== expectedRevision) {
+      throw new DataStoreRevisionConflict("Collection changed or was removed. Review the current collection.");
+    }
+  }
+
+  private advanceCollectionRevision(name: string): string {
+    const row = this.db.prepare("SELECT value FROM ds_config WHERE key = ?")
+      .get(COLLECTION_SEQUENCE) as { value: string } | undefined;
+    const revision = nextRevision(readRevision(row?.value));
+    this.saveConfigKey(COLLECTION_SEQUENCE, revision);
+    this.saveConfigKey(COLLECTION_PREFIX + name, revision);
+    return revision;
+  }
+
   createCollection(name: string, description?: string, retentionDays?: number | null): void {
     this.db.transaction(() => this.insertCollection(name, description, retentionDays))();
   }
@@ -674,9 +728,17 @@ export class DataStore {
       "INSERT INTO ds_collections (name, description, retention_days, created_at, updated_at) VALUES (?, ?, ?, ?, ?)"
     ).run(name, description ?? null, retentionDays ?? null, now, now);
     if (created.changes !== 1) throw new Error("Data Store collection was not created");
+    // Record the first revision separately so a dashboard can distinguish
+    // an ordinary metadata edit from a same-name, same-time replacement.
+    const generation = this.advanceCollectionRevision(name);
+    this.saveConfigKey(GENERATION_PREFIX + name, generation);
   }
 
-  updateCollection(name: string, updates: { description?: string; retentionDays?: number | null }): void {
+  updateCollection(
+    name: string,
+    updates: { description?: string; retentionDays?: number | null },
+    expectedRevision?: number,
+  ): void {
     const now = Date.now();
     const setClauses: string[] = ["updated_at = ?"];
     const params: unknown[] = [now];
@@ -692,15 +754,18 @@ export class DataStore {
 
     params.push(name);
     this.db.transaction(() => {
+      this.checkCollectionRevision(name, expectedRevision);
       const updated = this.db.prepare(
         `UPDATE ds_collections SET ${setClauses.join(", ")} WHERE name = ?`
       ).run(...params);
       if (updated.changes !== 1) throw new Error(`Collection not found: ${name}`);
-    })();
+      this.advanceCollectionRevision(name);
+    }).immediate();
   }
 
-  deleteCollection(name: string): void {
+  deleteCollection(name: string, expectedRevision?: number): void {
     this.db.transaction(() => {
+      this.checkCollectionRevision(name, expectedRevision);
       // Some callers use connections with foreign key cascades disabled.
       this.db.prepare("DELETE FROM ds_records WHERE collection = ?").run(name);
       if (this.db.prepare("SELECT 1 FROM ds_records WHERE collection = ? LIMIT 1").get(name)) {
@@ -708,7 +773,13 @@ export class DataStore {
       }
       const result = this.db.prepare("DELETE FROM ds_collections WHERE name = ?").run(name);
       if (result.changes !== 1) throw new Error(`Collection not found: ${name}`);
-    })();
+      const keys = [COLLECTION_PREFIX + name, GENERATION_PREFIX + name];
+      this.db.prepare("DELETE FROM ds_config WHERE key IN (?, ?)").run(...keys);
+      // Legacy collections have no keys. An ignored delete must still roll back.
+      if (this.db.prepare("SELECT 1 FROM ds_config WHERE key IN (?, ?)").get(...keys)) {
+        throw new Error("Data Store collection revision was not removed");
+      }
+    }).immediate();
 
     this.notifyCommitted(DATA_STORE_COLLECTION_DELETED, { collection: name });
   }
@@ -720,7 +791,7 @@ export class DataStore {
     return row?.retention_days ?? null;
   }
 
-  listCollections(): CollectionMetadata[] {
+  listCollections(includeRevision = false): Array<CollectionMetadata & { revision?: number; generation?: number }> {
     const rows = this.db.prepare(`
       SELECT
         c.name,
@@ -728,10 +799,14 @@ export class DataStore {
         c.retention_days,
         c.created_at,
         c.updated_at,
+        v.value AS revision,
+        g.value AS generation,
         COALESCE(r.record_count, 0) AS record_count,
         r.oldest_record,
         r.newest_record
       FROM ds_collections c
+      LEFT JOIN ds_config v ON v.key = ? || c.name
+      LEFT JOIN ds_config g ON g.key = ? || c.name
       LEFT JOIN (
         SELECT
           collection,
@@ -741,8 +816,10 @@ export class DataStore {
         FROM ds_records
         GROUP BY collection
       ) r ON c.name = r.collection
-    `).all() as Array<{
+    `).all(COLLECTION_PREFIX, GENERATION_PREFIX) as Array<{
       name: string;
+      revision: string | null;
+      generation: string | null;
       description: string | null;
       retention_days: number | null;
       created_at: number;
@@ -761,6 +838,7 @@ export class DataStore {
       newestRecord: row.newest_record ?? null,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
+      ...(includeRevision && { revision: readRevision(row.revision), generation: readRevision(row.generation) }),
     }));
   }
 

@@ -1,5 +1,6 @@
 // frontend/src/pages/data-store/SettingsPanel.tsx — View and edit DataStore configuration
 
+import { StorageConflict } from "./StorageConflict";
 import { useId, useState } from "react";
 import { Settings, AlertTriangle, Check } from "lucide-react";
 import {
@@ -57,6 +58,7 @@ export function SettingsPanel() {
       </div>
 
       {write?.status === "pending" && <p role="status">Saving configuration…</p>}
+      <StorageConflict />
       {read === "loading" && <p role="status">Refreshing configuration…</p>}
       {read === "failed" && (
         <p role="alert" className="text-xs text-amber-300">
