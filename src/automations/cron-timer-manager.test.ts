@@ -1,6 +1,8 @@
 // src/automations/cron-timer-manager.test.ts — Unit tests for CronTimerManager
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import cron from "node-cron";
+import logger from "../logger.js";
 import { CronTimerManager } from "./cron-timer-manager.js";
 
 describe("CronTimerManager", () => {
@@ -13,6 +15,7 @@ describe("CronTimerManager", () => {
 
   afterEach(() => {
     manager.stopAll();
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -132,6 +135,70 @@ describe("CronTimerManager", () => {
       expect(cb1).not.toHaveBeenCalled();
       expect(cb2).not.toHaveBeenCalled();
     });
+  });
+
+  it("releases replaced and stopped tasks from the scheduler registry", () => {
+    const existing = [...cron.getTasks().keys()];
+    for (let i = 0; i < 20; i++) manager.start("same", "* * * * *", vi.fn());
+    manager.start("another", "* * * * *", vi.fn());
+    expect(cron.getTasks().size).toBe(existing.length + 2);
+    manager.stop("same");
+    expect(cron.getTasks().size).toBe(existing.length + 1);
+    manager.stopAll();
+    expect([...cron.getTasks().keys()]).toEqual(existing);
+  });
+
+  it("discards a callback already handed off by the scheduler when the rule is replaced", async () => {
+    vi.setSystemTime(new Date("2026-05-03T09:00:59.000Z"));
+    const oldRun = vi.fn();
+    const newRun = vi.fn();
+    manager.start("timer", "* * * * *", oldRun);
+    // node-cron checks eligibility before handing off the actual callback.
+    await vi.advanceTimersByTimeAsync(1_000);
+    manager.start("timer", "* * * * *", newRun);
+    await vi.advanceTimersByTimeAsync(60_010);
+    expect(oldRun).not.toHaveBeenCalled();
+    expect(newRun).toHaveBeenCalledOnce();
+  });
+
+  it("lets the scheduler observe completion of an async callback already running", async () => {
+    const existing = new Set(cron.getTasks().keys());
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const callback = vi.fn(() => pending);
+    manager.start("timer", "* * * * *", callback);
+    const task = [...cron.getTasks().values()].find(t => !existing.has(t.id))!;
+    const settled = vi.fn();
+    const execution = task.execute().then(settled);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(callback).toHaveBeenCalledOnce();
+    manager.stop("timer");
+    expect(settled).not.toHaveBeenCalled();
+    finish();
+    await execution;
+    expect(settled).toHaveBeenCalledOnce();
+  });
+
+  it.each(["throw", "reject"])("isolates a scheduler cleanup failure (%s) and releases other tasks", async kind => {
+    const log = vi.spyOn(logger, "error").mockImplementation(() => {});
+    const existing = new Set(cron.getTasks().keys());
+    manager.start("a", "* * * * *", vi.fn());
+    manager.start("b", "* * * * *", vi.fn());
+    const [first, second] = [...cron.getTasks().values()].filter(t => !existing.has(t.id));
+    const destroy = vi.spyOn(first!, "destroy").mockImplementationOnce(() => {
+      if (kind === "throw") throw new Error("cleanup failed");
+      return Promise.reject(new Error("cleanup failed"));
+    });
+    try {
+      manager.stopAll();
+      await Promise.resolve();
+      expect(manager.size).toBe(0);
+      expect(cron.getTasks().has(second!.id)).toBe(false);
+      expect(log).toHaveBeenCalledWith(expect.objectContaining({ ruleId: "a" }), expect.any(String));
+    } finally {
+      destroy.mockRestore();
+      await first!.destroy();
+    }
   });
 
   describe("has()", () => {

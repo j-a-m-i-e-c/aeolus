@@ -8,13 +8,16 @@ export class CronTimerManager {
   private timers = new Map<string, cron.ScheduledTask>();
 
   /** Start a cron timer for a rule. Returns false if expression is invalid. */
-  start(ruleId: string, expression: string, onFire: () => void): boolean {
+  start(ruleId: string, expression: string, onFire: () => void | Promise<void>): boolean {
     if (!isValidCron(expression)) {
       logger.warn({ ruleId, expression }, "Invalid cron expression — skipping timer");
       return false;
     }
     this.stop(ruleId); // Stop existing timer if any
-    const task = cron.schedule(expression, onFire);
+    const task = cron.schedule(expression, () => {
+      // A due tick can already be queued when the scheduler is destroyed.
+      return this.timers.get(ruleId) === task ? onFire() : undefined;
+    });
     this.timers.set(ruleId, task);
     return true;
   }
@@ -22,9 +25,17 @@ export class CronTimerManager {
   /** Stop and remove a timer for a rule. No-op if no timer exists. */
   stop(ruleId: string): void {
     const task = this.timers.get(ruleId);
-    if (task) {
-      task.stop();
-      this.timers.delete(ruleId);
+    if (!task) return;
+    this.timers.delete(ruleId);
+    void this.destroy(ruleId, task);
+  }
+
+  private async destroy(ruleId: string, task: cron.ScheduledTask): Promise<void> {
+    try {
+      // stop() pauses the timer but leaves its handler in node-cron's registry.
+      await task.destroy();
+    } catch (err) {
+      logger.error({ ruleId, err }, "Failed to destroy cron timer");
     }
   }
 
@@ -35,10 +46,7 @@ export class CronTimerManager {
 
   /** Stop all timers (used on engine shutdown) */
   stopAll(): void {
-    for (const task of this.timers.values()) {
-      task.stop();
-    }
-    this.timers.clear();
+    for (const ruleId of this.timers.keys()) this.stop(ruleId);
   }
 
   /** Get count of active timers */

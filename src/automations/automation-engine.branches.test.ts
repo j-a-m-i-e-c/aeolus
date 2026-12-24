@@ -36,7 +36,7 @@ vi.mock("node-cron", () => ({
   default: {
     validate: (expression: string) => expression !== "not a cron expression",
     schedule: (expression: string, onFire: () => void) => {
-      const task = { expression, onFire, stopped: false, stop() { this.stopped = true; } };
+      const task = { expression, onFire, stopped: false, destroy() { this.stopped = true; } };
       cronTasks.push(task as never);
       return task;
     },
