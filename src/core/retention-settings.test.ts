@@ -14,6 +14,20 @@ describe("execution log retention settings", () => {
     expect(createRetentionSettings(db).get()).toEqual({ executionHistoryDays: 7 });
     expect(stored("retention.command_history_days")).toBeUndefined();
   });
+  it("compares against the default without creating a row on conflict", () => {
+    const settings = createRetentionSettings(db);
+    expect(settings.set({ executionHistoryDays: 60 }, null)).toBeUndefined();
+    expect(stored("retention.execution_history_days")).toBeUndefined();
+    expect(settings.set({ executionHistoryDays: null }, 7)).toEqual({ executionHistoryDays: null });
+    expect(settings.set({ executionHistoryDays: 30 }, 7)).toBeUndefined();
+    expect(stored("retention.execution_history_days")).toBe("forever");
+  });
+  it("reports an ignored write instead of returning a successful receipt", () => {
+    const settings = createRetentionSettings(db);
+    db.exec("CREATE TRIGGER ignore_retention BEFORE INSERT ON system_settings BEGIN SELECT RAISE(IGNORE); END;");
+    expect(() => settings.set({ executionHistoryDays: 60 }, 7)).toThrow("History retention was not saved");
+    expect(settings.get()).toEqual({ executionHistoryDays: 7 });
+  });
   it("sets a finite or unlimited execution period and persists it", () => {
     const settings = createRetentionSettings(db);
     expect(settings.set({ executionHistoryDays: 30 })).toEqual({ executionHistoryDays: 30 });

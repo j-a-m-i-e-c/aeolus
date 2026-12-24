@@ -25,17 +25,20 @@ export function createRetentionSettings(db: DatabaseType) {
   const write = db.prepare(
     "INSERT INTO system_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
   );
-  return {
-    get(): RetentionSettings {
-      return { executionHistoryDays: parse((read.get(KEY) as { value: string } | undefined)?.value) };
-    },
-    set(update: Partial<RetentionSettings>): RetentionSettings {
-      if (update.executionHistoryDays !== undefined) {
-        write.run(KEY, update.executionHistoryDays === null ? FOREVER : String(update.executionHistoryDays));
-      }
-      return this.get();
-    },
-  };
-}
+  const get = (): RetentionSettings => ({
+    executionHistoryDays: parse((read.get(KEY) as { value: string } | undefined)?.value),
+  });
 
+  // Reserve the writer before comparing, including when no setting row exists.
+  // A reviewed null means forever. Only an omitted expectation is unconditional.
+  const set = db.transaction((update: Partial<RetentionSettings>, expected?: number | null) => {
+    if (expected !== undefined && get().executionHistoryDays !== expected) return undefined;
+    if (update.executionHistoryDays !== undefined) {
+      const value = update.executionHistoryDays === null ? FOREVER : String(update.executionHistoryDays);
+      if (write.run(KEY, value).changes !== 1) throw new Error("History retention was not saved");
+    }
+    return get();
+  });
+  return { get, set: set.immediate };
+}
 export type RetentionSettingsStore = ReturnType<typeof createRetentionSettings>;

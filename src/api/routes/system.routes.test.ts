@@ -233,6 +233,9 @@ describe("system.routes", () => {
       ["an unknown field", { executionHistoryDays: 30, rowLimit: 10 }],
       ["an empty body", {}],
       ["command pruning is forbidden", { commandHistoryDays: 7 }],
+      ["a string precondition", { executionHistoryDays: 30, expectedExecutionHistoryDays: "7" }],
+      ["an invalid precondition", { executionHistoryDays: 30, expectedExecutionHistoryDays: 0 }],
+      ["a precondition alone", { expectedExecutionHistoryDays: null }],
     ])("rejects %s with 400 and changes nothing", async (_label, body) => {
       const res = await request(app, "PUT", "/api/system/retention", body);
       expect(res.status).toBe(400);
