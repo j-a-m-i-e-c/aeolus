@@ -27,7 +27,7 @@ function createMockDeps(): MetricsHistoryDeps {
 
 describe("MetricsHistoryService", () => {
   beforeEach(() => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ now: 300_000 });
   });
 
   afterEach(() => {
@@ -380,7 +380,9 @@ describe("MetricsHistoryService", () => {
           peakMemoryMb: expect.any(Number),
           avgEventLoopLagMs: expect.any(Number),
           peakEventLoopLagMs: expect.any(Number),
+          timestamp: 300_000,
         }),
+        { timestamp: 300_000 },
       );
     });
 

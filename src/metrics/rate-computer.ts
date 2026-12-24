@@ -22,6 +22,12 @@ export class RateComputer {
    * @returns The computed rate (units/sec), or null if first sample or counter reset
    */
   computeRate(metricName: string, currentValue: number, intervalSeconds: number): number | null {
+    const delta = this.computeDelta(metricName, currentValue);
+    return delta === null ? null : delta / intervalSeconds;
+  }
+
+  /** The measured count, independent of the configured sampling cadence. */
+  computeDelta(metricName: string, currentValue: number): number | null {
     const previous = this.previousValues.get(metricName);
     this.previousValues.set(metricName, currentValue);
 
@@ -35,7 +41,7 @@ export class RateComputer {
       return null;
     }
 
-    return (currentValue - previous) / intervalSeconds;
+    return currentValue - previous;
   }
 
   /**
