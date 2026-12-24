@@ -37,6 +37,14 @@ export interface CollectionMetadata {
   updatedAt: number;
 }
 
+type CollectionChange = "delete" | { description?: string; retentionDays?: number | null };
+type CollectionWrite = {
+  action: "save" | "delete";
+  status: "pending" | "confirmed" | "refused" | "forbidden" | "unknown";
+  needsRefresh: boolean;
+  controller?: AbortController;
+};
+
 export interface DataRecord {
   id: number;
   collection: string;
@@ -113,6 +121,33 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return res.json();
 }
 
+function validCollection(row: CollectionMetadata) {
+  return row && typeof row.name === "string" && row.name.length > 0
+    && Number.isFinite(row.createdAt) && Number.isFinite(row.updatedAt)
+    && Number.isInteger(row.recordCount) && row.recordCount >= 0
+    && (row.oldestRecord === null || Number.isFinite(row.oldestRecord))
+    && (row.newestRecord === null || Number.isFinite(row.newestRecord))
+    && (row.description === null || typeof row.description === "string")
+    && (row.retentionDays === null || Number.isFinite(row.retentionDays));
+}
+
+async function submitCollectionChange(name: string, change: CollectionChange, signal: AbortSignal): Promise<CollectionWrite["status"]> {
+  try {
+    const response = await authFetch(
+      `${API_URL}/api/data-store/collections/${encodeURIComponent(name)}`,
+      change === "delete"
+        ? { method: "DELETE", signal }
+        : { method: "PATCH", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) },
+    );
+    if (response.status === 403) return "forbidden";
+    if (response.status >= 400 && response.status < 500 && response.status !== 408) return "refused";
+    if (response.ok && (await response.json())?.success === true) return "confirmed";
+  } catch {
+    // The write may have committed even if its receipt never arrived.
+  }
+  return "unknown";
+}
+
 /** Run one bounded record query. Shared by the table and chart fetches. */
 export async function queryRecords(
   collection: string,
@@ -165,6 +200,8 @@ interface DataStoreState {
   // Collections
   collections: CollectionMetadata[];
   selectedCollection: string | null;
+  // Returning to a detail view must not resubmit a write still awaiting a reply.
+  collectionWrites: Map<string, CollectionWrite>;
 
   // Observations table for the selected collection — one page of raw records.
   records: DataRecord[];
@@ -200,6 +237,7 @@ interface DataStoreState {
   // Actions
   fetchConfig: () => Promise<void>;
   fetchCollections: () => Promise<void>;
+  changeCollection: (target: CollectionMetadata, change: CollectionChange) => Promise<boolean>;
   fetchRecords: (collection: string, options?: QueryOptions) => Promise<void>;
   fetchChartRecords: (collection: string, options?: QueryOptions) => Promise<void>;
   fetchSharedStateBuckets: () => Promise<void>;
@@ -253,6 +291,7 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   enabled: false,
   stats: null,
   collections: [],
+  collectionWrites: new Map(),
   selectedCollection: null,
   latestRecordByCollection: {},
   sharedStateBuckets: [],
@@ -273,18 +312,59 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
     }
   },
 
+  changeCollection: async ({ name, createdAt }, change) => {
+    const { collections, collectionWrites, selectedCollection } = get();
+    const previous = collectionWrites.get(name);
+    if (selectedCollection !== name || !collections.some(c => c.name === name && c.createdAt === createdAt)
+        || previous?.status === "pending" || previous?.needsRefresh) return false;
+
+    if (change !== "delete" && change.description === undefined && change.retentionDays === undefined) return false;
+    const controller = new AbortController();
+    const pending: CollectionWrite = {
+      action: change === "delete" ? "delete" : "save", status: "pending", needsRefresh: false, controller,
+    };
+    set({ collectionWrites: new Map(collectionWrites).set(name, pending) });
+    const status = await submitCollectionChange(name, change, controller.signal);
+    // A socket deletion, replacement or login change retires this exact attempt.
+    if (get().collectionWrites.get(name) !== pending) return false;
+    if (change === "delete" && status === "confirmed") {
+      get().removeCollection(name);
+      return true;
+    }
+
+    const needsRefresh = status === "confirmed" || status === "unknown";
+    set({ collectionWrites: new Map(get().collectionWrites).set(name, { action: pending.action, status, needsRefresh }) });
+    if (needsRefresh) void get().fetchCollections();
+    return status === "confirmed";
+  },
+
   fetchCollections: async () => {
     const current = beginRead("collections", { removedDuringList: new Set() });
     try {
-      const collections = await request<CollectionMetadata[]>("/api/data-store/collections");
+      const rows = await request<CollectionMetadata[]>("/api/data-store/collections");
       if (!current()) return;
+      if (!Array.isArray(rows) || !rows.every(validCollection) || new Set(rows.map(row => row.name)).size !== rows.length) {
+        throw new Error("Invalid collection list");
+      }
       // A deletion can race the very first list read. Discard just those
       // names, keeping the other collections even if the response is older.
-      const removed = get().removedDuringList;
-      set({
-        collections: removed?.size ? collections.filter(c => !removed.has(c.name)) : collections,
-        removedDuringList: null,
-      });
+      const { removedDuringList, selectedCollection, collectionWrites: writes } = get();
+      const collections = removedDuringList?.size ? rows.filter(c => !removedDuringList.has(c.name)) : rows;
+      const created = new Map(collections.map(c => [c.name, c.createdAt]));
+      // A lost delete receipt can coincide with a missed socket event. Invalidate
+      // that view through the usual path, including its live records and panes.
+      for (const { name, createdAt } of get().collections) {
+        if ((name === selectedCollection || writes.has(name)) && created.get(name) !== createdAt) {
+          get().removeCollection(name);
+          if (!current()) return;
+        }
+      }
+      const collectionWrites = new Map(get().collectionWrites);
+      for (const [name, write] of collectionWrites) {
+        if (write.status === "confirmed") collectionWrites.delete(name);
+        else if (write.needsRefresh) collectionWrites.set(name, { ...write, needsRefresh: false });
+      }
+      set({ collections, collectionWrites, removedDuringList: null });
     } catch (err) {
       if (!current()) return;
       set({ removedDuringList: null });
@@ -541,10 +621,16 @@ export const useDataStoreStore = create<DataStoreState>((set, get) => ({
   },
 
   removeCollection: (name) => {
+    // A 401 may still be awaiting token renewal. Prevent a retry against a
+    // new collection of the same name, even if the first request already ran.
+    get().collectionWrites.get(name)?.controller?.abort();
     set((prev) => {
       const latestRecordByCollection = { ...prev.latestRecordByCollection };
       delete latestRecordByCollection[name];
+      const collectionWrites = new Map(prev.collectionWrites);
+      collectionWrites.delete(name);
       return {
+        collectionWrites,
         paneInvalidation: { type: "deleted", collection: name },
         collections: prev.collections.filter((c) => c.name !== name),
         latestRecordByCollection,
@@ -563,6 +649,7 @@ useAuthStore.subscribe((next, prev) => {
   const changed = next.isAuthenticated !== prev.isAuthenticated || next.user?.id !== prev.user?.id
     || next.user?.role !== prev.user?.role || next.user?.groupId !== prev.user?.groupId;
   if (!changed) return;
+  for (const write of useDataStoreStore.getState().collectionWrites.values()) write.controller?.abort();
   const hadConfigRead = useDataStoreStore.getState().reads.config !== undefined;
   // Emit on every scope change, even when the store still holds its initial object.
   useDataStoreStore.setState({

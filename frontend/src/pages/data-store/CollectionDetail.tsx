@@ -11,22 +11,28 @@ import {
 } from "lucide-react";
 import {
   useDataStoreStore,
+  type CollectionMetadata,
   CHART_MAX_POINTS,
   RECORDS_PAGE_SIZE,
 } from "../../store/data-store-store";
 import { TimeSeriesChart } from "./TimeSeriesChart";
 import { RecordTable } from "./RecordTable";
-import { authFetch } from "../../lib/auth-fetch";
+import { API_URL } from "../../lib/env";
 import { useReadOnlyDemo } from "../../hooks/useReadOnlyDemo";
 
-const API_URL =
-  import.meta.env.VITE_API_URL ||
-  `http://${window.location.hostname}:3001`;
-
 export function CollectionDetail() {
+  const collection = useDataStoreStore(s => s.collections.find(c => c.name === s.selectedCollection));
+  if (!collection) return null;
+  // Keep drafts with their collection, including across live record-count updates.
+  return <Detail key={`${collection.name}:${collection.createdAt}`} collection={collection} />;
+}
+
+function Detail({ collection }: { collection: CollectionMetadata }) {
   const readOnly = useReadOnlyDemo();
-  const selectedCollection = useDataStoreStore((s) => s.selectedCollection);
-  const collections = useDataStoreStore((s) => s.collections);
+  const selectedCollection = collection.name;
+  const write = useDataStoreStore(s => s.collectionWrites.get(selectedCollection));
+  const changeCollection = useDataStoreStore(s => s.changeCollection);
+  const refreshing = useDataStoreStore(s => s.removedDuringList !== null);
   const selectCollection = useDataStoreStore((s) => s.selectCollection);
   const fetchCollections = useDataStoreStore((s) => s.fetchCollections);
   const fetchRecords = useDataStoreStore((s) => s.fetchRecords);
@@ -44,19 +50,30 @@ export function CollectionDetail() {
 
   const [showEdit, setShowEdit] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [editDescription, setEditDescription] = useState("");
-  const [editRetention, setEditRetention] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  // Untouched or reverted fields track the latest metadata. A description
+  // edit must never reapply an old retention policy, or vice versa.
+  const stored = { description: collection.description ?? "", retention: collection.retentionDays?.toString() ?? "" };
+  const [draft, setDraft] = useState<Partial<typeof stored>>({});
+  const edit = (field: keyof typeof stored, value: string) => {
+    setDraft(current => ({ ...current, [field]: value === stored[field] ? undefined : value }));
+  };
+  const description = draft.description?.trim();
+  const retentionDays = draft.retention ? Number(draft.retention) : null;
+  const patch = {
+    ...(description !== undefined && description !== stored.description && { description }),
+    ...(draft.retention !== undefined && retentionDays !== collection.retentionDays && { retentionDays }),
+  };
+  const pending = write?.status === "pending";
+  const locked = pending || write?.needsRefresh;
+  const saving = pending && write.action === "save";
+  const deleting = pending && write.action === "delete";
 
   const pageSize = RECORDS_PAGE_SIZE;
-
-  const collection = collections.find((c) => c.name === selectedCollection);
 
   // The observations table browses raw records one page at a time.
   useEffect(() => {
     if (selectedCollection) {
-      fetchRecords(selectedCollection, {
+      void fetchRecords(selectedCollection, {
         from: timeRange,
         limit: pageSize,
         offset: page * pageSize,
@@ -70,22 +87,12 @@ export function CollectionDetail() {
   // at its newest edge.
   useEffect(() => {
     if (selectedCollection) {
-      fetchChartRecords(selectedCollection, {
+      void fetchChartRecords(selectedCollection, {
         from: timeRange,
         maxPoints: CHART_MAX_POINTS,
       });
     }
   }, [selectedCollection, timeRange, fetchChartRecords]);
-
-  // Initialize edit form
-  useEffect(() => {
-    if (collection) {
-      setEditDescription(collection.description || "");
-      setEditRetention(collection.retentionDays?.toString() || "");
-    }
-  }, [collection]);
-
-  if (!selectedCollection || !collection) return null;
 
   const handleBack = () => selectCollection(null);
 
@@ -95,51 +102,15 @@ export function CollectionDetail() {
   };
 
   const handleSaveEdit = async () => {
-    setSaving(true);
-    try {
-      const res = await authFetch(
-        `${API_URL}/api/data-store/collections/${encodeURIComponent(selectedCollection)}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            description: editDescription.trim() || null,
-            retentionDays: editRetention ? Number(editRetention) : null,
-          }),
-        },
-      );
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || `Failed: ${res.status}`);
-      }
+    if (await changeCollection(collection, patch)) {
+      setDraft({});
       setShowEdit(false);
-      await fetchCollections();
-    } catch (err) {
-      console.error("Failed to update collection:", err);
-    } finally {
-      setSaving(false);
     }
   };
 
   const handleDelete = async () => {
-    setDeleting(true);
-    try {
-      const res = await authFetch(
-        `${API_URL}/api/data-store/collections/${encodeURIComponent(selectedCollection)}`,
-        { method: "DELETE" },
-      );
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || `Failed: ${res.status}`);
-      }
-      selectCollection(null);
-      await fetchCollections();
-    } catch (err) {
-      console.error("Failed to delete collection:", err);
-    } finally {
-      setDeleting(false);
-      setShowDeleteConfirm(false);
-    }
+    await changeCollection(collection, "delete");
+    setShowDeleteConfirm(false);
   };
 
   return (
@@ -176,6 +147,7 @@ export function CollectionDetail() {
               Export CSV
             </button>
             <button
+              disabled={locked}
               onClick={() => setShowEdit(!showEdit)}
               className="flex items-center gap-1.5 text-[#9AA6B2] hover:text-[#E6EDF3] border border-[#30363D] rounded-lg px-3 py-1.5 text-xs transition-colors"
             >
@@ -183,6 +155,7 @@ export function CollectionDetail() {
               Edit
             </button>
             <button
+              disabled={locked}
               onClick={() => setShowDeleteConfirm(true)}
               className="flex items-center gap-1.5 text-[#EF4444] hover:text-[#EF4444]/80 border border-[#30363D] rounded-lg px-3 py-1.5 text-xs transition-colors"
             >
@@ -193,14 +166,42 @@ export function CollectionDetail() {
         )}
       </div>
 
+      {!readOnly && write && (
+        <div role={pending || (write.status === "confirmed" && refreshing) ? "status" : "alert"} className="text-xs text-amber-300">
+          {pending && (saving ? "Saving changes…" : "Deleting collection…")}
+          {write.status === "forbidden" && `You do not have permission to ${write.action} this collection.`}
+          {write.status === "refused" && `The server refused to ${write.action} this collection.`}
+          {write.status === "confirmed" && "Changes saved."}
+          {write.status === "unknown" && (
+            <>
+              Could not confirm the {write.action === "delete" ? "deletion" : "save"}. Check the collection before trying again.
+              {!write.needsRefresh && write.action === "save" && (
+                <p className="break-words">
+                  Last server values · {collection.description || "No description"} ·{" "}
+                  {collection.retentionDays === null ? "Keep forever" : `Keep for ${collection.retentionDays} ${collection.retentionDays === 1 ? "day" : "days"}`}
+                </p>
+              )}
+            </>
+          )}
+          {write.needsRefresh && (refreshing ? " Refreshing collections…" : (
+            <>
+              {" "}Could not refresh the collection list.{" "}
+              <button className="underline" onClick={() => { void fetchCollections(); }}>Refresh collections</button>
+            </>
+          ))}
+        </div>
+      )}
+
       {/* Edit panel */}
-      {showEdit && (
+      {!readOnly && showEdit && (
         <div className="bg-[#161B22] border border-[#30363D] rounded-xl p-4 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-semibold text-[#E6EDF3]">
               Edit Collection
             </h3>
             <button
+              aria-label="Close editor"
+              disabled={pending}
               onClick={() => setShowEdit(false)}
               className="text-[#6B7785] hover:text-[#E6EDF3]"
             >
@@ -214,8 +215,10 @@ export function CollectionDetail() {
               </label>
               <input
                 type="text"
-                value={editDescription}
-                onChange={(e) => setEditDescription(e.target.value)}
+                aria-label="Description"
+                disabled={pending}
+                value={draft.description ?? stored.description}
+                onChange={(e) => edit("description", e.target.value)}
                 className="w-full text-sm bg-[#0D1117] border border-[#30363D] rounded-lg px-3 py-2 text-[#E6EDF3] focus:outline-none focus:border-primary transition-colors"
               />
             </div>
@@ -225,16 +228,18 @@ export function CollectionDetail() {
               </label>
               <input
                 type="number"
-                value={editRetention}
-                onChange={(e) => setEditRetention(e.target.value)}
+                aria-label="Retention (days, empty = forever)"
+                disabled={pending}
+                value={draft.retention ?? stored.retention}
+                onChange={(e) => edit("retention", e.target.value)}
                 min={1}
                 className="w-full text-sm bg-[#0D1117] border border-[#30363D] rounded-lg px-3 py-2 text-[#E6EDF3] focus:outline-none focus:border-primary transition-colors"
               />
             </div>
           </div>
           <button
-            onClick={handleSaveEdit}
-            disabled={saving}
+            onClick={() => { void handleSaveEdit(); }}
+            disabled={locked || showDeleteConfirm || Object.keys(patch).length === 0}
             className="flex items-center gap-1.5 bg-primary hover:bg-primary/90 text-white rounded-lg px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50"
           >
             {saving ? (
@@ -248,7 +253,7 @@ export function CollectionDetail() {
       )}
 
       {/* Delete confirmation */}
-      {showDeleteConfirm && (
+      {!readOnly && showDeleteConfirm && (
         <div className="bg-[#EF4444]/5 border border-[#EF4444]/20 rounded-xl p-4 space-y-3">
           <p className="text-sm text-[#E6EDF3]">
             Are you sure you want to delete{" "}
@@ -258,8 +263,8 @@ export function CollectionDetail() {
           </p>
           <div className="flex items-center gap-2">
             <button
-              onClick={handleDelete}
-              disabled={deleting}
+              onClick={() => { void handleDelete(); }}
+              disabled={locked}
               className="flex items-center gap-1.5 bg-[#EF4444] hover:bg-[#EF4444]/90 text-white rounded-lg px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50"
             >
               {deleting ? (
@@ -270,6 +275,7 @@ export function CollectionDetail() {
               Delete Forever
             </button>
             <button
+              disabled={pending}
               onClick={() => setShowDeleteConfirm(false)}
               className="text-[#9AA6B2] hover:text-[#E6EDF3] border border-[#30363D] rounded-lg px-3 py-1.5 text-xs transition-colors"
             >
