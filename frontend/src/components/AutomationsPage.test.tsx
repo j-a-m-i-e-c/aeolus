@@ -988,8 +988,12 @@ describe("AutomationsPage", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Update Automation" }));
 
-    expect(await screen.findByText(/Line 3:5 — Unexpected token/)).toBeInTheDocument();
-    expect(screen.getByText("File name too long")).toBeVisible();
+    // The panel enters with opacity zero. Check what the operator can see
+    // once the real motion transition has started.
+    await waitFor(() => {
+      expect(screen.getByText(/Line 3:5 — Unexpected token/)).toBeVisible();
+      expect(screen.getByText("File name too long")).toBeVisible();
+    });
   });
 
   // The acknowledgement level is chosen per call inside Logic, never per automation:
