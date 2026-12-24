@@ -18,8 +18,9 @@ function recordsResponse(records: unknown[]) {
 describe("metrics-history-store — branch coverage", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.setSystemTime(10_000); // Keep the fixture timestamps inside the requested range.
     mockAuthFetch.mockReset();
-    mockAuthFetch.mockResolvedValue(recordsResponse([]));
+    mockAuthFetch.mockImplementation(async () => recordsResponse([]));
     useMetricsHistoryStore.setState({ timeRange: "1h", chartData: {}, loading: false, error: null });
   });
 
@@ -203,7 +204,7 @@ describe("metrics-history-store — branch coverage", () => {
   });
 
   it("buildChartData handles empty records gracefully", async () => {
-    mockAuthFetch.mockResolvedValue(recordsResponse([]));
+    mockAuthFetch.mockImplementation(async () => recordsResponse([]));
     await s().fetchChartData();
     // No crash, no chart data
     expect(s().loading).toBe(false);

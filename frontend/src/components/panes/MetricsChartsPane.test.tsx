@@ -44,6 +44,7 @@ describe("MetricsChartsPane", () => {
   beforeEach(() => {
     Object.assign(historyState, {
       timeRange: "1h",
+      bounds: { from: 0, to: 3_600_000 },
       chartData: {},
       loading: false,
       error: null,
@@ -62,6 +63,7 @@ describe("MetricsChartsPane", () => {
     renderPane();
     expect(screen.getByText("Metrics history requires Data Store")).toBeInTheDocument();
     expect(fetchConfig).toHaveBeenCalled();
+    expect(startPolling).not.toHaveBeenCalled();
   });
 
   it("shows the skeleton loading grid on the initial fetch", () => {

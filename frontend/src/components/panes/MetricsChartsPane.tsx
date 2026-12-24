@@ -1,6 +1,6 @@
 // frontend/src/components/panes/MetricsChartsPane.tsx — Dashboard pane displaying metrics history sparkline charts
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { BarChart3, Database } from "lucide-react";
 import type { PaneConfig } from "../../types/dashboard";
 import { useMetricsHistoryStore } from "../../store/metrics-history-store";
@@ -37,28 +37,43 @@ const HISTORY_CHARTS = [
 let mountedPanes = 0;
 
 export function MetricsChartsPane({ config: _config, paneId: _paneId }: Props) {
-  const { timeRange, chartData, loading, error, setTimeRange, startPolling, stopPolling } =
+  const { timeRange, chartData, bounds, loading, error, setTimeRange, startPolling, stopPolling } =
     useMetricsHistoryStore();
   const charts = timeRange === "1h" ? LIVE_CHARTS : HISTORY_CHARTS;
 
   const dataStoreEnabled = useDataStoreStore((s) => s.enabled);
+  const configUnknown = useDataStoreStore((s) => s.config === null);
+  const [checking, setChecking] = useState(configUnknown);
   const fetchDataStoreConfig = useDataStoreStore((s) => s.fetchConfig);
 
   // Fetch DataStore config on mount to know if it's enabled
   useEffect(() => {
-    fetchDataStoreConfig();
+    let mounted = true;
+    const check = async () => {
+      await fetchDataStoreConfig();
+      if (mounted) setChecking(false);
+    };
+    void check();
+    return () => { mounted = false; };
   }, [fetchDataStoreConfig]);
 
   useEffect(() => {
+    if (!dataStoreEnabled) return;
     mountedPanes++;
     if (mountedPanes === 1) startPolling();
     return () => {
       mountedPanes--;
       if (mountedPanes === 0) stopPolling();
     };
-  }, [startPolling, stopPolling]);
+  }, [dataStoreEnabled, startPolling, stopPolling]);
 
-  // DataStore disabled state
+  // A missing or unauthorized settings read does not establish that storage is off.
+  if (configUnknown) {
+    return checking
+      ? <p role="status" className="p-4 text-sm text-[#A7B6C5]">Checking Data Store settings…</p>
+      : <p role="alert" className="p-4 text-sm text-amber-300">Could not read Data Store settings.</p>;
+  }
+
   if (!dataStoreEnabled) {
     return (
       <div className="flex flex-col items-center justify-center h-full gap-3 p-6">
@@ -73,95 +88,53 @@ export function MetricsChartsPane({ config: _config, paneId: _paneId }: Props) {
     );
   }
 
-  // Loading state (initial fetch only)
-  if (loading && Object.keys(chartData).length === 0) {
-    return (
-      <div className="flex flex-col h-full gap-4 p-4">
-        {/* Time range selector */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <BarChart3 size={16} className="text-[#9AA6B2]" />
-            <span
-              className="text-sm font-medium text-[#E6EDF3]"
-              style={{ fontFamily: "Inter, sans-serif" }}
-            >
-              Metrics History
-            </span>
-          </div>
-          <TimeRangeSelector value={timeRange} onChange={setTimeRange} />
-        </div>
-
-        {/* Skeleton grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {charts.map((def) => (
-            <div
-              key={def.key}
-              className="bg-[#121821] rounded-lg border border-[#1E2A3A] p-4 animate-pulse"
-            >
-              <div className="h-4 w-32 bg-[#1a2332] rounded mb-3" />
-              <div className="h-[80px] bg-[#1a2332] rounded" />
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  }
-
-  // Error state
-  if (error && Object.keys(chartData).length === 0) {
-    return (
-      <div className="flex flex-col h-full gap-4 p-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <BarChart3 size={16} className="text-[#9AA6B2]" />
-            <span
-              className="text-sm font-medium text-[#E6EDF3]"
-              style={{ fontFamily: "Inter, sans-serif" }}
-            >
-              Metrics History
-            </span>
-          </div>
-          <TimeRangeSelector value={timeRange} onChange={setTimeRange} />
-        </div>
-        <div className="flex items-center justify-center flex-1">
-          <div className="bg-[#121821] rounded-xl p-5 text-center">
-            <p className="text-red-400 text-sm font-medium">Failed to load metrics history</p>
-            <p className="text-[#9AA6B2] text-xs mt-1">{error}</p>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
+  const hasResults = Object.keys(chartData).length > 0;
   return (
-    <div className="flex flex-col h-full gap-4 p-4">
-      {/* Header with time range selector */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <BarChart3 size={16} className="text-[#9AA6B2]" />
-          <span
-            className="text-sm font-medium text-[#E6EDF3]"
-            style={{ fontFamily: "Inter, sans-serif" }}
-          >
-            Metrics History
-          </span>
-        </div>
+    <div className="flex h-full flex-col gap-4 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-sm font-medium text-[#E6EDF3]">
+          <BarChart3 size={16} aria-hidden="true" /> Metrics History
+        </h2>
         <TimeRangeSelector value={timeRange} onChange={setTimeRange} />
       </div>
 
-      {/* Responsive chart grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {charts.map((def) => {
+      {error && (
+        <div role="alert" className="text-sm text-amber-300">
+          {!hasResults && <p>Failed to load metrics history</p>}
+          <p>{error}</p>
+        </div>
+      )}
+      {hasResults && (
+        <p className="text-xs text-[#A7B6C5]">
+          {timeRange === "1h"
+            ? "Live samples"
+            : "Window ends · blue shows averages or counts, cyan shows peaks and red marks spikes"}
+          {" · "}Blank intervals have no plotted observations. Expand a chart for exact readings.
+        </p>
+      )}
+      <div aria-busy={loading} className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,max(17rem,30%)),1fr))] gap-4">
+        {loading && !hasResults ? (
+          <>
+            <span role="status" className="sr-only">Loading metrics history</span>
+            {charts.map(def => (
+              <div key={def.key} aria-hidden="true" className="h-40 animate-pulse rounded-lg bg-[#121821]" />
+            ))}
+          </>
+        ) : hasResults && bounds && charts.map(def => {
           const data = chartData[def.key];
           return (
             <MetricSparkline
               key={def.key}
               label={def.label}
+              unit={def.unit}
+              history={timeRange !== "1h"}
+              bounds={bounds}
+              unavailable={!data ? (loading ? "Loading…" : "Data unavailable") : undefined}
               data={data?.points ?? []}
               peakData={data?.peakPoints}
               spikes={data?.spikes}
               currentValue={data?.currentValue}
-              unit={def.unit}
+              sampledFrom={data?.sampledFrom}
             />
           );
         })}

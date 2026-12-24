@@ -1,22 +1,36 @@
-// frontend/src/store/metrics-history-store.ts — Zustand store for metrics history charts
+// frontend/src/store/metrics-history-store.ts — shared reads for the metrics history pane
 
 import { create } from "zustand";
-import { authFetch } from "../lib/auth-fetch";
-import { API_URL } from "../lib/env";
-
-// ---- Types ----
+import { CHART_MAX_POINTS, queryRecords, type DataRecord } from "./data-store-store";
 
 export type TimeRange = "1h" | "6h" | "24h" | "7d" | "30d";
+export interface ChartBounds { from: number; to: number }
+
+interface WindowCoverage {
+  windowStart: number;
+  firstSampleAt: number;
+  lastSampleAt: number;
+  sampleCount: number;
+  status: "sampled" | "partial" | "unknown";
+}
+
+export interface MetricPoint {
+  timestamp: number;
+  value: number;
+  coverage?: WindowCoverage;
+}
 
 export interface MetricChartData {
-  points: Array<{ timestamp: number; value: number }>;
-  peakPoints?: Array<{ timestamp: number; value: number }>;
+  points: MetricPoint[];
+  peakPoints?: MetricPoint[];
   spikes?: Array<{ at: number; value: number }>;
-  currentValue: number;
+  currentValue?: number;
+  sampledFrom?: number;
 }
 
 export interface MetricsHistoryState {
   timeRange: TimeRange;
+  bounds: ChartBounds | null;
   chartData: Record<string, MetricChartData>;
   loading: boolean;
   error: string | null;
@@ -27,12 +41,6 @@ export interface MetricsHistoryState {
   stopPolling(): void;
 }
 
-// ---- Constants ----
-
-const POLLING_INTERVAL_1H_MS = 30_000;
-const POLLING_INTERVAL_LONG_MS = 60_000;
-const MAX_CHART_POINTS = 1_000;
-
 const TIME_RANGE_MS: Record<TimeRange, number> = {
   "1h": 3_600_000,
   "6h": 21_600_000,
@@ -41,297 +49,179 @@ const TIME_RANGE_MS: Record<TimeRange, number> = {
   "30d": 2_592_000_000,
 };
 
-/** Collections queried for the 1h (live) view */
-const LIVE_COLLECTIONS = [
-  "_metrics:live:system",
-  "_metrics:live:mqtt",
-  "_metrics:live:automations",
-  "_metrics:live:http",
-] as const;
-
-/** Collections queried for longer (history) views */
-const HISTORY_COLLECTIONS = [
-  "_metrics:history:system",
-  "_metrics:history:mqtt",
-  "_metrics:history:automations",
-  "_metrics:history:http",
-] as const;
-
-// ---- Helpers ----
-
-interface DataRecord {
-  id: number;
-  collection: string;
-  payload: Record<string, unknown>;
-  tags: Record<string, string>;
-  timestamp: number;
+// Count windows have rate-based spikes. Those belong to a different scale.
+interface Series {
+  key: string;
+  field: string;
+  delta?: string;
+  peak?: string;
+  spike?: string;
 }
 
-interface RecordsResponse {
-  records: DataRecord[];
-  total: number;
+const LIVE: Record<string, Series[]> = {
+  system: [
+    { key: "memoryUsageMb", field: "memoryUsageMb" },
+    { key: "eventLoopLagMs", field: "eventLoopLagMs" },
+  ],
+  mqtt: [{ key: "mqttMessageRate", field: "messagesReceivedRate" }],
+  automations: [{ key: "automationExecutionRate", field: "executionRate", delta: "executionDelta" }],
+  http: [{ key: "httpRequestRate", field: "requestRate", delta: "requestDelta" }],
+};
+
+const HISTORY: Record<string, Series[]> = {
+  system: [
+    { key: "memoryUsageMb", field: "avgMemoryMb", peak: "peakMemoryMb", spike: "memoryUsageMb" },
+    { key: "eventLoopLagMs", field: "avgEventLoopLagMs", peak: "peakEventLoopLagMs", spike: "eventLoopLagMs" },
+  ],
+  mqtt: [{ key: "mqttMessageRate", field: "avgMessagesPerSec", peak: "peakMessagesPerSec", spike: "messagesReceivedRate" }],
+  automations: [{ key: "totalExecutions", field: "totalExecutions" }],
+  http: [{ key: "totalRequests", field: "totalRequests" }],
+};
+
+function finite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
 }
 
-async function fetchCollectionRecords(
-  collection: string,
-  from: number,
-  to: number,
-): Promise<DataRecord[]> {
-  const params = new URLSearchParams();
-  params.set("from", String(from));
-  params.set("to", String(to));
-  // Sample across the full range instead of paging the newest 100 rows.
-  params.set("maxPoints", String(MAX_CHART_POINTS));
-
-  const url = `${API_URL}/api/data-store/collections/${encodeURIComponent(collection)}/records?${params.toString()}`;
-  const res = await authFetch(url);
-
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(body.error || `Request failed: ${res.status}`);
-  }
-
-  const data: RecordsResponse = await res.json();
-  return data.records;
+function validTime(value: unknown): value is number {
+  return finite(value) && Number.isFinite(new Date(value).getTime());
 }
 
-/**
- * Extract chart data from live collection records.
- * For live collections, we pick the primary value field based on collection name.
- */
-function extractLiveChartData(
-  collection: string,
-  records: DataRecord[],
-): Record<string, MetricChartData> {
-  const result: Record<string, MetricChartData> = {};
-
-  const sorted = [...records].sort((a, b) => a.timestamp - b.timestamp);
-
-  switch (collection) {
-    case "_metrics:live:system": {
-      result["memoryUsageMb"] = buildChartData(sorted, "memoryUsageMb");
-      result["eventLoopLagMs"] = buildChartData(sorted, "eventLoopLagMs");
-      break;
-    }
-    case "_metrics:live:mqtt": {
-      result["mqttMessageRate"] = buildChartData(sorted, "messagesReceivedRate");
-      break;
-    }
-    case "_metrics:live:automations": {
-      result["automationExecutionRate"] = buildChartData(sorted, "executionRate");
-      break;
-    }
-    case "_metrics:live:http": {
-      result["httpRequestRate"] = buildChartData(sorted, "requestRate");
-      break;
-    }
-  }
-
-  return result;
+function readCoverage(raw: unknown, end: number): WindowCoverage | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const { windowStart, firstSampleAt, lastSampleAt, sampleCount, status } = raw as Partial<WindowCoverage>;
+  if (!validTime(windowStart) || !validTime(firstSampleAt) || !validTime(lastSampleAt)
+      || !(windowStart < firstSampleAt && firstSampleAt <= lastSampleAt && lastSampleAt <= end)
+      || !finite(sampleCount) || !Number.isSafeInteger(sampleCount) || sampleCount <= 0
+      || (status !== "partial" && status !== "sampled" && status !== "unknown")) return;
+  return { windowStart, firstSampleAt, lastSampleAt, sampleCount, status };
 }
 
-/**
- * Legacy rows have a write time distinct from the window end. If shutdown
- * wrote a window again, plot the last returned revision once. This affects
- * presentation only and never adds the values of duplicate windows.
- */
-function historyWindows(records: DataRecord[], from: number, to: number): DataRecord[] {
+/** A legacy history write can be later than its window. Plot the latest revision once. */
+function historyWindows(records: DataRecord[], bounds: ChartBounds): DataRecord[] {
   const windows = new Map<number, DataRecord>();
   for (const record of records) {
     const end = record.payload.timestamp;
-    const hasEnd = typeof end === "number" && Number.isFinite(end);
-    if (hasEnd && (end < from || end > to)) continue;
-    const timestamp = hasEnd ? end : record.timestamp;
+    if (end != null && !validTime(end)) continue;
+    const timestamp = end ?? record.timestamp;
+    if (timestamp < bounds.from || timestamp > bounds.to) continue;
     const prior = windows.get(timestamp);
     if (!prior || record.timestamp > prior.timestamp ||
         (record.timestamp === prior.timestamp && record.id > prior.id)) {
       windows.set(timestamp, record);
     }
   }
-  return Array.from(windows, ([timestamp, record]) => ({ ...record, timestamp }))
-    .sort((a, b) => a.timestamp - b.timestamp);
+  return Array.from(windows, ([timestamp, record]) => ({ ...record, timestamp }));
 }
 
-function extractHistoryChartData(
-  collection: string,
-  sorted: DataRecord[],
-): Record<string, MetricChartData> {
-  const result: Record<string, MetricChartData> = {};
-
-  switch (collection) {
-    case "_metrics:history:system": {
-      result["memoryUsageMb"] = buildHistoryChartData(
-        sorted,
-        "avgMemoryMb",
-        "peakMemoryMb",
-        "memoryUsageMb",
-      );
-      result["eventLoopLagMs"] = buildHistoryChartData(
-        sorted,
-        "avgEventLoopLagMs",
-        "peakEventLoopLagMs",
-        "eventLoopLagMs",
-      );
-      break;
-    }
-    case "_metrics:history:mqtt": {
-      result["mqttMessageRate"] = buildHistoryChartData(
-        sorted,
-        "avgMessagesPerSec",
-        "peakMessagesPerSec",
-        "messagesReceivedRate",
-      );
-      break;
-    }
-    // These series count events in a window. Their spike markers are
-    // rates and would use a different scale, so plot the counts alone.
-    case "_metrics:history:automations": {
-      result.totalExecutions = buildChartData(sorted, "totalExecutions");
-      break;
-    }
-    case "_metrics:history:http": {
-      result.totalRequests = buildChartData(sorted, "totalRequests");
-      break;
-    }
-  }
-
-  return result;
-}
-
-function buildChartData(records: DataRecord[], field: string): MetricChartData {
-  const points: Array<{ timestamp: number; value: number }> = [];
-
-  for (const record of records) {
-    const value = Number(record.payload[field] ?? 0);
-    points.push({ timestamp: record.timestamp, value });
-  }
-
-  const currentValue = points.length > 0 ? points[points.length - 1].value : 0;
-
-  return { points, currentValue };
-}
-
-function buildHistoryChartData(
-  records: DataRecord[],
-  avgField: string,
-  peakField: string,
-  spikeKey: string,
+function chartSeries(
+  records: DataRecord[], series: Series, bounds: ChartBounds, history: boolean,
 ): MetricChartData {
-  const points: Array<{ timestamp: number; value: number }> = [];
-  const peakPoints: Array<{ timestamp: number; value: number }> = [];
+  const points: MetricPoint[] = [];
+  const peakPoints: MetricPoint[] = [];
   const spikes: Array<{ at: number; value: number }> = [];
+  for (const { timestamp, payload } of records) {
+    const value = payload[series.field];
+    // Explicitly null deltas mark a counter baseline/reset. Older rows have no delta field.
+    if (!finite(value) || (series.delta && payload[series.delta] === null)) continue;
+    const coverage = history ? readCoverage(payload.coverage, timestamp) : undefined;
+    points.push({ timestamp, value, ...(coverage && { coverage }) });
 
-  for (const record of records) {
-    const avgValue = Number(record.payload[avgField] ?? 0);
-    points.push({ timestamp: record.timestamp, value: avgValue });
-
-    const peakValue = Number(record.payload[peakField] ?? 0);
-    peakPoints.push({ timestamp: record.timestamp, value: peakValue });
-
-    // Extract spikes from the record
-    const recordSpikes = record.payload.spikes as Record<
-      string,
-      { at: number; value: number }
-    > | null;
-    if (recordSpikes && recordSpikes[spikeKey]) {
-      spikes.push(recordSpikes[spikeKey]);
+    const peak = series.peak && payload[series.peak];
+    if (finite(peak)) peakPoints.push({ timestamp, value: peak });
+    if (!series.spike || !payload.spikes) continue;
+    const spike = (payload.spikes as Record<string, { at?: unknown; value?: unknown }>)[series.spike];
+    if (finite(spike?.at) && finite(spike.value) && spike.at >= bounds.from && spike.at <= bounds.to) {
+      spikes.push({ at: spike.at, value: spike.value });
     }
   }
-
-  const currentValue = points.length > 0 ? points[points.length - 1].value : 0;
-
   return {
     points,
-    ...(peakPoints.length > 0 ? { peakPoints } : {}),
-    ...(spikes.length > 0 ? { spikes } : {}),
-    currentValue,
+    ...(peakPoints.length && { peakPoints }),
+    ...(spikes.length && { spikes }),
+    currentValue: points.at(-1)?.value,
   };
 }
 
-// ---- Store ----
+async function readCharts(
+  collection: string, series: Series[], bounds: ChartBounds, live: boolean, signal: AbortSignal,
+): Promise<Record<string, MetricChartData>> {
+  const result = await queryRecords(collection, { ...bounds, maxPoints: CHART_MAX_POINTS }, signal);
+  const valid = result.records.filter(row => validTime(row?.timestamp) && row.payload && typeof row.payload === "object");
+  const rows = live
+    ? valid.filter(row => row.timestamp >= bounds.from && row.timestamp <= bounds.to)
+    : historyWindows(valid, bounds);
+  rows.sort((a, b) => a.timestamp - b.timestamp);
+  const charts: Record<string, MetricChartData> = {};
+  for (const definition of series) {
+    const chart = chartSeries(rows, definition, bounds, !live);
+    if (result.sampling && Number.isSafeInteger(result.total)) chart.sampledFrom = result.total;
+    charts[definition.key] = chart;
+  }
+  return charts;
+}
 
-let pollingIntervalId: ReturnType<typeof setInterval> | null = null;
-let readVersion = 0;
+let pollingIntervalId: ReturnType<typeof setInterval> | undefined;
+let current: AbortController | undefined;
 
 export const useMetricsHistoryStore = create<MetricsHistoryState>((set, get) => ({
   timeRange: "1h",
+  bounds: null,
   chartData: {},
   loading: false,
   error: null,
 
-  setTimeRange: (range: TimeRange) => {
+  setTimeRange: (range) => {
     if (range !== get().timeRange) {
-      set({ timeRange: range, chartData: {}, loading: true, error: null });
+      set({ timeRange: range, bounds: null, chartData: {}, loading: true, error: null });
     }
     get().startPolling();
   },
 
   fetchChartData: async () => {
-    // Range identity alone cannot distinguish 1h → 6h → 1h or overlapping refreshes.
-    const version = ++readVersion;
+    current?.abort();
+    current = new AbortController();
+    const { signal } = current;
+    const { timeRange } = get();
+    const to = Date.now();
+    const bounds = { from: to - TIME_RANGE_MS[timeRange], to };
+    const live = timeRange === "1h";
+    const collections = Object.entries(live ? LIVE : HISTORY);
     set({ loading: true, error: null });
 
-    try {
-      const { timeRange } = get();
-      const now = Date.now();
-      const from = now - TIME_RANGE_MS[timeRange];
-
-      const isLive = timeRange === "1h";
-      const collections = isLive ? LIVE_COLLECTIONS : HISTORY_COLLECTIONS;
-
-      const allChartData: Record<string, MetricChartData> = {};
-
-      // Fetch all collections in parallel
-      const results = await Promise.allSettled(
-        collections.map((col) => fetchCollectionRecords(col, from, now)),
-      );
-
-      if (version !== readVersion) return;
-      for (let i = 0; i < collections.length; i++) {
-        const result = results[i];
-        if (result.status === "fulfilled") {
-          const records = result.value;
-          const extracted = isLive
-            ? extractLiveChartData(collections[i], records)
-            : extractHistoryChartData(collections[i], historyWindows(records, from, now));
-          Object.assign(allChartData, extracted);
-        }
-        // Silently skip failed collections — partial data is better than none
+    // Start a new snapshot with the first successful read. A stalled collection
+    // must not hide the others or leave old points plotted against a new axis.
+    let chartData: Record<string, MetricChartData> = {};
+    let failures = 0;
+    await Promise.all(collections.map(async ([name, series]) => {
+      const collection = `_metrics:${live ? "live" : "history"}:${name}`;
+      try {
+        const data = await readCharts(collection, series, bounds, live, signal);
+        if (signal.aborted) return;
+        chartData = { ...chartData, ...data };
+        set({ chartData, bounds });
+      } catch {
+        failures++;
       }
-
-      set({ chartData: allChartData, loading: false });
-    } catch (error) {
-      if (version !== readVersion) return;
-      const message =
-        error instanceof Error ? error.message : "Failed to fetch metrics history";
-      set({ error: message, loading: false });
-    }
+    }));
+    if (signal.aborted) return;
+    const error = failures === collections.length
+      ? "No metrics collections could be read."
+      : failures ? "Some metrics collections could not be read." : null;
+    set({ chartData, bounds, error, loading: false });
   },
 
   startPolling: () => {
-    // Fetch immediately
-    get().fetchChartData();
-
-    // Clear any existing interval before starting a new one
-    if (pollingIntervalId !== null) {
-      clearInterval(pollingIntervalId);
-    }
-
-    const { timeRange } = get();
-    const interval =
-      timeRange === "1h" ? POLLING_INTERVAL_1H_MS : POLLING_INTERVAL_LONG_MS;
-
-    pollingIntervalId = setInterval(() => {
-      get().fetchChartData();
-    }, interval);
+    clearInterval(pollingIntervalId);
+    void get().fetchChartData();
+    const interval = get().timeRange === "1h" ? 30_000 : 60_000;
+    pollingIntervalId = setInterval(() => { void get().fetchChartData(); }, interval);
   },
 
   stopPolling: () => {
-    readVersion++;
-    set({ loading: false, chartData: {}, error: null });
-    if (pollingIntervalId !== null) {
-      clearInterval(pollingIntervalId);
-      pollingIntervalId = null;
-    }
+    current?.abort();
+    current = undefined;
+    clearInterval(pollingIntervalId);
+    pollingIntervalId = undefined;
+    set({ bounds: null, loading: false, chartData: {}, error: null });
   },
 }));
