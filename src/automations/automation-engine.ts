@@ -28,6 +28,29 @@ import { CronTimerManager } from "./cron-timer-manager.js";
 import { ExecutionGate, type AdmitResult, type GateConfig, type IdleResult } from "./execution-gate.js";
 import logger from "../logger.js";
 
+// Connector predicates can throw any JavaScript value. Even a failed error
+// description must not interrupt dispatch to later rules or bus listeners.
+function conditionMatches(
+  rule: Rule, context: EventContext, source: "device" | "automation event" | "Shared State change",
+): boolean {
+  const topic = context.topic;
+  try {
+    return !rule.condition || rule.condition(context);
+  } catch (err) {
+    let error = "Condition failed";
+    try {
+      const message = err instanceof Error ? err.message : undefined;
+      if (typeof message === "string") error = message;
+    } catch {
+      // A connector-supplied error can have a throwing message getter.
+    }
+    const origin = source === "Shared State change" ? { path: topic } : { topic };
+    const message = source === "device" ? "Rule condition threw error" : `Rule condition threw error on ${source}`;
+    logger.error({ ruleId: rule.id, ...origin, error }, message);
+    return false;
+  }
+}
+
 /** Optional dependencies for script/form rule execution (unified-command-boundary Req 4–8). */
 export interface AutomationEngineDeps {
   sandbox?: Sandbox;
@@ -356,15 +379,7 @@ export class AutomationEngine {
       // BEFORE the condition so the condition never observes a hidden device.
       if (!this.admitDeviceEvent(rule.id, event.deviceId)) continue;
 
-      try {
-        if (rule.condition && !rule.condition(context)) continue;
-      } catch (err) {
-        logger.error(
-          { ruleId: rule.id, topic: event.topic, error: (err as Error).message },
-          "Rule condition threw error",
-        );
-        continue;
-      }
+      if (!conditionMatches(rule, context, "device")) continue;
 
       // Each matching rule runs as its own Automation_Execution. Executions are
       // not awaited here so concurrent rules interleave; each is correlated by
@@ -415,15 +430,7 @@ export class AutomationEngine {
       if (!this.topicMatches(rule.topic, topic)) continue;
       // NOTE: no admitDeviceEvent() here — automation events are not gated by the
       // device-scope admission check (Req 6.11).
-      try {
-        if (rule.condition && !rule.condition(context)) continue;
-      } catch (err) {
-        logger.error(
-          { ruleId: rule.id, topic, error: (err as Error).message },
-          "Rule condition threw error on automation event",
-        );
-        continue;
-      }
+      if (!conditionMatches(rule, context, "automation event")) continue;
       const result = this.gate.submit({
         ruleId: rule.id,
         // Each Automation Event is a discrete occurrence. Use its event id only
@@ -519,15 +526,7 @@ export class AutomationEngine {
       // very data that boundary withholds.
       if (!this.admitSharedStateChange(rule.id)) continue;
 
-      try {
-        if (rule.condition && !rule.condition(context)) continue;
-      } catch (err) {
-        logger.error(
-          { ruleId: rule.id, path, error: (err as Error).message },
-          "Rule condition threw error on Shared State change",
-        );
-        continue;
-      }
+      if (!conditionMatches(rule, context, "Shared State change")) continue;
 
       const result = this.gate.submit({
         ruleId: rule.id,
