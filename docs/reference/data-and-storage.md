@@ -265,13 +265,21 @@ Time-series records with:
 - optional tags;
 - retention and capacity settings.
 
-Collections support time-range queries, filtering and CSV or JSON export.
+Collections support time-range queries, filtering, JSON record pages and CSV export.
 
 A record query is always bounded, so reading a collection cannot become an
 unbounded scan. Time filtering is independent of pagination: visualising a range
 and browsing raw records are separate queries, and the Data Explorer issues one
 of each rather than charting the table's current page. Export is the deliberate
-exception and reads the whole collection.
+exception and reads the whole collection up to the start of the export.
+
+CSV downloads keep the header and records from one snapshot, newest first.
+Changes made during export appear in the next download. The server releases its
+SQLite reader before sending the file, so a slow download cannot hold the
+database journal open. It keeps the stored payload and tag text in memory and
+generates CSV in chunks as the client reads. The dashboard receives the whole
+file before saving it. A collection with many distinct field names can produce
+a large file even when most records have few values.
 
 The two queries are also bounded differently, because they answer different
 questions. A table page wants the newest rows, so it uses `limit` and `offset`. A

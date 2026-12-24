@@ -1,5 +1,7 @@
 // src/api/routes/data-store.routes.ts — Data Store REST API
 
+import { pipeline } from "node:stream/promises";
+import { collectionCsv } from "./collection-csv.js";
 import { Router } from "express";
 import type { Request, Response, NextFunction } from "express";
 import { DataStoreRevisionConflict, type DataStore, type QueryOptions } from "../../data-store/data-store.js";
@@ -14,28 +16,6 @@ import { validate } from "../middleware/validate.js";
 import { collectionNameParamsSchema, createCollectionBodySchema, updateCollectionBodySchema, writeRecordBodySchema, bucketKeyParamsSchema, setBucketValueBodySchema, dataStoreConfigBodySchema, enableDataStoreBodySchema } from "../schemas/data-store.schemas.js";
 
 /**
- * Escape a value for CSV output.
- * Wraps in quotes if the value contains commas, quotes, or newlines.
- */
-function escapeCsvValue(value: unknown): string {
-  if (value === undefined || value === null) {
-    return "";
-  }
-  let str = typeof value === "object" ? JSON.stringify(value) : String(value);
-  // Neutralise spreadsheet formula injection: a value that begins with =, +, -,
-  // @ (or a leading tab/CR) is treated as a formula by Excel/LibreOffice. Prefix
-  // it with a single quote so it is rendered as literal text instead. Data Store
-  // content can be influenced by external devices/APIs, so this applies on export.
-  if (/^[=+\-@\t\r]/.test(str)) {
-    str = `'${str}`;
-  }
-  if (str.includes(",") || str.includes('"') || str.includes("\n")) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
-
-/**
  * Records returned when a record query omits `limit`.
  *
  * The record route must never answer with an unbounded collection scan: an
@@ -43,7 +23,7 @@ function escapeCsvValue(value: unknown): string {
  * dense collection could serialise the whole collection to JSON for any session
  * allowed to read it (including the hosted public demo). Callers that genuinely
  * want the full collection use the CSV export route, which is deliberately
- * unbounded and goes through `DataStore.query` directly.
+ * unbounded and takes a separate snapshot.
  */
 export const DEFAULT_RECORD_QUERY_LIMIT = 100;
 
@@ -196,6 +176,7 @@ export function createDataStoreRoutes(
   dataStore: DataStore,
   resolver: PermissionResolver,
   collectionOwnership: CollectionOwnershipStore,
+  shutdown?: AbortSignal,
 ): Router {
   const router = Router();
 
@@ -385,63 +366,34 @@ export function createDataStoreRoutes(
   // ─── Export Endpoints ──────────────────────────────────────────────────────
 
   /** GET /collections/:name/export — export all records as CSV (requires collection read access) */
-  router.get("/collections/:name/export", asyncHandler((req, res) => {
+  router.get("/collections/:name/export", asyncHandler(async (req, res) => {
     const name = req.params.name as string;
     if (!canReadCollection(req, name)) {
       res.status(403).json({ error: "Forbidden" });
       return;
     }
 
-    // Query all records (no limit)
-    const result = dataStore.query(name, {});
-
-    // Extract records from the result
-    const records = "records" in result ? result.records : [];
-
-    if (records.length === 0) {
-      // Return empty CSV with just a timestamp header
-      res.setHeader("Content-Type", "text/csv");
+    const client = new AbortController();
+    const signal = shutdown ? AbortSignal.any([shutdown, client.signal]) : client.signal;
+    const disconnect = () => { if (!res.writableFinished) client.abort(); };
+    res.once("close", disconnect);
+    try {
+      const snapshot = await dataStore.exportSnapshot(name, signal);
+      signal.throwIfAborted();
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
       res.setHeader("Content-Disposition", `attachment; filename="${name}.csv"`);
-      res.send("timestamp\n");
-      return;
-    }
-
-    // Collect all unique payload field names and tag field names
-    const payloadFields = new Set<string>();
-    const tagFields = new Set<string>();
-
-    for (const record of records) {
-      for (const key of Object.keys(record.payload)) {
-        payloadFields.add(key);
+      if (req.method === "HEAD") {
+        res.end();
+        return;
       }
-      for (const key of Object.keys(record.tags)) {
-        tagFields.add(key);
-      }
+      await pipeline(collectionCsv(snapshot, signal), res, { signal });
+    } catch (error) {
+      // Never append JSON to an interrupted CSV or complete a partial download.
+      if (signal.aborted || res.headersSent || res.destroyed) res.destroy();
+      else throw error;
+    } finally {
+      res.off("close", disconnect);
     }
-
-    const payloadFieldsArr = Array.from(payloadFields);
-    const tagFieldsArr = Array.from(tagFields).map((t) => `tag:${t}`);
-
-    // Build CSV header. Field names come from record payloads/tags, so they are
-    // escaped/neutralised too (a field named "=cmd" or containing a comma).
-    const headers = ["timestamp", ...payloadFieldsArr, ...tagFieldsArr];
-    const csvLines: string[] = [headers.map(escapeCsvValue).join(",")];
-
-    // Build CSV rows
-    for (const record of records) {
-      const row: string[] = [
-        String(record.timestamp),
-        ...payloadFieldsArr.map((f) => escapeCsvValue(record.payload[f])),
-        ...Array.from(tagFields).map((t) => escapeCsvValue(record.tags[t])),
-      ];
-      csvLines.push(row.join(","));
-    }
-
-    const csv = csvLines.join("\n") + "\n";
-
-    res.setHeader("Content-Type", "text/csv");
-    res.setHeader("Content-Disposition", `attachment; filename="${name}.csv"`);
-    res.send(csv);
   }));
 
   // Translate DataStore domain errors → typed HTTP errors in one place.

@@ -99,6 +99,7 @@ function createMockDataStore(): Record<string, any> {
     deleteCollection: vi.fn(),
     write: vi.fn(),
     query: vi.fn().mockReturnValue({ records: [], total: 0 }),
+    exportSnapshot: vi.fn().mockResolvedValue({ fields: [], tags: [], rows: [] }),
     listBuckets: vi.fn().mockReturnValue([]),
     listBucket: vi.fn().mockReturnValue([]),
     set: vi.fn(),
@@ -575,7 +576,6 @@ describe("data-store.routes", () => {
 
   describe("GET /api/data-store/collections/:name/export", () => {
     it("should return CSV with headers only when collection is empty", async () => {
-      mockDataStore.query.mockReturnValue({ records: [], total: 0 });
       const res = await request(app, "GET", "/api/data-store/collections/sensors/export");
       expect(res.status).toBe(200);
       expect(res.headers["content-type"]).toContain("text/csv");
@@ -583,13 +583,55 @@ describe("data-store.routes", () => {
       expect(res.body).toBe("timestamp\n");
     });
 
+    it("returns an ordinary error before opening a download if the scan failed", async () => {
+      mockDataStore.exportSnapshot.mockRejectedValueOnce(new Error("read failed"));
+      const res = await request(app, "GET", "/api/data-store/collections/sensors/export");
+      expect(res.status).toBe(500);
+      expect(res.headers["content-disposition"]).toBeUndefined();
+      expect(res.headers["content-type"]).toContain("application/json");
+    });
+
+    it.each(["disconnect", "shutdown"])("stops a pending scan on %s before headers", async reason => {
+      const shutdown = new AbortController();
+      const exporting = express();
+      exporting.use(setAdminUser);
+      exporting.use("/api/data-store", createDataStoreRoutes(
+        mockDataStore as unknown as DataStore, stubResolver, stubOwnership, shutdown.signal,
+      ));
+      let notify!: (signal: AbortSignal) => void;
+      const started = new Promise<AbortSignal>(resolve => { notify = resolve; });
+      mockDataStore.exportSnapshot.mockImplementationOnce((_name: string, signal: AbortSignal) => {
+        notify(signal);
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      });
+      const server = exporting.listen(0, "127.0.0.1");
+      try {
+        await new Promise<void>(resolve => server.once("listening", resolve));
+        const address = server.address();
+        if (!address || typeof address === "string") throw Error("No test port");
+        const client = new AbortController();
+        const pending = fetch(`http://127.0.0.1:${address.port}/api/data-store/collections/sensors/export`, {
+          signal: client.signal,
+        });
+        const scan = await started;
+        if (reason === "disconnect") client.abort();
+        else shutdown.abort();
+        await expect(pending).rejects.toThrow();
+        await vi.waitFor(() => expect(scan.aborted).toBe(true));
+      } finally {
+        server.close();
+        server.closeAllConnections();
+      }
+    });
+
     it("should return CSV with data rows when records exist", async () => {
-      mockDataStore.query.mockReturnValue({
-        records: [
-          { payload: { temp: 22.5 }, tags: { location: "office" }, timestamp: 1000 },
-          { payload: { temp: 23.0 }, tags: { location: "lab" }, timestamp: 2000 },
+      mockDataStore.exportSnapshot.mockResolvedValue({
+        fields: ["temp"], tags: ["location"], rows: [
+          { payload: '{"temp":22.5}', tags: '{"location":"office"}', timestamp: 1000 },
+          { payload: '{"temp":23.0}', tags: '{"location":"lab"}', timestamp: 2000 },
         ],
-        total: 2,
       });
       const res = await request(app, "GET", "/api/data-store/collections/sensors/export");
       expect(res.status).toBe(200);
@@ -602,11 +644,10 @@ describe("data-store.routes", () => {
     });
 
     it("neutralises spreadsheet formulas in exported values", async () => {
-      mockDataStore.query.mockReturnValue({
-        records: [
-          { payload: { note: "=SUM(A1,A2)" }, tags: { src: "+cmd" }, timestamp: 1000 },
+      mockDataStore.exportSnapshot.mockResolvedValue({
+        fields: ["note"], tags: ["src"], rows: [
+          { payload: '{"note":"=SUM(A1,A2)"}', tags: '{"src":"+cmd"}', timestamp: 1000 },
         ],
-        total: 1,
       });
       const res = await request(app, "GET", "/api/data-store/collections/sensors/export");
       expect(res.status).toBe(200);
