@@ -124,6 +124,8 @@ export interface NormalizedEvent {
   state: Record<string, unknown>;
   topic: string;
   timestamp: number;
+  /** Internal clock time for a missing observation time or an optimistic echo. */
+  timestampInferred?: true;
   /** Source integration identifier. Defaults to "mqtt" if not provided. */
   integration?: string;
   /** Owning connector instance id, carried from discovery to the registry. */

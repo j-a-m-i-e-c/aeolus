@@ -537,6 +537,54 @@ describe("Production command-path composition (integration)", () => {
       });
     });
 
+    it.each([
+      { scenario: "older sibling", inventory: NOW, reading: NOW + 5000, skip: true },
+      { scenario: "older target", inventory: NOW, reading: NOW + 5000, skip: true, target: true },
+      { scenario: "equal times", inventory: NOW, reading: NOW, skip: false },
+      { scenario: "newer inventory", inventory: NOW + 5000, reading: NOW, skip: false },
+      { scenario: "unknown inventory time", inventory: 0, reading: NOW, skip: false },
+      { scenario: "unknown reading time", inventory: NOW - 10000, reading: 0, skip: false },
+      { scenario: "nonfinite poll time", inventory: NOW - 10000, reading: NaN, skip: false },
+      { scenario: "optimistic toggle", inventory: NOW - 10000, reading: NOW, skip: false, toggle: true },
+      { scenario: "reading before discovery", inventory: NOW, reading: NOW + 5000, skip: false, before: true },
+    ])("filters only stale events during rename discovery: $scenario", async ({ inventory, reading, skip, target, before, toggle }) => {
+      const owner = manager.getConnectorInstance(hueId)!;
+      const light = { ...registry.getById("dev-hue")!, connectorInstanceId: hueId, lastSeen: inventory,
+        state: { brightness: 20 } };
+      const sibling = { ...light, id: "second-light" };
+      registry.registerDevice(light);
+      registry.registerDevice(sibling);
+      const watched = target ? light : sibling;
+      const report = async () => {
+        vi.mocked(owner.discoverDevices).mockResolvedValueOnce([{ ...watched, state: { brightness: 85 }, lastSeen: reading }]);
+        await manager.retry(hueId);
+        expect(registry.getById(watched.id)?.state.brightness).toBe(85);
+      };
+      if (before) await report();
+      const started = gate();
+      const finish = gate();
+      vi.mocked(owner.discoverDevices).mockImplementationOnce(async () => {
+        started.release();
+        await finish.promise;
+        return [light, sibling];
+      });
+      const issued = manager.executeAction(light.id, { type: "rename", deviceId: light.id, params: { name: "Study" } });
+      await started.promise;
+      if (toggle) {
+        await manager.executeAction(watched.id, { type: "toggle", deviceId: watched.id, params: {} });
+        expect(registry.getById(watched.id)?.state.on).toBe(true);
+      } else if (!before) {
+        await report();
+      }
+      const published: string[] = [];
+      eventBus.on(DEVICE_STATE_CHANGE, event => published.push(event.deviceId));
+      finish.release();
+      expect(await issued).toMatchObject({ success: true });
+      expect(published).toEqual([light.id, sibling.id].filter(id => !skip || id !== watched.id));
+      expect(registry.getById(watched.id)?.state.brightness).toBe(skip ? 85 : 20);
+      if (skip) expect(registry.getById(watched.id)?.lastSeen).toBe(reading);
+    });
+
     it.each(["removed", "replaced", "transferred", "newly registered", "transient"])(
       "skips a %s sibling in a delayed rename inventory but publishes current devices",
       async change => {

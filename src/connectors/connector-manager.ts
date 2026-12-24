@@ -107,7 +107,7 @@ export class ConnectorManager {
       this.instances,
       this.deviceRegistry,
       this.registry,
-      (device) => this.emitDeviceEvent(device),
+      (device, source) => this.emitDeviceEvent(device, undefined, source),
     );
   }
 
@@ -706,7 +706,7 @@ export class ConnectorManager {
    * Uses a synthetic topic `connector/{integration}/{deviceId}` so automations
    * can match on connector device events using the standard topic pattern system.
    */
-  private emitDeviceEvent(device: Device, instanceId?: string): void {
+  private emitDeviceEvent(device: Device, instanceId?: string, source: "inventory" | "optimistic" = "inventory"): void {
     // The owning instance is the one that discovered the device. The optimistic
     // re-emit path (ActionRouter) passes no id, so fall back to the ownership
     // already recorded on the device, preserving it across state updates.
@@ -718,6 +718,7 @@ export class ConnectorManager {
       topic: `connector/${device.integration}/${device.id}`,
       name: device.name,
       timestamp: device.lastSeen || Date.now(),
+      ...((!device.lastSeen || source === "optimistic") && { timestampInferred: true as const }),
       integration: device.integration,
       capabilities: device.capabilities,
       ...(connectorInstanceId ? { connectorInstanceId } : {}),
