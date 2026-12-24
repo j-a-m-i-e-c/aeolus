@@ -25,8 +25,10 @@ describe("TimeRangeSelector", () => {
     render(<TimeRangeSelector value="24h" onChange={() => {}} />);
     const active = screen.getByText("24h");
     // Active button gets the primary blue color
+    expect(active).toHaveAttribute("aria-pressed", "true");
     expect(active.style.backgroundColor).toBe("rgb(59, 164, 255)");
     const inactive = screen.getByText("1h");
+    expect(inactive).toHaveAttribute("aria-pressed", "false");
     expect(inactive.style.backgroundColor).toBe("transparent");
   });
 });

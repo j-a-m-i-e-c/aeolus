@@ -26,8 +26,9 @@ function delayHttp() {
 describe("metrics-history-store", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.setSystemTime(10_000); // Keep the fixture timestamps inside the requested range.
     mockAuthFetch.mockReset();
-    mockAuthFetch.mockResolvedValue(recordsResponse([]));
+    mockAuthFetch.mockImplementation(async () => recordsResponse([]));
     useMetricsHistoryStore.setState({ timeRange: "1h", chartData: {}, loading: false, error: null });
   });
 
@@ -61,10 +62,11 @@ describe("metrics-history-store", () => {
     expect(s().chartData.eventLoopLagMs.currentValue).toBe(3);
   });
 
-  it("tolerates all collections failing (partial-data design)", async () => {
+  it("reports when every collection failed instead of showing an empty range", async () => {
     mockAuthFetch.mockRejectedValue(new Error("offline"));
 
     await s().fetchChartData();
+    expect(s().error).toMatch(/no metrics collections/i);
 
     expect(s().chartData).toEqual({});
     expect(s().loading).toBe(false);
@@ -188,5 +190,58 @@ describe("metrics-history-store", () => {
     ]));
     await s().fetchChartData();
     expect(s().chartData.totalRequests.points).toEqual([{ timestamp: now - 1, value: 10 }]);
+  });
+
+  it("binds each range to its query clock and drops late results even if abort is ignored", async () => {
+    const first = delayHttp();
+    const old = s().fetchChartData();
+    const signal = mockAuthFetch.mock.calls[0][1]?.signal;
+    await vi.advanceTimersByTimeAsync(1000);
+    const next = delayHttp();
+    const newer = s().fetchChartData();
+    expect(signal?.aborted).toBe(true);
+    next({ requestRate: 8 });
+    await newer;
+    expect(s().bounds).toEqual({ from: 11_000 - 3_600_000, to: 11_000 });
+    first({ requestRate: 1 });
+    await old;
+    expect(s().bounds?.to).toBe(11_000);
+    expect(s().chartData.httpRequestRate.currentValue).toBe(8);
+    s().stopPolling();
+    expect(s().bounds).toBeNull();
+    expect(mockAuthFetch.mock.calls[4][1]?.signal?.aborted).toBe(true);
+  });
+
+  it("omits missing measurements, baseline rates and out-of-range times but keeps measured zeros", async () => {
+    const to = Date.now();
+    mockAuthFetch.mockImplementation(async () => recordsResponse([
+      { timestamp: to - 3_600_001, payload: { requestRate: 2 } },
+      { timestamp: to - 5, payload: {} },
+      { timestamp: to - 4, payload: { requestRate: 0, requestDelta: null } },
+      { timestamp: to - 3, payload: { requestRate: 0, requestDelta: 0 } },
+      { timestamp: to - 2, payload: { requestRate: "wrong" } },
+      { timestamp: to, payload: { requestRate: null } },
+      { timestamp: to + 1, payload: { requestRate: 4 } },
+    ]));
+    await s().fetchChartData();
+    expect(s().chartData.httpRequestRate.points).toEqual([{ timestamp: to - 3, value: 0 }]);
+    expect(s().chartData.memoryUsageMb.currentValue).toBeUndefined();
+  });
+
+  it("keeps valid observations when metadata or individual fields are unusable", async () => {
+    useMetricsHistoryStore.setState({ timeRange: "6h" });
+    const to = Date.now();
+    const coverage = { windowStart: -9e15, firstSampleAt: -9e15, lastSampleAt: to, sampleCount: 3, status: "sampled" };
+    mockAuthFetch.mockImplementation(async () => recordsResponse([
+      { timestamp: to, payload: {
+        avgMemoryMb: 5, peakMemoryMb: null, coverage, spikes: { memoryUsageMb: { at: to + 1, value: 8 } },
+      } },
+      { timestamp: to - 1, payload: { totalRequests: null, totalExecutions: 0 } },
+      { timestamp: to, payload: { timestamp: -9e15, avgMemoryMb: 4 } },
+    ]));
+    await s().fetchChartData();
+    expect(s().chartData.memoryUsageMb).toEqual({ points: [{ timestamp: to, value: 5 }], currentValue: 5 });
+    expect(s().chartData.totalRequests.points).toEqual([]);
+    expect(s().chartData.totalExecutions.currentValue).toBe(0);
   });
 });

@@ -114,9 +114,10 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 /** Run one bounded record query. Shared by the table and chart fetches. */
-async function queryRecords(
+export async function queryRecords(
   collection: string,
   options?: QueryOptions,
+  signal?: AbortSignal,
 ): Promise<{ records: DataRecord[]; total: number; sampling?: RangeSampling }> {
   const params = new URLSearchParams();
   if (options?.from != null) params.set("from", String(options.from));
@@ -131,6 +132,7 @@ async function queryRecords(
   const query = params.toString() ? `?${params.toString()}` : "";
   return request<{ records: DataRecord[]; total: number; sampling?: RangeSampling }>(
     `/api/data-store/collections/${encodeURIComponent(collection)}/records${query}`,
+    { signal },
   );
 }
 

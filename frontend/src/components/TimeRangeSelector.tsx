@@ -1,6 +1,7 @@
 // frontend/src/components/TimeRangeSelector.tsx — Pill-button toggle for chart time range
 
-export type TimeRange = "1h" | "6h" | "24h" | "7d" | "30d";
+import type { TimeRange } from "../store/metrics-history-store";
+export type { TimeRange };
 
 interface TimeRangeSelectorProps {
   value: TimeRange;
@@ -11,17 +12,19 @@ const TIME_RANGES: TimeRange[] = ["1h", "6h", "24h", "7d", "30d"];
 
 export function TimeRangeSelector({ value, onChange }: TimeRangeSelectorProps) {
   return (
-    <div className="flex items-center gap-1">
+    <div role="group" aria-label="Metrics time range" className="flex flex-wrap items-center gap-1">
       {TIME_RANGES.map((range) => {
         const isActive = range === value;
         return (
           <button
             key={range}
+            type="button"
+            aria-pressed={isActive}
             onClick={() => onChange(range)}
-            className="px-3 py-1 rounded-full text-xs font-medium transition-colors"
+            className="rounded-full px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#5CE1E6]"
             style={{
               backgroundColor: isActive ? "#3BA4FF" : "transparent",
-              color: isActive ? "#FFFFFF" : "#9AA6B2",
+              color: isActive ? "#0B0F14" : "#9AA6B2",
             }}
           >
             {range}
