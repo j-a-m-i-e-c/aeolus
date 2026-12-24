@@ -33,6 +33,7 @@
 // The input is exactly what `devices.commandEvidence()` returns, so Logic projects it
 // with no reshaping.
 
+import { evidenceTiming } from "./evidence-timing";
 import { asRecord, asText, toFiniteNumber, tokens } from "./primitives";
 
 // ── Vocabulary ───────────────────────────────────────────────────────────────
@@ -67,7 +68,7 @@ export interface CommandProofStage {
   /** Bespoke, command-specific line, e.g. "Flow meter reports litresPerMinute > 0". */
   label: string;
   status: ProofStageStatus;
-  /** When the stage was reached, or `null`. */
+  /** When Aeolus recorded the stage, or `null`. */
   at: number | null;
   /** Supporting evidence, or `""`. */
   detail: string;
@@ -91,6 +92,8 @@ export interface CommandProof {
   chain: string;
   /** Exactly four stages, REQUESTED first. */
   stages: CommandProofStage[];
+  /** Host receipt timing when available, separate from stage recording times. */
+  timing?: { early: boolean; lines: string[] };
   /** The tier this command was held to. */
   tier: string;
   /** The highest tier it could have proven, or `""` when not recorded. */
@@ -447,6 +450,7 @@ export function commandProof(evidence: unknown): CommandProof | null {
   };
 
   const { reached, failure } = readTransitions(record);
+  const timing = evidenceTiming(record.transitions);
   const stages = resolveStages(reached, failure, settled, ctx);
   // Older restart reasons assert the outcome was never observed. Only the lack
   // of a durable final outcome is known, even when an ACK was recorded.
@@ -492,6 +496,7 @@ export function commandProof(evidence: unknown): CommandProof | null {
         ? `${targetDeviceName} → ${observedDeviceName}`
         : targetDeviceName,
     stages,
+    ...(timing ? { timing } : {}),
     tier,
     ceiling,
     clamped,

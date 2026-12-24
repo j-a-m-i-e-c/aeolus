@@ -246,3 +246,118 @@ describe("CommandService — independent command and recording outcomes", () => 
     expect(result).toMatchObject({ success: true, lifecycleState: "DISPATCHED", commandHistoryRecorded: false });
   });
 });
+
+describe("evidence receipt timing", () => {
+  const action = { type: "device_action", target: "pump", params: {} };
+  const condition = (state: Record<string, unknown>) => state.flow === 12;
+  const confirm = { condition, timeoutMs: 100 };
+
+  beforeEach(() => { vi.useFakeTimers({ now: 1_000 }); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  function fixture() {
+    const emitted = vi.fn();
+    const history = new CommandHistoryStore(db, emitted);
+    const tracker = new PendingCommandTracker({ onTransition: event => history.recordIntermediate(event) });
+    const deps = baseDeps({ pendingCommandTracker: tracker, commandHistoryStore: history });
+    vi.mocked(deps.connectorManager.getAcknowledgementCapability).mockReturnValue({ supported: true });
+    const service = new CommandService(deps);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const handler = vi.fn(() => held);
+    service.registerHandler("device_action", handler);
+    const reply = (message: { success?: boolean; state?: Record<string, unknown> }) => {
+      tracker.route({ correlationId: history.list()[0]!.correlationId!, ...message });
+    };
+    return { service, handler, tracker, reply, release, emitted };
+  }
+
+  it("keeps the original matching reading while dispatch is pending, including across reload", async () => {
+    const { service, handler, tracker, release, emitted } = fixture();
+    // The match is in budget even though the handler finishes after the deadline.
+    const result = service.execute(action, restSource(), { ...confirm, deviceId: "meter", timeoutMs: 10 });
+    await vi.advanceTimersByTimeAsync(1);
+    tracker.observeState("meter", { flow: 12 });
+    await vi.advanceTimersByTimeAsync(49);
+    tracker.observeState("meter", { flow: 12 });
+    release();
+    const receipt = await result;
+    expect(receipt).toMatchObject({ success: true, lifecycleState: "OBSERVED" });
+    const saved = new CommandHistoryStore(db).get(receipt.commandId!)!;
+    const timing = { evidenceReceivedAt: 1_001, dispatchPhaseAtReceipt: "pending" };
+    expect(saved.transitions.map(t => [t.toState, t.timestamp])).toEqual([
+      ["REQUESTED", 1_000], ["DISPATCHED", 1_050], ["OBSERVED", 1_050],
+    ]);
+    expect(saved.transitions[2]?.details).toMatchObject(timing);
+    expect(emitted.mock.calls[2][0].details).toEqual(timing);
+    expect(emitted.mock.calls[0][0]).not.toHaveProperty("details");
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("distinguishes an inferred dispatch and a subsequent reading in the same millisecond", async () => {
+    const { service, tracker, reply, release, emitted } = fixture();
+    const result = service.execute(action, restSource(), confirm);
+    reply({ success: true });
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    tracker.observeState("pump", { flow: 12 });
+    const saved = store.get((await result).commandId!)!;
+    const early = { evidenceReceivedAt: 1_000, dispatchPhaseAtReceipt: "pending" };
+    const later = { evidenceReceivedAt: 1_000, dispatchPhaseAtReceipt: "completed" };
+    expect(saved.transitions.map(t => t.toState)).toEqual(["REQUESTED", "DISPATCHED", "ACKNOWLEDGED", "OBSERVED"]);
+    expect(saved.transitions[1]?.details?.dispatchInferred).toBe(true);
+    expect(saved.transitions[2]?.details).toMatchObject(early);
+    expect(saved.transitions[3]?.details).toMatchObject(later);
+    expect(emitted.mock.calls.map(([event]) => event.details)).toEqual([
+      undefined, { dispatchInferred: true }, early, later,
+    ]);
+  });
+
+  it.each([
+    ["ACKNOWLEDGED", { success: true }, undefined],
+    ["FAILED", { success: false }, undefined],
+    ["STATE_MISMATCH", { state: { flow: 0 } }, confirm],
+  ] as const)("records when the terminal %s reply arrived", async (state, message, options) => {
+    const { service, reply, release, emitted } = fixture();
+    const result = service.execute(action, restSource(), options);
+    release();
+    await vi.advanceTimersByTimeAsync(5);
+    reply(message);
+    const receipt = await result;
+    expect(receipt.lifecycleState).toBe(state);
+    const timing = { evidenceReceivedAt: 1_005, dispatchPhaseAtReceipt: "completed" };
+    expect(store.get(receipt.commandId!)!.transitions.at(-1)?.details).toMatchObject(timing);
+    expect(emitted.mock.calls.at(-1)?.[0].details).toEqual(timing);
+  });
+
+  it("does not attribute an early reading to a later handler failure", async () => {
+    const { service, tracker, emitted } = fixture();
+    const handler = vi.fn(async () => {
+      tracker.observeState("pump", { flow: 12 });
+      throw new Error("dispatch failed");
+    });
+    service.registerHandler("device_action", handler);
+    const result = await service.execute(action, restSource(), confirm);
+    expect(result).toMatchObject({ success: false, lifecycleState: "FAILED", error: "dispatch failed" });
+    const saved = store.get(result.commandId!)!;
+    expect(saved.transitions.map(t => t.toState)).toEqual(["REQUESTED", "FAILED"]);
+    expect(saved.transitions[1]?.details?.evidenceReceivedAt).toBeUndefined();
+    expect(emitted.mock.calls.at(-1)?.[0]).not.toHaveProperty("details");
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it("does not invent a receipt on expiry, even with an unmatched reading", async () => {
+    const { service, tracker, release, emitted } = fixture();
+    const result = service.execute(action, restSource(), confirm);
+    release();
+    tracker.observeState("pump", { flow: 0 });
+    await vi.advanceTimersByTimeAsync(100);
+    tracker.observeState("pump", { flow: 12 });
+    const receipt = await result;
+    expect(receipt.lifecycleState).toBe("TIMED_OUT");
+    const end = store.get(receipt.commandId!)!.transitions.at(-1)!;
+    expect(end.details).not.toHaveProperty("evidenceReceivedAt");
+    expect(end.details).not.toHaveProperty("dispatchPhaseAtReceipt");
+    expect(emitted.mock.calls.at(-1)?.[0]).not.toHaveProperty("details");
+  });
+});

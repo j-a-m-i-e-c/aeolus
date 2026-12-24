@@ -275,4 +275,27 @@ describe("CommandProofCard", () => {
     render(<CommandProofCard evidence={proof} />);
     expect(screen.getByText("Transfer 500 L")).toBeInTheDocument();
   });
+
+  it("ignores invalid timing in a prebuilt proof", () => {
+    const proof = { ...commandProof(observedEvidence()), timing: { early: true, lines: [{}] } };
+    render(<CommandProofCard evidence={proof} defaultExpanded />);
+    expect(screen.getByText("Transfer 500 L")).toBeInTheDocument();
+    expect(screen.queryByText(/Evidence arrived/)).toBeNull();
+  });
+});
+
+it("distinguishes an early observation from the time dispatch was recorded", () => {
+  const evidence = observedEvidence({
+    transitions: [
+      transition("REQUESTED", 2_000),
+      transition("DISPATCHED", 2_050),
+      transition("OBSERVED", 2_050, { evidenceReceivedAt: 2_001, dispatchPhaseAtReceipt: "pending" }),
+    ],
+  });
+  render(<CommandProofCard evidence={evidence} />);
+  expect(screen.getByText(/Evidence arrived while dispatch was in progress/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "View proof" }));
+  expect(screen.getByText(/Dispatch recorded at .*02\.050 UTC/)).toBeInTheDocument();
+  expect(screen.getByText(/Reading received at .*02\.001 UTC.*before the dispatch handler returned/)).toBeInTheDocument();
+  expect(screen.getByText(/Exact send time unknown/)).toBeInTheDocument();
 });

@@ -233,3 +233,12 @@ describe("command activity store — feeding the proof model", () => {
     expect(proof.stages.some((stage) => stage.status === "failed")).toBe(true);
   });
 });
+
+it("keeps receipt timing when a reading is recorded later than it arrived", () => {
+  record(transition());
+  record(transition({ state: "DISPATCHED", timestamp: 1_050 }));
+  const details = { evidenceReceivedAt: 1_001, dispatchPhaseAtReceipt: "pending" } as const;
+  record(transition({ state: "OBSERVED", timestamp: 1_050, terminal: true, success: true, details }));
+  expect(activity()[0].transitions[2]).toEqual({ toState: "OBSERVED", timestamp: 1_050, details });
+  expect(commandProof(activity()[0])?.timing?.early).toBe(true);
+});

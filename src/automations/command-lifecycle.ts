@@ -132,6 +132,14 @@ export function sanitiseCommandIntent(intent: CommandIntent | undefined): Comman
   };
 }
 
+/** Host receipt time and dispatch progress captured together, before history is recorded. */
+export interface CommandReceiptTiming {
+  /** Epoch ms when the tracker received the reading or reply, never device sample time. */
+  evidenceReceivedAt: number;
+  /** Pending means Aeolus was still awaiting handler success. Transport send time is unknown. */
+  dispatchPhaseAtReceipt: "pending" | "completed";
+}
+
 /**
  * Per-rung evidence recorded alongside a lifecycle transition.
  *
@@ -145,7 +153,9 @@ export function sanitiseCommandIntent(intent: CommandIntent | undefined): Comman
  * precisely what went unmet; `DISPATCHED` has little to add beyond having
  * happened.
  */
-export interface CommandEvidence {
+export interface CommandEvidence extends Partial<CommandReceiptTiming> {
+  /** An early ACK supplied the dispatch record before the ordinary transition. */
+  dispatchInferred?: true;
   /** The completion tier this command must reach to count as proven. */
   tier?: ConfirmationTier;
   /** Device whose observed state settles the question, when not the target. */
@@ -172,6 +182,11 @@ export interface CommandEvidence {
  */
 export function buildCommandEvidence(parts: CommandEvidence): CommandEvidence | undefined {
   const evidence: CommandEvidence = {};
+  if (parts.dispatchInferred) evidence.dispatchInferred = true;
+  if (parts.evidenceReceivedAt !== undefined && parts.dispatchPhaseAtReceipt !== undefined) {
+    evidence.evidenceReceivedAt = parts.evidenceReceivedAt;
+    evidence.dispatchPhaseAtReceipt = parts.dispatchPhaseAtReceipt;
+  }
   if (parts.tier !== undefined) evidence.tier = parts.tier;
   if (parts.observedDeviceId !== undefined) evidence.observedDeviceId = parts.observedDeviceId;
   if (parts.condition !== undefined) evidence.condition = parts.condition;

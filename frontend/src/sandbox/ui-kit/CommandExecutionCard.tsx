@@ -1,3 +1,4 @@
+import { EvidenceTiming } from "./EvidenceTiming";
 import { useState } from "react";
 import {
   commandExecutionProof,
@@ -118,6 +119,8 @@ function GroupMember({ proof, expanded }: { proof: CommandProof; expanded: boole
           {proof.interruptionNote}
         </div>
       )}
+
+      <EvidenceTiming timing={proof.timing} expanded={expanded} />
 
       {proof.clampNote !== "" && (
         <div style={{ color: tokens.color.warning, fontSize: 10.5, marginTop: 3 }}>

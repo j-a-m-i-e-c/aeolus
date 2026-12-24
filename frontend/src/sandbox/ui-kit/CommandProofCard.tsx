@@ -6,6 +6,7 @@
 // custom UI should recreate. Keeping this component pure means both the platform
 // inspector and advanced authored UIs share exactly the same four-stage rendering.
 //
+import { EvidenceTiming } from "./EvidenceTiming";
 import { useState } from "react";
 import { commandProof, proofHeadlineProps, proofStageProps, type CommandProof } from "./command-proof";
 import { tokens } from "./primitives";
@@ -107,6 +108,8 @@ export function CommandProofCard({ evidence, label = "Last command", defaultExpa
           {proof.interruptionNote}
         </div>
       )}
+
+      <EvidenceTiming timing={proof.timing} expanded={expanded} />
 
       {proof.clampNote !== "" && (
         <div style={{ color: tokens.color.warning, fontSize: 10.5, marginTop: 3 }}>{proof.clampNote}</div>

@@ -532,7 +532,11 @@ export class CommandService {
     // dropped as an unknown correlation id (Req 12.1, 12.3). register()
     // synchronously inserts the pending entry and arms the timeout timer.
     const timeoutMs = confirm?.timeoutMs ?? DEFAULT_CONFIRM_TIMEOUT_MS;
+    // Use ordering, not clock comparisons. A reply can arrive in the same
+    // millisecond as the handler return, or while a connector is still preparing.
+    const dispatchProgress = { completed: false };
     const resolutionPromise = this.deps.pendingCommandTracker.register({
+      dispatchProgress,
       ...(commandId ? { commandId } : {}),
       ...(store ? { onTransitionError: recordingFailed } : {}),
       correlationId: correlationId as string,
@@ -585,6 +589,7 @@ export class CommandService {
     // by the completion transition below. The intermediate ACKNOWLEDGED (when
     // waiting for OBSERVED) is recorded by the tracker's transition hook; store
     // idempotency dedupes overlap.
+    dispatchProgress.completed = true;
     recordTransition("DISPATCHED", false);
 
     // Await the configured completion resolution (ack and/or observe). A fast ack may have
@@ -604,6 +609,7 @@ export class CommandService {
       },
       buildCommandEvidence({
         tier,
+        ...resolution.receipt,
         ...(unmet
           ? {
               observedDeviceId,

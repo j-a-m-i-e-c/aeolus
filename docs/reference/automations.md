@@ -420,6 +420,25 @@ Aeolus checks elapsed time when the tracker receives a reply or reading, even if
 the timeout callback is delayed. This bounds receipt time. It cannot establish
 when the sensor sampled the value or which command caused a change.
 
+### Reading command timing
+
+Expand **View proof** in Command Evidence to compare the time Aeolus recorded
+dispatch with the time it received a reply or reading. Times are in UTC.
+A reading can satisfy a condition while the connector is still handling the
+command. For example, a bridge may still be reading its current state before
+writing a new value. A fast reply can also arrive after transmission but
+before the connector returns. The inspector flags both as early evidence.
+The exact send time is unknown. Check the physical state before retrying.
+
+For a recorded transition, `timestamp` remains the time Aeolus recorded the stage.
+When available, `details.evidenceReceivedAt` is the host receipt time in epoch
+milliseconds. `details.dispatchPhaseAtReceipt` is `pending` or `completed`
+according to whether the dispatch handler had returned successfully when
+that evidence arrived. This distinction survives equal timestamps.
+`details.dispatchInferred` identifies a dispatch inferred from a fast reply.
+Older records without receipt timing show it as unknown. Matching rules,
+confirmation deadlines and existing history are unchanged.
+
 Failure states say where proof stopped: `FAILED`, `TIMED_OUT` and `STATE_MISMATCH`.
 
 Prefer naming the tier over a bare "verified" — *dispatch proven*, *acknowledgement
