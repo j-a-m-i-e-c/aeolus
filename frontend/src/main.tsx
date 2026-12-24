@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import * as jsxRuntime from "react/jsx-runtime";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
+import { bindDashboardSession } from "./lib/dashboard-session";
 // Self-hosted fonts (no Google Fonts CDN) — keeps the app fully local/offline.
 import "@fontsource/inter/400.css";
 import "@fontsource/inter/500.css";
@@ -29,6 +30,9 @@ window.__AEOLUS_EXTERNALS__ = {
   "react-dom": ReactDOM,
   "react/jsx-runtime": jsxRuntime,
 };
+
+const unbindSession = bindDashboardSession();
+if (import.meta.hot) import.meta.hot.dispose(unbindSession);
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
