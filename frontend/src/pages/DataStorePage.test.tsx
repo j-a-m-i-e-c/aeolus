@@ -1,63 +1,43 @@
-// frontend/src/pages/DataStorePage.test.tsx — top-level routing: loading / explorer
-//
-// The page no longer gates on historical Data Store enablement. Shared State is a
-// core facility, so the explorer renders either way and the setup flow lives
-// inside the Collections and Storage tabs (ADR-0016).
-
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
-
-const { mockState } = vi.hoisted(() => ({
-  mockState: {} as any,
-}));
-
-vi.mock("../store/data-store-store", () => ({
-  useDataStoreStore: (selector: (s: any) => unknown) => selector(mockState),
-}));
+// The Data page still serves Shared State when history is disabled (ADR-0016).
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { useDataStoreStore } from "../store/data-store-store";
+import { DataStorePage } from "./DataStorePage";
 
 vi.mock("./data-store/DataExplorer", () => ({
   DataExplorer: () => <div>data-explorer-stub</div>,
 }));
 
-import { DataStorePage } from "./DataStorePage";
-
-function resetState() {
-  Object.assign(mockState, {
-    fetchConfig: vi.fn(),
-    config: null,
-    enabled: false,
-  });
-}
+const http = vi.fn<typeof fetch>();
+const enabled = { enabled: true, maxStorageMb: 500, maxRecordsPerCollection: 100000, maxCollections: 50 };
+const disabled = { enabled: false, maxStorageMb: 0, maxRecordsPerCollection: 0, maxCollections: 0 };
 
 describe("DataStorePage", () => {
   beforeEach(() => {
-    resetState();
+    useDataStoreStore.setState(useDataStoreStore.getInitialState(), true);
+    vi.stubGlobal("fetch", http.mockReset());
   });
+  afterEach(() => vi.unstubAllGlobals());
 
-  it("fetches config on mount", () => {
-    render(<DataStorePage />);
-    expect(mockState.fetchConfig).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows a loading state while config is null", () => {
+  it.each([enabled, disabled])("loads the explorer on mount with history enabled=$enabled", async config => {
+    http.mockResolvedValueOnce(Response.json(config));
     render(<DataStorePage />);
     expect(screen.getByText("Loading Data…")).toBeInTheDocument();
+    await screen.findByText("data-explorer-stub");
+    expect(http).toHaveBeenCalledOnce();
+    expect(useDataStoreStore.getState().enabled).toBe(config.enabled);
   });
 
-  it("renders the explorer when historical Collections are enabled", () => {
-    mockState.config = { enabled: true, maxStorageMb: 500, maxRecordsPerCollection: 100000, maxCollections: 50 };
-    mockState.enabled = true;
+  it.each(["offline", "malformed", "server error"])("recovers a failed first read with GET only (%s)", async failure => {
+    if (failure === "offline") http.mockRejectedValueOnce(new Error("offline"));
+    else http.mockResolvedValueOnce(Response.json({ enabled: true }, { status: failure === "malformed" ? 200 : 503 }));
+    http.mockResolvedValueOnce(Response.json(enabled));
     render(<DataStorePage />);
-    expect(screen.getByText("data-explorer-stub")).toBeInTheDocument();
-  });
-
-  it("still renders the explorer when historical Collections are disabled", () => {
-    // The regression this guards: the page used to replace itself with the setup
-    // wizard, which made Shared State unreachable on any install that had not
-    // enabled historical storage — despite Shared State needing no storage config.
-    mockState.config = { enabled: false, maxStorageMb: 0, maxRecordsPerCollection: 0, maxCollections: 0 };
-    mockState.enabled = false;
-    render(<DataStorePage />);
-    expect(screen.getByText("data-explorer-stub")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not load/i);
+    expect(screen.queryByText("Loading Data…")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh configuration" }));
+    await screen.findByText("data-explorer-stub");
+    expect(http.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["GET", "GET"]);
+    expect(http.mock.calls.every(([url]) => String(url).endsWith("/api/data-store/config"))).toBe(true);
   });
 });

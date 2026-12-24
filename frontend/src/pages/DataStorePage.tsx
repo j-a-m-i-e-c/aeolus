@@ -13,9 +13,10 @@ import { DataExplorer } from "./data-store/DataExplorer";
 export function DataStorePage() {
   const fetchConfig = useDataStoreStore((s) => s.fetchConfig);
   const config = useDataStoreStore((s) => s.config);
+  const read = useDataStoreStore((s) => s.configRead);
 
   useEffect(() => {
-    fetchConfig();
+    void fetchConfig();
   }, [fetchConfig]);
 
   // Config is still needed before rendering, because it decides what the
@@ -23,7 +24,14 @@ export function DataStorePage() {
   if (config === null) {
     return (
       <div className="flex items-center justify-center h-full min-h-[60vh]">
-        <div className="text-[#6B7785] text-sm animate-pulse">Loading Data…</div>
+        {read === "failed" ? (
+          <p role="alert" className="text-sm text-amber-300">
+            Could not load the storage configuration.{" "}
+            <button className="underline" onClick={() => { void fetchConfig(); }}>Refresh configuration</button>
+          </p>
+        ) : (
+          <div className="text-[#6B7785] text-sm animate-pulse">Loading Data…</div>
+        )}
       </div>
     );
   }
