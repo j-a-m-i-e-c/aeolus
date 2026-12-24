@@ -839,8 +839,14 @@ async function main(): Promise<void> {
     }
   };
 
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  const onSignal = () => {
+    shutdown().catch(err => {
+      logger.error(err, "Failed to initiate shutdown");
+      process.exit(1);
+    });
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
 }
 
 main().catch((err) => {

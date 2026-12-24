@@ -130,6 +130,23 @@ describe("ExecutionGate", () => {
   });
 
   describe("submit — drop on overflow", () => {
+    it.each(["throw", "reject"])("keeps decisions intact when observers %s", async mode => {
+      const fail = vi.fn(() => {
+        const error = new Error("observer failed");
+        if (mode === "throw") throw error;
+        return Promise.reject(error);
+      });
+      const gate = new ExecutionGate({ maxActive: 1, maxQueuePerRule: 1 }, { onDrop: fail, onSuppress: fail });
+      gate.submit(makeRequest({ coalesceKey: "k" }));
+      gate.submit(makeRequest({ deviceId: "queued" }));
+      expect(gate.submit(makeRequest({ deviceId: "queued" })).status).toBe("suppressed");
+      expect(gate.submit(makeRequest({ deviceId: "other" })).status).toBe("dropped");
+      expect(gate.submit(makeRequest({ deviceId: "last", coalesceKey: "k" })).status).toBe("dropped");
+      expect(fail).toHaveBeenCalledTimes(3);
+      await Promise.resolve();
+      expect(gate.stats()).toEqual({ activeCount: 1, queueDepths: { "rule-1": 1 } });
+    });
+
     it("drops when queue is full for a given rule", () => {
       const onDrop = vi.fn();
       const gate = new ExecutionGate({ maxActive: 1, maxQueuePerRule: 1 }, { onDrop });

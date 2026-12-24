@@ -15,7 +15,7 @@ function createMockDeps(): MetricsHistoryDeps {
     } as unknown as MetricsHistoryDeps["dataStore"],
     registry: {
       getSingleMetricAsString: vi.fn().mockResolvedValue(""),
-      getSingleMetric: vi.fn().mockResolvedValue(null),
+      getSingleMetric: vi.fn().mockReturnValue(undefined),
       getMetricsAsJSON: vi.fn().mockResolvedValue([]),
     } as unknown as MetricsHistoryDeps["registry"],
     logger: {
@@ -77,7 +77,7 @@ describe("MetricsHistoryService", () => {
       expect(deps.logger.warn).toHaveBeenCalledWith("MetricsHistoryService is already running");
     });
 
-    it("should call sampleOnce on sampling interval tick", () => {
+    it("should call sampleOnce on sampling interval tick", async () => {
       const deps = createMockDeps();
       const service = new MetricsHistoryService(deps, {
         samplingIntervalMs: 5_000,
@@ -87,11 +87,40 @@ describe("MetricsHistoryService", () => {
       const sampleSpy = vi.spyOn(service, "sampleOnce");
       service.start();
 
-      vi.advanceTimersByTime(5_000);
+      await vi.advanceTimersByTimeAsync(5_000);
       expect(sampleSpy).toHaveBeenCalledTimes(1);
 
-      vi.advanceTimersByTime(5_000);
+      await vi.advanceTimersByTimeAsync(5_000);
       expect(sampleSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it("observes a rejected timer sample and collects again on the next tick", async () => {
+      const deps = createMockDeps();
+      const service = new MetricsHistoryService(deps, { samplingIntervalMs: 5_000, aggregationIntervalMs: 60_000 });
+      service.start();
+      const failure = new Error("storage unavailable");
+      vi.mocked(deps.dataStore.isEnabled).mockImplementationOnce(() => { throw failure; });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(deps.logger.error).toHaveBeenCalledWith({ err: failure }, "Scheduled metrics sample failed");
+      expect(deps.dataStore.write).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(deps.dataStore.write).toHaveBeenCalledTimes(4);
+      await service.dispose();
+    });
+
+    it.each([0, 1])("contains aggregation failures at the interval boundary + %i ms", async offset => {
+      const deps = createMockDeps();
+      const service = new MetricsHistoryService(deps, { samplingIntervalMs: 300_000, aggregationIntervalMs: 60_000 });
+      service.start();
+      await vi.advanceTimersByTimeAsync(59_999 + offset);
+      const failure = new Error("storage unavailable");
+      vi.mocked(deps.dataStore.isEnabled).mockImplementationOnce(() => { throw failure; });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(deps.logger.error).toHaveBeenCalledWith({ err: failure }, "Scheduled metrics aggregation failed");
+      vi.mocked(deps.dataStore.query).mockClear();
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(deps.dataStore.query).toHaveBeenCalled();
+      await service.dispose();
     });
 
     it("should call aggregateOnce on aggregation interval tick", () => {
