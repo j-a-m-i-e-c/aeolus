@@ -399,6 +399,9 @@ export function ConnectorsPage() {
   const activeSetup = useRef<{ type: string; controller: AbortController } | null>(null);
   const [setupType, setSetupType] = useState<string | null>(null);
   const [savedIds, setSavedIds] = useState<Set<string>>(() => new Set());
+  // A failed or superseded list read must not re-enable an instance that
+  // was just created. Hold the type until a newer list succeeds.
+  const [awaitingList, setAwaitingList] = useState(new Map<string, number>());
   const setupVersion = useRef(0);
   const refreshVersion = useRef(0);
   useLayoutEffect(() => () => {
@@ -415,6 +418,11 @@ export function ConnectorsPage() {
   const [editValues, setEditValues] = useState<Record<string, unknown>>({});
   const [editError, setEditError] = useState<string | null>(null);
 
+  const acceptList = useCallback((list: EnabledConnector[], version: number) => {
+    setEnabled(list);
+    setAwaitingList(previous => new Map([...previous].filter(([, since]) => since >= version)));
+  }, []);
+
   const refresh = useCallback(async () => {
     // A list requested just after enabling can arrive after the post-pairing list.
     const version = ++refreshVersion.current;
@@ -425,10 +433,10 @@ export function ConnectorsPage() {
       ]);
       if (refreshVersion.current !== version) return;
       setAvailable(avail as unknown as ConnectorType[]);
-      setEnabled(en as unknown as EnabledConnector[]);
+      acceptList(en as unknown as EnabledConnector[], version);
     } catch {}
     if (refreshVersion.current === version) setLoading(false);
-  }, []);
+  }, [acceptList]);
 
   useEffect(() => { refresh(); }, [refresh]);
 
@@ -494,20 +502,33 @@ export function ConnectorsPage() {
     releaseSetup(setup.controller);
   }, [setup, refresh, releaseSetup]);
 
-  // An enable creates a new instance on every POST. Own the type from the
-  // first click through the wizard and the final status read.
+  const reserveType = (type: string, since: number) => {
+    setAwaitingList(previous => new Map(previous).set(type, since));
+  };
+
+  // No list can settle an in-flight POST. Once it succeeds, wait for a
+  // list requested after that response, even if another wizard took over.
+  const createForSetup = async (type: string) => {
+    reserveType(type, Infinity);
+    const result = await enableConnector(type, {}).catch(() => null);
+    if (result?.success && result.id) {
+      reserveType(type, refreshVersion.current);
+      return result.id;
+    }
+    setAwaitingList(previous => {
+      const next = new Map(previous);
+      next.delete(type);
+      return next;
+    });
+  };
+
   const startSetup = async (type: string, existingId?: string) => {
     const controller = beginSetup(type);
     if (!controller) return;
     let opened = false;
     try {
-      let connectorId = existingId;
-      if (!connectorId) {
-        const result = await enableConnector(type, {});
-        if (!result.success || !result.id) return;
-        connectorId = result.id;
-      }
-      if (controller.signal.aborted) return;
+      const connectorId = existingId ?? await createForSetup(type);
+      if (!connectorId || controller.signal.aborted) return;
       const steps = await fetchSetupSteps(connectorId) as unknown as SetupStep[];
       if (controller.signal.aborted || !steps.length) return;
       // Remember the save immediately, even if a different wizard replaces
@@ -515,14 +536,17 @@ export function ConnectorsPage() {
       const id = connectorId;
       setSetup({
         connectorId, steps, controller, version: ++setupVersion.current,
-        onSaved: () => setSavedIds(previous => new Set(previous).add(id)),
+        onSaved: () => {
+          reserveType(type, refreshVersion.current);
+          setSavedIds(previous => new Set(previous).add(id));
+        },
         // This is a connector list read just like Refresh. Take ownership at
         // request start so a late confirmation cannot undo a newer refresh.
         confirmConnection: async () => {
           const version = ++refreshVersion.current;
           const list = await fetchEnabledConnectors() as unknown as EnabledConnector[];
           if (controller.signal.aborted || version !== refreshVersion.current) return false;
-          setEnabled(list);
+          acceptList(list, version);
           return list.find(row => row.id === id)?.health?.status === "connected";
         },
       });
@@ -802,6 +826,8 @@ export function ConnectorsPage() {
                     </button>
                   ) : isEnabled ? (
                     <span className="text-[10px] px-2 py-0.5 rounded bg-[#22C55E]/20 text-[#22C55E]">Active</span>
+                  ) : !connType.metadata.multiInstance && awaitingList.has(connType.metadata.id) ? (
+                    <span className="text-xs text-[#9AA6B2]">Refresh to check</span>
                   ) : (
                     <button
                       onClick={() => isConfiguring ? setConfiguringType(null) : handleEnableClick(connType)}

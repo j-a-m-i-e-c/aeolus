@@ -365,3 +365,54 @@ it("a late cancellation cannot invalidate the next connector's health check", as
   expect(screen.queryByText("Setup Required")).toBeNull();
   expect(screen.getByText("connected")).toBeInTheDocument();
 });
+
+it.each(["failed", "superseded"])("protects a saved instance while the Close refresh is %s", async mode => {
+  const first = hold();
+  const retry = hold();
+  const close = hold();
+  const latest = hold();
+  api.fetchEnabledConnectors.mockResolvedValueOnce([]).mockReturnValueOnce(first.promise);
+  api.retryConnector.mockReturnValueOnce(retry.promise);
+  await open([discover, button]);
+  api.executeConnectorSetupStep.mockResolvedValueOnce({ success: true, complete: false });
+  await click("Continue");
+  expect(api.patchConnectorConfig).toHaveBeenCalledTimes(1);
+  if (mode === "failed") api.fetchEnabledConnectors.mockRejectedValueOnce(new Error("offline"));
+  else api.fetchEnabledConnectors.mockReturnValueOnce(close.promise);
+  api.fetchEnabledConnectors.mockReturnValueOnce(latest.promise);
+  await click("Close");
+  const refresh = () => act(async () => { fireEvent.click(screen.getByTitle("Refresh")); });
+  if (mode === "superseded") await refresh();
+  await retry.resolve({ success: true });
+  await first.resolve([bridge]);
+  await close.resolve([bridge]);
+  expect(screen.queryByRole("button", { name: "Enable" })).toBeNull();
+  expect(screen.getByText("Refresh to check")).toBeInTheDocument();
+  if (mode === "failed") await refresh();
+  await latest.resolve([bridge]);
+  expect(screen.getByText("connected")).toBeInTheDocument();
+  expect(screen.queryByText("Refresh to check")).toBeNull();
+  expect(api.enableConnector).toHaveBeenCalledTimes(1);
+  api.fetchEnabledConnectors.mockResolvedValueOnce([]);
+  await refresh();
+  expect(screen.getByRole("button", { name: "Enable" })).toBeInTheDocument();
+});
+
+it("keeps a pending enable owned across a replacement and an older list", async () => {
+  const pending = hold();
+  const [type] = await api.fetchAvailableConnectors();
+  const other = { ...type, metadata: { ...type.metadata, id: "other" } };
+  api.fetchAvailableConnectors.mockResolvedValue([type, other]);
+  api.enableConnector.mockReturnValueOnce(pending.promise as ReturnType<typeof api.enableConnector>);
+  api.executeConnectorSetupStep.mockResolvedValueOnce(waiting);
+  api.fetchSetupSteps.mockResolvedValue([button]);
+  await act(async () => { render(<ConnectorsPage />); });
+  await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "Enable" })[1]); });
+  await click("Enable");
+  expect(screen.queryByRole("button", { name: "Enable" })).toBeNull();
+  await pending.resolve({ success: true, id: "old" });
+  expect(screen.queryByRole("button", { name: "Enable" })).toBeNull();
+  expect(api.fetchSetupSteps).toHaveBeenCalledExactlyOnceWith("bridge");
+  await act(async () => { fireEvent.click(screen.getByTitle("Refresh")); });
+  expect(screen.getByRole("button", { name: "Enable" })).toBeInTheDocument();
+});

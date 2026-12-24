@@ -147,6 +147,8 @@ The dashboard asks the connector for setup steps and submits them through the co
 
 Pairing, saving the configuration and confirming the connection are separate steps. If Aeolus cannot confirm the save, **Retry save** reuses the pairing result while the wizard is open. After a confirmed save, **Retry connection** checks the connection again without pairing or saving again. **Close** keeps the saved configuration. The wizard closes automatically only when the selected connector reports that it is connected.
 
+If a single-instance connector shows **Refresh to check**, use **Refresh** to get the current connector list. Aeolus waits for that list before offering **Enable** again so a delayed response cannot create a second instance.
+
 ## Frontend panes
 
 A connector can provide a normal generic device experience without frontend code.
