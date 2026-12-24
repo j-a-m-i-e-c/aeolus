@@ -172,6 +172,94 @@ describe("ConnectorsPage — main", () => {
 });
 
 describe("ConnectorsPage — enable flow + ConfigForm", () => {
+  it.each(["success", "refusal"])("keeps another connector's draft after an earlier enable %s", async outcome => {
+    const second = { ...AVAILABLE[0], metadata: { ...AVAILABLE[0].metadata, id: "other", displayName: "Other" } };
+    api.fetchAvailableConnectors.mockResolvedValue([AVAILABLE[0], second]);
+    let settle!: () => void;
+    api.enableConnector.mockReturnValueOnce(new Promise((resolve, reject) => {
+      settle = () => outcome === "success" ? resolve({ success: true, id: "new" }) : reject(new Error("Previous enable failed"));
+    }));
+    render(<ConnectorsPage />);
+    const [firstButton, secondButton] = await screen.findAllByText("Enable");
+    fireEvent.click(firstButton);
+    fireEvent.click(screen.getByText("Enable Connector"));
+    fireEvent.click(secondButton);
+    fireEvent.change(screen.getByLabelText(/Host/), { target: { value: "next.invalid" } });
+    await act(async () => settle());
+    expect(screen.getByLabelText(/Host/)).toHaveValue("next.invalid");
+    expect(screen.queryByText("Previous enable failed")).not.toBeInTheDocument();
+    expect(api.enableConnector).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["offline", "malformed"])("waits for a fresh list before offering to enable again (%s)", async failure => {
+    api.fetchAvailableConnectors.mockResolvedValue([AVAILABLE[0]]);
+    render(<ConnectorsPage />);
+    fireEvent.click(await screen.findByText("Enable"));
+    if (failure === "offline") api.fetchEnabledConnectors.mockRejectedValueOnce(new Error("offline"));
+    else api.fetchEnabledConnectors.mockResolvedValueOnce([null]);
+    await act(async () => { fireEvent.click(screen.getByText("Enable Connector")); });
+    expect(screen.queryByText("Enable")).not.toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/could not refresh/i);
+    api.fetchEnabledConnectors.mockResolvedValueOnce([{ ...ENABLED[0], id: "new-1", connectorType: "mqtt" }]);
+    fireEvent.click(screen.getByTitle("Refresh"));
+    await screen.findByText("Active");
+    expect(api.enableConnector).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("locks a direct enable before a nested click reaches the API", async () => {
+    render(<ConnectorsPage />);
+    fireEvent.click((await screen.findAllByText("Enable"))[0]);
+    const submit = screen.getByText("Enable Connector");
+    api.enableConnector.mockImplementationOnce(async () => {
+      fireEvent.click(submit);
+      return { success: true, id: "new" };
+    });
+    await act(async () => { fireEvent.click(submit); });
+    expect(api.enableConnector).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not issue follow-up reads on a late enable after leaving the page", async () => {
+    let finish!: () => void;
+    api.enableConnector.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ success: true, id: "new-1" });
+    }));
+    const view = render(<ConnectorsPage />);
+    fireEvent.click((await screen.findAllByText("Enable"))[0]);
+    fireEvent.click(screen.getByText("Enable Connector"));
+    expect(screen.getByLabelText(/Host/)).toBeDisabled();
+    view.unmount();
+    await act(async () => finish());
+    expect(api.fetchEnabledConnectors).toHaveBeenCalledTimes(1);
+    expect(api.fetchAvailableConnectors).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["enable", "edit"])("keeps a submitted password out of a rejected %s alert", async action => {
+    const edit = action === "edit";
+    const request = edit ? api.patchConnectorConfig : api.enableConnector;
+    if (edit) api.fetchEnabledConnectors.mockResolvedValueOnce([{ ...ENABLED[0], connectorType: "mqtt" }]);
+    request.mockRejectedValueOnce(new Error("Credentials refused for synthetic-password"));
+    render(<ConnectorsPage />);
+    fireEvent.click((await screen.findAllByText(edit ? "Edit configuration" : "Enable"))[0]);
+    fireEvent.change(screen.getByLabelText(/Password/), { target: { value: "synthetic-password" } });
+    fireEvent.click(screen.getByText(edit ? "Save configuration" : "Enable Connector"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not confirm/i);
+    expect(document.body).not.toHaveTextContent("synthetic-password");
+    expect(screen.getByLabelText(/Password/)).toHaveValue("synthetic-password");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports an unconfirmed enable and keeps the configuration available", async () => {
+    api.enableConnector.mockResolvedValueOnce({ success: false });
+    render(<ConnectorsPage />);
+    fireEvent.click((await screen.findAllByText("Enable"))[0]);
+    fireEvent.change(screen.getByLabelText(/Host/), { target: { value: "test.invalid" } });
+    await act(async () => { fireEvent.click(screen.getByText("Enable Connector")); });
+    expect(screen.getByRole("alert")).toHaveTextContent(/could not confirm/i);
+    expect(screen.getByLabelText(/Host/)).toHaveValue("test.invalid");
+    expect(api.enableConnector).toHaveBeenCalledTimes(1);
+  });
+
   it("opens the config form, edits every field type, and enables the connector", async () => {
     render(<ConnectorsPage />);
     await screen.findByText("Connectors");
@@ -219,11 +307,44 @@ describe("ConnectorsPage — SetupWizard", () => {
     api.fetchEnabledConnectors.mockImplementation(async () => api.retryConnector.mock.calls.length
       ? [...ENABLED, { ...ENABLED[0], connectorType: "hue", id: "new-1" }]
       : ENABLED);
-    render(<ConnectorsPage />);
+    const view = render(<ConnectorsPage />);
     await screen.findByText("Connectors");
     fireEvent.click(screen.getAllByRole("button", { name: "Enable" })[1]); // hue
     await screen.findByText("Setup Required");
+    return view;
   }
+
+  it.each(["rejection", "response"])("keeps setup credentials out of a step %s", async failure => {
+    const message = "Error for synthetic-password";
+    if (failure === "rejection") api.executeConnectorSetupStep.mockRejectedValueOnce(new Error(message));
+    else api.executeConnectorSetupStep.mockResolvedValueOnce({ success: false, message });
+    await openWizard([{ id: "credentials", title: "Credentials", description: "Sign in",
+      fields: [{ id: "pass", label: "Password", type: "password" }] }]);
+    fireEvent.change(screen.getByLabelText(/Password/), { target: { value: "synthetic-password" } });
+    fireEvent.click(screen.getByText("Continue"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/step failed/i);
+    expect(document.body).not.toHaveTextContent("synthetic-password");
+    expect(api.patchConnectorConfig).not.toHaveBeenCalled();
+  });
+
+  it.each(["idle", "checking", "saving"])("drops setup when switching to read-only during %s without disabling the connector", async phase => {
+    let finish!: () => void;
+    const pending = new Promise(resolve => { finish = () => resolve({ success: true, complete: true, data: {} }); });
+    if (phase === "checking") api.executeConnectorSetupStep.mockReturnValueOnce(pending);
+    if (phase === "saving") api.patchConnectorConfig.mockReturnValueOnce(pending);
+    const view = await openWizard([{ id: "discover", title: "Discover", description: "Find bridge" }]);
+    if (phase !== "idle") await act(async () => { fireEvent.click(screen.getByText("Continue")); });
+    demoState.readOnly = true;
+    view.rerender(<ConnectorsPage />);
+    await act(async () => finish());
+    expect(screen.getByText(/Public demo · read only/)).toBeInTheDocument();
+    expect(screen.queryByText("Setup Required")).toBeNull();
+    expect(screen.queryByText("Continue")).toBeNull();
+    expect(api.executeConnectorSetupStep).toHaveBeenCalledTimes(phase === "idle" ? 0 : 1);
+    expect(api.patchConnectorConfig).toHaveBeenCalledTimes(phase === "saving" ? 1 : 0);
+    expect(api.retryConnector).not.toHaveBeenCalled();
+    expect(api.disableConnector).not.toHaveBeenCalled();
+  });
 
   it("keeps the connected instance when the list requested before pairing arrives last", async () => {
     let release!: (instances: unknown[]) => void;
@@ -353,7 +474,7 @@ describe("ConnectorsPage — editing, warnings and multiple instances", () => {
   function deferredAction() {
     let resolve!: () => void;
     let reject!: (error: Error) => void;
-    const promise = new Promise<void>((ok, fail) => { resolve = ok; reject = fail; });
+    const promise = new Promise<{ success: true }>((ok, fail) => { resolve = () => ok({ success: true }); reject = fail; });
     return { promise, resolve, reject };
   }
 
@@ -513,6 +634,19 @@ describe("ConnectorsPage — editing, warnings and multiple instances", () => {
     expect(button).toBeEnabled();
     await act(async () => { fireEvent.click(button); });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it.each(["Disable", "Retry", "Save configuration"])("keeps the controls after an unconfirmed %s", async action => {
+    api.fetchEnabledConnectors.mockResolvedValue([{ ...REMOTE, health: { status: "disconnected", lastSeen: 0 } }]);
+    const request = action === "Disable" ? api.disableConnector : action === "Retry" ? api.retryConnector : api.patchConnectorConfig;
+    request.mockResolvedValueOnce({ success: false });
+    render(<ConnectorsPage />);
+    if (action === "Save configuration") fireEvent.click(await screen.findByText("Edit configuration"));
+    const button = await screen.findByRole("button", { name: action });
+    await act(async () => { fireEvent.click(button); });
+    expect(screen.getByRole("alert")).toHaveTextContent(/could not/i);
+    expect(screen.getByRole("button", { name: action })).toBeEnabled();
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it("shows why an edit was refused and keeps the form open", async () => {

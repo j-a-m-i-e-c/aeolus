@@ -416,3 +416,72 @@ it("keeps a pending enable owned across a replacement and an older list", async 
   await act(async () => { fireEvent.click(screen.getByTitle("Refresh")); });
   expect(screen.getByRole("button", { name: "Enable" })).toBeInTheDocument();
 });
+
+it("accepts one Continue even when another click arrives before render", async () => {
+  await open([discover]);
+  api.executeConnectorSetupStep.mockImplementationOnce(async () => {
+    fireEvent.click(screen.getByText("Continue"));
+    return paired;
+  });
+  await click("Continue");
+  expect(api.executeConnectorSetupStep).toHaveBeenCalledTimes(1);
+  expect(api.patchConnectorConfig).toHaveBeenCalledTimes(1);
+  expect(api.retryConnector).toHaveBeenCalledTimes(1);
+});
+
+it.each(["Retry save", "Retry connection"])("blocks reentrant %s without repeating pairing", async label => {
+  const request = label === "Retry save" ? api.patchConnectorConfig : api.retryConnector;
+  request.mockResolvedValueOnce({ success: false }).mockImplementationOnce(async () => {
+    fireEvent.click(screen.getByText(label));
+    return { success: true };
+  });
+  await open();
+  await click(label);
+  expect(api.executeConnectorSetupStep).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText("Setup Required")).not.toBeInTheDocument();
+});
+
+it.each([{ fields: {} }, { fields: [null] }])("rejects malformed fields in a later setup step ($fields)", async ({ fields }) => {
+  api.fetchSetupSteps.mockResolvedValueOnce([discover, { id: "login", title: "Login", description: "Sign in", fields }]);
+  await open([discover]);
+  expect(screen.getByRole("alert")).toHaveTextContent(/could not load setup/i);
+  expect(screen.queryByText("Setup Required")).toBeNull();
+  expect(api.executeConnectorSetupStep).not.toHaveBeenCalled();
+});
+
+it("reports setup discovery failure and resumes a created connector without another POST", async () => {
+  api.fetchEnabledConnectors.mockResolvedValueOnce([]).mockResolvedValue([{ ...bridge, health: { status: "disconnected" }, deviceCount: 0 }]);
+  api.fetchSetupSteps.mockRejectedValueOnce(new Error("offline"));
+  await open([discover]);
+  expect(screen.getByRole("alert")).toHaveTextContent(/could not load setup/i);
+  await click("Setup");
+  expect(screen.getByText("Setup Required")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(api.enableConnector).toHaveBeenCalledTimes(1);
+});
+
+it("reports unconfirmed setup cancellation and never retries the disable", async () => {
+  api.disableConnector.mockRejectedValueOnce(new Error("private detail"));
+  await open([discover]);
+  await click("Cancel");
+  expect(screen.getByRole("alert")).toHaveTextContent(/could not confirm.*disabl/i);
+  expect(screen.queryByText(/private detail/)).not.toBeInTheDocument();
+  expect(api.disableConnector).toHaveBeenCalledTimes(1);
+});
+
+it("keeps manual Disable reachable if an unfinished connector could not be removed", async () => {
+  const failed = { ...bridge, deviceCount: 0, health: {
+    status: "disconnected", lastSeen: 0, errorMessage: "Disable did not finish. Select Disable to retry.",
+  } };
+  api.disableConnector.mockRejectedValueOnce(new Error("store unavailable"));
+  await open([discover]);
+  api.fetchEnabledConnectors.mockResolvedValueOnce([failed]);
+  await click("Cancel");
+  expect(screen.getByText(failed.health.errorMessage)).toBeInTheDocument();
+  expect(api.disableConnector).toHaveBeenCalledTimes(1);
+  await click("Disable");
+  expect(api.disableConnector).toHaveBeenNthCalledWith(2, bridge.id);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Enable" })).toBeInTheDocument();
+});
