@@ -165,5 +165,56 @@ test.describe("ADR-0026 — simultaneous clients", () => {
       await other.context.close();
     }
   });
+  test("a stale dashboard cannot combine old trigger metadata with a newer project revision", async ({ page, request }) => {
+    test.slow();
+    await ensureAdmin(page);
+    const { auth, ruleId } = await seed(request);
+    // Miss the other editor's change notification. All reads and writes use
+    // the real API, including the project read after clicking Edit.
+    await page.routeWebSocket(/\/ws(?:\?|$)/, () => {});
+    await page.goto(`/tab/${TAB_SLUG}`);
+    const edit = page.getByRole("button", { name: "Edit", exact: true });
+    await expect(edit).toBeVisible();
+
+    const url = `${API_URL}/api/automations/${ruleId}`;
+    const before = await projectRevision(request, ruleId, auth);
+    const updated = {
+      name: `Edited ${ruleId}`, triggerType: "mqtt", triggerTopic: "sensor/e2e/updated",
+      project: project("changed-before-open"),
+    };
+    const advanced = await request.put(url, { headers: withIfMatch(auth, before), data: updated });
+    expect(advanced.ok()).toBe(true);
+    try {
+      const revision = await projectRevision(request, ruleId, auth);
+      expect(revision).toBeGreaterThan(before);
+
+      await edit.click();
+      await expect(page.getByText(/automation changed while loading/i)).toBeVisible();
+      await expect(page.getByText("MQTT · sensor/e2e/updated")).toBeVisible();
+      await expect(page.getByRole("button", { name: "Save Automation", exact: true })).toHaveCount(0);
+      expect(await projectRevision(request, ruleId, auth)).toBe(revision);
+
+      await edit.click();
+      await expect(page.getByPlaceholder("Automation name")).toHaveValue(updated.name);
+      await expect(page.locator(".monaco-editor").first()).toBeVisible({ timeout: 30_000 });
+      const saved = page.waitForResponse(res => res.url() === url && res.request().method() === "PUT");
+      await page.getByRole("button", { name: "Save Automation", exact: true }).click();
+      const response = await saved;
+      expect(response.ok()).toBe(true);
+      expect(response.request().headers()["if-match"]).toBe(`"${revision}"`);
+      expect(response.request().postDataJSON()).toMatchObject(updated);
+      const stored = await request.get(`${url}/project`, { headers: auth });
+      expect(stored.ok()).toBe(true);
+      expect(await stored.json()).toMatchObject(updated.project);
+    } finally {
+      // The shared fixture is looked up by name on subsequent runs.
+      const current = await projectRevision(request, ruleId, auth);
+      const reset = await request.put(url, {
+        headers: withIfMatch(auth, current),
+        data: { name: RULE_NAME, triggerType: "mqtt", triggerTopic: "sensor/e2e/concurrency", project: project("baseline") },
+      });
+      expect(reset.ok()).toBe(true);
+    }
+  });
 
 });

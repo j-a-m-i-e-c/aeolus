@@ -41,6 +41,10 @@ A rule can use:
 
 Cron rules are managed by `CronTimerManager`. The engine creates a normal event context when the schedule fires, so scheduled and MQTT rules use the same execution pipeline.
 
+Removing or replacing a schedule invalidates any pending tick belonging to the old schedule. Actions that already started continue to run.
+
+When the MQTT client is closing, new publish attempts fail with `MQTT client not connected`. Aeolus does not automatically resend a rejected publish after reconnecting. During a graceful close MQTT.js can still receive broker acknowledgements for earlier publishes. A broker acknowledgement alone cannot confirm that a device acted.
+
 ### Shared State triggers
 
 A `shared-state` rule is woken when a durable shared value actually changes. The pattern
