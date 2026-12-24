@@ -61,11 +61,8 @@ export default defineConfig({
         // Their logic is covered by focused component/unit tests where practical,
         // with selected critical flows additionally exercised by Playwright.
         "src/components/SystemPage.tsx", // system diagnostics + Docker controls
-        "src/components/ConnectorsPage.tsx", // multi-step setup wizards
-        "src/components/DeviceDetail.tsx", // device action execution
         "src/components/TabLayout.tsx", // drag-and-drop pane layout (DnD API not in jsdom)
         "src/components/Sidebar.tsx", // nav + tab DnD (DnD API not in jsdom)
-        "src/components/panes/HueControlPane.tsx", // color picker + sliders
         "src/pages/data-store/SettingsPanel.tsx", // config forms
         "src/pages/data-store/SetupWizard.tsx", // multi-step wizard
         "src/pages/data-store/CollectionDetail.tsx", // chart + query interaction
