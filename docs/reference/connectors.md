@@ -143,7 +143,11 @@ The fallback capability map provides common actions for standard capabilities. C
 
 Connectors that require pairing can expose setup steps. Hue uses this for bridge discovery and link-button pairing. Hue local API traffic uses HTTPS. Current bridges validate against the Signify Hue Bridge CA and, when discovery supplied one, the certificate bridge ID must match. Older Bridge V2 firmware that still presents a self-signed Hue certificate uses a TLS-only identity probe before any API request is sent, then that exact certificate is pinned for the connector session. Hue API `error` objects returned inside HTTP 2xx responses are treated as command failures rather than successful dispatches.
 
-The dashboard asks the connector for step descriptors, submits each step through the connector API and closes the flow when the connector reports completion.
+The dashboard asks the connector for setup steps and submits them through the connector API. For a Hue bridge, press the link button during the 30-second pairing window. Aeolus checks automatically, with one request at a time. If the window expires, press the button again and select **Retry**.
+
+Pairing, saving the configuration and confirming the connection are separate steps. If Aeolus cannot confirm the save, **Retry save** reuses the pairing result while the wizard is open. After a confirmed save, **Retry connection** checks the connection again without pairing or saving again. **Close** keeps the saved configuration. The wizard closes automatically only when the selected connector reports that it is connected.
+
+If a single-instance connector shows **Refresh to check**, use **Refresh** to get the current connector list. Aeolus waits for that list before offering **Enable** again so a delayed response cannot create a second instance.
 
 ## Frontend panes
 

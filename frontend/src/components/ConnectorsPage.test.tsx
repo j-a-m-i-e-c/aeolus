@@ -7,7 +7,7 @@
 // types so the animated panels don't remount and detach nodes mid-assertion.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 
 const demoState = vi.hoisted(() => ({ readOnly: false }));
 vi.mock("../hooks/useReadOnlyDemo", () => ({
@@ -204,11 +204,31 @@ describe("ConnectorsPage — enable flow + ConfigForm", () => {
 describe("ConnectorsPage — SetupWizard", () => {
   async function openWizard(steps: unknown[]) {
     api.fetchSetupSteps.mockResolvedValue(steps);
+    api.fetchEnabledConnectors.mockImplementation(async () => api.retryConnector.mock.calls.length
+      ? [...ENABLED, { ...ENABLED[0], connectorType: "hue", id: "new-1" }]
+      : ENABLED);
     render(<ConnectorsPage />);
     await screen.findByText("Connectors");
     fireEvent.click(screen.getAllByRole("button", { name: "Enable" })[1]); // hue
     await screen.findByText("Setup Required");
   }
+
+  it("keeps the connected instance when the list requested before pairing arrives last", async () => {
+    let release!: (instances: unknown[]) => void;
+    const pending = new Promise<unknown[]>(resolve => { release = resolve; });
+    api.fetchEnabledConnectors.mockResolvedValueOnce(ENABLED).mockReturnValueOnce(pending);
+    api.fetchSetupSteps.mockResolvedValue([{ id: "press-button", title: "Press", description: "Press button" }]);
+    api.retryConnector.mockImplementationOnce(async () => {
+      api.fetchEnabledConnectors.mockResolvedValue([{ ...ENABLED[0], id: "new-1", connectorType: "hue", displayName: "Paired bridge" }]);
+      return { success: true };
+    });
+    render(<ConnectorsPage />);
+    await screen.findByText("Connectors");
+    fireEvent.click(screen.getAllByRole("button", { name: "Enable" })[1]);
+    expect(await screen.findByText("Paired bridge")).toBeInTheDocument();
+    await act(async () => { release(ENABLED); });
+    expect(screen.getByText("Paired bridge")).toBeInTheDocument();
+  });
 
   it("advances a multi-step wizard and completes on the final step", async () => {
     api.executeConnectorSetupStep
@@ -228,6 +248,7 @@ describe("ConnectorsPage — SetupWizard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     await waitFor(() => expect(api.patchConnectorConfig).toHaveBeenCalledWith("new-1", expect.objectContaining({ token: "t" })));
     expect(api.retryConnector).toHaveBeenCalledWith("new-1");
+    await waitFor(() => expect(screen.queryByText("Setup Required")).not.toBeInTheDocument());
   });
 
   it("lets a user override a value prefilled by an earlier discovery step", async () => {
@@ -275,6 +296,7 @@ describe("ConnectorsPage — SetupWizard", () => {
     // The effect fires an immediate poll; a completing result finishes the wizard.
     await waitFor(() => expect(api.patchConnectorConfig).toHaveBeenCalledWith("new-1", expect.objectContaining({ username: "u" })));
     expect(api.retryConnector).toHaveBeenCalledWith("new-1");
+    await waitFor(() => expect(screen.queryByText("Setup Required")).not.toBeInTheDocument());
   });
 });
 

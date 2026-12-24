@@ -195,8 +195,10 @@ describe("api-client — remaining endpoints", () => {
 
   it("executes a connector setup step with its params as the body", async () => {
     mockAuthFetch.mockResolvedValue(jsonResponse({ done: true }));
-    await executeConnectorSetupStep("c-4", "pair", { code: "1234" });
+    const { signal } = new AbortController();
+    await executeConnectorSetupStep("c-4", "pair", { code: "1234" }, signal);
     const [url, init] = mockAuthFetch.mock.calls[0];
+    expect(init?.signal).toBe(signal);
     expect(url).toBe(`${base}/api/connectors/c-4/setup/pair`);
     expect(init?.method).toBe("POST");
     expect(JSON.parse(init?.body as string)).toEqual({ code: "1234" });
