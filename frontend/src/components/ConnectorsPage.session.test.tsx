@@ -302,3 +302,26 @@ it("does not offer another setup while an existing instance is being resumed", a
   expect(api.fetchSetupSteps).toHaveBeenCalledExactlyOnceWith("bridge");
   expect(api.enableConnector).not.toHaveBeenCalled();
 });
+
+it.each([true, false])("a confirmation cannot outrank a newer refresh (refresh settled %s)", async settled => {
+  const check = hold();
+  const newer = hold();
+  const disconnected = { ...bridge, health: { status: "disconnected" }, deviceCount: 0 };
+  api.retryConnector.mockImplementationOnce(async () => {
+    api.fetchEnabledConnectors.mockReturnValueOnce(check.promise).mockReturnValueOnce(newer.promise);
+    return { success: true };
+  });
+  await open();
+  await act(async () => { fireEvent.click(screen.getByTitle("Refresh")); });
+  if (settled) await newer.resolve([disconnected]);
+  await check.resolve([bridge]);
+  if (!settled) await newer.resolve([disconnected]);
+  expect(screen.getByRole("button", { name: "Retry connection" })).toBeInTheDocument();
+  expect(screen.queryByText("connected")).toBeNull();
+  expect(api.patchConnectorConfig).toHaveBeenCalledTimes(1);
+  expect(api.retryConnector).toHaveBeenCalledTimes(1);
+  await click("Retry connection");
+  expect(screen.queryByText("Setup Required")).toBeNull();
+  expect(screen.getByText("connected")).toBeInTheDocument();
+  expect(api.patchConnectorConfig).toHaveBeenCalledTimes(1);
+});

@@ -219,17 +219,18 @@ interface SetupSession {
   controller: AbortController;
   version: number;
   onSaved: () => void;
+  confirmConnection: () => Promise<boolean>;
 }
 
 function SetupWizard({ session, onFinish }: {
   session: SetupSession;
-  onFinish: (discard: boolean, confirmed?: Record<string, unknown>[]) => void;
+  onFinish: (discard: boolean, confirmed?: boolean) => void;
 }) {
   const { steps, connectorId, controller } = session;
   const {
     currentStepIdx, stepParams, setStepParams, accumulatedConfig, phase, message, close,
     isButtonPressStep, polling, pollSeconds, executeStep,
-  } = useConnectorSetup(connectorId, steps, controller.signal, session.onSaved, onFinish);
+  } = useConnectorSetup(connectorId, steps, controller.signal, session.onSaved, session.confirmConnection, onFinish);
   const currentStep = steps[currentStepIdx];
   if (!currentStep) return null;
 
@@ -479,21 +480,14 @@ export function ConnectorsPage() {
     setSetupType(null);
   }, []);
 
-  const finishSetup = useCallback(async (discard: boolean, confirmed?: Record<string, unknown>[]) => {
+  const finishSetup = useCallback(async (discard: boolean, confirmed?: boolean) => {
     if (!setup || setup.controller.signal.aborted) return;
     setup.controller.abort();
     setSetup(null);
     if (discard) {
       try { await disableConnector(setup.connectorId); } catch {}
     }
-    if (confirmed) {
-      // Reuse the response that confirmed this connection and invalidate
-      // any list request from before pairing.
-      refreshVersion.current++;
-      setEnabled(confirmed as unknown as EnabledConnector[]);
-    } else {
-      await refresh();
-    }
+    if (!confirmed) await refresh();
     releaseSetup(setup.controller);
   }, [setup, refresh, releaseSetup]);
 
@@ -519,6 +513,15 @@ export function ConnectorsPage() {
       setSetup({
         connectorId, steps, controller, version: ++setupVersion.current,
         onSaved: () => setSavedIds(previous => new Set(previous).add(id)),
+        // This is a connector list read just like Refresh. Take ownership at
+        // request start so a late confirmation cannot undo a newer refresh.
+        confirmConnection: async () => {
+          const version = ++refreshVersion.current;
+          const list = await fetchEnabledConnectors() as unknown as EnabledConnector[];
+          if (controller.signal.aborted || version !== refreshVersion.current) return false;
+          setEnabled(list);
+          return list.find(row => row.id === id)?.health?.status === "connected";
+        },
       });
       opened = true;
     } catch {

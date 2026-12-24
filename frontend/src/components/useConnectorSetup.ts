@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  executeConnectorSetupStep, fetchEnabledConnectors, patchConnectorConfig, retryConnector,
+  executeConnectorSetupStep, patchConnectorConfig, retryConnector,
 } from "../lib/api-client";
 
 type Config = Record<string, unknown>;
@@ -71,7 +71,8 @@ function watchButton(
 
 export function useConnectorSetup(
   connectorId: string, steps: Step[], signal: AbortSignal,
-  onSaved: () => void, onFinish: (discard: boolean, confirmed?: Record<string, unknown>[]) => void,
+  onSaved: () => void, confirmConnection: () => Promise<boolean>,
+  onFinish: (discard: boolean, confirmed?: boolean) => void,
 ) {
   const [currentStepIdx, setCurrentStepIdx] = useState(0);
   const [stepParams, setStepParams] = useState<Config>({});
@@ -88,25 +89,23 @@ export function useConnectorSetup(
     if (signal.aborted) return;
     setPhase("connecting");
     setMessage("Configuration saved. Checking the connection…");
-    let confirmed: Record<string, unknown>[] | undefined;
+    let confirmed = false;
     try {
       const result = await retryConnector(connectorId);
       // Retry can acknowledge the request even if the connector failed to connect.
       if (!signal.aborted && result.success === true) {
-        const list = await fetchEnabledConnectors();
-        const instance = list.find(row => row.id === connectorId);
-        if ((instance?.health as { status?: string } | undefined)?.status === "connected") confirmed = list;
+        confirmed = await confirmConnection();
       }
     } catch {
       // Keep the saved configuration available even if health could not be read.
     }
     if (signal.aborted) return;
-    if (confirmed) onFinish(false, confirmed);
+    if (confirmed) onFinish(false, true);
     else {
       setPhase("connectionFailed");
       setMessage("Configuration saved. Could not confirm the connection. Retry the connection or close setup.");
     }
-  }, [connectorId, onFinish, signal]);
+  }, [confirmConnection, connectorId, onFinish, signal]);
 
   const save = useCallback(async (config: Config) => {
     if (signal.aborted) return;
