@@ -9,6 +9,7 @@ import logger from "./logger.js";
 import { getDatabase, closeDatabase } from "./db/database.js";
 import { eventBus, DECLARED_EVENT_OUTCOME, EVENT_DISPATCH_OUTCOME, EVENT_BROKER_COPY_FAILED, DEVICE_STATE_CHANGE, AUTOMATION_STATE_CHANGE, WS_STATE_CHANGE, MQTT_RAW_MESSAGE, AUTOMATION_FIRED, AUTOMATION_COMPLETED, DATA_STORE_WRITE, DATA_STORE_COLLECTION_DELETED, COMMAND_LIFECYCLE_TRANSITION, AUTOMATION_EVENT, SHARED_STATE_CHANGE, CONFIGURATION_INVALIDATED } from "./core/event-bus.js";
 import { DeviceRegistry } from "./core/device-registry.js";
+import { ACK_TOPIC_FILTER } from "./mqtt/command-routing.js";
 import { MqttService } from "./mqtt/mqtt-service.js";
 import { createPrivateTopicStore } from "./mqtt/private-topic-store.js";
 import { AutomationEngine } from "./automations/automation-engine.js";
@@ -195,7 +196,7 @@ async function main(): Promise<void> {
   // Single source for the acknowledgement response-topic space. The raw-publish
   // policy derives its reserved system prefix from this same value so the denied
   // namespace cannot drift from the forged-ack surface the ingestion path trusts.
-  const ackTopicFilter = "aeolus/acks/#";
+  const ackTopicFilter = ACK_TOPIC_FILTER;
 
   // Durable command history (phase-1). Sole owner of command_records /
   // command_transitions. The tracker below stays DB-free and reports transitions

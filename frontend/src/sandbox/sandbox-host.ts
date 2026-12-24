@@ -7,6 +7,7 @@
 // the broker executes on its behalf, always scoped to the frame's granted entity.
 
 import { checkCommandHistory, checkExecutionHistory } from "../lib/history-warning";
+import { devicePath } from "../lib/device-path";
 import { authFetch } from "../lib/auth-fetch";
 import { API_URL } from "../lib/env";
 import {
@@ -28,7 +29,7 @@ async function control(
   params?: Record<string, unknown>,
 ): Promise<CommandResult> {
   try {
-    const response = await authFetch(`${API_URL}/api/devices/${deviceId}/action`, {
+    const response = await authFetch(`${API_URL}${devicePath(deviceId)}/action`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ type: actionType, params }),

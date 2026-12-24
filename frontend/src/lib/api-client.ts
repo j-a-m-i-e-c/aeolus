@@ -2,6 +2,7 @@
 
 import type { CommandResult } from "../sandbox/rpc-types";
 import { checkCommandHistory } from "./history-warning";
+import { devicePath } from "./device-path";
 import { authFetch } from "./auth-fetch";
 import { API_URL } from "./env";
 import { createMutationId, rememberLocalMutation } from "./mutation-id";
@@ -34,7 +35,22 @@ export async function fetchDevices() {
 }
 
 export async function fetchDevice(id: string) {
-  return request<Record<string, unknown>>(`/api/devices/${id}`);
+  return request<Record<string, unknown>>(devicePath(id));
+}
+
+export interface MqttPreview {
+  commandTopic: string;
+  source: "device" | "telemetry" | "state-topic" | "id";
+  qos: 0 | 1 | 2;
+  sharedWithVisibleDevice: boolean;
+  examples: Array<{ action: "toggle" | "brightness" | "command"; payload: string }>;
+  acknowledgement: { responseTopic: string; filter: string; matchesFilter: boolean } | null;
+}
+
+export async function fetchMqttCommandPreview(id: string, signal: AbortSignal) {
+  return request<MqttPreview>(`${devicePath(id)}/mqtt-command-preview`, {
+    cache: "no-store", signal,
+  });
 }
 
 export async function fetchState() {
@@ -46,7 +62,7 @@ export async function fetchHealth() {
 }
 
 export async function sendAction(deviceId: string, type: string, params?: Record<string, unknown>) {
-  return request<CommandResult>(`/api/devices/${deviceId}/action`, {
+  return request<CommandResult>(`${devicePath(deviceId)}/action`, {
     method: "POST",
     body: JSON.stringify({ type, params }),
   }, checkCommandHistory);
@@ -188,11 +204,11 @@ export interface HistoryEntry {
 
 export async function fetchDeviceHistory(deviceId: string, limit?: number): Promise<HistoryEntry[]> {
   const params = limit ? `?limit=${limit}` : '';
-  return request<HistoryEntry[]>(`/api/devices/${deviceId}/history${params}`);
+  return request<HistoryEntry[]>(`${devicePath(deviceId)}/history${params}`);
 }
 
 export async function clearDeviceHistory(deviceId: string): Promise<{ success: boolean; deleted: number }> {
-  return request<{ success: boolean; deleted: number }>(`/api/devices/${deviceId}/history`, {
+  return request<{ success: boolean; deleted: number }>(`${devicePath(deviceId)}/history`, {
     method: "DELETE",
   });
 }

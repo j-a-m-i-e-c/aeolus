@@ -9,7 +9,7 @@
 // 2.8, 3.1–3.6).
 
 import { Router } from "express";
-import type { RequestHandler } from "express";
+import type { Request, RequestHandler } from "express";
 import type { DeviceRegistry } from "../../core/device-registry.js";
 import type { CommandService } from "../../automations/command-service.js";
 import { restSource } from "../../automations/command-service.js";
@@ -21,6 +21,7 @@ import { NotFoundError, ForbiddenError } from "../middleware/error-handler.js";
 import { asyncHandler } from "../middleware/async-handler.js";
 import { httpStatusForCommandResult } from "./command-status.js";
 import { validateAction } from "../middleware/validators.js";
+import { previewMqttCommand } from "./mqtt-command-preview.js";
 import { validateMqttCommandProfile } from "./mqtt-command-profile.js";
 import { requireAdmin } from "../../auth/auth-middleware.js";
 import type { PermissionLevel } from "../../auth/permission-service.js";
@@ -74,22 +75,18 @@ export function createDeviceRoutes(
 ): Router {
   const router = Router();
 
-  /**
-   * GET /api/devices — list devices. Admins see all; non-admins see only
-   * devices exposed by a tab their group can reach at >= `read`, with exposure
-   * resolved live by the Device_Exposure_Resolver.
-   */
-  router.get("/", (req, res) => {
+  // Use the same live exposure check for lists and command-topic comparisons.
+  function visibleDevices(req: Request) {
     const all = registry.getAll();
-    if (req.user?.role === "admin") {
-      res.json(all);
-      return;
-    }
-    const userId = req.user?.userId ?? "";
+    if (req.user?.role === "admin") return all;
     const readable = new Set(
-      resolver.filterByPermission(userId, "device", all.map((d) => d.id), "read"),
+      resolver.filterByPermission(req.user?.userId ?? "", "device", all.map((d) => d.id), "read"),
     );
-    res.json(all.filter((d) => readable.has(d.id)));
+    return all.filter((d) => readable.has(d.id));
+  }
+
+  router.get("/", (req, res) => {
+    res.json(visibleDevices(req));
   });
 
   /**
@@ -243,6 +240,18 @@ export function createDeviceRoutes(
     // error). A timeout is 504, a rejection 4xx, a transport failure 5xx.
     res.status(httpStatusForCommandResult(result)).json(result);
   }));
+
+  router.get("/:id/mqtt-command-preview", requireDevice("read"), (req, res, next) => {
+    const id = req.params.id as string;
+    const device = registry.getById(id);
+    if (!device) return next(new NotFoundError(`Device not found: ${id}`));
+    if (device.integration !== "mqtt") {
+      return res.status(400).json({ error: "Command preview is only available for MQTT devices" });
+    }
+    const actions = getActionCatalog(id).map((action) => action.type);
+    res.set("Cache-Control", "private, no-store");
+    return res.json(previewMqttCommand(device, visibleDevices(req), actions));
+  });
 
   /**
    * GET /api/devices/:id/mqtt-command-profile — read the generic MQTT command

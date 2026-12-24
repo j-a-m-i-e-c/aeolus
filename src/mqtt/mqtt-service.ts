@@ -2,6 +2,7 @@
 
 import mqtt, { type MqttClient, type IPublishPacket } from "mqtt";
 import type { EventEmitter } from "node:events";
+import { isAckTopic } from "./command-routing.js";
 import { parseTopic } from "./topic-parser.js";
 import { DEVICE_STATE_CHANGE, MQTT_RAW_MESSAGE, MQTT_CONNECTION_STATE, MQTT_MESSAGE_PROCESSED, MQTT_MESSAGE_PUBLISHED, AUTOMATION_EVENT, AUTOMATION_EVENT_INGEST_OVERSIZE } from "../core/event-bus.js";
 import type { NormalizedEvent } from "../core/types.js";
@@ -432,11 +433,7 @@ export class MqttService {
 
   /** True when `topic` falls within the configured ack response-topic space. */
   private isAckTopic(topic: string): boolean {
-    const filter = this.config.ackTopicFilter;
-    if (!filter) return false;
-    // Strip an MQTT multi-level wildcard suffix ("aeolus/acks/#" → "aeolus/acks/").
-    const prefix = filter.endsWith("/#") ? filter.slice(0, -1) : filter;
-    return topic === prefix || topic.startsWith(prefix);
+    return isAckTopic(topic, this.config.ackTopicFilter);
   }
 
   /** True when `topic` falls within the reserved Automation Event namespace. */

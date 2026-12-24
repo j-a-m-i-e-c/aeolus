@@ -33,6 +33,7 @@ Exact request schemas are defined under `src/api/schemas/` and tested with the r
 | `GET` | `/api/devices/:id/history` | Query state history |
 | `DELETE` | `/api/devices/:id/history` | Clear one device history |
 | `DELETE` | `/api/devices/history/all` | Clear all device history |
+| `GET` | `/api/devices/:id/mqtt-command-preview` | Inspect routing and example payloads without sending a command (requires device `read`) |
 | `GET` | `/api/devices/:id/mqtt-command-profile` | Read a generic MQTT device's command profile (requires device `read`) |
 | `PUT` | `/api/devices/:id/mqtt-command-profile` | Set/clear the profile (requires device `write`; MQTT devices only) |
 | `GET` | `/api/state` | Devices keyed by ID |
@@ -43,6 +44,45 @@ optional QoS (see [Microcontrollers](../MICROCONTROLLERS.md)). The body is
 validated and sanitized: QoS must be `0`/`1`/`2`, the acknowledgement response
 topic must be a concrete topic (no `+`/`#`), and unknown fields are dropped. A
 non-MQTT device returns `400`.
+
+### Device IDs in requests
+
+Pass the exact device ID from the registry to dashboard and SDK controls.
+If your code pre-encodes the ID before calling `control`, remove that encoding.
+The client now escapes the ID once when it builds the URL. When constructing
+a REST request yourself, encode the ID as a single path segment.
+
+| Registry ID | REST action path |
+|---|---|
+| `fan one` | `/api/devices/fan%20one/action` |
+| `fan%20one` | `/api/devices/fan%2520one/action` |
+
+The dashboard cannot address an empty ID or an ID consisting solely of `.`
+or `..` because URL parsing can remove those segments. MQTT topic names
+and command payloads are unchanged.
+
+### MQTT command preview
+
+Open the command palette with **Ctrl+K** or **Cmd+K**, select an MQTT device
+and expand **Routing and example payloads**. The preview is a snapshot.
+Use **Refresh** after changing the profile or telemetry. Opening and refreshing
+the preview both perform a read. Neither sends a command.
+
+The response includes the resolved `commandTopic`, its `source` (device,
+telemetry, state-topic or id), the publish `qos` and `sharedWithVisibleDevice`.
+The comparison covers other generic MQTT devices readable by the caller.
+Hidden devices and actual broker subscriptions are outside this check.
+A shared destination may be deliberate.
+
+The `examples` array contains example JSON strings for supported actions
+using default REST completion settings. The custom command uses the
+[extractor sketch](../MICROCONTROLLERS.md#2-receive-commands) as an example.
+The brightness example uses 50%. The device firmware determines which
+payloads it accepts. A tracked example uses `<generated>` for the correlation ID.
+
+`acknowledgement` is null when disabled. Otherwise it includes `responseTopic`,
+`filter` and `matchesFilter`. A match means the topic reaches the reply
+handler if received. It provides no evidence of delivery or physical state.
 
 ### Device action outcomes
 

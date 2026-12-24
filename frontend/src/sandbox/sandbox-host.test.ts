@@ -74,6 +74,25 @@ describe("sandbox-host deps wiring", () => {
     sandboxBroker.unregister("f1");
   });
 
+  it("uses the literal device ID from SDK control and leaves the action parameters intact", async () => {
+    const port = createFakePort();
+    const grant = { frameId: "literal", entityType: "automation" as const, entityId: "rule-1", port };
+    sandboxBroker.register(grant);
+    try {
+      const params = { payload: { label: "fan%20one" } };
+      await sandboxBroker.handleMessage(grant, {
+        channel: "aeolus-sdk", kind: "request", id: "c1", op: "control",
+        params: { deviceId: "fan%20one", actionType: "command", params },
+      });
+      expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+      expect(mockAuthFetch).toHaveBeenCalledWith("http://test:3001/api/devices/fan%2520one/action",
+        expect.objectContaining({ method: "POST", body: JSON.stringify({ type: "command", params }) }));
+      expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ ok: true, result: { success: true } }));
+    } finally {
+      sandboxBroker.unregister(grant.frameId);
+    }
+  });
+
   it("reports incomplete command and fire history without dropping the SDK receipt", async () => {
     const port = createFakePort();
     const grant = { frameId: "warning", entityType: "automation" as const, entityId: "rule-1", port };

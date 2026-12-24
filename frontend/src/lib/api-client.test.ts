@@ -79,6 +79,31 @@ describe("api-client", () => {
     expect(JSON.parse(init?.body as string)).toEqual({ type: "toggle", params: { on: true } });
   });
 
+  it.each(["fan%20one", "fan one", "relay/1?room#2", "温度+50%"])(
+    "preserves the literal ID %s on reads, actions and history operations", async (id) => {
+      mockAuthFetch.mockImplementation(async () => jsonResponse({ success: true }));
+      await fetchDevice(id);
+      await sendAction(id, "toggle");
+      await fetchDeviceHistory(id, 12);
+      await clearDeviceHistory(id);
+      const path = `/api/devices/${encodeURIComponent(id)}`;
+      expect(mockAuthFetch.mock.calls.map(([url, options]) => {
+        const { pathname, search } = new URL(String(url));
+        return [options?.method ?? "GET", pathname + search];
+      })).toEqual([
+        ["GET", path],
+        ["POST", `${path}/action`],
+        ["GET", `${path}/history?limit=12`],
+        ["DELETE", `${path}/history`],
+      ]);
+    },
+  );
+
+  it.each(["", ".", ".."])("never sends an empty or dot segment %j as a device ID", async (id) => {
+    await expect(sendAction(id, "toggle")).rejects.toThrow(/device ID/i);
+    expect(mockAuthFetch).not.toHaveBeenCalled();
+  });
+
   it("deletes an automation via DELETE", async () => {
     mockAuthFetch.mockResolvedValue(jsonResponse({ success: true }));
 

@@ -12,6 +12,7 @@
 
 import type { Logger } from "pino";
 import { randomUUID } from "node:crypto";
+import { ACK_TOPIC_BASE } from "../mqtt/command-routing.js";
 import type { MqttService } from "../mqtt/mqtt-service.js";
 import type { ConnectorManager } from "../connectors/connector-manager.js";
 import type { DeviceRegistry } from "../core/device-registry.js";
@@ -788,7 +789,7 @@ export class CommandService {
 
   /** Base response-topic space for command acknowledgements. */
   private get ackResponseTopicBase(): string {
-    return this.deps.ackResponseTopicBase ?? "aeolus/acks";
+    return this.deps.ackResponseTopicBase ?? ACK_TOPIC_BASE;
   }
 
   /**

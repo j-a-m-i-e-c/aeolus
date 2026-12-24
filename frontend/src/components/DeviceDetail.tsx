@@ -1,5 +1,6 @@
 // frontend/src/components/DeviceDetail.tsx — Expanded device detail view
 
+import { MqttCommandPreview } from "./MqttCommandPreview";
 import { RemoteReading } from "./RemoteReading";
 import { motion } from "framer-motion";
 import { X, Lightbulb, Thermometer, ToggleLeft, Wind, Clock } from "lucide-react";
@@ -101,6 +102,10 @@ export function DeviceDetail({ deviceId, onClose }: DeviceDetailProps) {
             ))}
           </div>
         </div>
+
+        {device.integration === "mqtt" && (
+          <MqttCommandPreview key={device.id} deviceId={device.id} />
+        )}
 
         {/* Controls */}
         {(showToggle || showBrightness) && (
