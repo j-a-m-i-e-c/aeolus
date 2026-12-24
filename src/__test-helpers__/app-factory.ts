@@ -14,8 +14,9 @@ import { createAuthRoutes } from "../api/routes/auth.routes.js";
 import { createHealthRoutes } from "../api/routes/health.routes.js";
 import { createDeviceRoutes } from "../api/routes/device.routes.js";
 import { createStateRoutes } from "../api/routes/state.routes.js";
-import { createAutomationRoutes, registerUiRule } from "../api/routes/automation.routes.js";
-import { createActivationService, type EmissionEligibility, type EmittingRun } from "../project-deployments/activation-service.js";
+import { createAutomationRoutes } from "../api/routes/automation.routes.js";
+import { createStoredRuleActivation } from "../automations/stored-rule-registration.js";
+import type { EmissionEligibility, EmittingRun } from "../project-deployments/activation-service.js";
 import { AutomationEventService } from "../automations/automation-event-service.js";
 import { createAutomationPackageRoutes, createProjectPackageRoutes } from "../api/routes/project-package.routes.js";
 import { createRoleBindings } from "../project-package/role-bindings.js";
@@ -267,10 +268,7 @@ export function createTestApp(
   const hasDeployments = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_deployments'").get() !== undefined;
   const deployments = hasDeployments ? createDeploymentStore(db, { limits: options?.deploymentLimits }) : undefined;
   // The one activation authority (F2-D2), shared by every route, as in src/index.ts.
-  const activation = createActivationService({
-    db, engine, deployments,
-    register: (row, generation, extras) => registerUiRule(engine, registry, commandService, row as Parameters<typeof registerUiRule>[3], conditionRegistry, generation, extras),
-  });
+  const activation = createStoredRuleActivation({ db, engine, deployments, commandService, conditionRegistry });
   app.use("/api/automations", createAutomationPackageRoutes({ db, requireAutomation, roleBindings, scopeOf: (id) => automationScopeResolver.resolve(id), devices: () => registry.getAll(), activation, publicDemo: options?.publicDemo }));
   if (deployments) app.use("/api/automations", createDeploymentRoutes({ db, deployments, requireAutomation, roleBindings, activation, publicDemo: options?.publicDemo }));
   // Event subscriptions (F3-E2), on databases with migration 029.

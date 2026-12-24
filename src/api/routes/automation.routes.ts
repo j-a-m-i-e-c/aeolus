@@ -7,18 +7,18 @@ import { demoWriteRateLimiter, demoFireRateLimiter } from "../middleware/rate-li
 import type { Database as DatabaseType } from "better-sqlite3";
 import type { AutomationEngine } from "../../automations/automation-engine.js";
 import type { DeviceRegistry } from "../../core/device-registry.js";
-import type { CommandService, ActionDescriptor } from "../../automations/command-service.js";
+import type { CommandService } from "../../automations/command-service.js";
 import type { ExecutionLog } from "../../automations/execution-log.js";
 import type { CommandHistoryStore } from "../../automations/command-history-store.js";
-import type { AutomationTriggerType, EventContext, NormalizedEvent, Rule } from "../../core/types.js";
+import type { EventContext, NormalizedEvent } from "../../core/types.js";
 import { AUTOMATION_TRIGGER_TYPES } from "../../core/types.js";
 import { validateSharedStatePattern } from "../../shared-state/shared-state-limits.js";
 import type { ConditionRegistry } from "../../automations/condition-registry.js";
 import { transpileUi } from "../../automations/transpiler.js";
-import type { EventContracts } from "../../automations/event-contracts.js";
+import { createStoredRuleActivation, type StoredRule } from "../../automations/stored-rule-registration.js";
 import { compileAutomationProject, readAutomationProject, saveAutomationProject, AutomationProjectCompileError, type AutomationProject, type CompiledAutomationProject } from "../../automations/automation-project.js";
 import type { DeploymentStore } from "../../project-deployments/deployment-store.js";
-import { createActivationService, RestoreInProgressError, type ActivationService } from "../../project-deployments/activation-service.js";
+import { RestoreInProgressError, type ActivationService } from "../../project-deployments/activation-service.js";
 import type { RoleBindings } from "../../project-package/role-bindings.js";
 import { buildSnippetCatalog } from "../../automations/snippet-catalog.js";
 import { isValidCron } from "../../automations/cron-utils.js";
@@ -40,29 +40,8 @@ import { deletionReductions } from "../../event-subscriptions/event-authority.js
 import { withEventReduction } from "../../event-subscriptions/subscription-store.js";
 import { NO_REEVALUATION, planEventReductions, withDeploymentReevaluation } from "../../event-subscriptions/re-evaluation.js";
 
-interface StoredRule {
-  id: string;
-  name: string;
-  trigger_topic: string;
-  condition_type: string | null;
-  condition_value: string | null;
-  action_type: string;
-  action_target: string;
-  action_params: string;
-  rule_type: "form" | "script";
-  script_source: string | null;
-  compiled_js: string | null;
-  structured_metadata: string | null;
-  ui_source: string | null;
-  compiled_ui: string | null;
-  trigger_type: string | null;
-  cron_expression: string | null;
-  authored_unrestricted: number;
-  owner_tab_id: string | null;
-  enabled: number;
-  created_at: number;
-  revision: number;
-}
+// Keep the historical route imports working for existing callers.
+export { registerUiRule, loadUiRules } from "../../automations/stored-rule-registration.js";
 
 /**
  * PATCH-style field merge: undefined (omitted) preserves the existing value;
@@ -79,7 +58,7 @@ function preserveOrReplace<T>(incoming: T | null | undefined, current: T | null)
 export function createAutomationRoutes(
   engine: AutomationEngine,
   db: DatabaseType,
-  registry: DeviceRegistry,
+  _registry: DeviceRegistry,
   commandService: CommandService,
   executionLog: ExecutionLog,
   sandboxTypesPath: string,
@@ -104,9 +83,8 @@ export function createAutomationRoutes(
   activationService?: ActivationService,
 ): Router {
   const router = Router();
-  const activation: ActivationService = activationService ?? createActivationService({
-    db, engine, deployments,
-    register: (row, generation, extras) => registerUiRule(engine, registry, commandService, row as StoredRule, conditionRegistry, generation, extras),
+  const activation = activationService ?? createStoredRuleActivation({
+    db, engine, deployments, commandService, conditionRegistry,
   });
 
   /** True when the requesting user may read the automation without a resource check. */
@@ -1070,99 +1048,4 @@ export function insertScriptAutomation(db: DatabaseType, input: NewScriptAutomat
     authored_unrestricted: input.authoredUnrestricted, owner_tab_id: input.ownerTabId,
     enabled, created_at: input.now, revision: 1,
   };
-}
-
-/** Convert a stored UI rule into a live automation rule and register it */
-export function registerUiRule(
-  engine: AutomationEngine,
-  registry: DeviceRegistry,
-  commandService: CommandService,
-  stored: StoredRule,
-  conditionRegistry?: ConditionRegistry,
-  deploymentGeneration?: number,
-  extras?: { eventContracts?: EventContracts | null; activationId?: number },
-): void {
-  const eventContracts = extras?.eventContracts;
-  const activation = extras?.activationId !== undefined ? { activationId: extras.activationId } : {};
-  // If trigger_topic is empty, the rule is manual-only — still register it
-  // so it's accessible via getRule() for the /fire endpoint, but it will
-  // never match any incoming event topic (empty string won't match).
-  const effectiveTopic = stored.trigger_topic || "";
-
-  // Determine trigger type and cron expression
-  const triggerType = (stored.trigger_type as AutomationTriggerType) || "mqtt";
-  const cronExpression = stored.cron_expression || undefined;
-
-  // Build condition via the registry (falls back to undefined if type/value are null or unregistered)
-  const condition = conditionRegistry
-    ? conditionRegistry.buildCondition(stored.condition_type, stored.condition_value)
-    : undefined;
-
-  if (stored.rule_type === "script" && stored.compiled_js) {
-    // Script rule — action runs compiled JS through the Sandbox
-    const compiledJs = stored.compiled_js;
-    const action = async (_context: EventContext) => {
-      // Sandbox execution is handled by AutomationEngine in task 8.1
-      logger.info({ ruleId: stored.id, name: stored.name }, "Script rule triggered (sandbox dispatch pending engine wiring)");
-    };
-
-    // Register with compiled_js attached so AutomationEngine can detect script rules
-    const rule: Rule = {
-      id: stored.id,
-      topic: effectiveTopic,
-      name: stored.name,
-      condition,
-      action,
-      compiled_js: compiledJs,
-      triggerType,
-      cronExpression,
-      ...(deploymentGeneration !== undefined ? { deploymentGeneration } : {}),
-      ...(eventContracts ? { eventContracts } : {}),
-      ...activation,
-    };
-    engine.register(rule);
-  } else {
-    // Form rule — dispatch through CommandService without a requested tier, so the
-    // boundary resolves the highest tier the TARGET DEVICE can actually prove.
-    const params = JSON.parse(stored.action_params);
-    const action = async (_context: EventContext) => {
-      const descriptor: ActionDescriptor = {
-        type: stored.action_type,
-        target: stored.action_target,
-        params,
-      };
-      return commandService.execute(descriptor, stored.id);
-    };
-
-    engine.register({
-      id: stored.id,
-      topic: effectiveTopic,
-      name: stored.name,
-      condition,
-      action,
-      triggerType,
-      cronExpression,
-    });
-  }
-}
-
-/**
- * Startup: register every enabled automation from its verified active deployment
- * (F2-D2). Fires nothing and replays nothing. Pass `activation` to share runtime status
- * with the routes; otherwise one is built for this engine.
- */
-export function loadUiRules(
-  engine: AutomationEngine,
-  db: DatabaseType,
-  registry: DeviceRegistry,
-  commandService: CommandService,
-  conditionRegistry?: ConditionRegistry,
-  deployments?: Pick<DeploymentStore, "capture">,
-  activation?: ActivationService,
-): void {
-  const service = activation ?? createActivationService({
-    db, engine, deployments,
-    register: (row, generation, extras) => registerUiRule(engine, registry, commandService, row as StoredRule, conditionRegistry, generation, extras),
-  });
-  service.startup();
 }
