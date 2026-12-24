@@ -81,11 +81,13 @@ Add or update an [ADR](docs/adr/README.md) when changing a security boundary, de
 - Test files live next to source: `device-registry.test.ts`
 - Property-based tests use fast-check
 
-Run `make verify` for type checks, lint and coverage. Backend runtime code and Playwright use type-aware ESLint checks for unhandled promises, async callbacks in synchronous slots and awaiting non-promises. Give each asynchronous operation a caller that awaits it or handles its failure. A timer or event listener must account for its own errors.
+Run `make verify` for type checks, lint and coverage. Type-aware ESLint rules check backend code, dashboard code and Playwright tests for unhandled promises, async callbacks in synchronous slots and awaiting non-promises. Give each asynchronous operation a caller that awaits it or handles its failure. A timer or event listener must account for its own errors.
 
-Run `npm run lint:dashboard-async` from the repository root to review the same promise checks in dashboard application code. This optional report uses the frontend TypeScript project and shows existing findings as warnings. The standard lint gate still allows zero warnings. To check a specific file strictly, run `npx eslint --config eslint.dashboard.config.js --max-warnings 0 frontend/src/lib/auth-fetch.ts`.
+Install dependencies in both the repository root and `frontend` before linting so TypeScript can resolve the dashboard libraries. Run `npm run lint:dashboard-async` from the root to check dashboard application code alone, or `npx eslint --max-warnings 0 frontend/src/lib/auth-fetch.ts` for one file. These use the same promise rules as the repository lint gate.
 
 For event handlers, check what happens when the operation rejects, the user changes views or the server accepts a write and the reply is lost. Test that a stale response cannot overwrite a newer edit or trigger a second write. Use `void` only when the called code already handles rejection.
+
+Pull requests and release tags share a focused Chromium suite. With the disposable stack running, execute `bash scripts/e2e/verify-dashboard.sh` to run it once without retries. Add new critical browser cases to that script only when the extra runtime is justified.
 
 Use `make verify-all` with Docker for the separate broker-backed integration suite. Run `make e2e` against the disposable stack for browser journeys. The full suite changes fixtures, including layout, automations and metrics history. It refuses a backend that lacks the disposable test marker.
 
