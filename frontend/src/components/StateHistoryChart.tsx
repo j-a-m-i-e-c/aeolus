@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { HistoryEntry } from "../lib/api-client";
-import { detectNumericFields } from "../lib/series";
+import { detectNumericFields, measurementFraction, measurementTicks } from "../lib/series";
 
 // ── Aeolus palette ──
 const SERIES_COLORS = ["#3BA4FF", "#5CE1E6", "#22C55E", "#F59E0B"];
@@ -29,40 +29,6 @@ interface TooltipData {
   y: number;
   values: { field: string; value: number; color: string }[];
   timestamp: number;
-}
-
-/** Compute nice round tick values for a given data range */
-function niceScale(min: number, max: number, targetTicks: number = 5): number[] {
-  if (min === max) {
-    const padding = Math.max(1, Math.abs(min) * Number.EPSILON);
-    return [min - padding, min, min + padding].filter(Number.isFinite);
-  }
-
-  const range = max - min;
-  const roughStep = range / (targetTicks - 1);
-  const magnitude = Math.pow(10, Math.floor(Math.log10(roughStep)));
-  const residual = roughStep / magnitude;
-
-  let niceStep: number;
-  if (residual <= 1.5) niceStep = magnitude;
-  else if (residual <= 3) niceStep = 2 * magnitude;
-  else if (residual <= 7) niceStep = 5 * magnitude;
-  else niceStep = 10 * magnitude;
-
-  const niceMin = Math.floor(min / niceStep) * niceStep;
-  const niceMax = Math.ceil(max / niceStep) * niceStep;
-
-  // At large offsets adding a small step can leave a float unchanged.
-  // Iterate by index and use the actual endpoints if rounding loses precision.
-  const count = Math.round((niceMax - niceMin) / niceStep) + 1;
-  if (!Number.isFinite(count) || count < 2 || count > 2 * targetTicks) return [min, max];
-  const ticks: number[] = [];
-  for (let i = 0; i < count; i++) {
-    const tick = parseFloat((niceMin + i * niceStep).toPrecision(12));
-    if (i > 0 && tick <= ticks[i - 1]) return [min, max];
-    ticks.push(tick);
-  }
-  return ticks;
 }
 
 /** Format a timestamp as relative time (e.g. "5m ago") or absolute HH:MM */
@@ -198,7 +164,7 @@ export function StateHistoryChart({ data, fields, bounds, height = 280 }: StateH
 
     const dataYMin = allValues.length > 0 ? Math.min(...allValues) : 0;
     const dataYMax = allValues.length > 0 ? Math.max(...allValues) : 100;
-    const ticks = niceScale(dataYMin, dataYMax);
+    const ticks = measurementTicks(dataYMin, dataYMax);
 
     return {
       xMin: bounds?.from ?? (allTimes.length > 0 ? Math.min(...allTimes) : 0),
@@ -221,14 +187,7 @@ export function StateHistoryChart({ data, fields, bounds, height = 280 }: StateH
   );
 
   const mapY = useCallback(
-    (val: number) => {
-      if (yMax === yMin) return PADDING.top + chartH / 2;
-      const span = yMax - yMin;
-      const fraction = Number.isFinite(span)
-        ? (val - yMin) / span
-        : (val / 2 - yMin / 2) / (yMax / 2 - yMin / 2);
-      return PADDING.top + chartH - fraction * chartH;
-    },
+    (val: number) => PADDING.top + chartH - measurementFraction(val, yMin, yMax) * chartH,
     [yMin, yMax, chartH],
   );
 

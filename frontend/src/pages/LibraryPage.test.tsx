@@ -448,7 +448,8 @@ describe("LibraryPage", () => {
     expect(screen.queryByText("Review and enable…")).toBeNull();
     expect(screen.queryByText(/raw transport detail/)).toBeNull();
     fireEvent.click(button("Prepare another installation"));
-    expect(button(install)).toBeEnabled();
+    expect(await screen.findByRole("button", { name: install })).toBeEnabled();
+    expect(screen.queryByText(/Could not confirm installation/)).toBeNull();
     expect(api.installLibraryEntry).toHaveBeenCalledOnce();
   });
 });

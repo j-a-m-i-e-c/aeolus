@@ -1,6 +1,6 @@
 // Execution history is high-volume diagnostic data with configurable retention.
 // Command evidence is retained indefinitely; there is deliberately no UI to prune it.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { AlertTriangle, Check, History } from "lucide-react";
 import { authFetch } from "../../lib/auth-fetch";
 import { useReadOnlyDemo } from "../../hooks/useReadOnlyDemo";
@@ -26,7 +26,9 @@ export function HistoryRetentionCard() {
   const [saved, setSaved] = useState<Days | undefined>(undefined);
   const [days, setDays] = useState("7");
   const [forever, setForever] = useState(false);
-  const [confirming, setConfirming] = useState(false);
+  const warningId = useId();
+  const [confirmation, setConfirmation] = useState<"idle" | "open" | "cancelled">("idle");
+  const confirming = confirmation === "open";
   const [status, setStatus] = useState<Status>({ kind: "loading" });
   const pending = useRef<AbortController | null>(null);
 
@@ -38,7 +40,7 @@ export function HistoryRetentionCard() {
     pending.current = controller;
     const { signal } = controller;
     const write = typeof intent === "object";
-    setConfirming(false);
+    setConfirmation("idle");
     setStatus({ kind: write ? "saving" : "loading" });
 
     const failure: Status = { kind: "reload", message: write
@@ -114,12 +116,12 @@ export function HistoryRetentionCard() {
     if (locked || pending.current) return;
     if (typeof value === "string") setDays(value);
     else setForever(value);
-    setConfirming(false);
+    setConfirmation("idle");
     setStatus({ kind: "ready" });
   };
   const save = () => {
     if (!canSave || pending.current) return;
-    if (shortens && !confirming) { setConfirming(true); return; }
+    if (shortens && !confirming) { setConfirmation("open"); return; }
     void request({ executionHistoryDays: next, expectedExecutionHistoryDays: saved });
   };
   return <div className="bg-surface border border-[#2A3441] rounded-xl p-4 space-y-4">
@@ -146,16 +148,16 @@ export function HistoryRetentionCard() {
     </div>
     {confirming && canSave && <div className="bg-[#F59E0B]/5 border border-[#F59E0B]/20 rounded-lg p-3 flex items-start gap-2">
       <AlertTriangle size={14} className="text-[#F59E0B] mt-0.5 shrink-0" />
-      <div className="space-y-2"><p className="text-xs text-[#E6EDF3]">
+      <div className="space-y-2"><p id={warningId} className="text-xs text-[#E6EDF3]">
         Saving immediately removes execution logs older than {next} day{next === 1 ? "" : "s"}. This cannot be undone. Command evidence is not deleted.
       </p><div className="flex items-center gap-2">
-        <button type="button" onClick={save} className="bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/30 rounded-lg px-3 py-1.5 text-xs font-medium">Delete older logs and save</button>
-        <button type="button" onClick={() => setConfirming(false)} className="text-xs text-[#9AA6B2] border border-[#2A3441] rounded-lg px-3 py-1.5">Cancel</button>
+        <button type="button" aria-describedby={warningId} onClick={save} className="bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/30 rounded-lg px-3 py-1.5 text-xs font-medium">Delete older logs and save</button>
+        <button type="button" autoFocus aria-describedby={warningId} onClick={() => setConfirmation("cancelled")} className="text-xs text-[#9AA6B2] border border-[#2A3441] rounded-lg px-3 py-1.5">Cancel</button>
       </div></div>
     </div>}
     {alert}
     {(!confirming || !canSave) && <div className="flex items-center gap-3">
-      <button type="button" onClick={save} disabled={!canSave}
+      <button type="button" autoFocus={confirmation === "cancelled"} onClick={save} disabled={!canSave}
         className="flex items-center gap-1.5 bg-primary hover:bg-primary/90 text-white rounded-lg px-4 py-2 text-xs font-medium disabled:opacity-50">
         <Check size={14} />{readOnly ? "Demo preview · not saved" : "Save"}
       </button>
