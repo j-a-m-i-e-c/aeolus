@@ -68,11 +68,12 @@ function AuthenticatedApp() {
   const fetchPermissions = usePermissionsStore((s) => s.fetchPermissions);
   const permissionsLoaded = usePermissionsStore((s) => s.loaded);
   const authUser = useAuthStore((s) => s.user);
+  const accountChanged = useAuthStore((s) => s.accountChanged);
   const connectionInterrupted = useAuthStore((s) => s.connectionInterrupted);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
 
-  useEffect(() => { initialize(); }, [initialize]);
-  useEffect(() => { fetchPermissions(); }, [fetchPermissions]);
+  useEffect(() => { void initialize(); }, [initialize]);
+  useEffect(() => { void fetchPermissions(); }, [fetchPermissions]);
 
   useEffect(() => {
     let active = true;
@@ -106,6 +107,10 @@ function AuthenticatedApp() {
 
   return (
     <Layout>
+      {accountChanged && <div role="alert" className="mx-4 mt-2 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+        The account in this browser has changed. Save a local copy of your work before reloading to use the new account.
+        Signing out here also signs out the current browser session.
+      </div>}
       {connectionInterrupted && <div role="status" className="mx-4 mt-2 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
         Aeolus connection interrupted. Your session and local editor remain available; server saves may fail until connectivity returns.
       </div>}

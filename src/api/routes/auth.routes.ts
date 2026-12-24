@@ -182,7 +182,7 @@ export function createAuthRoutes(): Router {
       res.status(401).json({ error: "No refresh token provided" });
       return;
     }
-    const accessToken = authService.refresh(refreshToken, req.body?.active === true);
+    const accessToken = authService.refresh(refreshToken, req.body?.active === true, req.body?.expectedUserId);
     res.json({ accessToken });
   }));
 

@@ -130,6 +130,28 @@ afterEach(() => {
   removeInstallation(inst);
 });
 
+it("a stale dashboard cannot refresh or extend a different user's cookie", async () => {
+  const { refreshToken: cookie } = await authService.login("bob", PASSWORDS.bob);
+  const activity = () => current.db.prepare("SELECT last_activity_at FROM refresh_tokens WHERE user_id = 'u-bob'").pluck().get();
+  const previous = Date.now() - 60_000;
+  current.db.prepare("UPDATE refresh_tokens SET last_activity_at = ? WHERE user_id = 'u-bob'").run(previous);
+  const refresh = (expectedUserId?: string) => http("POST", "/api/auth/refresh", {
+    cookie, body: { active: true, expectedUserId },
+  });
+
+  const rejected = await refresh("u-alice");
+  expect(rejected.status).toBe(409);
+  expect(rejected.body.details).toEqual({ reason: "refresh-account-changed" });
+  expect(rejected.body).not.toHaveProperty("accessToken");
+  expect(activity()).toBe(previous);
+  expect((await refresh("u-bob")).status).toBe(200);
+  expect(activity()).toBeGreaterThan(previous);
+  expect((await refresh()).status).toBe(200);
+
+  authService.logout(cookie);
+  expect((await refresh("u-alice")).status).toBe(401);
+});
+
 describe("a restored database cannot bring back dashboard authority", () => {
   it("a deleted admin cannot sign in with the restored account", async () => {
     expect(await canLogIn("alice", PASSWORDS.alice)).toBe(true);
