@@ -2,11 +2,6 @@
 
 export { createTestDatabase } from "./database-factory.js";
 export { createTestDataStore } from "./data-store-factory.js";
-export {
-  createMockMqttClient,
-  type MockMqttClient,
-  type PublishedMessage,
-} from "./mock-mqtt.js";
 export { createTestApp, createAuthToken } from "./app-factory.js";
 export {
   createTestAutomationEngine,

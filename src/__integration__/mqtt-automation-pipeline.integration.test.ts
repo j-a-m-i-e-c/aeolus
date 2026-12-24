@@ -4,26 +4,30 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import {
-  createMockMqttClient,
   createTestAutomationEngine,
   cleanup,
-  type MockMqttClient,
   type TestAutomationEngine,
 } from "../__test-helpers__/index.js";
+import { connectTestMqtt, type TestMqtt } from "../__test-helpers__/mock-mqtt.js";
 import type { Rule, EventContext } from "../core/types.js";
 
 describe("MQTT-to-Automation Pipeline Integration", () => {
   let eventBus: EventEmitter;
-  let mqttClient: MockMqttClient;
+  let mqttClient: TestMqtt;
   let automation: TestAutomationEngine;
 
-  beforeEach(() => {
+  async function waitForCompletion(ruleId: string) {
+    await expect(automation.engine.waitForIdle(ruleId, 1000)).resolves.toMatchObject({ idle: true });
+  }
+
+  beforeEach(async () => {
     eventBus = new EventEmitter();
-    mqttClient = createMockMqttClient(eventBus);
+    mqttClient = await connectTestMqtt(eventBus);
     automation = createTestAutomationEngine(eventBus);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await mqttClient.disconnect();
     cleanup({ engines: [automation.engine] });
   });
 
@@ -45,6 +49,7 @@ describe("MQTT-to-Automation Pipeline Integration", () => {
         expect.objectContaining({
           topic: "sensor/living-room",
           deviceId: "sensor-living-room",
+          meta: expect.objectContaining({ source: { kind: "mqtt-device", id: "sensor-living-room" } }),
           state: { temperature: 25 },
         }),
       );
@@ -91,9 +96,7 @@ describe("MQTT-to-Automation Pipeline Integration", () => {
       automation.engine.register(rule);
       mqttClient.simulateMessage("sensor/garage", JSON.stringify({ open: true }));
 
-      // Recording is performed by the Execution_Owner after the (async) execution
-      // resolves, so allow a microtask/timer tick before asserting.
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await waitForCompletion(rule.id);
 
       const entries = automation.executionLog.getByRuleId("rule-logged");
       expect(entries).toHaveLength(1);
@@ -103,6 +106,19 @@ describe("MQTT-to-Automation Pipeline Integration", () => {
   });
 
   describe("Requirement 4.2: Non-matching message results in no action", () => {
+    it("keeps control messages out of wildcard rules but admits the next state", () => {
+      const action = vi.fn();
+      automation.engine.register({ id: "valve", name: "Valve", topic: "valve/+", action });
+
+      mqttClient.simulateMessage("valve/command", '{"open":true}');
+      mqttClient.simulateMessage("valve/heartbeat", "online");
+      expect(action).not.toHaveBeenCalled();
+
+      mqttClient.simulateMessage("valve/state", '{"open":false}');
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(action).toHaveBeenCalledWith(expect.objectContaining({ topic: "valve/state", state: { open: false } }));
+    });
+
     it("does not execute action when message topic does not match any rule", () => {
       const actionFn = vi.fn();
       const rule: Rule = {
@@ -202,7 +218,7 @@ describe("MQTT-to-Automation Pipeline Integration", () => {
   });
 
   describe("Requirement 4.4: Action failure is logged without crashing", () => {
-    it("logs failure and continues when synchronous action throws", () => {
+    it("logs failure and continues when synchronous action throws", async () => {
       const rule: Rule = {
         id: "rule-throws",
         name: "Failing Rule",
@@ -219,9 +235,10 @@ describe("MQTT-to-Automation Pipeline Integration", () => {
         mqttClient.simulateMessage("sensor/bathroom", JSON.stringify({ humidity: 90 }));
       }).not.toThrow();
 
-      // The execution log should not record the entry since the error is caught
-      // at the evaluate level (before recordExecution for sync throws)
-      // But subsequent messages should still be processed
+      await waitForCompletion(rule.id);
+      expect(automation.executionLog.getByRuleId(rule.id)).toMatchObject([
+        { success: false, failureReason: "Action failed: device unreachable" },
+      ]);
       const secondAction = vi.fn();
       const rule2: Rule = {
         id: "rule-after-failure",
@@ -248,8 +265,7 @@ describe("MQTT-to-Automation Pipeline Integration", () => {
       automation.engine.register(rule);
       mqttClient.simulateMessage("sensor/kitchen", JSON.stringify({ smoke: true }));
 
-      // Wait for the async rejection to be handled
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await waitForCompletion(rule.id);
 
       const entries = automation.executionLog.getByRuleId("rule-async-fail");
       expect(entries).toHaveLength(1);
@@ -347,8 +363,9 @@ describe("MQTT-to-Automation Pipeline Integration", () => {
 
       mqttClient.simulateMessage("switch/main", JSON.stringify({ state: "on" }));
 
-      // Recording happens after each (async) execution resolves.
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      for (const rule of rules) {
+        await waitForCompletion(rule.id);
+      }
 
       const allEntries = automation.executionLog.list();
       expect(allEntries).toHaveLength(2);
