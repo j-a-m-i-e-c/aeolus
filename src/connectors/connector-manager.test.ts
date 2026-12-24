@@ -2,7 +2,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { EventEmitter } from "node:events";
-import { ConnectorManager } from "./connector-manager.js";
+import { ConnectorClosingError, ConnectorManager } from "./connector-manager.js";
 import { CommandService } from "../automations/command-service.js";
 import { ConditionRegistry } from "../automations/condition-registry.js";
 import { MqttService } from "../mqtt/mqtt-service.js";
@@ -61,6 +61,7 @@ function createMockDeviceRegistry() {
   return {
     getAll: vi.fn().mockReturnValue([]),
     getById: vi.fn().mockReturnValue(null),
+    getRegistration: vi.fn().mockReturnValue(Symbol()),
     remove: vi.fn(),
   };
 }
@@ -190,8 +191,51 @@ describe("ConnectorManager", () => {
         expect(removeHandler).toHaveBeenCalledExactlyOnceWith("custom_action");
         expect(removeCondition).toHaveBeenCalledExactlyOnceWith("custom_condition");
       }
-      return { first, checkSibling };
+      return { first, sibling, checkSibling };
     }
+
+    it.each([true, false])("waits for an in-flight reconnect before closing once (connect success %s)", async success => {
+      const { first, sibling } = await enableSiblings();
+      mockConnector.connect.mockClear();
+      mockConnector.discoverDevices.mockClear();
+      let settle!: () => void;
+      mockConnector.connect.mockReturnValue(new Promise<void>((resolve, reject) => {
+        settle = () => success ? resolve() : reject(new Error("offline"));
+      }));
+      const retries = Promise.allSettled([manager.retry(first), manager.retry(first)]);
+      const retriesSettled = vi.fn();
+      void retries.then(retriesSettled);
+      await vi.advanceTimersByTimeAsync(0);
+      const disable = manager.disable(first);
+      const shutdown = manager.disposeAll();
+      await vi.advanceTimersByTimeAsync(0);
+      const early = {
+        disconnects: mockConnector.disconnect.mock.calls.length,
+        writes: mockStore.disable.mock.calls.length,
+        siblingClosed: sibling.dispose.mock.calls.length,
+        retriesSettled: retriesSettled.mock.calls.length,
+      };
+      settle();
+      await Promise.all([disable, shutdown]);
+      expect(early).toEqual({ disconnects: 0, writes: 0, siblingClosed: 1, retriesSettled: 1 });
+      expect(await retries).toEqual(Array(2).fill({ status: "rejected", reason: expect.any(ConnectorClosingError) }));
+      expect(mockConnector.connect).toHaveBeenCalledTimes(1);
+      expect(mockConnector.discoverDevices).not.toHaveBeenCalled();
+      expect(mockConnector.disconnect).toHaveBeenCalledTimes(1);
+      expect(mockConnector.dispose).toHaveBeenCalledTimes(1);
+      expect(mockStore.disable).toHaveBeenCalledExactlyOnceWith(first);
+    });
+
+    it("does not wait on a cancelled discovery or report the obsolete retry as successful", async () => {
+      const id = await manager.enable("mock", {});
+      let finish!: () => void;
+      mockConnector.discoverDevices.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([]); }));
+      const retry = Promise.allSettled([manager.retry(id)]);
+      await vi.advanceTimersByTimeAsync(0);
+      await manager.disable(id);
+      expect(await retry).toEqual([{ status: "rejected", reason: expect.any(ConnectorClosingError) }]);
+      finish();
+    });
 
     it("waits for the same teardown when two callers disable one of two siblings", async () => {
       const { first, checkSibling } = await enableSiblings();
@@ -323,6 +367,18 @@ describe("ConnectorManager", () => {
 
       expect(mockConnector.connect).toHaveBeenCalled();
       expect(mockConnector.discoverDevices).toHaveBeenCalled();
+    });
+
+    it("shares an active retry but allows a later explicit attempt", async () => {
+      const id = await manager.enable("mock", {});
+      mockConnector.connect.mockClear();
+      mockConnector.discoverDevices.mockClear();
+      await Promise.all([manager.retry(id), manager.retry(id)]);
+      expect(mockConnector.connect).toHaveBeenCalledTimes(1);
+      expect(mockConnector.discoverDevices).toHaveBeenCalledTimes(1);
+      await manager.retry(id);
+      expect(mockConnector.connect).toHaveBeenCalledTimes(2);
+      expect(mockConnector.discoverDevices).toHaveBeenCalledTimes(2);
     });
 
     it("throws when instance not found", async () => {

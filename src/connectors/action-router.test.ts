@@ -58,14 +58,14 @@ function createMockInstance(connectorType: string, connector: Connector, id = "i
 
 describe("ActionRouter", () => {
   let instances: Map<string, ManagedInstance>;
-  let deviceRegistry: { getById: ReturnType<typeof vi.fn> };
+  let deviceRegistry: { getById: ReturnType<typeof vi.fn>; getRegistration: () => symbol };
   let connectorRegistry: { getModule: ReturnType<typeof vi.fn> };
   let emitDeviceEvent: (device: Device) => void;
   let router: ActionRouter;
 
   beforeEach(() => {
     instances = new Map();
-    deviceRegistry = { getById: vi.fn() };
+    deviceRegistry = { getById: vi.fn(), getRegistration: vi.fn().mockReturnValue(Symbol()) };
     connectorRegistry = { getModule: vi.fn().mockReturnValue(null) };
     emitDeviceEvent = vi.fn();
     router = new ActionRouter(

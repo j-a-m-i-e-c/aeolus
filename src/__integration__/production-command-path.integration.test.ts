@@ -29,6 +29,8 @@ import { TEST_JWT_SECRET } from "../__test-helpers__/app-factory.js";
 import { _resetSecretCache } from "../auth/token-service.js";
 import { DeviceRegistry } from "../core/device-registry.js";
 import { DEVICE_STATE_CHANGE } from "../core/event-bus.js";
+import { parseTopic } from "../mqtt/topic-parser.js";
+import { hueDeviceId } from "../connectors/hue/hue-connector.js";
 import { ConnectorManager } from "../connectors/connector-manager.js";
 import {
   CommandService,
@@ -49,6 +51,7 @@ import { createResourceOwnershipStore } from "../auth/resource-ownership-store.j
 import { createPermissionResolver } from "../auth/permission-resolver.js";
 import { authenticate, requireDevicePermission } from "../auth/auth-middleware.js";
 import type { PermissionLevel } from "../auth/permission-service.js";
+import { createConnectorRoutes } from "../api/routes/connector.routes.js";
 import { createDeviceRoutes } from "../api/routes/device.routes.js";
 import { errorHandler } from "../api/middleware/error-handler.js";
 import type { Connector, ConnectorModule, CapabilityDescriptor } from "../connectors/connector.interface.js";
@@ -178,6 +181,7 @@ describe("Production command-path composition (integration)", () => {
   let scopeResolver: ReturnType<typeof createAutomationScopeResolver>;
   let mqtt: ReturnType<typeof makeRecordingMqtt>;
   let app: Express;
+  let hueId: string;
 
   beforeEach(async () => {
     process.env.JWT_SECRET = TEST_JWT_SECRET;
@@ -225,7 +229,7 @@ describe("Production command-path composition (integration)", () => {
     // device dispatch can publish. Omitting this is exactly the bug the suite guards.
     manager.setMqttService(mqtt.service as never);
 
-    await manager.enable("hue", {});
+    hueId = await manager.enable("hue", {});
     await manager.enable("kasa", {});
 
     // Authorization scope + resource-authorization, built against the test db.
@@ -259,6 +263,7 @@ describe("Production command-path composition (integration)", () => {
     app.use(express.json());
     app.use(cookieParser());
     app.use(authenticate);
+    app.use("/api/connectors", createConnectorRoutes(manager, connectorRegistry as never));
     app.use(
       "/api/devices",
       createDeviceRoutes(
@@ -381,6 +386,185 @@ describe("Production command-path composition (integration)", () => {
       await preview("missing").expect(404);
       await preview("dev-hue").expect(400);
       expect(mqtt.published).toHaveLength(0);
+    });
+  });
+
+  describe("disabling a connector", () => {
+    function gate() {
+      let release!: () => void;
+      const promise = new Promise<void>(resolve => { release = resolve; });
+      return { promise, release };
+    }
+
+    it("refuses new commands during disconnect without sending them to a sibling", async () => {
+      const sibling = await manager.enable("hue", {});
+      const device = { deviceType: "light" as const, integration: "hue", timestamp: NOW, state: {} };
+      registry.upsert({ ...device, deviceId: "owned", topic: "connector/hue/owned", connectorInstanceId: hueId });
+      registry.upsert({ ...device, deviceId: "other", topic: "connector/hue/other", connectorInstanceId: sibling });
+      const owner = manager.getConnectorInstance(hueId)!;
+      const catalog = vi.spyOn(owner, "getActionCatalog");
+      owner.getAcknowledgementCapability = vi.fn(() => ({ supported: true }));
+      const started = gate();
+      const finish = gate();
+      vi.mocked(owner.disconnect).mockImplementation(() => {
+        started.release();
+        return finish.promise;
+      });
+      const auth = `Bearer ${adminToken()}`;
+      const disable = request(app).delete(`/api/connectors/${hueId}`).set("Authorization", auth).then(res => res.status);
+      await started.promise;
+      try {
+        // "dev-hue" is a legacy device with no explicit owner. Its normal
+        // first match is closing, so routing must not advance to the next one.
+        for (const id of ["owned", "dev-hue"]) {
+          const result = await request(app).post(`/api/devices/${id}/action`).set("Authorization", auth)
+            .send({ type: "toggle" }).expect(503);
+          expect(result.body).toMatchObject({
+            success: false, lifecycleState: "FAILED", failureKind: "transport", error: expect.stringMatching(/closing/i),
+          });
+        }
+        await request(app).get("/api/devices/owned/actions").set("Authorization", auth).expect(200, []);
+        expect(catalog).not.toHaveBeenCalled();
+        expect(manager.getAcknowledgementCapability("owned")).toBeUndefined();
+        expect(owner.getAcknowledgementCapability).not.toHaveBeenCalled();
+        await request(app).post("/api/devices/other/action").set("Authorization", auth).send({ type: "toggle" }).expect(200);
+        expect(executeCalls.hue.map(action => action.deviceId)).toEqual(["other"]);
+      } finally {
+        finish.release();
+        expect(await disable).toBe(200);
+      }
+    });
+
+    it("refuses MQTT publishes for a colliding device ID while its recorded owner closes", async () => {
+      const topic = "hue/light/1";
+      const parsed = parseTopic(topic)!;
+      const id = hueDeviceId(undefined, "1");
+      expect(parsed.deviceId).toBe(id);
+      registry.upsert({ ...parsed, topic, timestamp: NOW, state: {} });
+      registry.setMqttCommandProfile(id, { acknowledgement: { supported: true } });
+      const owner = manager.getConnectorInstance(hueId)!;
+      vi.mocked(owner.discoverDevices).mockResolvedValueOnce([{
+        id, name: "Desk", type: "light", integration: "hue", capabilities: ["on/off"], state: {}, lastSeen: NOW,
+      }]);
+      await manager.retry(hueId);
+      expect(registry.getById(id)).toMatchObject({ integration: "mqtt", connectorInstanceId: hueId });
+
+      const finish = gate();
+      vi.mocked(owner.disconnect).mockReturnValueOnce(finish.promise);
+      const disable = manager.disable(hueId);
+      try {
+        for (const type of ["toggle", "unsupported"]) {
+          const result = await manager.executeAction(id, { type, deviceId: id, params: {} });
+          expect(result).toMatchObject({ success: false, failureKind: "transport" });
+        }
+        expect(manager.getAcknowledgementCapability(id)).toBeUndefined();
+        expect(mqtt.published).toHaveLength(0);
+        expect(owner.execute).not.toHaveBeenCalled();
+      } finally {
+        finish.release();
+        await disable;
+      }
+    });
+
+    it.each(["toggle", "rename", "delete"])("preserves an issued %s result without touching a replacement device", async type => {
+      const owner = manager.getConnectorInstance(hueId)!;
+      const finish = gate();
+      vi.mocked(owner.execute).mockReturnValueOnce(finish.promise);
+      const device = { deviceId: "dev-hue", deviceType: "light" as const, integration: "hue", topic: "connector/hue/dev-hue", timestamp: NOW };
+      registry.upsert({ ...device, connectorInstanceId: hueId, state: { on: false } });
+      const issued = manager.executeAction(device.deviceId, { type, deviceId: device.deviceId, params: { name: "Study" } });
+      expect(owner.execute).toHaveBeenCalledTimes(1);
+      await manager.disable(hueId);
+      const replacement = await manager.enable("hue", {});
+      registry.upsert({ ...device, connectorInstanceId: replacement, state: { on: false } });
+
+      finish.release();
+      expect(await issued).toMatchObject({ success: true });
+      expect(owner.discoverDevices).toHaveBeenCalledTimes(1); // Initial discovery only.
+      expect(registry.getById(device.deviceId)).toMatchObject({ connectorInstanceId: replacement, state: { on: false } });
+    });
+
+    it("does not re-register a removed device from a late rename inventory", async () => {
+      const owner = manager.getConnectorInstance(hueId)!;
+      const device = registry.getById("dev-hue")!;
+      registry.upsert({ deviceId: device.id, deviceType: device.type, integration: "hue",
+        topic: "connector/hue/dev-hue", timestamp: NOW, state: {}, connectorInstanceId: hueId });
+      const started = gate();
+      const finish = gate();
+      vi.mocked(owner.discoverDevices).mockImplementationOnce(async () => {
+        started.release();
+        await finish.promise;
+        return [device];
+      });
+      const issued = manager.executeAction(device.id, { type: "rename", deviceId: device.id, params: { name: "Study" } });
+      await started.promise;
+      await manager.disable(hueId);
+      finish.release();
+      expect(await issued).toMatchObject({ success: true });
+      expect(registry.getById(device.id)).toBeUndefined();
+    });
+
+    it.each(["toggle", "delete", "rename"])("ignores a late %s after same-owner removal and rediscovery", async type => {
+      const owner = manager.getConnectorInstance(hueId)!;
+      const light = { ...registry.getById("dev-hue")!, state: { on: false, brightness: 20 } };
+      vi.mocked(owner.discoverDevices).mockResolvedValueOnce([light]);
+      await manager.retry(hueId);
+
+      const started = gate();
+      const finish = gate();
+      if (type === "rename") {
+        vi.mocked(owner.discoverDevices).mockImplementationOnce(async () => {
+          started.release();
+          await finish.promise;
+          return [light];
+        });
+      } else {
+        vi.mocked(owner.execute).mockImplementationOnce(() => {
+          started.release();
+          return finish.promise;
+        });
+      }
+      const issued = manager.executeAction(light.id, { type, deviceId: light.id, params: { name: "Study" } });
+      await started.promise;
+      await manager.executeAction(light.id, { type: "delete", deviceId: light.id, params: {} });
+      expect(registry.getById(light.id)).toBeUndefined();
+      vi.mocked(owner.discoverDevices).mockResolvedValueOnce([{ ...light, state: { on: false, brightness: 85 } }]);
+      await manager.retry(hueId);
+      finish.release();
+      expect(await issued).toMatchObject({ success: true });
+      expect(registry.getById(light.id)).toMatchObject({
+        name: light.name, connectorInstanceId: hueId, state: { on: false, brightness: 85 },
+      });
+    });
+
+    it.each(["delete", "toggle"])("still applies %s across ordinary telemetry without reverting other fields", async type => {
+      const owner = manager.getConnectorInstance(hueId)!;
+      const finish = gate();
+      vi.mocked(owner.execute).mockReturnValueOnce(finish.promise);
+      const issued = manager.executeAction("dev-hue", { type, deviceId: "dev-hue", params: {} });
+      registry.upsert({ deviceId: "dev-hue", deviceType: "light", integration: "hue", state: { brightness: 85 },
+        topic: "connector/hue/dev-hue", timestamp: NOW + 500 });
+      finish.release();
+      expect(await issued).toMatchObject({ success: true });
+      if (type === "delete") expect(registry.getById("dev-hue")).toBeUndefined();
+      else expect(registry.getById("dev-hue")?.state).toMatchObject({ on: true, brightness: 85 });
+    });
+
+    it("returns a conflict for an earlier retry superseded by disable", async () => {
+      const owner = manager.getConnectorInstance(hueId)!;
+      const started = gate();
+      const finish = gate();
+      vi.mocked(owner.connect).mockImplementation(() => {
+        started.release();
+        return finish.promise;
+      });
+      const retry = request(app).post(`/api/connectors/${hueId}/retry`).set("Authorization", `Bearer ${adminToken()}`)
+        .then(res => res.status);
+      await started.promise;
+      const disable = manager.disable(hueId);
+      finish.release();
+      await disable;
+      expect(await retry).toBe(409);
     });
   });
 

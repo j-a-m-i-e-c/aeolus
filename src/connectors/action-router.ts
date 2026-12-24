@@ -83,6 +83,13 @@ export class ActionRouter {
       return { success: false, error: `Device '${deviceId}' not found`, failureKind: "not_found" };
     }
 
+    const owner = this.resolveOwningInstance(device);
+    // Check ownership before choosing a transport. An existing MQTT row
+    // can also carry an owner after connector discovery with the same id.
+    if (owner?.closing) {
+      return { success: false, failureKind: "transport", error: "Owning connector is closing. Command not sent." };
+    }
+
     // Task 5.3 — pre-flight validation
     const catalog = this.resolveActionCatalog(device);
     if (catalog !== undefined) {
@@ -108,7 +115,6 @@ export class ActionRouter {
     }
 
     // Task 5.5 — connector execute with try/catch, dispatched to the owning instance
-    const owner = this.resolveOwningInstance(device);
     if (owner) {
       {
         const instance = owner;
@@ -120,7 +126,23 @@ export class ActionRouter {
             await instance.connector.execute(action);
             return { success: true };
           }
+          const registration = this.deviceRegistry.getRegistration(deviceId);
+          const stillCurrent = () => !instance.closing && registration !== undefined &&
+            registration === this.deviceRegistry.getRegistration(deviceId);
           const connectorResult = await instance.connector.execute(action);
+
+          // connectorResult is void from the interface, but cast to unknown for data field
+          const data = connectorResult as unknown;
+          const result: ActionResult = {
+            success: true,
+            ...(data !== undefined && data !== null
+              ? { data: data as Record<string, unknown> }
+              : {}),
+          };
+
+          // Preserve the issued outcome without updating or removing a
+          // re-registered device, even if it has the same connector and name.
+          if (!stillCurrent()) return result;
 
           // Handle special action types that modify the device list
           if (action.type === "delete") {
@@ -133,6 +155,7 @@ export class ActionRouter {
             try {
               const discovered = await instance.connector.discoverDevices();
               for (const d of discovered) {
+                if (!stillCurrent()) break;
                 this.emitDeviceEvent(d);
               }
             } catch (err) {
@@ -142,7 +165,9 @@ export class ActionRouter {
           }
 
           // Emit immediate synthetic event with optimistic state update
-          const updatedState = { ...device.state };
+          const current = this.deviceRegistry.getById(deviceId);
+          if (!current) return result;
+          const updatedState = { ...current.state };
           if (action.type === "toggle") {
             updatedState.on = !device.state.on;
           } else if (action.params) {
@@ -150,7 +175,7 @@ export class ActionRouter {
           }
 
           this.emitDeviceEvent({
-            ...device,
+            ...current,
             state: updatedState,
             lastSeen: Date.now(),
           });
@@ -160,14 +185,7 @@ export class ActionRouter {
             "Immediate state event emitted after action execution",
           );
 
-          // connectorResult is void from the interface, but cast to unknown for data field
-          const data = connectorResult as unknown;
-          return {
-            success: true,
-            ...(data !== undefined && data !== null
-              ? { data: data as Record<string, unknown> }
-              : {}),
-          };
+          return result;
         } catch (err) {
           return { success: false, error: (err as Error).message, failureKind: "execution" };
         }
@@ -211,6 +229,7 @@ export class ActionRouter {
   private resolveActionCatalog(device: Device): CapabilityDescriptor[] | undefined {
     // Ask the owning instance first, then its module-level catalog.
     const owner = this.resolveOwningInstance(device);
+    if (owner?.closing) return undefined;
     if (owner) {
       if (owner.connector.getActionCatalog) {
         const catalog = owner.connector.getActionCatalog(device.id);
@@ -291,6 +310,9 @@ export class ActionRouter {
     const device = this.deviceRegistry.getById(deviceId);
     if (!device) return undefined;
 
+    const owner = this.resolveOwningInstance(device);
+    if (owner?.closing) return undefined;
+
     // Generic MQTT devices declare acknowledgement capability through their
     // persisted MQTT command profile rather than a connector instance (phase-1
     // Req 2.4). Translate it into the shared AcknowledgementCapability contract
@@ -307,7 +329,6 @@ export class ActionRouter {
       };
     }
 
-    const owner = this.resolveOwningInstance(device);
     return owner?.connector.getAcknowledgementCapability?.(deviceId);
   }
 

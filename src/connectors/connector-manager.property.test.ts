@@ -62,6 +62,7 @@ function makeManager(deviceOverrides: Record<string, unknown> = {}, connectorOve
   const mockDeviceRegistry = {
     getAll: vi.fn().mockReturnValue([device]),
     getById: vi.fn().mockReturnValue(device),
+    getRegistration: vi.fn().mockReturnValue(Symbol()),
     remove: vi.fn(),
   };
 
