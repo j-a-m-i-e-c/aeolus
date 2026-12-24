@@ -9,6 +9,11 @@ import { API_URL } from "../lib/env";
 // the socket during its request, including writes equal to the cached value.
 const pending = new Map<string, Map<string, unknown>>();
 
+export function clearAutomationState(): void {
+  pending.clear();
+  useAutomationStateStore.setState({ stateByRule: {} });
+}
+
 export async function refreshRuleState(ruleId: string): Promise<void> {
   const updates = new Map<string, unknown>();
   pending.set(ruleId, updates);

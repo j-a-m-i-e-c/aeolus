@@ -20,6 +20,7 @@ function generateId(): string {
 }
 
 interface DashboardState {
+  sessionVersion: number;
   tabs: Tab[];
   panes: Pane[];
   activeTabId: string | null;
@@ -54,11 +55,37 @@ interface DashboardState {
 // Debounced persist — actual API call added in task 5.2
 // ---------------------------------------------------------------------------
 
-let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-let persistInFlight = false;
-let persistRequested = false;
-let persistPromise: Promise<void> | null = null;
-let remoteConflictEpoch = 0;
+// In-flight requests retain their original queue, never the next login's.
+interface LayoutQueue {
+  debounceTimer: ReturnType<typeof setTimeout> | null;
+  persistInFlight: boolean;
+  persistRequested: boolean;
+  persistPromise: Promise<void> | null;
+  remoteConflictEpoch: number;
+}
+
+function layoutQueue(): LayoutQueue {
+  return {
+    debounceTimer: null,
+    persistInFlight: false,
+    persistRequested: false,
+    persistPromise: null,
+    remoteConflictEpoch: 0,
+  };
+}
+
+let queue = layoutQueue();
+
+export function clearDashboardLayout(): void {
+  if (queue.debounceTimer) clearTimeout(queue.debounceTimer);
+  queue = layoutQueue();
+  useDashboardStore.setState(state => ({
+    ...useDashboardStore.getInitialState(),
+    sessionVersion: state.sessionVersion + 1,
+    updatePaneConfig: paneConfigWriter(state.sessionVersion + 1),
+  }), true);
+}
+
 const DEBOUNCE_MS = 2000;
 
 function debouncedPersist(getState: () => DashboardState): void {
@@ -66,9 +93,11 @@ function debouncedPersist(getState: () => DashboardState): void {
   // their own in-memory session, but never write those experiments back to the
   // shared server layout. A refresh/reset restores the seeded workspace.
   if (PUBLIC_DEMO) return;
-  if (debounceTimer) clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => {
-    debounceTimer = null;
+  const owner = queue;
+  if (owner.debounceTimer) clearTimeout(owner.debounceTimer);
+  owner.debounceTimer = setTimeout(() => {
+    if (owner !== queue) return;
+    owner.debounceTimer = null;
     getState().persistLayout();
   }, DEBOUNCE_MS);
 }
@@ -92,7 +121,21 @@ export function availableTabSlug(name: string, tabs: readonly Tab[], renamingId?
   return slug;
 }
 
+// A confirmed save may complete after a panel unmounts. Its callback can
+// still bind a pane in this session, never a reused pane under new grants.
+function paneConfigWriter(sessionVersion: number): DashboardState["updatePaneConfig"] {
+  return (paneId, config) => {
+    const { getState, setState } = useDashboardStore;
+    if (getState().sessionVersion !== sessionVersion) return;
+    setState(state => ({
+      panes: state.panes.map(pane => pane.id === paneId ? { ...pane, config } : pane),
+    }));
+    if (getState().sessionVersion === sessionVersion) debouncedPersist(getState);
+  };
+}
+
 export const useDashboardStore = create<DashboardState>((set, get) => ({
+  sessionVersion: 0,
   tabs: [],
   panes: [],
   activeTabId: null,
@@ -234,12 +277,7 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
     debouncedPersist(get);
   },
 
-  updatePaneConfig: (paneId, config) => {
-    set((state) => ({
-      panes: state.panes.map((p) => (p.id === paneId ? { ...p, config } : p)),
-    }));
-    debouncedPersist(get);
-  },
+  updatePaneConfig: paneConfigWriter(0),
 
   removePane: (paneId) => {
     // Remove the pane from the layout only — do NOT delete the linked automation.
@@ -252,8 +290,10 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
   // ---- Persistence (API integration added in task 5.2) ----
 
   initialize: async () => {
+    const owner = queue;
     try {
       const layout = await fetchLayout();
+      if (queue !== owner) return;
       // Always include pinned tabs from DEFAULT_TABS — they're hardcoded system navigation
       const pinnedTabs = DEFAULT_TABS.filter((t) => t.pinned);
       const savedCustomTabs = (layout.tabs || []).filter((t: Tab) => !t.pinned);
@@ -263,20 +303,24 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
       const panes = (layout.panes || DEFAULT_PANES).filter((p: Pane) => isPaneType(p.paneType));
       set({ tabs: allTabs, panes, activeTabId: allTabs[0]?.id ?? null, initialized: true, layoutRevision: layout.revision, layoutConflict: false });
     } catch (err) {
+      if (queue !== owner) return;
       console.warn("[dashboard-store] Failed to fetch layout, using defaults:", err);
       set({ tabs: DEFAULT_TABS, panes: DEFAULT_PANES, activeTabId: DEFAULT_TABS[0]?.id ?? null, initialized: true, layoutRevision: null });
     }
   },
 
   resetLayout: async () => {
-    if (debounceTimer) {
-      clearTimeout(debounceTimer);
-      debounceTimer = null;
+    const owner = queue;
+    if (queue.debounceTimer) {
+      clearTimeout(queue.debounceTimer);
+      queue.debounceTimer = null;
     }
-    persistRequested = false;
-    if (persistPromise) await persistPromise;
+    queue.persistRequested = false;
+    if (queue.persistPromise) await queue.persistPromise;
+    if (queue !== owner) return;
     try {
       const layout = await fetchLayout();
+      if (queue !== owner) return;
       // A read the server could not version carries its empty fallback, and this
       // path runs on remote invalidations. Adopting it would strip every custom
       // tab from passive viewers because of one transient database read error.
@@ -304,29 +348,32 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
 
   persistLayout: () => {
     if (PUBLIC_DEMO) return;
-    persistRequested = true;
-    if (persistInFlight) return;
-    persistInFlight = true;
+    const owner = queue;
+    owner.persistRequested = true;
+    if (owner.persistInFlight) return;
+    owner.persistInFlight = true;
 
-    persistPromise = (async () => {
+    owner.persistPromise = (async () => {
       try {
-        while (persistRequested) {
-          persistRequested = false;
+        while (owner === queue && owner.persistRequested) {
+          owner.persistRequested = false;
           const { tabs, panes, layoutRevision } = get();
           if (layoutRevision == null) return;
           const customTabs = tabs.filter((t) => !t.pinned);
-          const conflictEpochAtStart = remoteConflictEpoch;
+          const conflictEpochAtStart = owner.remoteConflictEpoch;
           try {
             const result = await saveLayout({ tabs: customTabs, panes }, layoutRevision);
+            if (owner !== queue) return;
             set({
               layoutRevision: result.revision,
-              layoutConflict: remoteConflictEpoch !== conflictEpochAtStart ? true : false,
+              layoutConflict: owner.remoteConflictEpoch !== conflictEpochAtStart,
             });
           } catch (err) {
+            if (owner !== queue) return;
             if (err instanceof ApiRequestError && err.status === 409) {
               set({ layoutConflict: true });
               console.warn("[dashboard-store] Dashboard changed elsewhere; local layout was not persisted.");
-              persistRequested = false;
+              owner.persistRequested = false;
               return;
             }
             console.warn("[dashboard-store] Failed to persist layout:", err);
@@ -334,8 +381,8 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
           }
         }
       } finally {
-        persistInFlight = false;
-        persistPromise = null;
+        owner.persistInFlight = false;
+        owner.persistPromise = null;
       }
     })();
   },
@@ -347,13 +394,13 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
     // A remote commit arriving while local layout work is queued means this
     // browser's base snapshot is stale. Preserve local state and force an
     // explicit reload instead of silently discarding either operator's work.
-    if (persistInFlight || persistRequested || debounceTimer) {
-      remoteConflictEpoch += 1;
-      if (debounceTimer) {
-        clearTimeout(debounceTimer);
-        debounceTimer = null;
+    if (queue.persistInFlight || queue.persistRequested || queue.debounceTimer) {
+      queue.remoteConflictEpoch += 1;
+      if (queue.debounceTimer) {
+        clearTimeout(queue.debounceTimer);
+        queue.debounceTimer = null;
       }
-      persistRequested = false;
+      queue.persistRequested = false;
       set({ layoutConflict: true });
       return;
     }
@@ -363,9 +410,11 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
   },
 
   reconcileLayout: () => {
+    const owner = queue;
     void (async () => {
       try {
         const layout = await fetchLayout();
+        if (queue !== owner) return;
         // Nothing to reconcile against when the server could not supply a
         // revision; the next reconnect cycle retries.
         if (layout.revision == null) return;

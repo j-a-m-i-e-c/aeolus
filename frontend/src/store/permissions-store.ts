@@ -37,11 +37,14 @@ const PERMISSION_HIERARCHY: Record<PermissionLevel, number> = {
   write: 3,
 };
 
+let permissionRead = 0;
+
 export const usePermissionsStore = create<PermissionsState>((set, get) => ({
   accessibleTabs: [],
   loaded: false,
 
   fetchPermissions: async () => {
+    const read = ++permissionRead;
     const { accessToken, user } = useAuthStore.getState();
 
     // Admin users have full access — no need to fetch tab restrictions
@@ -64,20 +67,24 @@ export const usePermissionsStore = create<PermissionsState>((set, get) => ({
         credentials: "include",
       });
 
+      if (read !== permissionRead) return;
       if (!res.ok) {
         set({ accessibleTabs: [], loaded: true });
         return;
       }
 
       const data = await res.json();
+      if (read !== permissionRead) return;
       const tabs: TabPermission[] = data.accessibleTabs || [];
       set({ accessibleTabs: tabs, loaded: true });
     } catch {
+      if (read !== permissionRead) return;
       set({ accessibleTabs: [], loaded: true });
     }
   },
 
   clear: () => {
+    permissionRead++;
     set({ accessibleTabs: [], loaded: false });
   },
 

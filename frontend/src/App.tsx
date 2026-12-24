@@ -152,6 +152,7 @@ export default function App() {
   const connectionInterrupted = useAuthStore((s) => s.connectionInterrupted);
   const needsSetup = useAuthStore((s) => s.needsSetup);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const dashboardSession = useDashboardStore(s => s.sessionVersion);
   const checkSetupNeeded = useAuthStore((s) => s.checkSetupNeeded);
 
   useEffect(() => {
@@ -195,6 +196,7 @@ export default function App() {
     return <LoginPage />;
   }
 
-  // Authenticated — show the full dashboard
-  return <AuthenticatedApp />;
+  // Rehydrate after an account or permission scope change, even when React
+  // batches multiple auth transitions and never renders the login form.
+  return <AuthenticatedApp key={dashboardSession} />;
 }
