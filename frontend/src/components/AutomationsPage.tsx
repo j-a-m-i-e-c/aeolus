@@ -39,6 +39,7 @@ import {
   triggerCarriesPattern,
   triggerIsConfigured,
   type AutomationTriggerType,
+  parseAuthoringErrors,
   type TranspileError,
 } from "./automation-authoring";
 import { reserveDraftKey, useAutomationDraft } from "../hooks/useAutomationDraft";
@@ -368,11 +369,16 @@ export function AutomationsPage() {
       });
 
       if (!res.ok) {
+        if (![400, 403, 409].includes(res.status)) throw new Error("Save outcome unknown");
         const data = await res.json();
+        if (!owner.current() || session !== useAuthStore.getState().session) return;
         if (res.status === 409) {
-          setProjectLoadError(data.error || "This automation changed on the server. Your browser draft is retained; reload and reconcile before saving.");
-        } else if (data.details) {
-          setTranspileErrors(data.details as TranspileError[]);
+          setProjectLoadError(typeof data?.error === "string" && data.error
+            ? data.error : "This automation changed on the server. Your browser draft is retained. Reload and reconcile before saving.");
+        } else {
+          const diagnostics = res.status === 400 ? parseAuthoringErrors(data?.details) : [];
+          if (diagnostics.length) setTranspileErrors(diagnostics);
+          else setProjectLoadError("Save refused. Check your access and the current automation.");
         }
         return;
       }
@@ -395,6 +401,7 @@ export function AutomationsPage() {
       setShowForm(false);
       void fetchRules();
     } catch {
+      if (!owner.current() || session !== useAuthStore.getState().session) return;
       setProjectLoadError("Could not confirm the save. Check the automation list before retrying.");
     } finally {
       owner.release();
@@ -648,7 +655,7 @@ export function AutomationsPage() {
               <div className="bg-[#EF4444]/10 border border-[#EF4444]/30 rounded-lg p-3 space-y-1">
                 {transpileErrors.map((err, i) => (
                   <div key={i} className="text-xs text-[#EF4444] font-mono">
-                    Line {err.line}:{err.column} — {err.message}
+                    {err.line > 0 && `Line ${err.line}:${err.column} — `}{err.message}
                   </div>
                 ))}
               </div>

@@ -29,6 +29,7 @@ import { revealReportedPosition } from "../lib/monaco-reveal";
 // Configure the self-hosted loader and workers before the first editor mounts.
 // Keep this import here so dashboard and status views never load Monaco.
 import "../lib/monaco-setup";
+import { useProjectWorkerFailed } from "../lib/project-worker";
 import type { TranspileError } from "./automation-authoring";
 import { SnippetPicker } from "./SnippetPicker";
 
@@ -112,6 +113,11 @@ const UI_API = [
   ["aeolus.history", "Recent automation executions"],
   ["aeolus.ruleName / enabled / lastFired", "Automation metadata"],
 ] as const;
+
+// esbuild prefixes virtual files with the name of the project plugin's namespace.
+function diagnosticPath(path: string) {
+  return path.replace(/^aeolus-project:/, "").replace(/^\//, "");
+}
 
 function languageFor(filePath: string): string {
   if (filePath.endsWith(".tsx") || filePath.endsWith(".ts")) return "typescript";
@@ -288,6 +294,8 @@ export function AutomationProjectEditor({
   const monacoRef = useRef<Monaco | null>(null);
 
   const activeFile = project.files.find((file) => file.path === activePath) ?? project.files[0];
+  const language = languageFor(activeFile?.path ?? "");
+  const workerFailed = useProjectWorkerFailed(language);
   const hasExtraFiles = project.files.some((file) => file.path !== project.logicEntry && file.path !== project.uiEntry);
   const canRevealFiles = !readOnly || hasExtraFiles;
 
@@ -316,16 +324,22 @@ export function AutomationProjectEditor({
     () => [...project.files].sort((a, b) => a.path.localeCompare(b.path)),
     [project.files],
   );
-  const errorCountByPath = useMemo(() => {
-    const counts = new Map<string, number>();
+  const { byFile, projectErrors } = useMemo(() => {
+    const byFile = new Map<string, TranspileError[]>();
+    const projectErrors: TranspileError[] = [];
     for (const error of errors) {
-      if (error.path) {
-        const path = error.path.replace(/^\//, "");
-        counts.set(path, (counts.get(path) ?? 0) + 1);
+      const path = typeof error.path === "string" ? diagnosticPath(error.path) : undefined;
+      // A generated entry (for example __aeolus_entry__) has no editable line.
+      if (!path || !project.files.some(file => file.path === path)) {
+        projectErrors.push(error);
+        continue;
       }
+      const entries = byFile.get(path) ?? [];
+      entries.push(error);
+      byFile.set(path, entries);
     }
-    return counts;
-  }, [errors]);
+    return { byFile, projectErrors };
+  }, [errors, project.files]);
 
   const updateFile = useCallback((filePath: string, content: string) => {
     onChange({
@@ -475,7 +489,8 @@ export function AutomationProjectEditor({
 
   if (!activeFile) return null;
 
-  const activeErrors = errors.filter((error) => !error.path || error.path.replace(/^\//, "") === activeFile.path);
+  const activeErrors = byFile.get(activeFile.path) ?? [];
+  const hiddenErrorPath = showingView || !activeErrors.length ? byFile.keys().next().value : undefined;
   const logicSelected = activeFile.path === project.logicEntry;
   const uiSelected = !!project.uiEntry && activeFile.path === project.uiEntry;
   const activeSurface = surfaceForPath(project, activeFile.path);
@@ -588,6 +603,20 @@ export function AutomationProjectEditor({
         </div>
       )}
 
+      {(projectErrors.length > 0 || hiddenErrorPath) && (
+        <div role="alert" className="max-h-24 overflow-auto shrink-0 border-b border-red-400/30 px-3 py-2 text-xs text-red-200">
+          {projectErrors.map((error, index) => <p key={index}>{error.message}</p>)}
+          {hiddenErrorPath && (
+            <button type="button" className="underline" onClick={() => {
+              setView("code");
+              setActivePath(hiddenErrorPath);
+            }}>
+              Show build errors in {hiddenErrorPath}
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {showingEndpoints && (
           <div className="flex-1 min-w-0 bg-[#10161F]">
@@ -608,10 +637,16 @@ export function AutomationProjectEditor({
           </div>
         )}
         <section className={`flex-1 min-w-0 flex flex-col ${showingView ? "hidden" : ""}`}>
+          {workerFailed && (
+            <p role="alert" className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              Local {language === "typescript" ? "TypeScript" : "JavaScript"} checks are unavailable.
+              You can keep editing, but some errors may go unmarked.
+            </p>
+          )}
           <div className="flex-1 min-h-0">
             <Editor
               path={automationProjectModelUri(projectKey, activeFile.path)}
-              language={languageFor(activeFile.path)}
+              language={language}
               // Models are synchronised explicitly by syncProjectModels(). Keeping
               // Monaco uncontrolled avoids @monaco-editor/react replaying `value`
               // through the previous model while Logic/UI paths are switching.
@@ -706,7 +741,7 @@ export function AutomationProjectEditor({
                 <div className="flex-1 overflow-auto p-2">
                   {sortedFiles.map((file) => {
                     const selected = file.path === activeFile.path;
-                    const count = errorCountByPath.get(file.path) ?? 0;
+                    const count = byFile.get(file.path)?.length ?? 0;
                     return (
                       <button
                         key={file.path}

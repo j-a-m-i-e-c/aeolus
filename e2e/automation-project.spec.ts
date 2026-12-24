@@ -216,47 +216,57 @@ test.describe("Automation Project editor", () => {
     await expect(page.locator(".monaco-editor").first()).toContainText("edited-label");
   });
 
-  test("surfaces a compile failure, keeps the working project, and recovers", async ({ page, request }) => {
-    test.slow();
+  for (const blocked of [false, true]) {
+    const title = blocked
+      ? "warns when local TypeScript checks fail and still rejects and repairs a broken build"
+      : "surfaces a compile failure, keeps the working project, and recovers";
+    test(title, async ({ page, request }) => {
+      test.slow();
 
-    await ensureAdmin(page);
-    const seeded = await seedBaseline(request);
-    const before = await readProject(request, seeded);
+      await ensureAdmin(page);
+      const seeded = await seedBaseline(request);
+      const before = await readProject(request, seeded);
+      if (blocked) await page.route(/\/assets\/project-ts\.worker-.*\.js/, route => route.abort("failed"));
 
-    await openProjectEditor(page);
+      await openProjectEditor(page);
+      const warning = page.getByRole("alert").filter({ hasText: "Local TypeScript checks are unavailable" });
+      if (blocked) await expect(warning).toBeVisible({ timeout: 20_000 });
 
-    // ── Break the build: import a module that does not exist ──
-    await selectFile(page, "logic/index.ts");
-    await replaceActiveContent(page, [
-      `import { MISSING } from "./definitely-not-here";`,
-      `export default async function run(context: EventContext) {`,
-      `  state.set("label", MISSING);`,
-      `}`,
-    ].join("\n"));
-    await saveProject(page);
+      await selectFile(page, "logic/index.ts");
+      await replaceActiveContent(page, [
+        `import { MISSING } from "./definitely-not-here";`,
+        `export default async function run(context: EventContext) {`,
+        `  state.set("label", MISSING);`,
+        `}`,
+      ].join("\n"));
+      // Wait for the server rejection. The missing path is already visible in the source.
+      const [rejected] = await Promise.all([
+        page.waitForResponse(res => res.request().method() === "PUT" &&
+          res.url() === `${API_URL}/api/automations/${seeded.ruleId}`),
+        saveProject(page),
+      ]);
+      expect(rejected.status()).toBe(400);
+      expect(await rejected.text()).toContain("definitely-not-here");
+      await expect(page.getByText(/Project import not found: .*definitely-not-here/)).toBeVisible();
+      await expect(saveButton(page)).toBeEnabled();
+      await expect(warning).toHaveCount(blocked ? 1 : 0);
 
-    // A useful message that names the problem, shown in the editor.
-    await expect(page.getByText(/definitely-not-here/i).first()).toBeVisible({ timeout: 20_000 });
-    // Still in the editor — a failed save must not look like success.
-    await expect(saveButton(page)).toBeVisible();
+      const during = await readProject(request, seeded);
+      expect(during.files).toEqual(before.files);
+      expect(during.logicEntry).toBe(before.logicEntry);
+      expect(during.uiEntry).toBe(before.uiEntry);
 
-    // ── The previously working project is untouched on the server ──
-    const during = await readProject(request, seeded);
-    expect(during.files).toEqual(before.files);
-    expect(during.logicEntry).toBe(before.logicEntry);
-    expect(during.uiEntry).toBe(before.uiEntry);
+      await replaceActiveContent(page, [
+        `import { LABEL } from "./constants";`,
+        `export default async function run(context: EventContext) {`,
+        `  state.set("label", LABEL + "|repaired");`,
+        `}`,
+      ].join("\n"));
+      await saveProject(page);
+      await expect(page.getByRole("button", { name: "Edit", exact: true })).toBeVisible({ timeout: 20_000 });
 
-    // ── Repair and save again ──
-    await replaceActiveContent(page, [
-      `import { LABEL } from "./constants";`,
-      `export default async function run(context: EventContext) {`,
-      `  state.set("label", LABEL + "|repaired");`,
-      `}`,
-    ].join("\n"));
-    await saveProject(page);
-    await expect(page.getByRole("button", { name: "Edit", exact: true })).toBeVisible({ timeout: 20_000 });
-
-    const after = await readProject(request, seeded);
-    expect(after.files.find((f) => f.path === "logic/index.ts")!.content).toContain(`LABEL + "|repaired"`);
-  });
+      const after = await readProject(request, seeded);
+      expect(after.files.find((f) => f.path === "logic/index.ts")!.content).toContain(`LABEL + "|repaired"`);
+    });
+  }
 });

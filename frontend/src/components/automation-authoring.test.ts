@@ -5,11 +5,22 @@ import {
   describeAutomationTrigger,
   describeSharedStatePatternProblem,
   isAutomationTriggerType,
+  parseAuthoringErrors,
   triggerCarriesPattern,
   triggerIsConfigured,
 } from "./automation-authoring";
 
 describe("automation authoring contract", () => {
+  it("keeps field validation paths separate from compiler filenames", () => {
+    const issue = { message: "File name too long", path: ["project", "files", 0, "path"] };
+    const build = { message: "Syntax error", path: "aeolus-project:logic/index.ts", line: 3, column: 2 };
+    expect(parseAuthoringErrors([issue, build])).toEqual([
+      { message: issue.message, path: undefined, line: 0, column: 0 }, build,
+    ]);
+    expect(parseAuthoringErrors([build, null])).toEqual([]);
+    expect(parseAuthoringErrors({ message: "unrecognised" })).toEqual([]);
+  });
+
   it("uses one Project scaffold with the public EventContext type", () => {
     const project = createDefaultAutomationProject();
     expect(project.logicEntry).toBe("logic/index.ts");

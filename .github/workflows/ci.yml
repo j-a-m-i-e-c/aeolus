@@ -133,7 +133,7 @@ jobs:
       # the same project, so cleanup removes only that project's volumes.
       - name: Start disposable E2E stack
         run: docker compose --project-directory . -f e2e/docker-compose.e2e.yml up -d --build
-      - name: Verify iframe isolation, draft recovery, storage and installs in Chromium
+      - name: Verify the editor, iframe isolation, draft recovery, storage and installs in Chromium
         run: bash scripts/e2e/verify-dashboard.sh
       # As in e2e.yml: logs are printed only if the credential scan finds no API key in them.
       - name: Container logs

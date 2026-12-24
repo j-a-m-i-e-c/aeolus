@@ -26,7 +26,7 @@ import { CommandEvidenceInspector } from "../CommandEvidenceInspector";
 import { ActivationDialog } from "../packages/ActivationDialog";
 import { DeploymentHistoryDialog } from "../deployments/DeploymentHistoryDialog";
 import type { RuntimeStatus } from "../../lib/deployment-api";
-import { createDefaultAutomationProject, describeAutomationTrigger, isAutomationTriggerType, matchingAutomationProject, triggerCarriesPattern, triggerIsConfigured, type AutomationTriggerType, type TranspileError } from "../automation-authoring";
+import { createDefaultAutomationProject, describeAutomationTrigger, isAutomationTriggerType, matchingAutomationProject, parseAuthoringErrors, triggerCarriesPattern, triggerIsConfigured, type AutomationTriggerType, type TranspileError } from "../automation-authoring";
 import { SandboxHost } from "../../sandbox/SandboxHost";
 import type { PropsPayload } from "../../sandbox/rpc-types";
 import { useAutomationHistory } from "./useAutomationHistory";
@@ -362,12 +362,9 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
       if (!owner.current()) return;
       if (!res.ok) {
         if (mutationId) localMutationIds.current.delete(mutationId);
-        if (res.status === 400 && Array.isArray(data?.details) && data.details.length &&
-            data.details.every((item: TranspileError) => typeof item?.message === "string")) {
-          setErrors(data.details.map((item: TranspileError) => ({
-            message: item.message, path: typeof item.path === "string" ? item.path : undefined,
-            line: Number.isInteger(item.line) ? item.line : 0, column: Number.isInteger(item.column) ? item.column : 0,
-          })));
+        const diagnostics = res.status === 400 ? parseAuthoringErrors(data?.details) : [];
+        if (diagnostics.length) {
+          setErrors(diagnostics);
           return;
         }
         if (res.status === 409 || res.status === 400 || res.status === 403) {

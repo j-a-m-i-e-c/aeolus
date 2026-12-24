@@ -16,6 +16,23 @@ export interface TranspileError {
   message: string;
 }
 
+// Schema errors locate a request field with an array. Only compiler diagnostics
+// identify a source file and line that the project editor can show.
+export function parseAuthoringErrors(details: unknown): TranspileError[] {
+  if (!Array.isArray(details)) return [];
+  const errors: TranspileError[] = [];
+  for (const item of details) {
+    if (typeof item?.message !== "string") return [];
+    errors.push({
+      message: item.message,
+      path: typeof item.path === "string" ? item.path : undefined,
+      line: Number.isInteger(item.line) ? item.line : 0,
+      column: Number.isInteger(item.column) ? item.column : 0,
+    });
+  }
+  return errors;
+}
+
 /** The list supplies metadata and the project supplies source. Only a
  * matching snapshot is safe to submit under the same If-Match revision. */
 export function matchingAutomationProject(

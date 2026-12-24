@@ -950,6 +950,21 @@ describe("AutomationsPage", () => {
     expect(screen.getAllByTitle("Edit automation")).toHaveLength(1);
   });
 
+  it.each([400, 403, 408, 503])("keeps a rejected or uncertain creation open without resending (HTTP %i)", async status => {
+    mockAuthFetch.mockResolvedValue(jsonResponse([]));
+    render(<AutomationsPage />);
+    await screen.findByText("No automation rules");
+    await openPanel();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Unsaved rule" } });
+    fireEvent.change(screen.getByLabelText("Trigger Topic"), { target: { value: "sensor/x" } });
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse({ details: { unexpected: true } }, status));
+    fireEvent.click(screen.getByRole("button", { name: "Create Automation" }));
+    const expected = status === 400 || status === 403 ? /Save refused/ : /Could not confirm the save/;
+    expect(await screen.findByText(expected)).toHaveAttribute("role", "alert");
+    expect(screen.getByLabelText("Name")).toHaveValue("Unsaved rule");
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  });
+
   it("renders transpile errors returned by the server on save", async () => {
     render(<AutomationsPage />);
     await screen.findByText("Script Rule");
@@ -963,14 +978,22 @@ describe("AutomationsPage", () => {
     mockAuthFetch.mockImplementation((url: string, init?: RequestInit) => {
       if (init?.method === "PUT") {
         return Promise.resolve(
-          jsonResponse({ details: [{ line: 3, column: 5, message: "Unexpected token" }] }, 400),
+          jsonResponse({ details: [
+            { line: 3, column: 5, message: "Unexpected token" },
+            { path: ["project", "files", 0, "path"], message: "File name too long" },
+          ] }, 400),
         );
       }
       return serveReads(url, init);
     });
     fireEvent.click(screen.getByRole("button", { name: "Update Automation" }));
 
-    expect(await screen.findByText(/Line 3:5 — Unexpected token/)).toBeInTheDocument();
+    // The panel enters with opacity zero. Check what the operator can see
+    // once the real motion transition has started.
+    await waitFor(() => {
+      expect(screen.getByText(/Line 3:5 — Unexpected token/)).toBeVisible();
+      expect(screen.getByText("File name too long")).toBeVisible();
+    });
   });
 
   // The acknowledgement level is chosen per call inside Logic, never per automation:
