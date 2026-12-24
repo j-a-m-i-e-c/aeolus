@@ -1,9 +1,9 @@
 // frontend/src/store/mqtt-provisioning-store.test.ts — Unit tests for the MQTT provisioning store
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("../lib/auth-fetch", () => ({ authFetch: vi.fn() }));
-vi.mock("../lib/env", () => ({ API_URL: "http://test.local:3001" }));
+vi.mock("../lib/env", () => ({ API_URL: "" }));
 
 import { useMqttProvisioningStore } from "./mqtt-provisioning-store";
 import { authFetch } from "../lib/auth-fetch";
@@ -18,16 +18,14 @@ function jsonOk(body: unknown) {
 describe("mqtt-provisioning-store", () => {
   beforeEach(() => {
     mockAuthFetch.mockReset();
-    useMqttProvisioningStore.setState({
-      level: "open", sharedCredential: null, credentials: [], loading: false,
-    });
+    useMqttProvisioningStore.setState(useMqttProvisioningStore.getInitialState(), true);
   });
 
   it("fetchStatus loads the level and shared credential", async () => {
     mockAuthFetch.mockResolvedValue(jsonOk({
       level: "shared_password",
       sharedCredential: { username: "u", password: "p" },
-      backendConnected: true,
+      backendConnected: true, brokerManagementAvailable: true,
     }));
 
     await s().fetchStatus();
@@ -95,5 +93,42 @@ describe("mqtt-provisioning-store", () => {
     await s().fetchCredentials();
     expect(s().credentials).toHaveLength(1);
     expect(s().loading).toBe(false);
+  });
+});
+
+describe("provisioning request ownership", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  beforeEach(() => {
+    mockAuthFetch.mockReset();
+    vi.stubGlobal("fetch", mockAuthFetch);
+    useMqttProvisioningStore.setState(useMqttProvisioningStore.getInitialState(), true);
+  });
+
+  const shared = { level: "shared_password", backendConnected: true, brokerManagementAvailable: true,
+    sharedCredential: { username: "fixture", password: "value-old" } } as const;
+
+  it.each(["password", "level"])("serializes %s changes even before a render", async operation => {
+    useMqttProvisioningStore.setState(shared);
+    const value = { username: "fixture", password: "value-new" };
+    mockAuthFetch.mockResolvedValueOnce(jsonOk(operation === "password" ? value
+      : { level: "open", sharedCredential: null, backendConnected: true }));
+    const write = operation === "password" ? s().regenerateSharedPassword() : s().setLevel("open");
+    await Promise.all([write, s().regenerateSharedPassword(), s().setLevel("per_device")]);
+    expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+    expect(s().sharedCredential).toEqual(operation === "password" ? value : null);
+  });
+
+  it("ignores a read begun before the password changed, even after the write has settled", async () => {
+    useMqttProvisioningStore.setState(shared);
+    let release!: (response: Response) => void;
+    const credential = { username: "fixture", password: "value-new" };
+    mockAuthFetch.mockReturnValueOnce(new Promise(resolve => { release = resolve; }))
+      .mockResolvedValueOnce(jsonOk(credential));
+    const read = s().fetchStatus();
+    await vi.waitFor(() => expect(mockAuthFetch).toHaveBeenCalledTimes(1));
+    await s().regenerateSharedPassword();
+    release(jsonOk(shared));
+    await read;
+    expect(s().sharedCredential).toEqual(credential);
   });
 });

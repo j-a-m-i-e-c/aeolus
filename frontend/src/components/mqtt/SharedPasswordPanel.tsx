@@ -3,35 +3,23 @@
 import { useState } from "react";
 import { Key, Copy, Check, RefreshCw, Loader2 } from "lucide-react";
 import { useMqttProvisioningStore } from "../../store/mqtt-provisioning-store";
-import { copyTextToClipboard } from "../../lib/clipboard";
-
-function CopyButton({ value }: { value: string }) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async () => {
-    try {
-      await copyTextToClipboard(value);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Keep the icon unchanged when the browser rejects both copy mechanisms.
-    }
-  };
-
-  return (
-    <button
-      onClick={handleCopy}
-      className="p-1.5 rounded-md text-[#6B7785] hover:text-[#9AA6B2] hover:bg-[#1A2330] transition-colors duration-150"
-      aria-label="Copy to clipboard"
-    >
-      {copied ? <Check size={14} className="text-[#22C55E]" /> : <Copy size={14} />}
-    </button>
-  );
-}
+import { useCredentialCopy } from "./useCredentialCopy";
 
 export default function SharedPasswordPanel() {
-  const { sharedCredential, loading, regenerateSharedPassword } =
-    useMqttProvisioningStore();
+  const { sharedCredential, loading, regenerateSharedPassword } = useMqttProvisioningStore();
+  const { copy, copied, copying, error } = useCredentialCopy(sharedCredential);
+  const [requestFailed, setRequestFailed] = useState(false);
+
+  const copyButton = (field: "username" | "password") => (
+    <button
+      onClick={() => copy(field)}
+      disabled={copying || loading}
+      className="p-1.5 rounded-md text-[#6B7785] hover:text-[#9AA6B2] hover:bg-[#1A2330] transition-colors duration-150"
+      aria-label={`Copy ${field}`}
+    >
+      {copied === field ? <Check size={14} className="text-[#22C55E]" /> : <Copy size={14} />}
+    </button>
+  );
 
   if (!sharedCredential) return null;
 
@@ -53,7 +41,7 @@ export default function SharedPasswordPanel() {
               {sharedCredential.username}
             </span>
           </div>
-          <CopyButton value={sharedCredential.username} />
+          {copyButton("username")}
         </div>
 
         {/* Password */}
@@ -64,14 +52,17 @@ export default function SharedPasswordPanel() {
               {sharedCredential.password}
             </span>
           </div>
-          <CopyButton value={sharedCredential.password} />
+          {copyButton("password")}
         </div>
       </div>
 
+      {error && <p role="alert" className="text-sm text-amber-300">{error}</p>}
+      {requestFailed && <p role="alert">Could not confirm the new password. Reopen MQTT Security to check the status.</p>}
+
       {/* Regenerate button */}
       <button
-        onClick={regenerateSharedPassword}
-        disabled={loading}
+        onClick={() => { regenerateSharedPassword().catch(() => setRequestFailed(true)); }}
+        disabled={loading || requestFailed}
         className="flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium text-[#9AA6B2] bg-[#1A2330] border border-[#2A3441] hover:text-[#E6EDF3] hover:border-[#3BA4FF]/30 transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed"
       >
         {loading ? (

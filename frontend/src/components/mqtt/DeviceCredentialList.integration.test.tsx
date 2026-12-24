@@ -5,7 +5,7 @@ import { useMqttProvisioningStore } from "../../store/mqtt-provisioning-store";
 import DeviceCredentialList from "./DeviceCredentialList";
 
 vi.mock("../../lib/auth-fetch", () => ({ authFetch: vi.fn() }));
-vi.mock("../../lib/env", () => ({ API_URL: "http://test.invalid" }));
+vi.mock("../../lib/env", () => ({ API_URL: "" }));
 
 const api = vi.mocked(authFetch);
 const store = useMqttProvisioningStore;

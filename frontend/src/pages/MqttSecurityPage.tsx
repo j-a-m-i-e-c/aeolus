@@ -1,6 +1,8 @@
 // frontend/src/pages/MqttSecurityPage.tsx — MQTT security level management page
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
+import { useReadOnlyDemo } from "../hooks/useReadOnlyDemo";
+import { useAuthStore } from "../store/auth-store";
 import { Shield, Loader2 } from "lucide-react";
 import { useMqttProvisioningStore } from "../store/mqtt-provisioning-store";
 import SecurityLevelSelector from "../components/mqtt/SecurityLevelSelector";
@@ -8,17 +10,49 @@ import SharedPasswordPanel from "../components/mqtt/SharedPasswordPanel";
 import DeviceCredentialList from "../components/mqtt/DeviceCredentialList";
 
 export default function MqttSecurityPage() {
-  const { level, loading, brokerManagementAvailable, fetchStatus } = useMqttProvisioningStore();
-  const [initialized, setInitialized] = useState(false);
+  const user = useAuthStore(state => state.user?.id);
+  const preview = useReadOnlyDemo();
+  return <SecuritySettings key={`${user}:${preview}`} preview={preview} />;
+}
 
+function SecuritySettings({ preview }: { preview: boolean }) {
+  const { level, brokerManagementAvailable, fetchStatus, leavePanel, status,
+    pendingChange, credentialWritePending, unconfirmedChange } = useMqttProvisioningStore();
+  const [failed, setFailed] = useState(false);
+  const [entered, setEntered] = useState(false);
+
+  // The previous panel owns the cached snapshot until layout cleanup runs.
+  // Never mount a credential list from the preceding user's final render.
+  useLayoutEffect(() => {
+    setEntered(true);
+    return leavePanel;
+  }, [leavePanel]);
   useEffect(() => {
-    fetchStatus().then(() => setInitialized(true));
-  }, [fetchStatus]);
+    if (status === "idle" && !pendingChange && !credentialWritePending) {
+      fetchStatus(preview).catch(() => setFailed(true));
+    }
+  }, [status, pendingChange, credentialWritePending, fetchStatus, preview]);
 
-  if (!initialized && loading) {
+  if (entered && (status === "error" || failed)) {
+    return (
+      <div role="alert" className="space-y-3 rounded-xl border border-amber-500/30 p-4 text-sm text-amber-200">
+        <p>{unconfirmedChange
+          ? `Could not confirm ${unconfirmedChange}. The change may have been saved.`
+          : "Could not load the MQTT security status."}</p>
+        <p>Refresh the saved settings before making another change.</p>
+        <button className="underline" onClick={() => {
+          setFailed(false);
+          fetchStatus(preview).catch(() => setFailed(true));
+        }}>Refresh status</button>
+      </div>
+    );
+  }
+
+  if (!entered || status !== "ready") {
     return (
       <div className="flex items-center justify-center py-12">
         <Loader2 size={20} className="animate-spin text-muted" />
+        <span role="status" className="sr-only">{pendingChange ? "Updating MQTT security…" : "Loading MQTT security…"}</span>
       </div>
     );
   }
@@ -29,6 +63,12 @@ export default function MqttSecurityPage() {
         <Shield size={18} className="text-primary" />
         <h1 className="text-lg font-semibold text-primary">MQTT Security</h1>
       </div>
+
+      {unconfirmedChange && (
+        <p role="status" className="text-sm text-amber-200">
+          Showing saved settings. Live broker confirmation is unavailable for the previous {unconfirmedChange}.
+        </p>
+      )}
 
       <div className="bg-surface border border-border rounded-xl p-5">
         <SecurityLevelSelector />
@@ -41,13 +81,13 @@ export default function MqttSecurityPage() {
         </div>
       )}
 
-      {brokerManagementAvailable && level === "shared_password" && (
+      {!preview && brokerManagementAvailable && level === "shared_password" && (
         <div className="bg-surface border border-border rounded-xl p-5">
           <SharedPasswordPanel />
         </div>
       )}
 
-      {brokerManagementAvailable && level === "per_device" && (
+      {!preview && brokerManagementAvailable && level === "per_device" && (
         <div className="bg-surface border border-border rounded-xl p-5">
           <DeviceCredentialList />
         </div>
