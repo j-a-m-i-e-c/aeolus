@@ -56,11 +56,11 @@ describe("authFetch", () => {
   });
 
   it("refreshes and retries once on a 401 when a token is present", async () => {
-    const refresh = vi.fn().mockResolvedValue(true);
-    // getState() is read 3x: initial, inside attemptRefresh, and post-refresh.
-    mockGetState
-      .mockReturnValueOnce({ accessToken: "old", refresh } as never) // initial read
-      .mockReturnValue({ accessToken: "new", refresh } as never); // refresh() + post-refresh read
+    const refresh = vi.fn(async () => {
+      mockGetState.mockReturnValue({ accessToken: "new", refresh } as never);
+      return true;
+    });
+    mockGetState.mockReturnValue({ accessToken: "old", refresh } as never);
 
     vi.mocked(fetch)
       .mockResolvedValueOnce(new Response("", { status: 401 }))

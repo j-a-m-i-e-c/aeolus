@@ -11,12 +11,16 @@ export interface AuthUser {
 }
 
 interface AuthState {
+  /** Login and permission scope, independent of ordinary token reissues. */
+  session: symbol;
   accessToken: string | null;
   user: AuthUser | null;
   isAuthenticated: boolean;
   needsSetup: boolean;
   loading: boolean;
   connectionInterrupted: boolean;
+  accountChanged: boolean;
+  demoSession: boolean;
 
   login: (username: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -42,10 +46,7 @@ const REFRESH_INTERVAL_MS = 13 * 60 * 1000;
 
 function startRefreshTimer(refresh: () => Promise<boolean>) {
   stopRefreshTimer();
-  refreshTimer = setInterval(async () => {
-    await refresh();
-    // Keep retrying when offline/5xx; refresh() clears auth only for 401/403.
-  }, REFRESH_INTERVAL_MS);
+  refreshTimer = setInterval(() => { void refresh(); }, REFRESH_INTERVAL_MS);
 }
 
 function stopRefreshTimer() {
@@ -61,6 +62,7 @@ function decodeTokenPayload(token: string): AuthUser | null {
     const parts = token.split(".");
     if (parts.length !== 3) return null;
     const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
+    if (typeof payload.userId !== "string" || !payload.userId.trim()) return null;
     return {
       id: payload.userId,
       username: payload.username,
@@ -72,45 +74,60 @@ function decodeTokenPayload(token: string): AuthUser | null {
   }
 }
 
-export const useAuthStore = create<AuthState>((set, get) => ({
-  accessToken: null,
-  user: null,
-  isAuthenticated: false,
-  needsSetup: false,
-  loading: true,
-  connectionInterrupted: false,
+// Two App recovery ticks. A hung shared request must not block future recovery.
+const REFRESH_TIMEOUT_MS = 30_000;
 
-  login: async (username: string, password: string) => {
-    const res = await fetch(`${API_URL}/api/auth/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify({ username, password }),
-    });
+export const useAuthStore = create<AuthState>((set, get) => {
+  let changing: symbol | undefined;
+  let pending: { controller: AbortController; result: Promise<boolean> } | undefined;
 
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({ error: "Login failed" }));
-      throw new Error(body.error || "Login failed");
+  function beginChange() {
+    const owner = Symbol();
+    changing = owner;
+    pending?.controller.abort();
+    pending = undefined;
+    return owner;
+  }
+
+  async function signIn(endpoint: "login" | "setup", username: string, password: string) {
+    const owner = beginChange();
+    try {
+      const res = await fetch(`${API_URL}/api/auth/${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ username, password }),
+      });
+      if (!res.ok) {
+        const fallback = endpoint === "login" ? "Login failed" : "Setup failed";
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || fallback);
+      }
+
+      const { accessToken } = await res.json();
+      if (changing !== owner) throw new Error("Sign-in superseded");
+      const user = decodeTokenPayload(accessToken);
+      if (!user) throw new Error("Invalid sign-in response");
+      startRefreshTimer(get().refresh);
+      set({
+        session: owner, accountChanged: false, demoSession: false, accessToken, user,
+        isAuthenticated: true, needsSetup: false, loading: false, connectionInterrupted: false,
+      });
+    } finally {
+      if (changing === owner) changing = undefined;
     }
+  }
 
-    const data = await res.json();
-    const user = decodeTokenPayload(data.accessToken);
-
-    set({
-      accessToken: data.accessToken,
-      user,
-      isAuthenticated: true,
-      needsSetup: false,
-      connectionInterrupted: false,
-    });
-
-    startRefreshTimer(get().refresh);
-  },
-
-  logout: async () => {
+  async function logout() {
     const { accessToken } = get();
+    const owner = beginChange();
     stopRefreshTimer();
-
+    // Retire credentials immediately. Wait for the cookie-clearing response
+    // before showing the login form, even when recovery events arrive.
+    set({
+      session: owner, accountChanged: false, demoSession: false, accessToken: null, user: null, isAuthenticated: false,
+      loading: true, connectionInterrupted: false,
+    });
     try {
       await fetch(`${API_URL}/api/auth/logout`, {
         method: "POST",
@@ -121,164 +138,146 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         credentials: "include",
       });
     } catch {
-      // Logout best-effort — clear state regardless
+      // Logout is best-effort.
+    } finally {
+      if (changing === owner) {
+        changing = undefined;
+        set({ loading: false });
+      }
     }
+  }
 
-    set({
-      accessToken: null,
-      user: null,
-      isAuthenticated: false,
-    });
-  },
-
-  refresh: async () => {
-    try {
-      const res = await fetch(`${API_URL}/api/auth/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ active: typeof document !== "undefined" && document.visibilityState === "visible" && Date.now() - lastUserInteraction < 14 * 60_000 }),
-      });
-      if (res.status === 401 || res.status === 403) {
-        // A definitive authentication rejection, unlike an offline Pi/503.
-        stopRefreshTimer();
-        set({ accessToken: null, user: null, isAuthenticated: false, connectionInterrupted: false });
-        return false;
-      }
-      if (!res.ok) {
-        set({ connectionInterrupted: true });
-        return false;
-      }
-      const data = await res.json();
-      const user = decodeTokenPayload(data.accessToken);
-      if (!user) throw new Error("Malformed refresh response");
-      set({ accessToken: data.accessToken, user, isAuthenticated: true, connectionInterrupted: false });
-      return true;
-    } catch {
-      // A rejected fetch/invalid gateway response is not evidence of revocation.
-      // Preserve the editor and retry on the timer, on focus and when online.
+  function interrupted(demo: boolean) {
+    if (demo) {
+      // An existing two-hour demo token can outlive a failed renewal.
+      if (!get().isAuthenticated) set({ loading: false });
+    } else {
+      // Keep an open editor or the initial reconnect screen on network/5xx errors.
       set({ connectionInterrupted: true });
-      return false;
     }
-  },
+    return false;
+  }
 
-  setup: async (username: string, password: string) => {
-    const res = await fetch(`${API_URL}/api/auth/setup`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify({ username, password }),
-    });
+  function accountChanged() {
+    // Retire outstanding retries. Preserve the editor and local identity.
+    stopRefreshTimer();
+    set({ session: Symbol(), accountChanged: true, connectionInterrupted: false });
+    return false;
+  }
 
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({ error: "Setup failed" }));
-      throw new Error(body.error || "Setup failed");
-    }
-
-    const data = await res.json();
-    const user = decodeTokenPayload(data.accessToken);
-
-    set({
-      accessToken: data.accessToken,
-      user,
-      isAuthenticated: true,
-      needsSetup: false,
-      connectionInterrupted: false,
-    });
-
-    startRefreshTimer(get().refresh);
-  },
-
-  initDemoSession: async () => {
-    // A renewal failure must not eject somebody who already has a still-valid
-    // two-hour demo token. Keep the current session and let the 13-minute timer
-    // try again; fail closed only when the initial anonymous session cannot be
-    // established at all.
-    const renewingExistingSession = get().isAuthenticated && get().user?.username === "demo";
+  async function renew(demo: boolean, signal: AbortSignal) {
+    const initial = get().loading && !get().isAuthenticated;
     try {
-      const res = await fetch(`${API_URL}/api/auth/demo-session`, {
+      const res = await fetch(`${API_URL}/api/auth/${demo ? "demo-session" : "refresh"}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: demo ? "same-origin" : "include",
+        // Startup and passive recovery are not deliberate user activity.
+        body: demo || initial ? undefined : JSON.stringify({
+          active: typeof document !== "undefined" && document.visibilityState === "visible"
+            && Date.now() - lastUserInteraction < 14 * 60_000,
+          expectedUserId: get().user?.id,
+        }),
+        signal,
       });
-      if (!res.ok) {
-        if (!renewingExistingSession) set({ isAuthenticated: false, loading: false });
-        return renewingExistingSession;
+      if (signal.aborted) return false;
+      if (!demo && (res.status === 401 || res.status === 403)) {
+        let needsSetup = false;
+        if (initial) {
+          // Only a definitive rejection warrants asking about first-run setup.
+          const status = await fetch(`${API_URL}/api/auth/status`, {
+            headers: { "Content-Type": "application/json" }, signal,
+          });
+          if (!status.ok) throw new Error("Status unavailable");
+          needsSetup = (await status.json()).needsSetup === true;
+          if (signal.aborted) return false;
+        }
+        stopRefreshTimer();
+        set({
+          session: Symbol(), accessToken: null, user: null, isAuthenticated: false,
+          needsSetup, loading: false, connectionInterrupted: false,
+        });
+        return false;
       }
-      const data = await res.json();
-      const user = decodeTokenPayload(data.accessToken);
+      if (!demo && res.status === 409) {
+        const body = await res.json();
+        if (signal.aborted) return false;
+        if (body?.details?.reason === "refresh-account-changed") return accountChanged();
+      }
+      if (!res.ok) return interrupted(demo);
+
+      const { accessToken } = await res.json();
+      if (signal.aborted) return false;
+      const user = decodeTokenPayload(accessToken);
+      // A different tab may have replaced the shared cookie. Never switch
+      // principals underneath a viewer or retry a command as someone else.
+      const current = get().user;
+      if (!user) return interrupted(demo);
+      if (current && current.id !== user.id) return accountChanged();
+      // A valid renewal can also grant or remove permissions. Authorize new
+      // requests with those grants, never retry an earlier request under them.
+      const changedScope = current && (current.role !== user.role || current.groupId !== user.groupId);
+      if (demo || initial) startRefreshTimer(demo ? get().initDemoSession : get().refresh);
       set({
-        accessToken: data.accessToken,
-        user,
-        isAuthenticated: true,
-        needsSetup: false,
-        loading: false,
+        session: changedScope ? Symbol() : get().session,
+        accessToken, user, demoSession: demo, isAuthenticated: true, needsSetup: false,
+        loading: false, connectionInterrupted: false,
       });
-      // Demo tokens carry no refresh; re-request a fresh session on the timer so
-      // it never expires mid-visit (Req 2.7, 10.4).
-      startRefreshTimer(get().initDemoSession);
       return true;
     } catch {
-      if (!renewingExistingSession) set({ isAuthenticated: false, loading: false });
-      return renewingExistingSession;
+      return signal.aborted ? false : interrupted(demo);
     }
-  },
+  }
 
-  checkSetupNeeded: async () => {
-    // Public demo: skip the login/refresh/setup flow entirely and obtain an
-    // anonymous demo session on load (Req 10.1).
-    if (PUBLIC_DEMO) {
-      await get().initDemoSession();
-      return;
-    }
-    try {
-      // Try to refresh first — if we have a valid refresh cookie, we're authenticated
-      const refreshRes = await fetch(`${API_URL}/api/auth/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-      });
+  // StrictMode startup, the timer, focus/online recovery and API 401s all
+  // share one attempt. Release waiters even when the transport ignores abort.
+  function refresh(demo: boolean) {
+    if (changing || get().accountChanged || (!demo && !get().loading && !get().isAuthenticated)) return Promise.resolve(false);
+    if (pending) return pending.result;
 
-      if (refreshRes.ok) {
-        const data = await refreshRes.json();
-        const user = decodeTokenPayload(data.accessToken);
-        set({
-          accessToken: data.accessToken,
-          user,
-          isAuthenticated: true,
-          needsSetup: false,
-          loading: false,
-          connectionInterrupted: false,
-        });
-        startRefreshTimer(get().refresh);
-        return;
-      }
+    const controller = new AbortController();
+    const { signal } = controller;
+    const cancelled = new Promise<boolean>(resolve => {
+      signal.addEventListener("abort", () => resolve(false), { once: true });
+    });
+    const deadline = setTimeout(() => {
+      controller.abort();
+      interrupted(demo);
+    }, REFRESH_TIMEOUT_MS);
+    const result = Promise.race([renew(demo, signal), cancelled]).finally(() => {
+      clearTimeout(deadline);
+      if (pending?.controller === controller) pending = undefined;
+    });
+    pending = { controller, result };
+    return result;
+  }
 
-      if (refreshRes.status !== 401 && refreshRes.status !== 403) {
-        set({ connectionInterrupted: true, loading: true });
-        return;
-      }
-      // Refresh was definitively rejected — check first-run setup state.
-      const statusRes = await fetch(`${API_URL}/api/auth/status`, {
-        headers: { "Content-Type": "application/json" },
-      });
+  return {
+    session: Symbol(),
+    accountChanged: false,
+    demoSession: false,
+    accessToken: null,
+    user: null,
+    isAuthenticated: false,
+    needsSetup: false,
+    loading: true,
+    connectionInterrupted: false,
 
-      if (!statusRes.ok) {
-        set({ connectionInterrupted: true, loading: true });
-        return;
-      }
-      if (statusRes.ok) {
-        const statusData = await statusRes.json();
-        if (statusData.needsSetup) {
-          set({ needsSetup: true, isAuthenticated: false, loading: false, connectionInterrupted: false });
-          return;
-        }
-      }
-
-      // Server is set up but user is not authenticated — show login
-      set({ needsSetup: false, isAuthenticated: false, loading: false, connectionInterrupted: false });
-    } catch {
-      // Do not replace a recoverable session with a login screen while offline.
-      set({ connectionInterrupted: true, loading: true });
-    }
-  },
-}));
+    login: (username, password) => signIn("login", username, password),
+    setup: (username, password) => signIn("setup", username, password),
+    logout,
+    refresh: () => refresh(get().demoSession),
+    initDemoSession: async () => {
+      // Keeping a still-valid demo session is allowed. Only an actual
+      // renewal counts as success for an API retry through refresh().
+      const { session } = get();
+      if (await refresh(true)) return true;
+      return get().session === session && get().isAuthenticated && get().user?.username === "demo";
+    },
+    checkSetupNeeded: async () => {
+      // A credential login after demo sign-out still renews via its cookie.
+      if (PUBLIC_DEMO && get().loading && !get().isAuthenticated) await get().initDemoSession();
+      else await get().refresh();
+    },
+  };
+});

@@ -16,24 +16,48 @@
 // The first-run setup journey lives in auth.setup.ts, which owns it because it has
 // to reach a pristine DB before anything else creates the admin.
 
-import { test, expect } from "@playwright/test";
+import { test, expect, type Route } from "@playwright/test";
 import { ADMIN } from "./constants";
 import { login } from "./helpers";
 
-// A genuinely unauthenticated context, not the saved admin state.
-test.use({ storageState: { cookies: [], origins: [] } });
+// Use a separate login. Keep the exchanged credentials out of retry artifacts.
+test.use({ storageState: { cookies: [], origins: [] }, trace: "off", video: "off", screenshot: "off" });
 
 test.describe("authentication", () => {
-  test("admin reaches the dashboard and can log out", async ({ page }) => {
+  test("admin stays signed out when an earlier refresh succeeds late", async ({ page }) => {
     await login(page);
 
     // /dashboard renders SystemPage unconditionally (86624c8 removed the
     // WelcomeScreen this assertion also used to allow for).
     await expect(page.getByRole("heading", { name: "System" })).toBeVisible({ timeout: 10_000 });
 
-    // Log out via the sidebar control (title="Sign out") → back to login.
+    // Request a fresh log view without its bearer header. The server returns
+    // a real 401, and the dashboard asks for a new token using its real cookie.
+    await page.route("**/api/system/logs?*level=error", async route => {
+      const headers = route.request().headers();
+      delete headers.authorization;
+      const response = await route.fetch({ headers });
+      expect(response.status()).toBe(401);
+      await route.fulfill({ response });
+    }, { times: 1 });
+
+    let hold!: (route: Route) => void;
+    const pending = new Promise<Route>(resolve => { hold = resolve; });
+    await page.route("**/api/auth/refresh", hold, { times: 1 });
+    await page.getByRole("combobox", { name: "Log level" }).selectOption("error");
+    const refresh = await pending;
+    const success = await refresh.fetch();
+    expect(success.status()).toBe(200);
+
+    // Release the real response only after the sidebar has signed us out.
     await page.getByTitle("Sign out").click();
-    await expect(page.getByText("Sign in to your dashboard")).toBeVisible();
+    const loginForm = page.getByText("Sign in to your dashboard");
+    await expect(loginForm).toBeVisible();
+    await refresh.fulfill({ response: success });
+    expect((await refresh.request().response())?.status() ?? "cancelled").toBe("cancelled");
+    await expect(loginForm).toBeVisible();
+    await page.reload();
+    await expect(loginForm).toBeVisible();
   });
 
   test("wrong password is rejected", async ({ page }) => {

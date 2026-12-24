@@ -205,11 +205,19 @@ export async function login(
  * - Looks up the user to get current role/groupId (fresh data for new access token)
  * - Generates and returns a new access token string
  */
-export function refresh(refreshToken: string, active = false): string {
+export function refresh(refreshToken: string, active = false, expectedUserId?: string): string {
   assertSignInOpen();
   const tokenRecord = validateRefreshToken(refreshToken);
   if (!tokenRecord) {
     throw new UnauthorizedError("Invalid or expired refresh token");
+  }
+
+  // The optional expectation can only narrow a validated session. A stale
+  // tab must not count as activity on another account's shared cookie.
+  if (expectedUserId !== undefined && expectedUserId !== tokenRecord.userId) {
+    const error = new ConflictError("The browser account has changed");
+    error.details = { reason: "refresh-account-changed" };
+    throw error;
   }
 
   // Lookup user to get current role and groupId

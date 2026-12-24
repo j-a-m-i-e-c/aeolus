@@ -401,7 +401,7 @@ describe("auth.routes", () => {
       expect(res.status).toBe(200);
       const body = res.body as any;
       expect(body.accessToken).toBe("new-access-token-xyz");
-      expect(mocks.refresh).toHaveBeenCalledWith("valid-refresh-token", false);
+      expect(mocks.refresh).toHaveBeenCalledWith("valid-refresh-token", false, undefined);
     });
 
     it("returns 401 when no refresh cookie is present", async () => {

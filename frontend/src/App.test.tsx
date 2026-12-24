@@ -9,6 +9,7 @@ const authState: {
   needsSetup: boolean;
   isAuthenticated: boolean;
   connectionInterrupted: boolean;
+  accountChanged: boolean;
   user: { username: string; role: string } | null;
   checkSetupNeeded: ReturnType<typeof vi.fn>;
   refresh: ReturnType<typeof vi.fn>;
@@ -17,6 +18,7 @@ const authState: {
   needsSetup: false,
   isAuthenticated: false,
   connectionInterrupted: false,
+  accountChanged: false,
   user: null,
   checkSetupNeeded: vi.fn(),
   refresh: vi.fn(),
@@ -106,6 +108,7 @@ describe("App auth guard", () => {
     authState.needsSetup = false;
     authState.isAuthenticated = false;
     authState.connectionInterrupted = false;
+    authState.accountChanged = false;
     authState.user = null;
     authState.checkSetupNeeded.mockReset();
     authState.refresh.mockReset();
@@ -144,6 +147,19 @@ describe("App auth guard", () => {
     render(<App />);
     await waitFor(() => expect(screen.getByTestId("layout")).toBeInTheDocument());
     expect(screen.getByText(/Aeolus connection interrupted/)).toBeInTheDocument();
+  });
+
+  it("warns about a changed account without discarding the editor or retrying on focus", async () => {
+    authState.loading = false;
+    authState.isAuthenticated = true;
+    authState.accountChanged = true;
+    render(<App />);
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("Save a local copy");
+    expect(notice).toHaveTextContent("Signing out here also signs out the current browser session");
+    expect(screen.getByTestId("layout")).toBeInTheDocument();
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    expect(authState.refresh).not.toHaveBeenCalled();
   });
 
   it("retries the setup check when connectivity returns during initial load", () => {

@@ -2,73 +2,26 @@
 
 import { useAuthStore } from "../store/auth-store";
 
-let isRefreshing = false;
-let refreshPromise: Promise<boolean> | null = null;
-
-/**
- * Wrapper around fetch that automatically adds the Authorization header
- * with the current access token from the auth store.
- * On 401 responses, automatically attempts a token refresh and retries once.
- */
+/** Retry a 401 at most once, and only within the original login. */
 export async function authFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const { accessToken } = useAuthStore.getState();
+  const { accessToken, session } = useAuthStore.getState();
 
-  const headers = new Headers(init?.headers);
-
-  if (accessToken) {
-    headers.set("Authorization", `Bearer ${accessToken}`);
+  function send(token: string | null) {
+    const headers = new Headers(init?.headers);
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    return fetch(input, { ...init, headers, credentials: "include" });
   }
 
-  if (!headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
+  const response = await send(accessToken);
+  if (response.status !== 401 || !accessToken || init?.signal?.aborted) return response;
 
-  const response = await fetch(input, {
-    ...init,
-    headers,
-    credentials: "include",
-  });
+  const current = useAuthStore.getState();
+  if (current.session !== session) return response;
+  // A timer or another request may already have renewed this token.
+  if (current.accessToken === accessToken && !await current.refresh()) return response;
 
-  // If 401 and we have a refresh mechanism, try to refresh and retry once
-  if (response.status === 401 && accessToken) {
-    const refreshed = await attemptRefresh();
-    if (refreshed) {
-      // Retry with the new token
-      const { accessToken: newToken } = useAuthStore.getState();
-      const retryHeaders = new Headers(init?.headers);
-      if (newToken) {
-        retryHeaders.set("Authorization", `Bearer ${newToken}`);
-      }
-      if (!retryHeaders.has("Content-Type")) {
-        retryHeaders.set("Content-Type", "application/json");
-      }
-      return fetch(input, {
-        ...init,
-        headers: retryHeaders,
-        credentials: "include",
-      });
-    }
-  }
-
-  return response;
-}
-
-/**
- * Attempt to refresh the access token. Deduplicates concurrent refresh attempts.
- */
-async function attemptRefresh(): Promise<boolean> {
-  if (isRefreshing && refreshPromise) {
-    return refreshPromise;
-  }
-
-  isRefreshing = true;
-  refreshPromise = useAuthStore.getState().refresh();
-
-  try {
-    const result = await refreshPromise;
-    return result;
-  } finally {
-    isRefreshing = false;
-    refreshPromise = null;
-  }
+  const next = useAuthStore.getState();
+  if (next.session !== session || !next.accessToken || init?.signal?.aborted) return response;
+  return send(next.accessToken);
 }

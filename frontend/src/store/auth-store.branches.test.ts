@@ -197,18 +197,17 @@ describe("auth-store — branch coverage", () => {
     });
   });
 
-  describe("decodeTokenPayload edge cases", () => {
-    it("returns null user for malformed token (not 3 parts)", async () => {
-      vi.mocked(fetch).mockResolvedValue(okJson({ accessToken: "not.a.valid.four.part" }));
-      await s().login("admin", "pw");
-      // Token has 5 parts — decode returns null
-      expect(s().user).toBeNull();
-    });
-
-    it("returns null user for non-base64 token payload", async () => {
-      vi.mocked(fetch).mockResolvedValue(okJson({ accessToken: "aaa.!!!invalid!!!.bbb" }));
-      await s().login("admin", "pw");
-      expect(s().user).toBeNull();
-    });
+  it.each([
+    "not.a.valid.four.part",
+    "aaa.!!!invalid!!!.bbb",
+    makeJwt({ username: "admin" }),
+    makeJwt({ userId: "  " }),
+    makeJwt({ userId: 123 }),
+  ])("rejects a sign-in response without a usable account ID", async accessToken => {
+    vi.mocked(fetch).mockResolvedValue(okJson({ accessToken }));
+    await expect(s().login("admin", "pw")).rejects.toThrow("Invalid sign-in response");
+    expect(s()).toMatchObject({ user: null, accessToken: null, isAuthenticated: false });
+    await vi.advanceTimersByTimeAsync(13 * 60_000);
+    expect(fetch).toHaveBeenCalledOnce();
   });
 });
