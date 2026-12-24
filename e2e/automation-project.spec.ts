@@ -104,11 +104,15 @@ async function readProject(request: APIRequestContext, seeded: Seeded) {
 async function openProjectEditor(page: Page): Promise<void> {
   await page.goto(`/tab/${TAB_SLUG}`);
   await expect(page.getByText(RULE_NAME).first()).toBeVisible({ timeout: 20_000 });
+  // This fresh document shows only a status pane. Importing monaco-setup in
+  // the dashboard entry used to initialise the entire editor here.
+  expect(await page.evaluate(() => "MonacoEnvironment" in window)).toBe(false);
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(page.getByRole("button", { name: "Logic", exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole("button", { name: "UI", exact: true })).toBeVisible();
   // Monaco is lazy-loaded behind Suspense.
   await expect(page.locator(".monaco-editor").first()).toBeVisible({ timeout: 30_000 });
+  expect(await page.evaluate(() => "MonacoEnvironment" in window)).toBe(true);
   // Multi-file structure is progressive disclosure rather than the default surface.
   // The toggle is labelled "Files"; "Project files" is the heading inside the panel
   // it opens (3ca7ad8 reworked this toolbar), so matching the old name silently
