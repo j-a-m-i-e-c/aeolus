@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { startProjectWorker } from "../lib/project-worker";
 import { automationProjectModelUri } from "../lib/automation-project-model";
 
 const editorHarness = vi.hoisted(() => ({
@@ -45,6 +46,99 @@ function mountEditor(run = vi.fn()) {
   }));
   return addCommand;
 }
+
+describe("project language checks", () => {
+  const worker = () => new EventTarget() as Worker;
+  const start = (language: "typescript" | "javascript" = "typescript") => startProjectWorker(language, worker);
+
+  it.each(["aeolus-project:logic/policy.ts", "/logic/policy.ts", "logic/policy.ts"])(
+    "shows a server error for %s only on its own file and tree entry", path => {
+      render(createElement(AutomationProjectEditor, {
+        project: PROJECT, onChange: vi.fn(),
+        errors: [{ path, line: 1, column: 24, message: "Project import not found" }],
+      }));
+      expect(screen.queryByText(/Project import not found/)).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Files" }));
+      const file = screen.getByTitle("logic/policy.ts");
+      expect(file).toHaveTextContent("1");
+      fireEvent.click(file);
+      expect(screen.getByText("1:24 Project import not found")).toBeVisible();
+    },
+  );
+
+  it("offers a direct link when a failed build points to another file", () => {
+    render(createElement(AutomationProjectEditor, {
+      project: PROJECT, onChange: vi.fn(),
+      errors: [{ path: "aeolus-project:logic/policy.ts", line: 2, column: 6, message: "Missing import" }],
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "Show build errors in logic/policy.ts" }));
+    expect(screen.getByText("2:6 Missing import")).toBeVisible();
+  });
+
+  it("shows generated entry errors across files without attributing a line to the current file", () => {
+    render(createElement(AutomationProjectEditor, {
+      project: PROJECT, onChange: vi.fn(),
+      errors: [{ path: "aeolus-project:__aeolus_entry__", line: 1, column: 7, message: "No matching export" }],
+    }));
+    expect(screen.getByText("No matching export")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "UI" }));
+    expect(screen.getByText("No matching export")).toBeVisible();
+  });
+
+  it("reports unreadable replies after a working first response", () => {
+    const active = start();
+    render(createElement(AutomationProjectEditor, { project: PROJECT, onChange: vi.fn() }));
+    act(() => { active.dispatchEvent(new Event("message")); });
+    expect(screen.queryByRole("alert")).toBeNull();
+    act(() => { active.dispatchEvent(new Event("messageerror")); });
+    expect(screen.getByRole("alert")).toHaveTextContent("Local TypeScript checks are unavailable");
+    act(() => { start().dispatchEvent(new Event("message")); });
+  });
+
+  it("reports a constructor failure even before mount, then clears it on a working replacement", () => {
+    const error = new Error("worker implementation detail");
+    expect(() => startProjectWorker("typescript", () => { throw error; })).toThrow(error);
+    render(createElement(AutomationProjectEditor, { project: PROJECT, onChange: vi.fn() }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Local TypeScript checks are unavailable");
+    expect(screen.queryByText(/implementation detail/)).toBeNull();
+    const next = start();
+    expect(screen.getByRole("alert")).toBeVisible();
+    act(() => { next.dispatchEvent(new Event("message")); });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("ignores replaced workers and other languages while preserving edits and save", () => {
+    const old = start();
+    const current = start();
+    const js = start("javascript");
+    const onSave = vi.fn();
+    const onChange = vi.fn();
+    render(createElement(AutomationProjectEditor, { project: PROJECT, onChange, onSave }));
+    const shortcut = mountEditor().mock.calls[0][1];
+    act(() => {
+      old.dispatchEvent(new Event("error"));
+      js.dispatchEvent(new Event("error"));
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    act(() => {
+      current.dispatchEvent(new Event("error"));
+      old.dispatchEvent(new Event("message"));
+      current.dispatchEvent(new Event("message"));
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Local TypeScript checks are unavailable");
+    const edit = editorHarness.props!.onChange as (value: string) => void;
+    act(() => edit("export default function run() {}"));
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(onSave).not.toHaveBeenCalled();
+    shortcut();
+    expect(onSave).toHaveBeenCalledOnce();
+    act(() => {
+      start("javascript").dispatchEvent(new Event("message"));
+      start().dispatchEvent(new Event("message"));
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
 
 describe("AutomationProjectEditor Monaco model identity", () => {
   it("reports format rejection for the file being formatted and allows retry", async () => {

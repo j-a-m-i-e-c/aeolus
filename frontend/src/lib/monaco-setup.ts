@@ -10,6 +10,7 @@ import { loader } from "@monaco-editor/react";
 import * as monaco from "monaco-editor";
 import editorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
 import tsWorker from "./project-ts.worker?worker";
+import { startProjectWorker } from "./project-worker";
 
 declare global {
   interface Window {
@@ -23,7 +24,7 @@ declare global {
 self.MonacoEnvironment = {
   getWorker(_workerId, label) {
     if (label === "typescript" || label === "javascript") {
-      return new tsWorker();
+      return startProjectWorker(label, () => new tsWorker());
     }
     return new editorWorker();
   },
