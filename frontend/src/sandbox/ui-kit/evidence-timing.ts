@@ -34,8 +34,8 @@ export function evidenceTiming(transitions: unknown) {
     }
     const phase = details?.dispatchPhaseAtReceipt;
     if (phase === "pending") early = true;
-    const order = phase === "pending" ? "before the dispatch handler returned"
-      : phase === "completed" ? "after the dispatch handler returned"
+    const order = phase === "pending" ? "while Aeolus was awaiting the dispatch result"
+      : phase === "completed" ? "after Aeolus processed a successful dispatch result"
       : "dispatch order unknown";
     lines.push(`${label} received at ${received}, ${order}.`);
   }

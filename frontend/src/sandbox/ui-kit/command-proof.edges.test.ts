@@ -180,7 +180,7 @@ describe("commandProof — describing what was observed", () => {
 
   it("credits the observing device when there is no label or contract to quote", () => {
     const proof = commandProof(observedRecord({ observedDeviceName: "Flow meter" }))!;
-    expect(stageOf(proof, "OBSERVED").label).toBe("Flow meter confirmed the effect");
+    expect(stageOf(proof, "OBSERVED").label).toBe("Flow meter reported a matching reading");
   });
 
   it("quotes the measurement when there is a contract but no observing device", () => {
@@ -192,7 +192,7 @@ describe("commandProof — describing what was observed", () => {
 
   it("states the bare fact when it has neither a device, a label nor a contract", () => {
     const proof = commandProof(observedRecord())!;
-    expect(stageOf(proof, "OBSERVED").label).toBe("Physical effect observed");
+    expect(stageOf(proof, "OBSERVED").label).toBe("Reading matched the condition");
   });
 });
 

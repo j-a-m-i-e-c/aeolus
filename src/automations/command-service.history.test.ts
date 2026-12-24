@@ -294,6 +294,26 @@ describe("evidence receipt timing", () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
+  it("treats a receipt queued before Aeolus processes a synchronous result as pending", async () => {
+    const { service, tracker } = fixture();
+    const order: string[] = [];
+    service.registerHandler("device_action", () => {
+      queueMicrotask(() => {
+        order.push("receipt");
+        tracker.observeState("pump", { flow: 12 });
+      });
+      return { success: true };
+    });
+    const pending = service.execute(action, restSource(), confirm);
+    order.push("returned");
+    const result = await pending;
+    expect(order).toEqual(["returned", "receipt"]);
+    expect(result.lifecycleState).toBe("OBSERVED");
+    expect(store.get(result.commandId!)!.transitions.at(-1)?.details).toMatchObject({
+      dispatchPhaseAtReceipt: "pending", evidenceReceivedAt: 1_000,
+    });
+  });
+
   it("distinguishes an inferred dispatch and a subsequent reading in the same millisecond", async () => {
     const { service, tracker, reply, release, emitted } = fixture();
     const result = service.execute(action, restSource(), confirm);

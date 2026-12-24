@@ -8,7 +8,7 @@ export function EvidenceTiming({ timing, expanded }: { timing: CommandProof["tim
   return (
     <div style={{ marginTop: 4, fontSize: 10.5, color: tokens.color.textSecondary, lineHeight: 1.5 }}>
       {early && (
-        <div style={{ color: tokens.color.warning }}>Evidence arrived while dispatch was in progress.</div>
+        <div style={{ color: tokens.color.warning }}>Evidence arrived while Aeolus was awaiting the dispatch result.</div>
       )}
       {expanded && (
         <>

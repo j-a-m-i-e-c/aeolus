@@ -427,14 +427,15 @@ dispatch with the time it received a reply or reading. Times are in UTC.
 A reading can satisfy a condition while the connector is still handling the
 command. For example, a bridge may still be reading its current state before
 writing a new value. A fast reply can also arrive after transmission but
-before the connector returns. The inspector flags both as early evidence.
+before Aeolus processes the handler's result. The inspector flags both as early evidence.
 The exact send time is unknown. Check the physical state before retrying.
 
 For a recorded transition, `timestamp` remains the time Aeolus recorded the stage.
 When available, `details.evidenceReceivedAt` is the host receipt time in epoch
 milliseconds. `details.dispatchPhaseAtReceipt` is `pending` or `completed`
-according to whether the dispatch handler had returned successfully when
-that evidence arrived. This distinction survives equal timestamps.
+according to whether Aeolus had processed a successful dispatch result when
+that evidence arrived. A handler may already have returned while the result
+is still pending in Aeolus. This distinction survives equal timestamps.
 `details.dispatchInferred` identifies a dispatch inferred from a fast reply.
 Older records without receipt timing show it as unknown. Matching rules,
 confirmation deadlines and existing history are unchanged.

@@ -260,9 +260,9 @@ function reachedLabel(stage: ProofStage, ctx: ProofContext): string {
         return source === "" ? ctx.observedLabel : `${source}: ${ctx.observedLabel}`;
       }
       if (source !== "" && ctx.conditionText !== "") return `${source} reports ${ctx.conditionText}`;
-      if (source !== "") return `${source} confirmed the effect`;
+      if (source !== "") return `${source} reported a matching reading`;
       if (ctx.conditionText !== "") return `Measured ${ctx.conditionText}`;
-      return "Physical effect observed";
+      return "Reading matched the condition";
     }
   }
 }

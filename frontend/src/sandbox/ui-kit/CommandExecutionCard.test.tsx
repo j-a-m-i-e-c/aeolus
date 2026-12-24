@@ -235,7 +235,7 @@ it("shows inferred dispatch and receipt ordering at the same timestamp in a grou
   }), effectCommand()];
   render(<CommandExecutionCard evidence={cue({ commands })} defaultExpanded />);
   expect(screen.getByText(/Dispatch inferred from a reply/)).toBeInTheDocument();
-  expect(screen.getByText(/Acknowledgement received .*before the dispatch handler returned/)).toBeInTheDocument();
-  expect(screen.getByText(/Reading received .*after the dispatch handler returned/)).toBeInTheDocument();
+  expect(screen.getByText(/Acknowledgement received .*while Aeolus was awaiting the dispatch result/)).toBeInTheDocument();
+  expect(screen.getByText(/Reading received .*after Aeolus processed a successful dispatch result/)).toBeInTheDocument();
   expect(screen.getByText(/Acknowledgement receipt time unknown/)).toBeInTheDocument();
 });

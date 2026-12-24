@@ -533,7 +533,7 @@ export class CommandService {
     // synchronously inserts the pending entry and arms the timeout timer.
     const timeoutMs = confirm?.timeoutMs ?? DEFAULT_CONFIRM_TIMEOUT_MS;
     // Use ordering, not clock comparisons. A reply can arrive in the same
-    // millisecond as the handler return, or while a connector is still preparing.
+    // millisecond as handler success, or while a connector is still preparing.
     const dispatchProgress = { completed: false };
     const resolutionPromise = this.deps.pendingCommandTracker.register({
       dispatchProgress,

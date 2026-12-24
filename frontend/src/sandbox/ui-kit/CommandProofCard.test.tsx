@@ -293,9 +293,9 @@ it("distinguishes an early observation from the time dispatch was recorded", () 
     ],
   });
   render(<CommandProofCard evidence={evidence} />);
-  expect(screen.getByText(/Evidence arrived while dispatch was in progress/)).toBeInTheDocument();
+  expect(screen.getByText(/Evidence arrived while Aeolus was awaiting the dispatch result/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "View proof" }));
   expect(screen.getByText(/Dispatch recorded at .*02\.050 UTC/)).toBeInTheDocument();
-  expect(screen.getByText(/Reading received at .*02\.001 UTC.*before the dispatch handler returned/)).toBeInTheDocument();
+  expect(screen.getByText(/Reading received at .*02\.001 UTC.*while Aeolus was awaiting the dispatch result/)).toBeInTheDocument();
   expect(screen.getByText(/Exact send time unknown/)).toBeInTheDocument();
 });

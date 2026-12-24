@@ -532,7 +532,7 @@ describe("receipt timing", () => {
       lifecycleState: state, success: false, transitions: [transition(state, 3_001, details)],
     }))?.timing;
     expect(timing("FAILED", { evidenceReceivedAt: 3_000, dispatchPhaseAtReceipt: "completed" })?.lines.join(" "))
-      .toMatch(/Evidence received .*03\.000 UTC.*after the dispatch handler returned/);
+      .toMatch(/Evidence received .*03\.000 UTC.*after Aeolus processed a successful dispatch result/);
     expect(timing("TIMED_OUT")).toBeUndefined();
   });
 });
