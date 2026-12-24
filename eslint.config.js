@@ -2,6 +2,12 @@ import tseslint from "typescript-eslint";
 import reactHooks from "eslint-plugin-react-hooks";
 import reactRefresh from "eslint-plugin-react-refresh";
 
+const promiseRules = {
+  "@typescript-eslint/no-floating-promises": "error",
+  "@typescript-eslint/no-misused-promises": "error",
+  "@typescript-eslint/await-thenable": "error",
+};
+
 export default tseslint.config(
   {
     ignores: [
@@ -57,10 +63,7 @@ export default tseslint.config(
     languageOptions: {
       parserOptions: { project: "./tsconfig.json", tsconfigRootDir: import.meta.dirname },
     },
-    rules: {
-      "@typescript-eslint/no-misused-promises": "error",
-      "@typescript-eslint/await-thenable": "error",
-    },
+    rules: promiseRules,
   },
   // Playwright assertions and actions return promises. Catch missing awaits
   // even when the browser suite itself runs only on the daily schedule.
@@ -69,11 +72,7 @@ export default tseslint.config(
     languageOptions: {
       parserOptions: { project: "./e2e/tsconfig.json", tsconfigRootDir: import.meta.dirname },
     },
-    rules: {
-      "@typescript-eslint/no-floating-promises": "error",
-      "@typescript-eslint/no-misused-promises": "error",
-      "@typescript-eslint/await-thenable": "error",
-    },
+    rules: promiseRules,
   },
   // Frontend (React + TSX) — adds JSX/hooks coverage the backend config lacked
   {

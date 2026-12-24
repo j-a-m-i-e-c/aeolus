@@ -120,6 +120,16 @@ Common pane types include:
 
 Pinned platform pages are separate from user-created tabs.
 
+### Metrics History
+
+The one-hour view plots live rates and gauges. Longer ranges plot completed windows. HTTP requests and automation runs are counts per window. Expand a chart to read timestamps, values and sampling coverage. Blank intervals have no plotted observation. A measured zero is a reading.
+
+A partial window is missing observations or counter information. Older rows without coverage metadata show unknown coverage. On restart Aeolus calculates summaries from retained samples before startup cleanup can remove them. Already stored summaries stay unchanged. Expired observations cannot be recovered.
+
+### Editing and device history
+
+The automation pane checks that the project and the displayed rule have the same ID and revision. If another editor changed the rule, the pane refreshes its metadata. Select **Edit** again to open the new revision. Device history clears the previous selection while loading a new one. Hovering a sample shows only values recorded at that timestamp.
+
 ## Live event visibility
 
 Live WebSocket events are scoped server-side to the tabs that surface each
@@ -167,11 +177,7 @@ A mounted UI belongs to one deployment generation, the one its Logic runs. The a
 
 ## Pane registration
 
-Normal pane types are registered in:
-
-```text
-frontend/src/lib/pane-registry.ts
-```
+Define labels, categories, sizes and default settings in `frontend/src/lib/pane-metadata.ts`. Map the pane type to its component in `frontend/src/lib/pane-registry.ts`. The dashboard store and picker can read defaults without loading renderers.
 
 Connector-specific panes are frontend code and must be registered separately from the backend connector module.
 

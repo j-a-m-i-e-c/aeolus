@@ -81,6 +81,10 @@ Add or update an [ADR](docs/adr/README.md) when changing a security boundary, de
 - Test files live next to source: `device-registry.test.ts`
 - Property-based tests use fast-check
 
+Run `make verify` for type checks, lint and coverage. Backend runtime code and Playwright use type-aware ESLint checks for unhandled promises, async callbacks in synchronous slots and awaiting non-promises. Give each asynchronous operation a caller that awaits it or handles its failure. A timer or event listener must account for its own errors.
+
+Use `make verify-all` with Docker for the separate broker-backed integration suite. Run `make e2e` against the disposable stack for browser journeys. The full suite changes fixtures, including layout, automations and metrics history. It refuses a backend that lacks the disposable test marker.
+
 ## Licensing and contributions
 
 Aeolus itself is licensed under `AGPL-3.0-only`. By submitting a pull request, you must have the right to submit the material you contribute and must not include code or other content under terms that are incompatible with the project.
