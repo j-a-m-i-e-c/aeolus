@@ -1,7 +1,8 @@
 // frontend/src/components/ConnectorsPage.tsx — Connector management dashboard
 
 import { RemoteDestination, RemoteSetup } from "./RemoteSetup";
-import { useState, useEffect, useCallback, useId, useRef } from "react";
+import { useState, useEffect, useCallback, useId, useLayoutEffect, useRef } from "react";
+import { useConnectorSetup } from "./useConnectorSetup";
 import { motion, AnimatePresence } from "framer-motion";
 import * as icons from "lucide-react";
 import { RefreshCw, Power, PowerOff, RotateCcw, ChevronRight, X, Loader2 } from "lucide-react";
@@ -11,7 +12,6 @@ import {
   enableConnector,
   disableConnector,
   retryConnector,
-  executeConnectorSetupStep,
   fetchSetupSteps,
   patchConnectorConfig,
 } from "../lib/api-client";
@@ -213,175 +213,42 @@ function ConnectorFields({ type, enabled, editing, children, ...form }: React.Co
 // Setup wizard component
 // ---------------------------------------------------------------------------
 
-function SetupWizard({
-  connectorId,
-  steps,
-  onComplete,
-  onCancel,
-}: {
+interface SetupSession {
   connectorId: string;
   steps: SetupStep[];
-  onComplete: () => void;
-  onCancel: () => void;
+  controller: AbortController;
+  version: number;
+}
+
+function SetupWizard({ session, onFinish }: {
+  session: SetupSession;
+  onFinish: (discard: boolean) => void;
 }) {
-  const [currentStepIdx, setCurrentStepIdx] = useState(0);
-  const [stepParams, setStepParams] = useState<Record<string, unknown>>({});
-  const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState("");
-  const [accumulatedConfig, setAccumulatedConfig] = useState<Record<string, unknown>>({});
-  const [polling, setPolling] = useState(false);
-  const [pollSeconds, setPollSeconds] = useState(0);
-  const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const accumulatedRef = useRef(accumulatedConfig);
-  accumulatedRef.current = accumulatedConfig;
-  const stepParamsRef = useRef(stepParams);
-  stepParamsRef.current = stepParams;
-
+  const { steps, connectorId, controller } = session;
+  const {
+    currentStepIdx, stepParams, setStepParams, accumulatedConfig, phase, message, close,
+    isButtonPressStep, polling, pollSeconds, executeStep,
+  } = useConnectorSetup(connectorId, steps, controller.signal, onFinish);
   const currentStep = steps[currentStepIdx];
-  const isButtonPressStep = currentStep?.id === "press-button";
-
-  const stopPolling = useCallback(() => {
-    if (pollingRef.current) {
-      clearInterval(pollingRef.current);
-      pollingRef.current = null;
-    }
-    setPolling(false);
-    setPollSeconds(0);
-  }, []);
-
-  const completeWizard = useCallback(async (resultData?: Record<string, unknown>) => {
-    stopPolling();
-    const finalConfig = resultData
-      ? { ...accumulatedRef.current, ...resultData }
-      : accumulatedRef.current;
-    try { await patchConnectorConfig(connectorId, finalConfig); } catch {}
-    // Auto-connect after setup — triggers connect() + discoverDevices()
-    try { await retryConnector(connectorId); } catch {}
-    onComplete();
-  }, [connectorId, onComplete, stopPolling]);
-
-  // Auto-poll for button-press steps
-  useEffect(() => {
-    if (!isButtonPressStep || !currentStep) return;
-
-    let attempts = 0;
-    const maxAttempts = 10; // 30s at 3s intervals
-    setPolling(true);
-    setPollSeconds(0);
-
-    const tick = async () => {
-      attempts++;
-      setPollSeconds(attempts * 3);
-
-      if (attempts > maxAttempts) {
-        stopPolling();
-        setMessage("Timed out — press the bridge button and click Retry");
-        return;
-      }
-
-      try {
-        const result = await executeConnectorSetupStep(
-          connectorId, currentStep.id,
-          { ...accumulatedRef.current, ...stepParamsRef.current },
-        );
-
-        if (result.complete) {
-          if (result.data) {
-            setAccumulatedConfig((prev) => ({ ...prev, ...(result.data as Record<string, unknown>) }));
-          }
-          setMessage("Paired successfully!");
-          await completeWizard(result.data as Record<string, unknown> | undefined);
-          return;
-        }
-        // Button not pressed yet — keep polling silently
-      } catch {
-        // Network error — keep polling
-      }
-    };
-
-    pollingRef.current = setInterval(tick, 3000);
-    // Fire first attempt immediately
-    tick();
-
-    return () => stopPolling();
-    // Polling is deliberately (re)started only when the wizard step changes;
-    // the other referenced values are captured intentionally per step.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentStepIdx]);
-
-  const executeStep = async () => {
-    if (!currentStep) return;
-    // If we're on the button-press step and polling timed out, restart polling
-    if (isButtonPressStep) {
-      if (!polling) {
-        setMessage("");
-        setPolling(true);
-        setPollSeconds(0);
-        let attempts = 0;
-        pollingRef.current = setInterval(async () => {
-          attempts++;
-          setPollSeconds(attempts * 3);
-          if (attempts > 10) {
-            stopPolling();
-            setMessage("Timed out — press the bridge button and click Retry");
-            return;
-          }
-          try {
-            const result = await executeConnectorSetupStep(
-              connectorId, currentStep.id,
-              { ...accumulatedRef.current, ...stepParamsRef.current },
-            );
-            if (result.complete) {
-              if (result.data) {
-                setAccumulatedConfig((prev) => ({ ...prev, ...(result.data as Record<string, unknown>) }));
-              }
-              setMessage("Paired successfully!");
-              await completeWizard(result.data as Record<string, unknown> | undefined);
-            }
-          } catch {}
-        }, 3000);
-      }
-      return;
-    }
-
-    setLoading(true);
-    setMessage("");
-    try {
-      const result = await executeConnectorSetupStep(connectorId, currentStep.id, { ...accumulatedConfig, ...stepParams });
-      setMessage(String(result.message || ""));
-
-      if (result.data) {
-        setAccumulatedConfig((prev) => ({ ...prev, ...(result.data as Record<string, unknown>) }));
-      }
-
-      if (result.complete) {
-        await completeWizard(result.data as Record<string, unknown> | undefined);
-      } else if (result.success && currentStepIdx < steps.length - 1) {
-        const nextStep = steps[currentStepIdx + 1];
-        const prefilled: Record<string, unknown> = {};
-        const newAccumulated = result.data
-          ? { ...accumulatedConfig, ...(result.data as Record<string, unknown>) }
-          : accumulatedConfig;
-        if (nextStep?.fields) {
-          for (const field of nextStep.fields) {
-            if (newAccumulated[field.id] !== undefined) {
-              prefilled[field.id] = newAccumulated[field.id];
-            }
-          }
-        }
-        setCurrentStepIdx((i) => i + 1);
-        setStepParams(prefilled);
-      }
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : "Step failed");
-    }
-    setLoading(false);
-  };
-
   if (!currentStep) return null;
+
+  const loading = phase === "checking" || phase === "saving" || phase === "connecting";
+  const saved = phase === "connecting" || phase === "connectionFailed";
+  const showStep = phase === "ready" || phase === "checking" || phase === "expired";
+  const failed = phase === "saveFailed" || phase === "connectionFailed" ||
+    phase === "expired" || /fail|error/i.test(message);
+  const action = phase === "saveFailed" ? "Retry save"
+    : phase === "connectionFailed" ? "Retry connection"
+    : phase === "expired" ? "Retry" : "Continue";
 
   return (
     <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-sm font-semibold text-[#E6EDF3]">Setup Required</h2>
+        <button aria-label="Close setup" onClick={close} className="text-[#6B7785] hover:text-[#9AA6B2]">
+          <X size={16} />
+        </button>
+      </div>
       <div className="flex items-center gap-2 text-xs text-[#6B7785]">
         {steps.map((step, i) => (
           <div key={step.id} className="flex items-center gap-1">
@@ -394,7 +261,7 @@ function SetupWizard({
         ))}
       </div>
 
-      <div className="text-sm text-[#9AA6B2] space-y-2">
+      {showStep && <div className="text-sm text-[#9AA6B2] space-y-2">
         {currentStep.description.split("\n\n").map((block, i) => {
           const trimmed = block.trim();
           if (trimmed.startsWith("**") && trimmed.endsWith("**")) {
@@ -423,10 +290,10 @@ function SetupWizard({
           }
           return <p key={i} className="text-xs">{trimmed}</p>;
         })}
-      </div>
+      </div>}
 
       {/* Visual pairing guide for physical button-press steps */}
-      {isButtonPressStep && (
+      {showStep && isButtonPressStep && (
         <div className="flex items-center gap-4 p-4 rounded-xl bg-elevated border border-[#2A3441]">
           <div className="flex-shrink-0">
             <svg width="80" height="64" viewBox="0 0 80 64" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -481,36 +348,27 @@ function SetupWizard({
         </div>
       )}
 
-      {currentStep.fields && currentStep.fields.length > 0 && !isButtonPressStep && (
+      {showStep && currentStep.fields && currentStep.fields.length > 0 && !isButtonPressStep && (
         <ConfigForm schema={currentStep.fields} values={{ ...accumulatedConfig, ...stepParams }} onChange={setStepParams} />
       )}
 
       {message && (
-        <p className={`text-xs px-3 py-2 rounded-lg ${message.toLowerCase().includes("fail") || message.toLowerCase().includes("error") || message.toLowerCase().includes("timed out") ? "bg-[#EF4444]/10 text-[#EF4444]" : "bg-primary/10 text-primary"}`}>
+        <p role={failed ? "alert" : "status"} className={`text-xs px-3 py-2 rounded-lg ${failed ? "bg-[#EF4444]/10 text-[#EF4444]" : "bg-primary/10 text-primary"}`}>
           {message}
         </p>
       )}
 
       <div className="flex gap-2">
-        <button onClick={onCancel} className="flex-1 py-2 text-xs font-medium rounded-lg bg-elevated text-[#6B7785] border border-[#2A3441] hover:text-[#9AA6B2] transition-colors">
-          Cancel
+        <button onClick={close} className="flex-1 py-2 text-xs font-medium rounded-lg bg-elevated text-[#6B7785] border border-[#2A3441] hover:text-[#9AA6B2] transition-colors">
+          {saved ? "Close" : "Cancel"}
         </button>
-        {isButtonPressStep ? (
-          !polling && (
-            <button
-              onClick={executeStep}
-              className="flex-1 py-2 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors"
-            >
-              Retry
-            </button>
-          )
-        ) : (
+        {!polling && (
           <button
             onClick={executeStep}
             disabled={loading}
             className="flex-1 py-2 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-50"
           >
-            {loading ? <Loader2 size={14} className="animate-spin mx-auto" /> : "Continue"}
+            {loading ? <Loader2 size={14} className="animate-spin mx-auto" /> : action}
           </button>
         )}
       </div>
@@ -534,8 +392,15 @@ export function ConnectorsPage() {
   const [demoPairedType, setDemoPairedType] = useState<string | null>(null);
 
   // Setup wizard state
-  const [setupConnectorId, setSetupConnectorId] = useState<string | null>(null);
-  const [setupSteps, setSetupSteps] = useState<SetupStep[]>([]);
+  const [setup, setSetup] = useState<SetupSession | null>(null);
+  const setupConnectorId = setup?.connectorId;
+  const activeSetup = useRef<AbortController | null>(null);
+  const setupVersion = useRef(0);
+  const refreshVersion = useRef(0);
+  useLayoutEffect(() => () => {
+    activeSetup.current?.abort();
+    refreshVersion.current++;
+  }, []);
 
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [enableError, setEnableError] = useState<string | null>(null);
@@ -546,15 +411,18 @@ export function ConnectorsPage() {
   const [editError, setEditError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
+    // A list requested just after enabling can arrive after the post-pairing list.
+    const version = ++refreshVersion.current;
     try {
       const [avail, en] = await Promise.all([
         fetchAvailableConnectors(),
         fetchEnabledConnectors(),
       ]);
+      if (refreshVersion.current !== version) return;
       setAvailable(avail as unknown as ConnectorType[]);
       setEnabled(en as unknown as EnabledConnector[]);
     } catch {}
-    setLoading(false);
+    if (refreshVersion.current === version) setLoading(false);
   }, []);
 
   useEffect(() => { refresh(); }, [refresh]);
@@ -590,43 +458,54 @@ export function ConnectorsPage() {
     setEnableError(null);
   };
 
+  // Invalidate immediately, including while an exit animation still holds the old wizard.
+  const beginSetup = () => {
+    activeSetup.current?.abort();
+    setSetup(null);
+    const controller = new AbortController();
+    activeSetup.current = controller;
+    return controller;
+  };
+
+  const openSetup = async (connectorId: string, controller: AbortController) => {
+    if (controller.signal.aborted) return;
+    const steps = await fetchSetupSteps(connectorId) as unknown as SetupStep[];
+    if (controller.signal.aborted || !steps.length) return;
+    setSetup({ connectorId, steps, controller, version: ++setupVersion.current });
+  };
+
+  const finishSetup = useCallback(async (discard: boolean) => {
+    if (!setup || setup.controller.signal.aborted) return;
+    setup.controller.abort();
+    setSetup(null);
+    if (discard) {
+      try { await disableConnector(setup.connectorId); } catch {}
+    }
+    await refresh();
+  }, [setup, refresh]);
+
   const handleEnableWithSetup = async (connectorTypeId: string) => {
+    const controller = beginSetup();
     setActionLoading(connectorTypeId);
     try {
       const result = await enableConnector(connectorTypeId, {});
-      if (result.id) {
-        try {
-          const steps = await fetchSetupSteps(result.id) as unknown as SetupStep[];
-          if (steps.length > 0) {
-            setSetupConnectorId(result.id);
-            setSetupSteps(steps);
-          }
-        } catch {}
+      if (result.success && result.id) {
+        try { await openSetup(result.id, controller); } catch {}
       }
-      await refresh();
+      if (!controller.signal.aborted) await refresh();
     } catch {}
-    setActionLoading(null);
+    if (activeSetup.current === controller) setActionLoading(null);
   };
 
   const handleEnableSubmit = async () => {
     if (!configuringType) return;
     setActionLoading(configuringType);
+    const connType = available.find((a) => a.metadata.id === configuringType);
+    const controller = connType?.metadata.requiresSetup ? beginSetup() : null;
     try {
       const result = await enableConnector(configuringType, configValues);
-
-      // Check if this connector requires setup
-      const connType = available.find((a) => a.metadata.id === configuringType);
-      if (connType?.metadata.requiresSetup && result.id) {
-        // Fetch setup steps from the backend
-        try {
-          const steps = await fetchSetupSteps(result.id) as unknown as SetupStep[];
-          if (steps.length > 0) {
-            setSetupConnectorId(result.id);
-            setSetupSteps(steps);
-          }
-        } catch {
-          // If fetching steps fails, connector is still enabled
-        }
+      if (controller && result.success && result.id) {
+        try { await openSetup(result.id, controller); } catch {}
       }
 
       setConfiguringType(null);
@@ -710,42 +589,14 @@ export function ConnectorsPage() {
 
       {/* Setup wizard overlay */}
       <AnimatePresence>
-        {setupConnectorId && setupSteps.length > 0 && (
+        {setup && (
           <motion.div
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: "auto" }}
             exit={{ opacity: 0, height: 0 }}
             className="bg-surface border border-primary/30 rounded-xl p-5"
           >
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-sm font-semibold text-[#E6EDF3]">Setup Required</h2>
-              <button onClick={async () => {
-                const id = setupConnectorId;
-                setSetupConnectorId(null);
-                setSetupSteps([]);
-                if (id) {
-                  try { await disableConnector(id); } catch {}
-                }
-                refresh();
-              }} className="text-[#6B7785] hover:text-[#9AA6B2]">
-                <X size={16} />
-              </button>
-            </div>
-            <SetupWizard
-              connectorId={setupConnectorId}
-              steps={setupSteps}
-              onComplete={() => { setSetupConnectorId(null); setSetupSteps([]); refresh(); }}
-              onCancel={async () => {
-                // Disable the connector if setup was cancelled — it's useless without completing setup
-                const id = setupConnectorId;
-                setSetupConnectorId(null);
-                setSetupSteps([]);
-                if (id) {
-                  try { await disableConnector(id); } catch {}
-                }
-                refresh();
-              }}
-            />
+            <SetupWizard key={setup.version} session={setup} onFinish={finishSetup} />
           </motion.div>
         )}
       </AnimatePresence>
@@ -894,15 +745,10 @@ export function ConnectorsPage() {
 
             const handleResumeSetup = async () => {
               if (!enabledInstance) return;
+              const controller = beginSetup();
               setActionLoading(connType.metadata.id);
-              try {
-                const steps = await fetchSetupSteps(enabledInstance.id) as unknown as SetupStep[];
-                if (steps.length > 0) {
-                  setSetupConnectorId(enabledInstance.id);
-                  setSetupSteps(steps);
-                }
-              } catch {}
-              setActionLoading(null);
+              try { await openSetup(enabledInstance.id, controller); } catch {}
+              if (activeSetup.current === controller) setActionLoading(null);
             };
 
             return (

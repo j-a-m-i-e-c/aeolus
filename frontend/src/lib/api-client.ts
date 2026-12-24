@@ -176,10 +176,12 @@ export async function executeConnectorSetupStep(
   id: string,
   stepId: string,
   params: Record<string, unknown>,
+  signal?: AbortSignal,
 ) {
   return request<Record<string, unknown>>(`/api/connectors/${id}/setup/${stepId}`, {
     method: "POST",
     body: JSON.stringify(params),
+    signal,
   });
 }
 

@@ -656,7 +656,7 @@ export class HueConnector implements Connector {
         id: "press-button",
         title: "Pair Bridge",
         description:
-          "Press the large round link button on top of your Hue bridge, then click Continue within 30 seconds. The bridge only accepts pairing requests for 30 seconds after the button is pressed.",
+          "Press the large round link button on top of your Hue bridge. Aeolus checks automatically. If the 30-second window expires, press the button again and select Retry.",
         fields: [
           {
             id: "bridgeIp",
@@ -717,8 +717,8 @@ export class HueConnector implements Connector {
       return {
         success: true,
         message: bridges.length === 1
-          ? `Found your bridge at ${firstBridgeIp}. Press the link button on the bridge, then click Continue.`
-          : `Found ${bridges.length} bridges. Using ${firstBridgeIp} — change the IP in the next step if needed.`,
+          ? `Found your bridge at ${firstBridgeIp}. Press the link button on this bridge.`
+          : `Found ${bridges.length} bridges. Pairing with ${firstBridgeIp}. Press the link button on that bridge.`,
         data: { bridges, bridgeIp: firstBridgeIp, bridgeId: firstBridgeId },
       };
     } catch (err) {
@@ -783,7 +783,7 @@ export class HueConnector implements Connector {
           if (error.type === 101) {
             return {
               success: false,
-              message: "Link button not pressed — press the button on the bridge and click Continue again within 30 seconds",
+              message: "Link button not pressed. Press the button on the bridge within the pairing window.",
             };
           }
           return { success: false, message: error.description };
