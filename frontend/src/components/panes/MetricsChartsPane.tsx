@@ -14,17 +14,32 @@ interface Props {
 }
 
 /** Chart definitions mapping metric keys to display labels and units */
-const CHART_DEFS = [
+const COMMON_CHARTS = [
   { key: "mqttMessageRate", label: "MQTT Message Rate", unit: "msg/s" },
   { key: "memoryUsageMb", label: "Memory Usage", unit: "MB" },
   { key: "eventLoopLagMs", label: "Event Loop Lag", unit: "ms" },
+] as const;
+
+const LIVE_CHARTS = [
+  ...COMMON_CHARTS,
   { key: "automationExecutionRate", label: "Automation Execution Rate", unit: "/s" },
   { key: "httpRequestRate", label: "HTTP Request Rate", unit: "req/s" },
 ] as const;
 
+const HISTORY_CHARTS = [
+  ...COMMON_CHARTS,
+  { key: "totalExecutions", label: "Automation Runs", unit: "per window" },
+  { key: "totalRequests", label: "HTTP Requests", unit: "per window" },
+] as const;
+
+// Every instance displays the same store. Closing one pane must not
+// invalidate the current request for another pane on the dashboard.
+let mountedPanes = 0;
+
 export function MetricsChartsPane({ config: _config, paneId: _paneId }: Props) {
   const { timeRange, chartData, loading, error, setTimeRange, startPolling, stopPolling } =
     useMetricsHistoryStore();
+  const charts = timeRange === "1h" ? LIVE_CHARTS : HISTORY_CHARTS;
 
   const dataStoreEnabled = useDataStoreStore((s) => s.enabled);
   const fetchDataStoreConfig = useDataStoreStore((s) => s.fetchConfig);
@@ -34,10 +49,13 @@ export function MetricsChartsPane({ config: _config, paneId: _paneId }: Props) {
     fetchDataStoreConfig();
   }, [fetchDataStoreConfig]);
 
-  // Auto-start/stop polling on mount/unmount
   useEffect(() => {
-    startPolling();
-    return () => stopPolling();
+    mountedPanes++;
+    if (mountedPanes === 1) startPolling();
+    return () => {
+      mountedPanes--;
+      if (mountedPanes === 0) stopPolling();
+    };
   }, [startPolling, stopPolling]);
 
   // DataStore disabled state
@@ -75,7 +93,7 @@ export function MetricsChartsPane({ config: _config, paneId: _paneId }: Props) {
 
         {/* Skeleton grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {CHART_DEFS.map((def) => (
+          {charts.map((def) => (
             <div
               key={def.key}
               className="bg-[#121821] rounded-lg border border-[#1E2A3A] p-4 animate-pulse"
@@ -133,7 +151,7 @@ export function MetricsChartsPane({ config: _config, paneId: _paneId }: Props) {
 
       {/* Responsive chart grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {CHART_DEFS.map((def) => {
+        {charts.map((def) => {
           const data = chartData[def.key];
           return (
             <MetricSparkline

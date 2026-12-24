@@ -147,7 +147,8 @@ describe("metrics-history-store — branch coverage", () => {
     });
 
     await s().fetchChartData();
-    expect(s().chartData.automationExecutionRate).toBeDefined();
+    expect(s().chartData.totalExecutions.currentValue).toBe(100);
+    expect(s().chartData.automationExecutionRate).toBeUndefined();
   });
 
   it("fetchChartData extracts history http data", async () => {
@@ -165,7 +166,8 @@ describe("metrics-history-store — branch coverage", () => {
     });
 
     await s().fetchChartData();
-    expect(s().chartData.httpRequestRate).toBeDefined();
+    expect(s().chartData.totalRequests.currentValue).toBe(500);
+    expect(s().chartData.httpRequestRate).toBeUndefined();
   });
 
   it("fetchChartData handles individual collection errors (partial results)", async () => {

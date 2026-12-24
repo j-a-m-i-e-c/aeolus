@@ -29,15 +29,15 @@ vi.mock("../TimeRangeSelector", () => ({
   TimeRangeSelector: () => <div data-testid="time-range" />,
 }));
 vi.mock("../MetricSparkline", () => ({
-  MetricSparkline: ({ label }: { label: string }) => (
-    <div data-testid="sparkline">{label}</div>
+  MetricSparkline: ({ label, unit, currentValue }: { label: string; unit: string; currentValue?: number }) => (
+    <div data-testid="sparkline" data-unit={unit} data-value={currentValue}>{label}</div>
   ),
 }));
 
 import { MetricsChartsPane } from "./MetricsChartsPane";
 
 function renderPane() {
-  render(<MetricsChartsPane config={{} as PaneConfig} />);
+  return render(<MetricsChartsPane config={{} as PaneConfig} />);
 }
 
 describe("MetricsChartsPane", () => {
@@ -90,5 +90,35 @@ describe("MetricsChartsPane", () => {
     expect(charts).toHaveLength(5);
     expect(screen.getByText("MQTT Message Rate")).toBeInTheDocument();
     expect(screen.getByText("Memory Usage")).toBeInTheDocument();
+  });
+
+  it("keeps live HTTP and automation rates in seconds", () => {
+    historyState.chartData = {
+      httpRequestRate: { currentValue: 0.5 }, automationExecutionRate: { currentValue: 2 },
+    };
+    renderPane();
+    expect(screen.getByText("HTTP Request Rate")).toHaveAttribute("data-unit", "req/s");
+    expect(screen.getByText("Automation Execution Rate")).toHaveAttribute("data-unit", "/s");
+  });
+
+  it("labels each historical count per window and preserves MQTT rate units", () => {
+    historyState.timeRange = "24h";
+    historyState.chartData = { totalRequests: { currentValue: 30 }, totalExecutions: { currentValue: 15 } };
+    renderPane();
+    expect(screen.getByText("HTTP Requests")).toHaveAttribute("data-unit", "per window");
+    expect(screen.getByText("HTTP Requests")).toHaveAttribute("data-value", "30");
+    expect(screen.getByText("Automation Runs")).toHaveAttribute("data-unit", "per window");
+    expect(screen.getByText("Automation Runs")).toHaveAttribute("data-value", "15");
+    expect(screen.getByText("MQTT Message Rate")).toHaveAttribute("data-unit", "msg/s");
+  });
+
+  it("keeps the shared read alive until the last pane closes", () => {
+    const first = renderPane();
+    const second = renderPane();
+    first.unmount();
+    expect(startPolling).toHaveBeenCalledTimes(1);
+    expect(stopPolling).not.toHaveBeenCalled();
+    second.unmount();
+    expect(stopPolling).toHaveBeenCalledTimes(1);
   });
 });

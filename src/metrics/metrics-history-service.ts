@@ -4,6 +4,7 @@ import type { Registry } from "prom-client";
 import type { DataStore } from "../data-store/data-store.js";
 import type { Logger } from "pino";
 import { parseMetricsHistoryConfig, type ValidatedMetricsHistoryConfig } from "./metrics-history-config.js";
+import { closedWindows, counterTotal, type Sample } from "./metrics-history-windows.js";
 import { RateComputer } from "./rate-computer.js";
 import { computeAggregate, detectSpikes, alignToWindow } from "./aggregation.js";
 
@@ -84,6 +85,9 @@ export class MetricsHistoryService {
   private samplingTimer: ReturnType<typeof setInterval> | null = null;
   private aggregationTimer: ReturnType<typeof setInterval> | null = null;
   private collectionsInitialized = false;
+  private sampling: Promise<void> | null = null;
+  private aggregationRequested = false;
+  private boundaryTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(deps: MetricsHistoryDeps, config?: Partial<MetricsHistoryConfig>) {
     this.dataStore = deps.dataStore;
@@ -110,6 +114,10 @@ export class MetricsHistoryService {
       this.logger.warn("MetricsHistoryService is already running");
       return;
     }
+
+    // Recover the previous process's elapsed windows before retention removes
+    // their live samples. Do not close a partial window during shutdown.
+    if (this.dataStore.isEnabled()) this.aggregateClosedWindows(Date.now());
 
     this.samplingTimer = setInterval(() => {
       this.sampleOnce();
@@ -144,8 +152,15 @@ export class MetricsHistoryService {
       this.aggregationTimer = null;
     }
 
-    // Best-effort final aggregation
+    if (this.boundaryTimer !== null) {
+      clearTimeout(this.boundaryTimer);
+      this.boundaryTimer = null;
+    }
+
+    // Finish the active sample before closing the last elapsed window.
+    this.aggregationRequested = false;
     try {
+      await this.sampling;
       this.aggregateOnce();
     } catch (err) {
       this.logger.warn({ err }, "Final aggregation on dispose failed (best-effort)");
@@ -170,7 +185,19 @@ export class MetricsHistoryService {
    *
    * Exposed for testing.
    */
-  async sampleOnce(): Promise<void> {
+  sampleOnce(): Promise<void> {
+    // Concurrent reads could advance the baseline in completion order.
+    this.sampling ??= this.collectSample().finally(() => {
+      this.sampling = null;
+      if (this.aggregationRequested) {
+        this.aggregationRequested = false;
+        this.aggregateOnce();
+      }
+    });
+    return this.sampling;
+  }
+
+  private async collectSample(): Promise<void> {
     // Skip writes when DataStore is disabled
     if (!this.dataStore.isEnabled()) {
       return;
@@ -225,29 +252,16 @@ export class MetricsHistoryService {
 
     // ─── Automation metrics ────────────────────────────────────────────────
     try {
-      const executionsTotal = await this.readCounterValue(METRIC_NAMES.automationExecutions);
+      const { executions, errors } = await this.readAutomationCounts();
       const activeRules = await this.readGaugeValue(METRIC_NAMES.automationActiveRules, 0);
-
-      const executionRate = this.rateComputer.computeRate(
-        METRIC_NAMES.automationExecutions,
-        executionsTotal,
-        intervalSeconds,
-      );
-
-      // Automation errors: filter executions counter by status="error" label
-      const errorsTotal = await this.readCounterValueWithLabels(
-        METRIC_NAMES.automationExecutions,
-        { status: "error" },
-      );
-      const errorRate = this.rateComputer.computeRate(
-        "aeolus_automations_errors",
-        errorsTotal,
-        intervalSeconds,
-      );
+      const executionDelta = this.rateComputer.computeDelta(METRIC_NAMES.automationExecutions, executions);
+      const errorDelta = this.rateComputer.computeDelta("aeolus_automations_errors", errors);
 
       this.safeWrite(LIVE_COLLECTIONS.automations, {
-        executionRate: executionRate ?? 0,
-        errorRate: errorRate ?? 0,
+        executionDelta,
+        errorDelta,
+        executionRate: (executionDelta ?? 0) / intervalSeconds,
+        errorRate: (errorDelta ?? 0) / intervalSeconds,
         activeRules,
       }, timestamp);
     } catch (err) {
@@ -258,14 +272,10 @@ export class MetricsHistoryService {
     try {
       const requestsTotal = await this.readCounterValue(METRIC_NAMES.httpRequests);
 
-      const requestRate = this.rateComputer.computeRate(
-        METRIC_NAMES.httpRequests,
-        requestsTotal,
-        intervalSeconds,
-      );
-
+      const requestDelta = this.rateComputer.computeDelta(METRIC_NAMES.httpRequests, requestsTotal);
       this.safeWrite(LIVE_COLLECTIONS.http, {
-        requestRate: requestRate ?? 0,
+        requestDelta,
+        requestRate: (requestDelta ?? 0) / intervalSeconds,
       }, timestamp);
     } catch (err) {
       this.logger.warn({ err }, "Failed to sample HTTP metrics");
@@ -313,33 +323,17 @@ export class MetricsHistoryService {
     return total;
   }
 
-  /**
-   * Read the value of a counter metric filtered by specific labels.
-   */
-  private async readCounterValueWithLabels(
-    metricName: string,
-    labels: Record<string, string>,
-  ): Promise<number> {
-    const metric = this.registry.getSingleMetric(metricName);
-    if (!metric) {
-      return 0;
+  /** Both totals must describe the same snapshot of the labelled counter. */
+  private async readAutomationCounts(): Promise<{ executions: number; errors: number }> {
+    const metric = this.registry.getSingleMetric(METRIC_NAMES.automationExecutions);
+    const data = metric && await (metric as unknown as MetricWithGet).get();
+    let executions = 0;
+    let errors = 0;
+    for (const entry of data?.values ?? []) {
+      executions += entry.value;
+      if (entry.labels?.status === "error") errors += entry.value;
     }
-
-    const data = await (metric as unknown as MetricWithGet).get();
-    if (!data || !data.values || data.values.length === 0) {
-      return 0;
-    }
-
-    let total = 0;
-    for (const entry of data.values) {
-      const matches = Object.entries(labels).every(
-        ([key, val]) => entry.labels?.[key] === val,
-      );
-      if (matches) {
-        total += entry.value;
-      }
-    }
-    return total;
+    return { executions, errors };
   }
 
   /**
@@ -371,85 +365,52 @@ export class MetricsHistoryService {
     }
   }
 
-  /**
-   * Execute one aggregation cycle — queries Tier 1 samples from the preceding
-   * 5-minute window and writes Tier 2 aggregate records to `_metrics:history:*`
-   * collections.
-   *
-   * Exposed for testing. Full implementation in task 3.3.
-   */
+  /** Finalize elapsed windows after any coincident sampling tick has settled. */
   aggregateOnce(): void {
-    // Guard: DataStore must be enabled
     if (!this.dataStore.isEnabled()) {
       this.logger.warn("DataStore is disabled — skipping aggregation cycle");
       return;
     }
-
-    // Determine the 5-minute window to aggregate
+    if (this.sampling) {
+      this.aggregationRequested = true;
+      return;
+    }
+    // Node may run the aggregation timer before a sample due at the exact
+    // same millisecond. Allow the inclusive final millisecond to finish.
+    // Use this same instant for alignment so we cannot cross the boundary
+    // between checking the clock and selecting the windows to commit.
     const now = Date.now();
-    const windowStart = alignToWindow(now, this.config.aggregationIntervalMs);
-    const from = windowStart - this.config.aggregationIntervalMs;
-    const to = windowStart;
-
-    const intervalSeconds = this.config.samplingIntervalMs / 1000;
-
-    // Aggregate system metrics
-    try {
-      this.aggregateSystem(from, to, windowStart, intervalSeconds);
-    } catch (err) {
-      this.logger.error({ err, collection: LIVE_COLLECTIONS.system }, "Aggregation failed for system metrics");
+    if (this.isRunning() && now % this.config.aggregationIntervalMs === 0) {
+      this.boundaryTimer ??= setTimeout(() => {
+        this.boundaryTimer = null;
+        this.aggregateOnce();
+      }, 1);
+      return;
     }
-
-    // Aggregate MQTT metrics
-    try {
-      this.aggregateMqtt(from, to, windowStart, intervalSeconds);
-    } catch (err) {
-      this.logger.error({ err, collection: LIVE_COLLECTIONS.mqtt }, "Aggregation failed for MQTT metrics");
-    }
-
-    // Aggregate automations metrics
-    try {
-      this.aggregateAutomations(from, to, windowStart, intervalSeconds);
-    } catch (err) {
-      this.logger.error({ err, collection: LIVE_COLLECTIONS.automations }, "Aggregation failed for automations metrics");
-    }
-
-    // Aggregate HTTP metrics
-    try {
-      this.aggregateHttp(from, to, windowStart, intervalSeconds);
-    } catch (err) {
-      this.logger.error({ err, collection: LIVE_COLLECTIONS.http }, "Aggregation failed for HTTP metrics");
-    }
+    this.aggregateClosedWindows(now);
   }
 
-  // ─── Private Aggregation Helpers ─────────────────────────────────────────
-
-  /**
-   * Query Tier 1 samples from a collection for the given time window.
-   * Returns the records array, or null if fewer than 2 samples exist.
-   */
-  private queryWindowSamples(
-    collection: string,
-    from: number,
-    to: number,
-  ): Array<{ payload: Record<string, unknown>; timestamp: number }> | null {
-    const result = this.dataStore.query(collection, { from, to });
-
-    // query returns { records, total } for non-aggregate queries
-    if (!("records" in result)) {
-      return null;
+  private aggregateClosedWindows(now: number): void {
+    const through = alignToWindow(now, this.config.aggregationIntervalMs);
+    const summarize = {
+      system: (samples: Sample[]) => this.aggregateSystem(samples),
+      mqtt: (samples: Sample[]) => this.aggregateMqtt(samples),
+      automations: (samples: Sample[]) => this.aggregateAutomations(samples),
+      http: (samples: Sample[]) => this.aggregateHttp(samples),
+    };
+    for (const key of Object.keys(summarize) as Array<keyof typeof summarize>) {
+      const live = LIVE_COLLECTIONS[key];
+      const history = HISTORY_COLLECTIONS[key];
+      try {
+        const windows = closedWindows(this.dataStore, this.config, live, history, through);
+        for (const [end, samples] of windows) {
+          const payload = { ...summarize[key](samples), timestamp: end };
+          this.dataStore.write(history, payload, { timestamp: end });
+        }
+      } catch (err) {
+        this.logger.error({ err, collection: live }, "Aggregation failed for metrics series");
+      }
     }
-
-    const records = result.records;
-    if (records.length < 2) {
-      this.logger.info(
-        { collection, sampleCount: records.length, from, to },
-        "Skipping aggregation — fewer than 2 samples in window",
-      );
-      return null;
-    }
-
-    return records.map((r) => ({ payload: r.payload, timestamp: r.timestamp }));
   }
 
   /**
@@ -457,7 +418,7 @@ export class MetricsHistoryService {
    * Returns null if no spikes detected for any field.
    */
   private collectSpikes(
-    samples: Array<{ payload: Record<string, unknown>; timestamp: number }>,
+    samples: Sample[],
     fields: string[],
   ): Record<string, { at: number; value: number }> | null {
     const spikes: Record<string, { at: number; value: number }> = {};
@@ -480,10 +441,7 @@ export class MetricsHistoryService {
   /**
    * Aggregate system metrics: avgMemoryMb, peakMemoryMb, avgEventLoopLagMs, peakEventLoopLagMs
    */
-  private aggregateSystem(from: number, to: number, windowStart: number, _intervalSeconds: number): void {
-    const samples = this.queryWindowSamples(LIVE_COLLECTIONS.system, from, to);
-    if (!samples) return;
-
+  private aggregateSystem(samples: Sample[]) {
     const memoryValues = samples.map((s) => Number(s.payload.memoryUsageMb ?? 0));
     const eventLoopValues = samples.map((s) => Number(s.payload.eventLoopLagMs ?? 0));
 
@@ -492,23 +450,19 @@ export class MetricsHistoryService {
 
     const spikes = this.collectSpikes(samples, ["memoryUsageMb", "eventLoopLagMs"]);
 
-    this.dataStore.write(HISTORY_COLLECTIONS.system, {
+    return {
       avgMemoryMb: memoryAgg.avg,
       peakMemoryMb: memoryAgg.peak,
       avgEventLoopLagMs: eventLoopAgg.avg,
       peakEventLoopLagMs: eventLoopAgg.peak,
       spikes,
-      timestamp: windowStart,
-    });
+    };
   }
 
   /**
    * Aggregate MQTT metrics: avgMessagesPerSec, peakMessagesPerSec, connectedPct
    */
-  private aggregateMqtt(from: number, to: number, windowStart: number, _intervalSeconds: number): void {
-    const samples = this.queryWindowSamples(LIVE_COLLECTIONS.mqtt, from, to);
-    if (!samples) return;
-
+  private aggregateMqtt(samples: Sample[]) {
     const rateValues = samples.map((s) => Number(s.payload.messagesReceivedRate ?? 0));
     const rateAgg = computeAggregate(rateValues);
 
@@ -518,33 +472,21 @@ export class MetricsHistoryService {
 
     const spikes = this.collectSpikes(samples, ["messagesReceivedRate"]);
 
-    this.dataStore.write(HISTORY_COLLECTIONS.mqtt, {
+    return {
       avgMessagesPerSec: rateAgg.avg,
       peakMessagesPerSec: rateAgg.peak,
       connectedPct,
       spikes,
-      timestamp: windowStart,
-    });
+    };
   }
 
   /**
    * Aggregate automations metrics: totalExecutions, totalErrors, avgActiveRules
    */
-  private aggregateAutomations(from: number, to: number, windowStart: number, intervalSeconds: number): void {
-    const samples = this.queryWindowSamples(LIVE_COLLECTIONS.automations, from, to);
-    if (!samples) return;
-
-    // totalExecutions = sum of (executionRate × intervalSeconds) across samples
-    const totalExecutions = samples.reduce(
-      (sum, s) => sum + Number(s.payload.executionRate ?? 0) * intervalSeconds,
-      0,
-    );
-
-    // totalErrors = sum of (errorRate × intervalSeconds) across samples
-    const totalErrors = samples.reduce(
-      (sum, s) => sum + Number(s.payload.errorRate ?? 0) * intervalSeconds,
-      0,
-    );
+  private aggregateAutomations(samples: Sample[]) {
+    const interval = this.config.samplingIntervalMs / 1000;
+    const totalExecutions = counterTotal(samples, "execution", interval);
+    const totalErrors = counterTotal(samples, "error", interval);
 
     // avgActiveRules = avg of activeRules values
     const activeRulesValues = samples.map((s) => Number(s.payload.activeRules ?? 0));
@@ -552,38 +494,29 @@ export class MetricsHistoryService {
 
     const spikes = this.collectSpikes(samples, ["executionRate", "errorRate", "activeRules"]);
 
-    this.dataStore.write(HISTORY_COLLECTIONS.automations, {
+    return {
       totalExecutions,
       totalErrors,
       avgActiveRules: activeRulesAgg.avg,
       spikes,
-      timestamp: windowStart,
-    });
+    };
   }
 
   /**
    * Aggregate HTTP metrics: totalRequests, avgResponseMs
    */
-  private aggregateHttp(from: number, to: number, windowStart: number, intervalSeconds: number): void {
-    const samples = this.queryWindowSamples(LIVE_COLLECTIONS.http, from, to);
-    if (!samples) return;
-
-    // totalRequests = sum of (requestRate × intervalSeconds) across samples
-    const totalRequests = samples.reduce(
-      (sum, s) => sum + Number(s.payload.requestRate ?? 0) * intervalSeconds,
-      0,
-    );
+  private aggregateHttp(samples: Sample[]) {
+    const totalRequests = counterTotal(samples, "request", this.config.samplingIntervalMs / 1000);
 
     // avgResponseMs = 0 (no response time metric available yet, placeholder)
     const avgResponseMs = 0;
 
     const spikes = this.collectSpikes(samples, ["requestRate"]);
 
-    this.dataStore.write(HISTORY_COLLECTIONS.http, {
+    return {
       totalRequests,
       avgResponseMs,
       spikes,
-      timestamp: windowStart,
-    });
+    };
   }
 }

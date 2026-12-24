@@ -258,7 +258,30 @@ scrape_configs:
 
 The authenticated dashboard summary is served at `/api/metrics/summary`.
 
-`MetricsHistoryService` can write selected aggregated metrics into the Data Store when it is enabled.
+With the Data Store enabled, the **Metrics** charts use two sets of records.
+The **1h** view shows live rates and gauges for the available retention period.
+Longer ranges show HTTP requests and automation runs **per window**. For example,
+30 requests in a five-minute window appear as 30 requests. MQTT throughput
+remains a rate in messages per second. A chart can sample up to 1,000 points
+across a long range, so adding the visible points need not give a range total.
+
+By default, Aeolus samples every 30 seconds, closes windows every five minutes
+and keeps live samples for ten minutes. A sample at exactly 12:05 belongs to
+the window ending at 12:05. The next window starts just after that boundary.
+Counter changes go to the window containing the sample that measured them.
+The individual requests or runs may have happened earlier. The first counter
+reading after startup or a reset establishes a baseline.
+
+Shutdown finishes an active sample and attempts to save elapsed windows.
+On restart, Aeolus uses retained samples to catch up and checks the last saved
+window for each series before writing. Storage limits, retention, write failures
+and the shutdown deadline can leave gaps. Keep live samples long enough to
+cover the aggregation interval and any expected delay.
+
+Existing history is left in place. If multiple rows for the same window reach
+the chart, it displays the newest returned row once. Earlier totals can still
+include overlapping samples. Older live rows store rates without the original
+sampling interval, so converting them uses the configured sampling interval.
 
 ## Health and diagnostics
 
