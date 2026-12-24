@@ -119,6 +119,46 @@ describe("HueControlPane", () => {
     expect(screen.getByRole("slider")).toBeInTheDocument();
   });
 
+  it("offers only on/off when discovery reports no light capabilities", () => {
+    deviceState.devices = { "hue-1": hueLight({ capabilities: undefined, state: { on: true } }) };
+    renderPane();
+    expect(screen.getByText("On/Off")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Turn Off" })).toBeEnabled();
+    expect(screen.queryByRole("slider")).not.toBeInTheDocument();
+    expect(screen.queryByText("Colour")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("color-temp-slider")).not.toBeInTheDocument();
+  });
+
+  it.each(["touchCancel", "blur"] as const)("discards brightness on %s before a later release", cancel => {
+    deviceState.devices = { "hue-1": hueLight({ state: { on: true, brightness: 42 } }) };
+    renderPane();
+    const slider = screen.getByRole("slider", { name: "Brightness" });
+    fireEvent.change(slider, { target: { value: "78" } });
+    expect(screen.getByText("78%")).toBeInTheDocument();
+    fireEvent[cancel](slider);
+    fireEvent.mouseUp(slider);
+    expect(screen.getByText("42%")).toBeInTheDocument();
+    expect(mockSendAction).not.toHaveBeenCalled();
+  });
+
+  it("cancels a blank rename and a bridge removal without sending either", () => {
+    deviceState.devices = { "hue-1": hueLight({ state: { manufacturer: "Example", modelId: "A42" } }) };
+    renderPane();
+    fireEvent.click(screen.getByTitle("Rename"));
+    const input = screen.getByDisplayValue("Lamp");
+    fireEvent.change(input, { target: { value: " " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input).toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.getByText("Example · A42")).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle("Remove from bridge"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+    expect(screen.getByText("Lamp")).toBeInTheDocument();
+    expect(mockSendAction).not.toHaveBeenCalled();
+    expect(deviceState.removeDevice).not.toHaveBeenCalled();
+  });
+
   it("toggles a light and calls sendAction", async () => {
     mockSendAction.mockResolvedValueOnce({ success: true });
     deviceState.devices = { "hue-1": hueLight({ state: { on: false } }) };
