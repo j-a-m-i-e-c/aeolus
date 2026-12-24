@@ -15,7 +15,9 @@ import { TriggerButtonPane } from "./TriggerButtonPane";
 describe("TriggerButtonPane", () => {
   beforeEach(() => {
     mockAuthFetch.mockReset();
-    mockAuthFetch.mockResolvedValue({ ok: true, json: async () => ({ success: true }) });
+    mockAuthFetch.mockImplementation(async (url: string) => ({
+      ok: true, json: async () => ({ success: true, trigger: decodeURIComponent(url.split("/").at(-1)!) }),
+    }));
   });
 
   afterEach(() => {
@@ -66,6 +68,37 @@ describe("TriggerButtonPane", () => {
     expect(screen.queryByText(/Last fired/)).toBeNull();
     expect(screen.getByRole("alert")).toHaveTextContent(/trigger/i);
     expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["study?zone=east", "gate#2", "floor/1", "shed%20door", "café light"])(
+    "sends %s as one literal trigger name", async triggerName => {
+      mockAuthFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, trigger: triggerName }) });
+      render(<TriggerButtonPane config={{ triggerName }} />);
+      await act(async () => { fireEvent.click(screen.getByRole("button")); });
+      expect(mockAuthFetch).toHaveBeenCalledOnce();
+      const url = new URL(mockAuthFetch.mock.calls[0][0], window.location.href);
+      expect(url.search).toBe("");
+      expect(url.hash).toBe("");
+      expect(url.pathname.split("/").slice(-2, -1)).toEqual(["trigger"]);
+      expect(decodeURIComponent(url.pathname.split("/").at(-1)!)).toBe(triggerName);
+      expect(screen.getByText(/Last fired/)).toBeInTheDocument();
+    },
+  );
+
+  it.each(["study", undefined])("does not accept a receipt for %s", async trigger => {
+    mockAuthFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ success: true, trigger }) });
+    render(<TriggerButtonPane config={{ triggerName: "study?zone=east" }} />);
+    await act(async () => { fireEvent.click(screen.getByRole("button")); });
+    expect(screen.queryByText(/Last fired/)).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(/could not confirm/i);
+    expect(mockAuthFetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([".", "..", " ", "", null, 12, "\ud800"])("does not send an invalid name (%j)", triggerName => {
+    render(<TriggerButtonPane config={{ triggerName }} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/trigger name/i);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(mockAuthFetch).not.toHaveBeenCalled();
   });
 
   it("keeps a previous trigger's receipt and cooldown separate from a pending trigger", async () => {
