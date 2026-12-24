@@ -49,6 +49,19 @@ export default tseslint.config(
       "consistent-return": "off",
     },
   },
+  // Use the backend production project. The test project and Playwright
+  // have different compiler settings and their own type checks.
+  {
+    files: ["src/**/*.ts"],
+    ignores: ["src/**/*.test.ts"],
+    languageOptions: {
+      parserOptions: { project: "./tsconfig.json", tsconfigRootDir: import.meta.dirname },
+    },
+    rules: {
+      "@typescript-eslint/no-misused-promises": "error",
+      "@typescript-eslint/await-thenable": "error",
+    },
+  },
   // Playwright assertions and actions return promises. Catch missing awaits
   // even when the browser suite itself runs only on the daily schedule.
   {
