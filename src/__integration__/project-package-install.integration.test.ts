@@ -111,6 +111,41 @@ describe("Installing a Library package as a disabled automation", () => {
   const rule = (id: string) => db.prepare("SELECT enabled, authored_unrestricted, owner_tab_id, revision, trigger_type, cron_expression FROM automation_rules WHERE id = ?").get(id) as Record<string, unknown>;
   const bindingsOf = (id: string) => db.prepare("SELECT role, device_id FROM automation_role_bindings WHERE automation_id = ? ORDER BY role").all(id);
 
+  describe.each(["author", "install"])("%s a script automation", route => {
+    const submit = (topic: string) => route === "install"
+      ? install({ trigger: { type: "shared-state", topic }, bindings: { pump: "pump-a" } })
+      : request(app).post("/api/automations").set("Authorization", admin()).send({
+          name: "Water", ruleType: "script", triggerType: "shared-state", triggerTopic: topic,
+          project: { files: [{ path: "logic/index.ts", content: "export default function run() {}" }] },
+        });
+
+    it("validates the reviewed trigger before writing any rule", async () => {
+      const refused = await submit("water/tank/#").expect(400);
+      expect(refused.body.error).toContain("at most two segments");
+      expect(count(db, "automation_rules")).toBe(0);
+    });
+
+    it("rolls back the entire creation on failed deployment capture and preserves activation policy on success", async () => {
+      const topic = "  water/#  ";
+      db.exec(`CREATE TEMP TRIGGER reject_capture BEFORE INSERT ON project_deployments
+        BEGIN SELECT RAISE(ABORT, 'simulated history write failure'); END`);
+      await submit(topic).expect(500);
+      for (const table of ["automation_rules", "automation_projects", "automation_project_files",
+        "automation_package_metadata", "automation_role_bindings", "project_deployments"]) {
+        expect(count(db, table), table).toBe(0);
+      }
+      expect(engine.listRules()).toEqual([]);
+
+      db.exec("DROP TRIGGER reject_capture");
+      const installed = route === "install";
+      const created = await submit(topic).expect(installed ? 201 : 200);
+      const id = (installed ? created.body.automationId : created.body.id) as string;
+      expect(db.prepare("SELECT trigger_type, trigger_topic, cron_expression, enabled FROM automation_rules WHERE id = ?").get(id))
+        .toEqual({ trigger_type: "shared-state", trigger_topic: "water/#", cron_expression: null, enabled: installed ? 0 : 1 });
+      expect(engine.listRules().map(rule => rule.id)).toEqual(installed ? [] : [id]);
+    });
+  });
+
   it("creates a disabled automation: nothing registered, no timer, command, publication or API", async () => {
     const events: string[] = [];
     const engineEvents: string[] = [];
