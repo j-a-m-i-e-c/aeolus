@@ -1,104 +1,211 @@
-// frontend/src/pages/data-store/SetupWizard.test.tsx — setup wizard render, enable flow & errors
+// Exercise the wizard through the same store and tab switch as the Data page.
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { act, render, screen, fireEvent } from "@testing-library/react";
+import { DataExplorer } from "./DataExplorer";
+import { useDataStoreStore } from "../../store/data-store-store";
+import { useAuthStore } from "../../store/auth-store";
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+const demo = vi.hoisted(() => ({ readOnly: false }));
+vi.mock("../../hooks/useReadOnlyDemo", () => ({ useReadOnlyDemo: () => demo.readOnly }));
 
-const { mockState, mockAuthFetch } = vi.hoisted(() => ({
-  mockState: {} as any,
-  mockAuthFetch: vi.fn(),
-}));
+const defaults = { enabled: true, maxStorageMb: 500, maxRecordsPerCollection: 100000, maxCollections: 50 };
+const enable = vi.fn<() => Promise<Response>>();
+const read = vi.fn<() => Promise<Response>>();
+const http = vi.fn<typeof fetch>();
+const state = useDataStoreStore.getState;
+const button = (name: string) => screen.getByRole("button", { name });
+const click = (name: string) => fireEvent.click(button(name));
+const submit = "Enable historical Collections";
+const change = (from: string, to: string) => fireEvent.change(screen.getByDisplayValue(from), { target: { value: to } });
+const requests = () => http.mock.calls.filter(([url]) => /\/(config|enable)$/.test(String(url)));
+const methods = () => requests().map(([, init]) => init?.method ?? "GET");
 
-vi.mock("../../store/data-store-store", () => ({
-  useDataStoreStore: (selector: (s: any) => unknown) => selector(mockState),
-}));
+async function open() {
+  const page = render(<DataExplorer />);
+  click("Storage Settings");
+  await screen.findByText("23 MB");
+  return page;
+}
 
-vi.mock("../../lib/auth-fetch", () => ({
-  authFetch: mockAuthFetch,
-}));
-
-import { SetupWizard } from "./SetupWizard";
-
-function resetState() {
-  Object.assign(mockState, {
-    fetchConfig: vi.fn().mockResolvedValue(undefined),
-  });
+function deferred() {
+  let finish!: (reply: Response) => void;
+  const promise = new Promise<Response>(resolve => { finish = resolve; });
+  return { promise, respond: async (reply: Response) => act(async () => finish(reply)) };
 }
 
 describe("SetupWizard", () => {
   beforeEach(() => {
-    resetState();
-    mockAuthFetch.mockReset();
-    // The mount effect probes the stats endpoint; default to a benign response.
-    mockAuthFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
+    demo.readOnly = false;
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+    useDataStoreStore.setState({ ...useDataStoreStore.getInitialState(), config: { ...defaults, enabled: false } }, true);
+    enable.mockReset().mockImplementation(async () => Response.json({ success: true }));
+    read.mockReset().mockImplementation(async () => Response.json(defaults));
+    http.mockReset().mockImplementation(async url => {
+      if (String(url).endsWith("/enable")) return enable();
+      if (String(url).endsWith("/config")) return read();
+      if (String(url).endsWith("/stats")) return Response.json({ estimatedStorageMb: 23 });
+      return Response.json([]);
+    });
+    vi.stubGlobal("fetch", http);
   });
+  afterEach(() => vi.unstubAllGlobals());
 
-  it("renders the wizard header and recommended defaults", async () => {
-    render(<SetupWizard />);
-    expect(
-      screen.getByRole("heading", { name: "Record historical observations" }),
-    ).toBeInTheDocument();
+  it("renders the wizard header, history-only explanation and recommended defaults", async () => {
+    await open();
+    expect(screen.getByRole("heading", { name: "Record historical observations" })).toBeInTheDocument();
     expect(screen.getByText("What this enables")).toBeInTheDocument();
-    // Default disk tier (16 GB) => Standard tier, maxStorageMb 500
     expect(screen.getByText("Standard (8–32 GB free)")).toBeInTheDocument();
     expect(screen.getByDisplayValue("500")).toBeInTheDocument();
-    // Wait for the mount effect's stats probe to settle to avoid act warnings.
-    await waitFor(() => expect(mockAuthFetch).toHaveBeenCalled());
-  });
-
-  // The wizard used to describe the Data Store as offering "two storage modes:
-  // Collections and Buckets", which is the mental model ADR-0016 rejects. This
-  // asserts the replacement: the wizard governs history only, and says plainly
-  // that Shared State needs none of it.
-  it("scopes itself to history and says the shared store needs no setup", async () => {
-    render(<SetupWizard />);
     expect(screen.getByText(/Shared Automation State is already available/i)).toBeInTheDocument();
-    expect(screen.queryByText(/two storage modes/i)).not.toBeInTheDocument();
-    await waitFor(() => expect(mockAuthFetch).toHaveBeenCalled());
+    expect(screen.queryByText(/two storage modes/i)).toBeNull();
   });
 
   it("resets the config inputs to recommended values", async () => {
-    render(<SetupWizard />);
-    const storageInput = screen.getByDisplayValue("500");
-    fireEvent.change(storageInput, { target: { value: "123" } });
+    await open();
+    change("500", "123");
     expect(screen.getByDisplayValue("123")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Reset to recommended/i }));
+    click("Reset to recommended");
     expect(screen.getByDisplayValue("500")).toBeInTheDocument();
-    await waitFor(() => expect(mockAuthFetch).toHaveBeenCalled());
   });
 
-  it("enables the Data Store and refreshes config on success", async () => {
-    render(<SetupWizard />);
-    fireEvent.click(screen.getByRole("button", { name: /Enable historical Collections/i }));
-
-    await waitFor(() =>
-      expect(
-        mockAuthFetch.mock.calls.some(([url]) =>
-          String(url).endsWith("/api/data-store/enable"),
-        ),
-      ).toBe(true),
-    );
-    const enableCall = mockAuthFetch.mock.calls.find(([url]) =>
-      String(url).endsWith("/api/data-store/enable"),
-    )!;
-    expect(enableCall[1].method).toBe("POST");
-    expect(JSON.parse(enableCall[1].body)).toMatchObject({ enabled: true });
-    await waitFor(() => expect(mockState.fetchConfig).toHaveBeenCalled());
+  it("sends all limits even when unchanged, then switches to the verified settings", async () => {
+    await open();
+    click(submit);
+    await screen.findByRole("button", { name: "Save Changes" });
+    expect(methods()).toEqual(["POST", "GET"]);
+    expect(String(requests()[0][0])).toMatch(/\/api\/data-store\/enable$/);
+    expect(JSON.parse(requests()[0][1]!.body as string)).toEqual(defaults);
+    expect(screen.queryByText(submit)).toBeNull();
   });
 
-  it("shows an error message when enabling fails", async () => {
-    // First call = stats probe (ok); second = enable (fails).
-    mockAuthFetch.mockReset();
-    mockAuthFetch
-      .mockResolvedValueOnce({ ok: true, json: async () => ({}) })
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 500,
-        statusText: "Server Error",
-        json: async () => ({ error: "Cannot enable" }),
-      });
-    render(<SetupWizard />);
-    fireEvent.click(screen.getByRole("button", { name: /Enable historical Collections/i }));
-    expect(await screen.findByText("Cannot enable")).toBeInTheDocument();
-    expect(mockState.fetchConfig).not.toHaveBeenCalled();
+  it("preserves newer limits set by another admin after enable succeeds and the config read fails", async () => {
+    read.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    await open();
+    change("100000", "1000");
+    click(submit);
+    await screen.findByRole("button", { name: "Refresh configuration" });
+    expect(screen.getByRole("alert")).toHaveTextContent(/enabled.*could not refresh/i);
+    expect(JSON.parse(requests()[0][1]!.body as string).maxRecordsPerCollection).toBe(1000);
+    expect(button(submit)).toBeDisabled();
+    click("Collections");
+    click("Storage Settings");
+    await screen.findByText("23 MB");
+    expect(button(submit)).toBeDisabled();
+    expect(screen.getByLabelText("Max Records Per Collection")).toHaveValue(1000);
+    click("Refresh configuration");
+    await screen.findByRole("button", { name: "Save Changes" });
+    expect(screen.getByLabelText("Max Records Per Collection")).toHaveValue(100000);
+    expect(methods()).toEqual(["POST", "GET", "GET"]);
+  });
+
+  it.each(["lost", "malformed", "server failure"])("only re-reads configuration after an uncertain enable (%s)", async failure => {
+    if (failure === "lost") enable.mockRejectedValueOnce(new Error("raw transport detail"));
+    else enable.mockResolvedValueOnce(Response.json({ error: "raw server detail" }, { status: failure === "malformed" ? 200 : 500 }));
+    read.mockResolvedValueOnce(Response.json({ enabled: true }));
+    await open();
+    click(submit);
+    await screen.findByRole("button", { name: "Refresh configuration" });
+    expect(screen.getByRole("alert")).toHaveTextContent(/could not confirm/i);
+    expect(screen.queryByText(/raw.*detail/)).toBeNull();
+    expect(button(submit)).toBeDisabled();
+    click("Refresh configuration");
+    await screen.findByRole("button", { name: "Save Changes" });
+    expect(screen.getByRole("alert")).toHaveTextContent(/could not confirm/i);
+    expect(screen.queryByText("Configuration updated successfully")).toBeNull();
+    expect(methods()).toEqual(["POST", "GET", "GET"]);
+  });
+
+  it("keeps both parts of enable locked across tab changes and nested clicks", async () => {
+    const receipt = deferred();
+    const config = deferred();
+    enable.mockReturnValueOnce(receipt.promise);
+    read.mockReturnValueOnce(config.promise);
+    await open();
+    const submitButton = button(submit);
+    act(() => { submitButton.click(); submitButton.click(); });
+    expect(methods()).toEqual(["POST"]);
+    click("Collections");
+    click("Storage Settings");
+    await screen.findByText("23 MB");
+    expect(button("Reset to recommended")).toBeDisabled();
+    expect(screen.getByDisplayValue("500")).toBeDisabled();
+    await receipt.respond(Response.json({ success: true }));
+    expect(button(submit)).toBeDisabled();
+    await config.respond(Response.json(defaults));
+    expect(button("Save Changes")).toBeDisabled();
+    expect(methods()).toEqual(["POST", "GET"]);
+  });
+
+  it("does not assume success or automatically enable again when a fresh read still says disabled", async () => {
+    enable.mockRejectedValueOnce(new Error("lost reply"));
+    read.mockResolvedValueOnce(Response.json({ ...defaults, enabled: false }));
+    await open();
+    click(submit);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not confirm.*disabled/i);
+    expect(button(submit)).toBeEnabled();
+    expect(methods()).toEqual(["POST", "GET"]);
+    click(submit);
+    await screen.findByRole("button", { name: "Save Changes" });
+    expect(methods()).toEqual(["POST", "GET", "POST", "GET"]);
+  });
+
+  it("reports a refusal without copying the raw server error into the wizard", async () => {
+    enable.mockResolvedValueOnce(Response.json({ error: "raw detail" }, { status: 403 }));
+    await open();
+    click(submit);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/permission/i);
+    expect(screen.queryByText("raw detail")).toBeNull();
+    expect(button(submit)).toBeEnabled();
+    expect(methods()).toEqual(["POST"]);
+  });
+
+  it("never preloads a refused setup draft into settings enabled elsewhere", async () => {
+    enable.mockResolvedValueOnce(Response.json({}, { status: 400 }));
+    await open();
+    change("100000", "1000");
+    click(submit);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/refused/i);
+    await act(() => state().fetchConfig());
+    expect(screen.getByLabelText("Max Records Per Collection")).toHaveValue(100000);
+    expect(button("Save Changes")).toBeDisabled();
+    expect(methods()).toEqual(["POST", "GET"]);
+  });
+
+  it("rejects a stale setup action when the current store is already enabled", async () => {
+    await open();
+    const old = state().config!;
+    await act(() => state().fetchConfig());
+    await act(() => state().saveConfig(old, { ...defaults, maxRecordsPerCollection: 1000 }, "enable"));
+    await act(() => state().saveConfig(state().config!, { ...defaults, maxRecordsPerCollection: 1000 }, "enable"));
+    expect(methods()).toEqual(["GET"]);
+    expect(state().config).toEqual(defaults);
+  });
+
+  it("does not submit invalid limits or enable a read-only demo", async () => {
+    demo.readOnly = true;
+    const page = await open();
+    change("500", "700");
+    expect(screen.getByDisplayValue("700")).toBeInTheDocument();
+    expect(button(submit)).toBeDisabled();
+    page.unmount();
+    demo.readOnly = false;
+    await open();
+    change("50", "1.25");
+    expect(button(submit)).toBeDisabled();
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(requests()).toEqual([]);
+  });
+
+  it("retires an enable receipt after an account change", async () => {
+    const reply = deferred();
+    enable.mockReturnValueOnce(reply.promise);
+    const page = await open();
+    click(submit);
+    page.unmount();
+    useAuthStore.setState({ user: { id: "new", username: "new", role: "admin", groupId: null }, isAuthenticated: true });
+    await reply.respond(Response.json({ success: true }));
+    expect(methods()).toEqual(["POST"]);
+    expect(state().config).toBeNull();
+    expect(requests()[0][1]?.signal?.aborted).toBe(true);
   });
 });
