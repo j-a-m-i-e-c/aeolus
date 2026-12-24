@@ -73,10 +73,12 @@ describe("UserManagementPage", () => {
     await screen.findByText("alice");
 
     fireEvent.click(screen.getByRole("button", { name: /Add User/ }));
+    await waitFor(() => expect(screen.getByLabelText("Group")).toBeEnabled());
     fireEvent.change(screen.getByPlaceholderText("username"), { target: { value: "visitor" } });
     expect(screen.getAllByRole("button", { name: /Demo preview · not saved/i })[0]).toBeDisabled();
 
     fireEvent.click(screen.getAllByTitle("Edit user")[1]);
+    await waitFor(() => expect(screen.getByLabelText("Group assignment")).toBeEnabled());
     expect(screen.getByText("Edit User: alice")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /Demo preview · not saved/i }).at(-1)).toBeDisabled();
     expect(screen.queryByTitle("Delete user")).not.toBeInTheDocument();
@@ -95,6 +97,7 @@ describe("UserManagementPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /Add User/ }));
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     expect(screen.getByText("Username is required")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText("Group")).toBeEnabled());
     expect(h.authFetch).not.toHaveBeenCalledWith(
       expect.stringContaining("/api/auth/users"),
       expect.objectContaining({ method: "POST" }),
@@ -109,6 +112,7 @@ describe("UserManagementPage", () => {
     fireEvent.change(screen.getByPlaceholderText("min 8 characters"), { target: { value: "short" } });
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     expect(screen.getByText("Password must be at least 8 characters")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText("Group")).toBeEnabled());
   });
 
   it("lets admins select a bounded policy while provisioning a user", async () => {

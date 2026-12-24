@@ -165,17 +165,17 @@ describe("ActivationDialog", () => {
     api.fetchActivation.mockResolvedValue(READY());
     open();
     await screen.findByText(/Every required role is bound/);
-    const change = async () => {
+    const change = () => {
       fireEvent.change(screen.getByLabelText("pump"), { target: { value: "" } });
       fireEvent.click(screen.getByRole("button", { name: "Save bindings" }));
     };
-    await change();
+    change();
     expect(await screen.findByText("The server refused these bindings.")).toBeInTheDocument();
     expect(screen.getByText("No such device")).toBeInTheDocument();
     expect(api.saveRoleBindings).toHaveBeenLastCalledWith("a1", 3, { pump: null });
     fireEvent.click(screen.getByRole("button", { name: "Save bindings" }));
     expect(await screen.findByText(/changes were not saved/)).toBeInTheDocument();
-    await change();
+    change();
     expect(await screen.findByText("network down")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Save bindings" }));
     expect(await screen.findByText("The bindings could not be saved")).toBeInTheDocument();

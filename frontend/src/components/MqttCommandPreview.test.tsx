@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { authFetch } from "../lib/auth-fetch";
 import { useDeviceStore, type Device } from "../store/device-store";
@@ -61,7 +61,11 @@ describe("MQTT command preview", () => {
       .mockResolvedValueOnce(Response.json({ success: true }));
     render(details(id));
     await screen.findByText(topic);
-    fireEvent.click(screen.getByRole("button", { name: "Turn On" }));
+    const toggle = screen.getByRole("button", { name: "Turn On" });
+    fireEvent.click(toggle);
+    expect(toggle).toBeDisabled();
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(screen.queryByText(/Could not confirm toggle/)).not.toBeInTheDocument();
 
     expect(get.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
       "/api/devices/switch-shop-fan%2520one-state/mqtt-command-preview",

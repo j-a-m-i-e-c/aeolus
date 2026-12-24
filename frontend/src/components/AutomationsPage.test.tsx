@@ -6,7 +6,7 @@
 // stubbed so the tests can invoke its save shortcut without Monaco.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, waitForElementToBeRemoved, act } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
 
 const { mockAuthFetch } = vi.hoisted(() => ({ mockAuthFetch: vi.fn() }));
@@ -107,17 +107,19 @@ describe("AutomationsPage", () => {
   ] as const)("gates saved bindings for %s with public demo %s", async (role, demo, allowed) => {
     const previous = useAuthStore.getState().user;
     env.PUBLIC_DEMO = demo;
+    useAuthStore.setState({ user: { id: "u1", username: "alice", role, groupId: null } });
+    usePermissionsStore.setState({ accessibleTabs: [{ tabId: "tab-x", permission: "write" }] });
+    const page = render(<AutomationsPage />);
     try {
-      useAuthStore.setState({ user: { id: "u1", username: "alice", role, groupId: null } });
-      usePermissionsStore.setState({ accessibleTabs: [{ tabId: "tab-x", permission: "write" }] });
-      render(<AutomationsPage />);
       fireEvent.click(await screen.findByText("Script Rule"));
       const editor = await screen.findByTestId("project-editor");
       if (allowed) expect(editor).toHaveAttribute("data-bindings", "r2");
       else expect(editor).not.toHaveAttribute("data-bindings");
     } finally {
+      // Restoring another user with the editor open starts a new draft read.
+      page.unmount();
       env.PUBLIC_DEMO = false;
-      act(() => useAuthStore.setState({ user: previous }));
+      useAuthStore.setState({ user: previous });
     }
   });
 
@@ -530,6 +532,20 @@ describe("AutomationsPage", () => {
     expect(lastCallWithMethod("PUT")![0]).toBe("http://test.local:3001/api/automations/r2");
   });
 
+  async function saveFirstRevisionByShortcut(id: string) {
+    const name = screen.getByLabelText<HTMLInputElement>("Name").value;
+    mockAuthFetch
+      .mockResolvedValueOnce(jsonResponse({ success: true, id, revision: 2 }))
+      .mockResolvedValueOnce(jsonResponse([{ ...RULES[1], id, name, revision: 2 }]));
+    fireEvent.click(screen.getByText("project-editor-save"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("project-editor")).not.toBeInTheDocument();
+      expect(screen.queryByText("Refresh list")).not.toBeInTheDocument();
+      expect(screen.getByText(name)).toBeInTheDocument();
+    });
+    expect(mockAuthFetch).toHaveBeenLastCalledWith("http://test.local:3001/api/automations");
+  }
+
   function secondRule() {
     const rows = [...RULES, { ...RULES[1], id: "south", name: "South", topic: "farm/south", revision: 7 }];
     const read = mockAuthFetch.getMockImplementation()!;
@@ -556,7 +572,7 @@ describe("AutomationsPage", () => {
     await act(async () => finish(jsonResponse({}, 503)));
     expect(name).toHaveValue("North unsaved");
     expect(screen.getByLabelText("Trigger Topic")).toHaveValue("c/d");
-    fireEvent.click(screen.getByText("project-editor-save"));
+    await saveFirstRevisionByShortcut("r2");
     const [url, init] = lastCallWithMethod("PUT")!;
     expect(url).toMatch(/\/r2$/);
     expect(init.headers["If-Match"]).toBe('"1"');
@@ -574,7 +590,7 @@ describe("AutomationsPage", () => {
     await act(async () => finish(jsonResponse({
       automationId: "south", revision: 7, files: [], logicEntry: "logic/index.ts", uiEntry: null,
     })));
-    fireEvent.click(screen.getByText("project-editor-save"));
+    await saveFirstRevisionByShortcut("r2");
     expect(lastCallWithMethod("PUT")![0]).toMatch(/\/r2$/);
   });
 
@@ -725,7 +741,7 @@ describe("AutomationsPage", () => {
     expect(screen.getByText("South")).toBeInTheDocument();
     expect(name).toHaveValue("North unsaved");
     expect(screen.getByText(/automation changed while loading/i)).toHaveAttribute("role", "alert");
-    fireEvent.click(screen.getByText("project-editor-save"));
+    await saveFirstRevisionByShortcut("r2");
     expect(lastCallWithMethod("PUT")![0]).toMatch(/\/r2$/);
   });
 
@@ -745,7 +761,7 @@ describe("AutomationsPage", () => {
       await act(async () => finish(jsonResponse({ id: "created", revision: 1 })));
       expect(name).toHaveValue("Newer edit");
       expect(screen.getByText(/saved.*newer edits/i)).toBeInTheDocument();
-      fireEvent.click(screen.getByText("project-editor-save"));
+      await saveFirstRevisionByShortcut("created");
       expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
       const [url, init] = lastCallWithMethod("PUT")!;
       expect(url).toMatch(/\/created$/);
@@ -925,9 +941,11 @@ describe("AutomationsPage packages", () => {
     expect(lastCallWithMethod("PATCH")).toBeUndefined();
     fireEvent.click(screen.getByRole("button", { name: "stub-enabled" }));
     expect(screen.queryByRole("dialog", { name: "activation" })).toBeNull();
+    await waitForElementToBeRemoved(screen.getByText("Loading automation list…"));
     fireEvent.click(screen.getAllByTitle("Review and enable")[0]!);
     fireEvent.click(screen.getByRole("button", { name: "stub-close" }));
     expect(screen.queryByRole("dialog", { name: "activation" })).toBeNull();
+    await waitForElementToBeRemoved(screen.getByText("Loading automation list…"));
   });
 
   it("still toggles other automations directly, and reports a refused toggle", async () => {
@@ -960,5 +978,6 @@ describe("AutomationsPage packages", () => {
     expect(screen.getByRole("dialog", { name: "export" })).toHaveTextContent("export p2 at 4");
     fireEvent.click(screen.getByRole("button", { name: "stub-close-export" }));
     expect(screen.queryByRole("dialog", { name: "export" })).toBeNull();
+    await waitForElementToBeRemoved(screen.getByText("Loading automation list…"));
   });
 });

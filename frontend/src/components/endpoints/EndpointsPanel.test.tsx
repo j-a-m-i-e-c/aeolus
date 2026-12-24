@@ -379,9 +379,10 @@ describe("grants", () => {
 });
 
 describe("clients and keys", () => {
-  const openClient = async (name = "Remote farm") => {
-    const clients = (await region("API clients"));
-    fireEvent.click(await clients.findByRole("button", { name: new RegExp(name) }));
+  const openClient = async (expectedDetail = "Keys") => {
+    const clients = await region("API clients");
+    fireEvent.click(await clients.findByRole("button", { name: /Remote farm/ }));
+    expect(await clients.findByText(expectedDetail)).toBeInTheDocument();
     return clients;
   };
 
@@ -429,8 +430,7 @@ describe("clients and keys", () => {
   it("reports a client that cannot be loaded, and a client with nothing yet", async () => {
     api.fetchClient.mockRejectedValueOnce(new Error("API client not found"));
     show();
-    const clients = await openClient();
-    expect(await clients.findByText("API client not found")).toBeInTheDocument();
+    const clients = await openClient("API client not found");
     serve({ detail: { client: client(), credentials: [], grants: [] } });
     fireEvent.click(clients.getByRole("button", { name: /Remote farm/ }));
     fireEvent.click(clients.getByRole("button", { name: /Remote farm/ }));

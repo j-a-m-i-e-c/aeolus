@@ -1,7 +1,7 @@
 // frontend/src/components/DeviceCard.test.tsx — Individual device card
 
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 
 vi.mock("framer-motion", () => {
   const cache = new Map<string, React.FC<Record<string, unknown> & { children?: React.ReactNode }>>();
@@ -57,10 +57,14 @@ describe("DeviceCard", () => {
     expect(screen.queryByText("Turn On")).not.toBeInTheDocument();
   });
 
-  it("calls sendAction on toggle click", () => {
+  it("calls sendAction on toggle click", async () => {
     mockSendAction.mockResolvedValue({ success: true });
     render(<DeviceCard device={makeDevice()} />);
-    fireEvent.click(screen.getByText("Turn Off"));
+    const toggle = screen.getByText("Turn Off");
+    fireEvent.click(toggle);
+    expect(toggle).toBeDisabled();
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(screen.queryByText(/Could not confirm toggle/)).not.toBeInTheDocument();
     expect(mockSendAction).toHaveBeenCalledWith("d1", "toggle");
   });
 

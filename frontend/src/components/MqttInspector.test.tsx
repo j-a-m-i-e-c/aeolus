@@ -40,6 +40,11 @@ function msg(overrides: Record<string, unknown> = {}) {
   return { topic: "sensor/kitchen/temp", payload: "22.5", timestamp: 1_700_000_000_000, ...overrides };
 }
 
+// Mounting the inspector also loads the mocked private-topic filters.
+async function renderWithFilters() {
+  await act(async () => { render(<MqttInspector />); });
+}
+
 describe("MqttInspector", () => {
   beforeEach(() => {
     Object.assign(deviceState, {
@@ -53,28 +58,28 @@ describe("MqttInspector", () => {
     mockRemovePrivateTopic.mockReset();
   });
 
-  it("shows the waiting placeholder when there are no messages", () => {
-    render(<MqttInspector />);
+  it("shows the waiting placeholder when there are no messages", async () => {
+    await renderWithFilters();
     expect(screen.getByText("Waiting for MQTT messages...")).toBeInTheDocument();
   });
 
-  it("renders a row per message with topic and payload, plus the count badge", () => {
+  it("renders a row per message with topic and payload, plus the count badge", async () => {
     deviceState.mqttMessages = [
       msg({ topic: "sensor/kitchen/temp", payload: "22.5" }),
       msg({ topic: "sensor/hall/humidity", payload: "40", timestamp: 1_700_000_001_000 }),
     ];
-    render(<MqttInspector />);
+    await renderWithFilters();
     expect(screen.getByText("sensor/kitchen/temp")).toBeInTheDocument();
     expect(screen.getByText("sensor/hall/humidity")).toBeInTheDocument();
     expect(screen.getByText("2")).toBeInTheDocument();
   });
 
-  it("filters messages by topic substring", () => {
+  it("filters messages by topic substring", async () => {
     deviceState.mqttMessages = [
       msg({ topic: "sensor/kitchen/temp" }),
       msg({ topic: "light/hall/state", payload: "on", timestamp: 1_700_000_001_000 }),
     ];
-    render(<MqttInspector />);
+    await renderWithFilters();
     fireEvent.change(screen.getByPlaceholderText("Filter topics..."), {
       target: { value: "light" },
     });
@@ -82,17 +87,17 @@ describe("MqttInspector", () => {
     expect(screen.queryByText("sensor/kitchen/temp")).not.toBeInTheDocument();
   });
 
-  it("shows a no-match message when the filter excludes everything", () => {
+  it("shows a no-match message when the filter excludes everything", async () => {
     deviceState.mqttMessages = [msg({ topic: "sensor/kitchen/temp" })];
-    render(<MqttInspector />);
+    await renderWithFilters();
     fireEvent.change(screen.getByPlaceholderText("Filter topics..."), {
       target: { value: "zzz" },
     });
     expect(screen.getByText("No messages match filter")).toBeInTheDocument();
   });
 
-  it("clears messages via the clear button", () => {
-    render(<MqttInspector />);
+  it("clears messages via the clear button", async () => {
+    await renderWithFilters();
     fireEvent.click(screen.getByTitle("Clear messages"));
     expect(deviceState.clearMqttMessages).toHaveBeenCalled();
   });
@@ -157,8 +162,8 @@ describe("MqttInspector", () => {
     expect(mockPublishMqtt).toHaveBeenCalledTimes(1);
   });
 
-  it("does not send a keyboard repeat or a composition confirmation", () => {
-    render(<MqttInspector />);
+  it("does not send a keyboard repeat or a composition confirmation", async () => {
+    await renderWithFilters();
     fireEvent.change(screen.getByPlaceholderText(/Topic /), { target: { value: "cmd" } });
     const payload = screen.getByPlaceholderText(/Payload /);
     fireEvent.keyDown(payload, { key: "Enter", repeat: true });
@@ -182,8 +187,8 @@ describe("MqttInspector", () => {
     await waitFor(() => expect(button).toBeEnabled());
   });
 
-  it("does not publish when the topic is empty", () => {
-    render(<MqttInspector />);
+  it("does not publish when the topic is empty", async () => {
+    await renderWithFilters();
     fireEvent.click(screen.getByRole("button", { name: /Publish/i }));
     expect(mockPublishMqtt).not.toHaveBeenCalled();
   });
@@ -198,9 +203,9 @@ describe("MqttInspector", () => {
     await waitFor(() => expect(mockPublishMqtt).toHaveBeenCalledWith("cmd/fan", ""));
   });
 
-  it("collapses the feed when the header toggle is clicked", () => {
+  it("collapses the feed when the header toggle is clicked", async () => {
     deviceState.mqttMessages = [msg({ topic: "sensor/kitchen/temp" })];
-    render(<MqttInspector />);
+    await renderWithFilters();
     fireEvent.click(screen.getByRole("button", { name: /MQTT Inspector/i }));
     expect(screen.queryByPlaceholderText("Filter topics...")).not.toBeInTheDocument();
     expect(screen.queryByText("sensor/kitchen/temp")).not.toBeInTheDocument();
