@@ -1,19 +1,20 @@
 // src/api/routes/connector.routes.ts — Generic Connector REST API
 
 import { Router } from "express";
-import type { ConnectorManager } from "../../connectors/connector-manager.js";
+import { ConnectorClosingError, type ConnectorManager } from "../../connectors/connector-manager.js";
 import type { ConnectorRegistry } from "../../connectors/connector-registry.js";
-import { BadRequestError, NotFoundError } from "../middleware/error-handler.js";
+import { BadRequestError, ConflictError, NotFoundError } from "../middleware/error-handler.js";
 import { asyncHandler } from "../middleware/async-handler.js";
 import { requireAdmin } from "../../auth/auth-middleware.js";
 import logger from "../../logger.js";
 import { ConnectorConfigError, missingRequiredFields, redactConfig } from "../../connectors/connector-config.js";
 
-/** A refused config is the caller's error (400), with the problems listed. */
-async function withConfigErrors<T>(work: () => Promise<T>): Promise<T> {
+/** Map expected connector errors at the HTTP boundary. */
+async function withConnectorErrors<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
+    if (error instanceof ConnectorClosingError) throw new ConflictError(error.message);
     if (error instanceof ConnectorConfigError) throw new BadRequestError(error.message);
     throw error;
   }
@@ -70,7 +71,7 @@ export function createConnectorRoutes(
 
     // The module's own checks and refusal of the password-mask placeholder happen
     // in the manager before anything is persisted.
-    const instanceId = await withConfigErrors(() => connectorManager.enable(connector_type, config ?? {}));
+    const instanceId = await withConnectorErrors(() => connectorManager.enable(connector_type, config ?? {}));
     logger.info({ connector_type, instanceId }, "Connector enabled via API");
     res.json({ success: true, id: instanceId });
   }));
@@ -84,7 +85,7 @@ export function createConnectorRoutes(
     }
 
     // A password field posted as the mask keeps its stored secret (connector-config.ts).
-    await withConfigErrors(() => connectorManager.updateConfig(id, config ?? {}));
+    await withConnectorErrors(() => connectorManager.updateConfig(id, config ?? {}));
     res.json({ success: true });
   }));
 
@@ -135,14 +136,14 @@ export function createConnectorRoutes(
     const stepId = req.params.stepId as string;
     const params = req.body ?? {};
 
-    const result = await connectorManager.executeSetupStep(id, stepId, params);
+    const result = await withConnectorErrors(() => connectorManager.executeSetupStep(id, stepId, params));
     res.json(result);
   }));
 
   /** POST /api/connectors/:id/retry — retry connection */
   router.post("/:id/retry", requireAdmin, asyncHandler(async (req, res) => {
     const id = req.params.id as string;
-    await connectorManager.retry(id);
+    await withConnectorErrors(() => connectorManager.retry(id));
     res.json({ success: true });
   }));
 

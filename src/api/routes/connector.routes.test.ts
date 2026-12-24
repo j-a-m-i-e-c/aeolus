@@ -5,7 +5,7 @@ import express from "express";
 import { ConnectorConfigError } from "../../connectors/connector-config.js";
 import { createConnectorRoutes } from "./connector.routes.js";
 import { errorHandler } from "../middleware/error-handler.js";
-import type { ConnectorManager } from "../../connectors/connector-manager.js";
+import { ConnectorClosingError, type ConnectorManager } from "../../connectors/connector-manager.js";
 import type { ConnectorRegistry } from "../../connectors/connector-registry.js";
 import type { ConnectorModule, ConnectorInstanceInfo, ConnectorHealthStatus } from "../../connectors/connector.interface.js";
 
@@ -134,6 +134,17 @@ describe("connector.routes", () => {
       ),
     );
     app.use(errorHandler);
+  });
+
+  it.each([
+    ["updateConfig", "PATCH", ""],
+    ["retry", "POST", "/retry"],
+    ["executeSetupStep", "POST", "/setup/pair"],
+  ])("reports a conflict when %s races a disable", async (method, verb, suffix) => {
+    mockManager[method].mockRejectedValue(new ConnectorClosingError());
+    const res = await request(app, verb, `/api/connectors/inst-1${suffix}`, {});
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ error: expect.stringContaining("retry Disable") });
   });
 
   describe("GET /api/connectors/available", () => {
