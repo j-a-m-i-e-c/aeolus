@@ -22,7 +22,7 @@ ARG VITE_WS_URL=
 ENV VITE_WS_URL=$VITE_WS_URL
 RUN npm run build
 
-FROM nginxinc/nginx-unprivileged:1.30.9-alpine-slim
+FROM nginx/nginx-unprivileged:1.30.9-alpine-slim
 COPY --chown=101:0 --from=builder /app/dist /usr/share/nginx/html
 COPY --chown=101:0 nginx.conf /etc/nginx/conf.d/default.conf
 # Check the shipped config as the runtime user on each target architecture.
