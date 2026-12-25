@@ -165,23 +165,33 @@ matter.
 ## Coverage thresholds
 
 Backend thresholds in `vitest.config.ts` use paths relative to Vitest’s `src/`
-root. The directory line minimums apply in addition to the aggregate gate.
+root. The directory minimums apply in addition to the aggregate gate.
 For example, `mqtt/**/*.ts` matches the MQTT implementation. Prefixing that
 pattern with `src/` would silently leave the group empty.
 
 The backend requires 90% each for lines, branches, functions and statements.
-Core, MQTT, Data Store, automations and simulator each have an additional 90%
-line minimum for the directory as a whole. Startup, the TypeScript sandbox host
-and every runnable simulator scenario count towards the global thresholds.
+The simulator must also meet all four minimums on its own. Core, MQTT, Data Store
+and automations each have a 90% line minimum for the directory as a whole.
+Startup, the TypeScript sandbox host and every runnable simulator scenario
+count towards the global thresholds.
 Only tests, declarations, test helpers, the integration harness, connector
 scaffolding, dependencies and generated reports are outside that measurement.
 
-PR and release checks compare the JSON summary with tracked source files. Run
+The pre-push hook, `make test`, PR checks and release validation compare each
+coverage report with tracked source files. To repeat that comparison, run
 `node scripts/ci/coverage-scope.mjs backend` or
 `node scripts/ci/coverage-scope.mjs frontend` from the repository root after the
 respective full coverage run. Missing modules and extra files fail validation even
 if global coverage is high. Zero-hit files count. The backend also reports the simulator
 separately so gaps in its scenarios stay visible.
+
+The same checks reject inline coverage exclusions in measured sources. The V8
+provider reads some range and line-count hints directly from the source text,
+even outside comments. The checks also flag literal examples and comments
+stripped at build time. Keep examples in documentation. If a path cannot run
+in this suite, explain why in review, identify its alternative test and record
+when to revisit the exclusion. Update the inventory and Vitest together for
+any agreed file-level change.
 
 Native `isolated-vm` internals are outside the TypeScript report. Linux CI exercises the real isolate, and local tests that need the native module can skip when it is unavailable.
 

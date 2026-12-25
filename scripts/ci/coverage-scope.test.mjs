@@ -1,7 +1,19 @@
 import { strict as assert } from "node:assert";
 import { resolve } from "node:path";
 import test from "node:test";
-import { checkScope } from "./coverage-scope.mjs";
+import { checkDirectives, checkScope } from "./coverage-scope.mjs";
+
+test("inline hints cannot hide a missed path while the module stays in the report", () => {
+  for (const hint of [
+    "/* v8 ignore next */", "/** istanbul ignore if */", "// node:coverage ignore else",
+    "/* c8 ignore file */", "/* v8  ignore start */", "/* v8 ignore stop */",
+    "/* istanbul ignore next 3 */", "/* v8 ignore next -- @preserve */",
+    "const example = 'v8 ignore start';",
+  ]) {
+    assert.throws(() => checkDirectives("src/pump.ts", "start();\n" + hint + "\nstop();"), /src\/pump\.ts:2\b/);
+  }
+  checkDirectives("src/pump.ts", "// v8 ignores comments\n// ignore next reading\npump.stop();");
+});
 
 function entry(path, covered, total) {
   const absolute = resolve(import.meta.dirname, "../..", path);
