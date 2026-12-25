@@ -1,5 +1,7 @@
 // frontend/src/components/FlowDiagram.tsx — Pure inline SVG flow diagram for structured automations
 
+import { useId } from "react";
+
 interface FlowDiagramProps {
   trigger: string;
   conditions: string[];
@@ -30,6 +32,13 @@ function truncate(text: string, max: number): string {
 }
 
 export function FlowDiagram({ trigger, conditions, actions }: FlowDiagramProps) {
+  const arrowId = useId();
+  const descriptionId = useId();
+  const description = [
+    `Triggered by ${trigger}`,
+    ...(conditions.length ? [`Conditions include ${conditions.join(", ")}`] : []),
+    actions.length ? `Actions include ${actions.join(", ")}` : "No actions",
+  ].join(". ");
   const cx = 140; // center x
 
   // Layout: vertical flow
@@ -56,7 +65,7 @@ export function FlowDiagram({ trigger, conditions, actions }: FlowDiagramProps) 
   // "No" branch end point (right side)
   const noEndX = cx + NODE_W / 2 + 60;
 
-  const svgW = NODE_W + 80;
+  const svgW = conditions.length ? noEndX + 20 : NODE_W + 80;
   const svgH = y;
 
   // First target after trigger: first condition or first action
@@ -72,11 +81,13 @@ export function FlowDiagram({ trigger, conditions, actions }: FlowDiagramProps) 
       style={{ background: COLORS.bg }}
       role="img"
       aria-label="Automation flow diagram"
+      aria-describedby={descriptionId}
     >
+      <desc id={descriptionId}>{description}</desc>
       {/* Arrow marker */}
       <defs>
         <marker
-          id="arrowhead"
+          id={arrowId}
           markerWidth="8"
           markerHeight="6"
           refX="8"
@@ -119,7 +130,7 @@ export function FlowDiagram({ trigger, conditions, actions }: FlowDiagramProps) 
         y2={firstTargetY}
         stroke={COLORS.arrow}
         strokeWidth={1.5}
-        markerEnd="url(#arrowhead)"
+        markerEnd={`url(#${arrowId})`}
       />
 
       {/* Condition diamonds */}
@@ -160,7 +171,7 @@ export function FlowDiagram({ trigger, conditions, actions }: FlowDiagramProps) 
               y2={nextY}
               stroke={COLORS.arrow}
               strokeWidth={1.5}
-              markerEnd="url(#arrowhead)"
+              markerEnd={`url(#${arrowId})`}
             />
             <text
               x={cx + 8}
@@ -180,7 +191,7 @@ export function FlowDiagram({ trigger, conditions, actions }: FlowDiagramProps) 
               y2={noEndY}
               stroke={COLORS.arrow}
               strokeWidth={1.5}
-              markerEnd="url(#arrowhead)"
+              markerEnd={`url(#${arrowId})`}
             />
             <text
               x={cx + DIAMOND_SIZE + 6}
@@ -234,7 +245,7 @@ export function FlowDiagram({ trigger, conditions, actions }: FlowDiagramProps) 
                 y2={nextActionY}
                 stroke={COLORS.arrow}
                 strokeWidth={1.5}
-                markerEnd="url(#arrowhead)"
+                markerEnd={`url(#${arrowId})`}
               />
             )}
           </g>

@@ -30,3 +30,21 @@ it("bounds each visible label and preserves literal markup as text", () => {
   expect(screen.getByText("A".repeat(25) + "…")).toBeVisible();
   expect(screen.getByText("<test>")).toBeVisible();
 });
+
+it("describes full labels and keeps each diagram's arrows inside its own view", () => {
+  const condition = "Temperature above the minimum safe operating limit";
+  render(<>
+    <FlowDiagram trigger="Reading" conditions={[condition]} actions={["Turn off heater"]} />
+    <FlowDiagram trigger="Manual" conditions={[]} actions={[]} />
+  </>);
+  const [first, second] = screen.getAllByRole("img", { name: "Automation flow diagram" });
+  expect(first).toHaveAccessibleDescription(`Triggered by Reading. Conditions include ${condition}. Actions include Turn off heater`);
+  expect(second).toHaveAccessibleDescription("Triggered by Manual. No actions");
+  const marker = first.querySelector("marker")!.id;
+  expect(second.querySelector("marker")!.id).not.toBe(marker);
+  const width = Number(first.getAttribute("viewBox")!.split(" ")[2]);
+  for (const arrow of first.querySelectorAll("line")) {
+    expect(arrow.getAttribute("marker-end")).toBe(`url(#${marker})`);
+    expect(Number(arrow.getAttribute("x2"))).toBeLessThan(width);
+  }
+});

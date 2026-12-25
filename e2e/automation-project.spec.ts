@@ -121,7 +121,7 @@ async function openProjectEditor(page: Page): Promise<void> {
   await expect(page.getByText("Project files", { exact: true })).toBeVisible();
 }
 
-const tree = (page: Page) => page.locator("aside");
+const tree = (page: Page) => page.getByRole("complementary", { name: "Project files" });
 
 /** Select a file in the project tree. */
 async function selectFile(page: Page, filePath: string): Promise<void> {
@@ -159,12 +159,20 @@ test.describe("Automation Project editor", () => {
     for (const path of ["logic/index.ts", "logic/constants.ts", "ui/index.tsx"]) {
       await expect(tree(page).getByTitle(path, { exact: true })).toBeVisible();
     }
-    // The Logic and UI entry points are the toolbar's primary surface. They used to
-    // also carry an "Entry" text badge in the tree; that is now conveyed by icon
-    // colour alone, so assert the entry buttons rather than a label that no longer
-    // exists.
-    await expect(page.getByRole("button", { name: "Logic", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "UI", exact: true })).toBeVisible();
+    const files = page.getByRole("button", { name: "Files", exact: true });
+    const ui = page.getByRole("button", { name: "UI", exact: true });
+    const logic = page.getByRole("button", { name: "Logic", exact: true });
+    await expect(files).toHaveAttribute("aria-expanded", "true");
+    await expect(tree(page).getByTitle("logic/index.ts")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(files).toBeFocused();
+    await expect(logic).toHaveAttribute("aria-pressed", "true");
+    await ui.press("Enter");
+    await expect(ui).toHaveAttribute("aria-pressed", "true");
+    await expect(logic).toHaveAttribute("aria-pressed", "false");
+    await files.press("Space");
+    await expect(tree(page).getByTitle("ui/index.tsx")).toBeFocused();
+    await expect(tree(page).getByTitle("ui/index.tsx")).toHaveAttribute("aria-current", "true");
 
     // ── Navigate between files ──
     await selectFile(page, "logic/constants.ts");
