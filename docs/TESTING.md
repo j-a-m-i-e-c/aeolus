@@ -96,6 +96,16 @@ Pixels cannot be scanned, which is why screenshots rely on masking. `npm run tes
 
 `npm run test:h5-drill` (`scripts/h5/adverse-drill.mjs`) builds the backend image and runs it in its own containers, volumes and network, named `aeolus-h5-<run id>-*` and labelled `aeolus.h5.run=<run id>`. A name that already exists is refused, never removed. It hard-kills the backend around revocations and sign-outs, restores an older database, damages and deletes the access journal, removes the keyring and substitutes another installation's, recovers each time with the documented CLI or dashboard steps, and checks proxy-header spoofing on an HTTPS-only server and the handler limits. It ends by scanning its logs, responses, journal and CLI output for credentials. It needs Docker, takes a few minutes, removes only what its own run created (`--keep` removes nothing and lists it), and writes `test-results/h5-drill/<run id>/report.md`. `npm run test:h5-harness` tests that ownership logic, and the H6 parsing of Vitest and `docker stats` output, without Docker; CI runs it in the backend job. Results are recorded in `docs/architecture/project-apis-security-hardening.md` (H5).
 
+For a focused recovery rehearsal run `npm run test:h5-drill -- --recovery-only`
+on a Docker host. It takes a live SQLite backup in a disposable installation,
+restores into an empty volume, checks integrity and keyring compatibility,
+and verifies revocations, explicit recovery and another restart. It retains
+the current secrets volume throughout. This exercises application recovery.
+The operator still needs to verify off-host storage, deployment-specific
+configuration and the [restore procedure](production-deployment.md#restore).
+CI and release validation reuse the disposable E2E backend image by ID and
+withhold raw output, which can contain generated credentials.
+
 #### ARM64 and Raspberry Pi validation
 
 `node scripts/h6/pi-validation.mjs` (H6) runs on a Raspberry Pi or another ARM64 Docker host, or with `--emulate` under QEMU elsewhere. It builds the ARM64 images, checks the native modules and SQLite durability inside the image, exercises a disposable installation, an automation, Project API limits and an Aeolus Remote connection, and runs the security suites, the F2-D2 deployment activation and crash-point suites, and the H5 drill on that image. It also measures project package verification and compilation (`scripts/h6/package-compile-bench.mjs`), which can run on its own inside any backend image, and runs the F3-E2-C4 practical event-dispatch validation (`scripts/h6/event-load.mjs`; `--benchmark` keeps the original fan-out-32 target for optimisation work, and `--stress` full-duration regression runs; each run is a fresh process of `src/__test-helpers__/event-load-worker.ts`, the real app with real isolates), which also runs on its own on any host; its pass criteria (`scripts/h6/event-load-criteria.mjs`) are unit tested by `npm run test:h5-harness`. Its report states whether the results come from Pi hardware, another ARM64 host or emulation. See [Validate Aeolus on a Raspberry Pi](how-to/validate-on-raspberry-pi.md).

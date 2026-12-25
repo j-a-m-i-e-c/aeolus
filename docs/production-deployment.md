@@ -241,54 +241,65 @@ sudo ufw status verbose
 
 Aeolus application state such as configuration, automations, users, history and Data Store content lives in a single SQLite database (`better-sqlite3`, WAL mode) inside a Docker volume. Mosquitto is a separate service and can persist broker/security state (for example credentials) outside that database, so back up any deployment-specific broker files as well when you use them.
 
-> **Data volume ownership.** The backend runs as an unprivileged user and needs to write to the data directory (WAL mode creates `-wal`/`-shm` sidecar files there). The container entrypoint automatically fixes the volume's ownership on boot, so a fresh deployment just works. If you ever see the backend crash-loop with `SQLITE_READONLY_DIRECTORY` or a "Data directory is not writable" error (for example after restoring a backup with `sudo`, which can leave root-owned files), correct the ownership and restart:
->
-> ```bash
-> docker compose run --rm --no-deps --user root --entrypoint sh backend -c "chown -R aeolus:aeolus /app/data"
-> docker compose restart backend
-> ```
+> **Data volume ownership.** The backend runs as an unprivileged user. The entrypoint repairs ownership when the directory has the wrong owner. It can miss individual files copied as root into an otherwise correctly owned directory. Check file and directory ownership before restarting. Stage restored files as the application user as shown below.
 
 ### Locate the database
 
-Docker Compose volume names depend on the project directory or `-p` project name. Ask Docker for the mounted host path instead of assuming a fixed volume name:
+These examples assume the standard Linux Compose project, a local Docker daemon,
+and the SQLite CLI on the host. Run them from the same project directory with
+the same project name and configuration used for deployment. Record the build
+commit, image IDs, data and secrets volume names and snapshot time together.
+Keep enough space for both the original volume and a restored copy.
 
 ```bash
-BACKEND_DATA_DIR=$(docker inspect aeolus-backend \
-  --format '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}')
-DB_PATH="$BACKEND_DATA_DIR/aeolus.db"
-printf '%s\n' "$DB_PATH"
+docker inspect aeolus-backend --format '{{.Image}} {{range .Mounts}}{{.Destination}}={{.Name}} {{end}}'
 ```
 
 ### Safe backup
 
-Because the database runs in WAL mode, copying only `aeolus.db` while the backend is running can miss data still in the write-ahead log.
+Use [SQLite online backup](https://sqlite.org/backup.html) even when the backend
+is stopped. A file copy of the main database alone can miss committed writes in
+the write-ahead log (WAL). Keep the old database, WAL and shared memory files
+together. Never attach those sidecars to a different snapshot.
 
-**Option A: stop, copy, restart**
-
-```bash
-mkdir -p "$HOME/backups/aeolus"
-docker compose stop backend
-sudo cp "$DB_PATH" "$HOME/backups/aeolus/aeolus-$(date +%Y%m%d-%H%M%S).db"
-docker compose start backend
-```
-
-**Option B: SQLite online backup**
-
-Install the SQLite CLI on the host, then create a consistent snapshot without stopping Aeolus:
+Save this as `~/scripts/backup-aeolus.sh` and run it before an upgrade. It needs
+read access to the mounted database through sudo. It requires an existing source,
+uses a private directory for each attempt and publishes the file only after
+validation. Only take the final `aeolus.db` from a successful run. A structural
+check alone cannot establish which installation the database belongs to.
 
 ```bash
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+data=$(docker inspect aeolus-backend --format '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}')
+[[ "$data" == /* && "$data" != / ]] && sudo test -s "$data/aeolus.db" || exit 1
 mkdir -p "$HOME/backups/aeolus"
-sudo sqlite3 "$DB_PATH" \
-  ".backup '$HOME/backups/aeolus/aeolus-$(date +%Y%m%d-%H%M%S).db'"
+dir=$(mktemp -d "$HOME/backups/aeolus/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX")
+cd "$dir"
+sudo sqlite3 -batch -bail -readonly "$data/aeolus.db" '.backup snapshot.tmp'
+sudo chown "$(id -u):$(id -g)" snapshot.tmp
+chmod 600 snapshot.tmp
+test "$(sqlite3 -batch -bail -readonly snapshot.tmp 'PRAGMA integrity_check')" = ok
+sqlite3 -batch -bail -readonly snapshot.tmp 'SELECT max(id) FROM schema_migrations'
+mv snapshot.tmp aeolus.db
+printf 'Verified snapshot: %s/aeolus.db\n' "$dir"
 ```
+
+Copy the verified snapshot off the host. Record the schema version printed above.
+Treat failed attempts and backups as sensitive. Use a separate protected store
+for the secrets volume, including its access journal, and for the external
+credentials and broker configuration needed to recover the installation.
 
 ### The keyring: back it up separately
 
 The backend's keyring of encryption keys lives on its own volume (`aeolus_secrets`), not in the database volume, so the database backups above do not include it, by design. A database bound to a keyring will not start without it. Make a passphrase-protected keyring backup once after the first start, and again whenever the keys are rotated, and keep it away from this host and away from the database backups (a password manager, a USB key):
 
 ```bash
-docker compose run --rm --no-deps backend node dist/cli/aeolus-secrets.js backup --out /app/secrets/keyring-backup.json
-docker compose cp backend:/app/secrets/keyring-backup.json ./keyring-backup.json   # then move it off the host
+umask 077
+save="keyring-$(date -u +%Y%m%dT%H%M%SZ).json"
+docker compose run --rm --no-deps backend node dist/cli/aeolus-secrets.js backup --out "/app/secrets/$save" &&
+  docker compose cp "backend:/app/secrets/$save" "./$save"
 ```
 
 The command prompts for the passphrase; it is never passed as an argument. To check that a database backup and a keyring belong together without starting anything: `aeolus-secrets verify --db <backup.db>`. To recreate a lost keyring: `aeolus-secrets restore --in keyring-backup.json`.
@@ -297,23 +308,11 @@ The stored credentials (connector API keys, the JWT secret, the MQTT passwords) 
 
 ### Automated nightly backup
 
-Create `~/scripts/backup-aeolus.sh`:
-
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-
-BACKUP_DIR="$HOME/backups/aeolus"
-RETENTION_DAYS=14
-BACKEND_DATA_DIR=$(docker inspect aeolus-backend \
-  --format '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}')
-DB_PATH="$BACKEND_DATA_DIR/aeolus.db"
-
-mkdir -p "$BACKUP_DIR"
-sudo sqlite3 "$DB_PATH" \
-  ".backup '$BACKUP_DIR/aeolus-$(date +%Y%m%d-%H%M%S).db'"
-find "$BACKUP_DIR" -name 'aeolus-*.db' -mtime +"$RETENTION_DAYS" -delete
-```
+Use the same script for scheduled backups. The job must be able to read the
+Docker mount and use sudo non-interactively. Run a supervised backup first and
+verify the off-host copy. Monitor free space and failed jobs. The script does
+not prune backups. Set a retention policy for the snapshots and keep matching
+keys for at least as long.
 
 ```bash
 chmod +x ~/scripts/backup-aeolus.sh
@@ -326,18 +325,72 @@ crontab -e
 
 ### Restore
 
-Stop the stack before replacing the database:
+**Decide on a recovery point first.** Restoring replaces application history
+after that point. Keep devices in a safe state and isolate traffic, including
+MQTT and external connectors, before starting a restored backend. Scheduled
+automations can run on startup. Rehearse with a disposable installation first.
+
+1. Identify the backup, target build and current volumes. Check [rollback
+   compatibility](#rollback). Use a verified standalone snapshot. Stop the stack
+   and any other writers, retaining the old volumes. Keep a recovery copy of the
+   current data and secrets separately. Never use `down -v` here.
+2. Keep the **current** secrets volume, including its journal. A keyring export
+   alone does not contain revocations. If the volume is lost, the keyring does
+   not match or the journal is untrusted, stop and follow [Secrets at
+   rest](reference/operations.md#secrets-at-rest) and [Machine access after a
+   restore](reference/operations.md#machine-access-after-a-restore).
+3. Stage the snapshot in a **new empty volume**. The following example assumes
+   standard Compose with no additional override files. If you already use
+   overrides, merge the volume mapping into your normal deployment configuration
+   and verify the resulting mounts. Keep the same project and secrets volume.
 
 ```bash
-BACKEND_DATA_DIR=$(docker inspect aeolus-backend \
-  --format '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Source}}{{end}}{{end}}')
-docker compose down
-sudo cp "$HOME/backups/aeolus/aeolus-20260717-030000.db" \
-  "$BACKEND_DATA_DIR/aeolus.db"
-docker compose up -d
+# In a dedicated Bash shell. Set SNAPSHOT to the absolute verified file path first.
+set -euo pipefail
+: "${SNAPSHOT:?set SNAPSHOT to a verified standalone database}"
+[[ "$SNAPSHOT" == /* && -f "$SNAPSHOT" && -s "$SNAPSHOT" ]]
+docker compose stop
+volume=$(docker volume create)
+printf 'New recovery volume: %s\n' "$volume"
+override=$(mktemp "$HOME/aeolus-recovery-XXXXXXXX")
+printf 'volumes:\n  backend_data:\n    external: true\n    name: "%s"\n' "$volume" > "$override"
+printf 'Keep this Compose override: %s\n' "$override"
+compose=(docker compose -f docker-compose.yml -f "$override")
+"${compose[@]}" run --rm --no-deps -T backend sh -ec '
+  umask 077
+  test "$DB_PATH" = /app/data/aeolus.db
+  test -s /app/secrets/keyring.json
+  existing=$(ls -A /app/data)
+  test -z "$existing"
+  set -C
+  cat > /app/data/aeolus.db
+  node -e "const db = require(\"better-sqlite3\")(process.env.DB_PATH, {readonly:true, fileMustExist:true})
+    if (db.pragma(\"integrity_check\", {simple:true}) !== \"ok\") process.exit(1)
+    console.log(db.prepare(\"SELECT max(id) AS version FROM schema_migrations\").get())
+    db.close()"
+  node dist/cli/aeolus-secrets.js verify --db /app/data/aeolus.db
+' < "$SNAPSHOT"
 ```
 
-If anything was revoked after the backup was taken (a Project API key or grant, a user, a password, a session, an MQTT device credential), the backend applies those revocations again, ends every dashboard session (everyone signs in again), replaces the stored JWT secret and **suspends Project API access**: API clients get `503` until an admin recovers it from the warning banner, which revokes every Project API key and grant. Leave the secrets volume as it is when you restore the database; it holds the record of those revocations. See [Machine access after a restore](reference/operations.md#machine-access-after-a-restore).
+**Stop on any error.** Keep the original volume intact. Never copy another
+snapshot over a failed attempt. Check the schema against the intended release
+and the keyring verification output, including any connector types it could not
+examine. This verification does not validate the journal or run migrations.
+
+4. Make the new volume mapping persistent in every service start, update and
+   recovery command. A plain `docker compose up` without that mapping would
+   select the old volume. With the same shell and chosen compatible images,
+   start with `"${compose[@]}" up -d`. Inspect the mounts again and verify
+   the new data volume and original secrets volume. Confirm health, expected
+   records, sign-in, revocations, automation enablement and broker state before
+   reconnecting devices or clients. Keep the old volume for investigation.
+5. When the current journal records later revocations, startup replays them,
+   ends sessions and suspends machine access. An untrusted journal can also
+   lock dashboard sign-in. Follow [Machine access after a
+   restore](reference/operations.md#machine-access-after-a-restore) before
+   authorising recovery. Machine recovery revokes all Project API keys, grants
+   and event subscription approvals. Rolling back both volumes together can
+   hide revocations. Check external credentials and offline rotations separately.
 
 ### Automatic pre-migration backups
 
@@ -461,13 +514,25 @@ This pulls the latest code, rebuilds images, and restarts containers. The dashbo
 
 ### Rollback
 
-```bash
-git log --oneline -5
-git checkout <previous-commit-sha>
-docker compose up --build -d
-```
+Before upgrading, retain the previous build and deployment configuration, the
+verified pre-upgrade backup and its schema version. Keep the secrets volume
+and journal current. Rehearse the rollback while isolated from live equipment.
 
-Or restore from a database backup if data was affected (Section 5).
+1. Stop the stack and other writers. Preserve the current state. Check the
+   current schema against the target release's [migration
+   registry](../src/db/migrations/index.ts) and confirm it supports the current
+   keyring, journal and secret formats. Check even after a failed upgrade,
+   because earlier migrations can have committed.
+2. If compatible, use the previous verified images and configuration with
+   the intended mounts. If the database is newer, **the older backend refuses
+   to start**. Prefer a compatible forward fix. If a rollback is necessary,
+   agree on the data loss since the backup and follow [Restore](#restore)
+   with a compatible pre-upgrade snapshot. Never edit migration history to
+   force a downgrade. Stop if compatibility is uncertain.
+3. Verify mounts, version, access state and device behaviour as in the restore
+   checklist. A successful image build alone does not verify recovery.
+
+See the [disposable recovery rehearsal](TESTING.md#adverse-condition-drill).
 
 ---
 

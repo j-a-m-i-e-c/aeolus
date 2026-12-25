@@ -13,7 +13,10 @@
 // --keep it removes nothing and prints what it kept.
 //
 //   docker build -t aeolus-h5-app:local .        (or let the drill build it)
-//   node scripts/h5/adverse-drill.mjs [--keep] [--no-build] [--run-id <id>]
+//   node scripts/h5/adverse-drill.mjs [--keep] [--no-build] [--run-id <id>] [--recovery-only]
+//
+// --recovery-only runs setup, the online snapshot and recovery, then the same
+// artifact checks and cleanup. The other adverse-condition tests run by default.
 //
 // Exit code 0 only when every check passed. A Markdown report and the collected logs,
 // responses and journal copies are written to test-results/h5-drill/<run id>/.
@@ -38,11 +41,13 @@ const NET = run.name("net");
 const BROKER = run.name("mosquitto");
 const BACKEND = run.name("backend");
 const OTHER = run.name("other");
-const VOL = Object.fromEntries(["data", "secrets", "backup-data", "backup-secrets", "other-data", "other-secrets"].map((suffix) => [suffix.replace(/-(\w)/g, (_m, c) => c.toUpperCase()), run.name(suffix)]));
+const VOL = Object.fromEntries(["data", "secrets", "backup-data", "restored-data", "backup-secrets", "other-data", "other-secrets"].map((suffix) => [suffix.replace(/-(\w)/g, (_m, c) => c.toUpperCase()), run.name(suffix)]));
 /** The backend's published port, chosen by Docker for each container so no fixed port can collide. */
 let BASE = "";
 const KEY_PATTERN = /aeo_[0-9a-f]{16}_[A-Za-z0-9_-]{43}/g;
 const args = new Set(process.argv.slice(2));
+const recoveryOnly = args.has("--recovery-only");
+let dataVolume = VOL.data;
 
 // ─── Bookkeeping ─────────────────────────────────────────────────────────────
 
@@ -81,9 +86,16 @@ function volumeShell(mounts, script, env = {}) {
   for (const [name, value] of Object.entries(env)) argv.push("-e", `${name}=${value}`);
   return docker([...argv, ...IMG, "-c", script]);
 }
+/** The snapshot, retained database and restored database each have their own volume. */
+function prepareDatabase(action, from, to) {
+  const helper = path.join(ROOT, "scripts/h5/restore-fixture.mjs");
+  docker(["run", "--rm", "--network", "none", "--entrypoint", "node", "-w", "/drill",
+    "-v", `${helper}:/drill/fixture.mjs:ro`, "-v", `${from}:/drill/from:ro`, "-v", `${to}:/drill/to`,
+    ...IMG, "fixture.mjs", action]);
+}
 /** The offline CLI, run the way the operations guide runs it: as the app user, backend stopped. */
 function cli(cliArgs, env = {}) {
-  const argv = ["run", "--rm", "--network", "none", "-v", `${VOL.data}:/app/data`, "-v", `${VOL.secrets}:/app/secrets`, "-e", "DB_PATH=/app/data/aeolus.db", "-e", "LOG_LEVEL=warn"];
+  const argv = ["run", "--rm", "--network", "none", "-v", `${dataVolume}:/app/data`, "-v", `${VOL.secrets}:/app/secrets`, "-e", "DB_PATH=/app/data/aeolus.db", "-e", "LOG_LEVEL=warn"];
   for (const [name, value] of Object.entries(env)) argv.push("-e", `${name}=${value}`);
   try {
     const out = docker([...argv, ...IMG, ...cliArgs], { timeout: 180_000 });
@@ -121,7 +133,7 @@ function saveLogs(container) {
 /** Replace the backend container (same volumes) and wait until it serves, or until it exits. */
 async function startBackend(env = {}, { expectExit = false } = {}) {
   stopBackend();
-  const argv = ["--network", NET, "-p", "127.0.0.1::3001", "-v", `${VOL.data}:/app/data`, "-v", `${VOL.secrets}:/app/secrets`];
+  const argv = ["--network", NET, "-p", "127.0.0.1::3001", "-v", `${dataVolume}:/app/data`, "-v", `${VOL.secrets}:/app/secrets`];
   for (const [name, value] of Object.entries({ ...BASE_ENV, ...env })) argv.push("-e", `${name}=${value}`);
   run.runContainer(BACKEND, [...argv, ...IMG]);
   BASE = "";
@@ -239,47 +251,7 @@ function preflight() {
   run.runContainer(BROKER, ["--network", NET, "-v", `${path.join(ROOT, "demo/config/mosquitto.conf")}:/mosquitto/config/mosquitto.conf:ro`, "eclipse-mosquitto:2"]);
 }
 
-
-async function main() {
-  preflight();
-  const ADMIN = { username: "h5-admin", password: secret(`h5-${randomBytes(12).toString("hex")}`) };
-  const OTHER_ADMIN = { username: "h5-other-admin", password: secret(`h5-${randomBytes(12).toString("hex")}`) };
-  const USER = { username: "h5-user", password: secret(`h5-${randomBytes(12).toString("hex")}`) };
-  const USER_NEW_PASSWORD = secret(`h5-${randomBytes(12).toString("hex")}`);
-  const METRICS_TOKEN = secret(randomBytes(24).toString("hex"));
-
-  // ── Setup ──────────────────────────────────────────────────────────────────
-  begin("setup");
-  await startBackend();
-  const setup = await http("POST", "/api/auth/setup", { body: ADMIN, record: false });
-  check("first-run setup creates the administrator", setup.status === 201 || setup.status === 200, setup.status);
-  let admin = setup.json.accessToken;
-  secret(admin);
-  for (const [account, role] of [[OTHER_ADMIN, "admin"], [USER, "user"]]) {
-    const created = await http("POST", "/api/auth/users", { token: admin, body: { ...account, groupId: null, role } });
-    check(`creates ${account.username}`, created.status === 201, created.status);
-    account.id = created.json.id;
-  }
-  const slug = `h5-${Date.now().toString(36)}`;
-  const automation = await http("POST", "/api/automations", { token: admin, body: { name: "H5 drill API", ruleType: "script", triggerType: "mqtt", triggerTopic: "h5/drill", project: PROJECT } });
-  const automationId = automation.json?.id;
-  await http("PUT", `/api/project-apis/${automationId}/slug`, { token: admin, body: { slug } });
-  const declared = (await http("GET", `/api/project-apis/${automationId}`, { token: admin })).json?.declared;
-  const published = await http("POST", `/api/project-apis/${automationId}/publish`, { token: admin, body: { contentHash: declared?.contentHash } });
-  check("publishes the drill API", published.status === 201, `${published.status} ${published.status === 201 ? "" : published.text.slice(0, 200)}`);
-  const client = (await http("POST", "/api/project-apis/clients", { token: admin, body: { name: "H5 drill client" } })).json;
-  const grantAll = async (token) => {
-    for (const route of ROUTES.routes) await http("POST", `/api/project-apis/${automationId}/grants`, { token, body: { clientId: client.id, routeId: route.id } });
-  };
-  await grantAll(admin);
-  const keys = {};
-  const burst = Array.from({ length: 6 }, (_, i) => `burst${i + 1}`); // a client holds at most 10 active keys
-  for (const name of ["killed", ...burst, "restoredRevoked", "restoredKept", "survivor"]) keys[name] = await issueKey(admin, client.id);
-  check("a granted key reads the route", (await exposed(slug, "level", keys.survivor.key)).status === 200);
-  check("an unknown key is refused", (await exposed(slug, "level", `aeo_${"0".repeat(16)}_${"A".repeat(43)}`)).status === 401);
-  const metricsClosed = await http("GET", "/metrics");
-  check("/metrics is closed without METRICS_TOKEN (F9)", metricsClosed.status === 503 && !metricsClosed.text.includes("aeolus_"), metricsClosed.status);
-
+async function exerciseCrashes({ ADMIN, USER, admin, keys, burst, client, slug }) {
   // ── 1. Process failures ────────────────────────────────────────────────────
   begin("1. hard kill after a revocation");
   const revoked = await revokeKey(admin, client.id, keys.killed.id);
@@ -323,22 +295,74 @@ async function main() {
   await startBackend();
   const refreshAfterKill = await http("POST", "/api/auth/refresh", { headers: { Cookie: userSession.cookie }, record: false });
   check("a signed-out refresh cookie stays refused after SIGKILL", refreshAfterKill.status === 401, refreshAfterKill.status);
+}
+
+async function main() {
+  preflight();
+  const ADMIN = { username: "h5-admin", password: secret(`h5-${randomBytes(12).toString("hex")}`) };
+  const OTHER_ADMIN = { username: "h5-other-admin", password: secret(`h5-${randomBytes(12).toString("hex")}`) };
+  const USER = { username: "h5-user", password: secret(`h5-${randomBytes(12).toString("hex")}`) };
+  const USER_NEW_PASSWORD = secret(`h5-${randomBytes(12).toString("hex")}`);
+  const METRICS_TOKEN = secret(randomBytes(24).toString("hex"));
+
+  // ── Setup ──────────────────────────────────────────────────────────────────
+  begin("setup");
+  await startBackend();
+  const setup = await http("POST", "/api/auth/setup", { body: ADMIN, record: false });
+  check("first-run setup creates the administrator", setup.status === 201 || setup.status === 200, setup.status);
+  let admin = setup.json.accessToken;
+  secret(admin);
+  async function createUser(account, role) {
+    const created = await http("POST", "/api/auth/users", { token: admin, body: { ...account, groupId: null, role } });
+    check(`creates ${account.username}`, created.status === 201, created.status);
+    account.id = created.json.id;
+  }
+  await createUser(USER, "user");
+  const slug = `h5-${Date.now().toString(36)}`;
+  const automation = await http("POST", "/api/automations", { token: admin, body: { name: "H5 drill API", ruleType: "script", triggerType: "mqtt", triggerTopic: "h5/drill", project: PROJECT } });
+  const automationId = automation.json?.id;
+  await http("PUT", `/api/project-apis/${automationId}/slug`, { token: admin, body: { slug } });
+  const declared = (await http("GET", `/api/project-apis/${automationId}`, { token: admin })).json?.declared;
+  const published = await http("POST", `/api/project-apis/${automationId}/publish`, { token: admin, body: { contentHash: declared?.contentHash } });
+  check("publishes the drill API", published.status === 201, `${published.status} ${published.status === 201 ? "" : published.text.slice(0, 200)}`);
+  const client = (await http("POST", "/api/project-apis/clients", { token: admin, body: { name: "H5 drill client" } })).json;
+  const grantAll = async (token) => {
+    for (const route of ROUTES.routes) await http("POST", `/api/project-apis/${automationId}/grants`, { token, body: { clientId: client.id, routeId: route.id } });
+  };
+  await grantAll(admin);
+  const keys = {};
+  const burst = Array.from({ length: 6 }, (_, i) => `burst${i + 1}`); // a client holds at most 10 active keys
+  const crashKeys = recoveryOnly ? [] : ["killed", ...burst];
+  for (const name of [...crashKeys, "restoredRevoked", "restoredKept", "survivor"]) keys[name] = await issueKey(admin, client.id);
+  check("a granted key reads the route", (await exposed(slug, "level", keys.survivor.key)).status === 200);
+  check("an unknown key is refused", (await exposed(slug, "level", `aeo_${"0".repeat(16)}_${"A".repeat(43)}`)).status === 401);
+  const metricsClosed = await http("GET", "/metrics");
+  check("/metrics is closed without METRICS_TOKEN (F9)", metricsClosed.status === 503 && !metricsClosed.text.includes("aeolus_"), metricsClosed.status);
+
+  if (!recoveryOnly) {
+    await exerciseCrashes({ ADMIN, USER, admin, keys, burst, client, slug });
+    admin = (await login(ADMIN.username, ADMIN.password)).token;
+  }
 
   // ── 2. Restores ────────────────────────────────────────────────────────────
   begin("2. restore an older database");
-  stopBackend();
-  volumeShell([[VOL.data, "/from"], [VOL.backupData, "/to"]], "cp -a /from/. /to/");
-  volumeShell([[VOL.secrets, "/from"], [VOL.backupSecrets, "/to"]], "cp -a /from/. /to/");
-  await startBackend();
-  admin = (await login(ADMIN.username, ADMIN.password)).token;
+  await createUser(OTHER_ADMIN, "admin");
+  prepareDatabase("snapshot", VOL.data, VOL.backupData);
+  check("online SQLite snapshot passes integrity checks and includes the new administrator", true);
   const staleAdminToken = admin;
   const otherAdminToken = (await login(OTHER_ADMIN.username, OTHER_ADMIN.password)).token;
+  check("the second administrator can sign in before deletion", Boolean(otherAdminToken));
   check("revokes a key after the backup", (await revokeKey(admin, client.id, keys.restoredRevoked.id)).status === 200);
   check("deletes an administrator after the backup", (await http("DELETE", `/api/auth/users/${OTHER_ADMIN.id}`, { token: admin })).status === 200);
   check("resets a user's password after the backup", (await http("PUT", `/api/auth/users/${USER.id}`, { token: admin, body: { password: USER_NEW_PASSWORD } })).status === 200);
   stopBackend();
-  // The documented restore: backend stopped, the database files replaced, no stale -wal/-shm.
-  volumeShell([[VOL.backupData, "/from"], [VOL.data, "/to"]], "rm -rf /to/* && cp -a /from/. /to/ && ls /to");
+  // Switch only the data mount. Keep the stopped database and its sidecars
+  // intact, and retain the current keyring and journal for revocation replay.
+  prepareDatabase("restore", VOL.backupData, VOL.restoredData);
+  dataVolume = VOL.restoredData;
+  const verified = cli(["node", "dist/cli/aeolus-secrets.js", "verify", "--db", "/app/data/aeolus.db"]);
+  if (!verified.ok) throw new Error("Restored database failed keyring verification");
+  check("clean restore passes SQLite integrity and keyring verification before restart", true);
   await startBackend();
   check("the revoked key is not resurrected", (await exposed(slug, "level", keys.restoredRevoked.key)).status === 401);
   check("a key never revoked is suspended, not served (503)", (await exposed(slug, "level", keys.restoredKept.key)).status === 503);
@@ -361,6 +385,8 @@ async function main() {
   await startBackend();
   admin = (await login(ADMIN.username, ADMIN.password)).token;
   check("a restart after recovery stays normal", (await accessStatus(admin))?.suspended === false && (await exposed(slug, "level", fresh.key)).status === 200);
+
+  if (recoveryOnly) return;
 
   begin("2. damaged journal");
   stopBackend();
@@ -498,7 +524,9 @@ async function main() {
     loginCodes.push(res.status);
   }
   check("rotating a forged X-Forwarded-For does not escape the login limiter", loginCodes.includes(429), loginCodes.join(","));
+}
 
+function scanArtifacts() {
   // ── 6. Credential safety ───────────────────────────────────────────────────
   begin("6. credential safety");
   stopBackend();
@@ -531,6 +559,7 @@ function report() {
 let ok = false;
 try {
   await main();
+  scanArtifacts();
   ok = report();
 } catch (error) {
   console.error(`\nThe drill stopped: ${error instanceof Error ? error.message : error}`);
