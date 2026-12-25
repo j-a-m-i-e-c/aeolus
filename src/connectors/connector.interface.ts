@@ -376,10 +376,10 @@ export interface Connector {
    * Called when configuration is updated at runtime via
    * `PATCH /api/connectors/:id`.
    *
-   * The connector should apply the new configuration without requiring
-   * a full disconnect/reconnect cycle where possible. For changes that
-   * require reconnection, the connector may throw and the manager will
-   * handle the reconnect flow.
+   * Apply synchronously and without sending commands. Reject invalid settings
+   * in the module's validateConfig before this hook runs. If the hook fails
+   * after it starts, the manager cannot establish which settings are live and
+   * pauses this instance without replaying the update.
    *
    * @param config - The complete resolved configuration: the stored config with
    *   the update merged in and any password-mask placeholder replaced by the

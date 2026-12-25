@@ -49,7 +49,7 @@ export function adaptPollingConnector(definition: Definition): ConnectorModule {
         onConfigUpdate(next) {
           if (stopped) throw new Error("Instance stopped");
           invalidate();
-          session.update(structuredClone(next));
+          return session.update(structuredClone(next));
         },
         async discoverDevices(parent) {
           if (stopped) throw new Error("Instance stopped");

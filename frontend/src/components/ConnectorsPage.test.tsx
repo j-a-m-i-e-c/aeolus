@@ -237,7 +237,7 @@ describe("ConnectorsPage — enable flow + ConfigForm", () => {
   it.each(["enable", "edit"])("keeps a submitted password out of a rejected %s alert", async action => {
     const edit = action === "edit";
     const request = edit ? api.patchConnectorConfig : api.enableConnector;
-    if (edit) api.fetchEnabledConnectors.mockResolvedValueOnce([{ ...ENABLED[0], connectorType: "mqtt" }]);
+    if (edit) api.fetchEnabledConnectors.mockResolvedValue([{ ...ENABLED[0], connectorType: "mqtt" }]);
     request.mockRejectedValueOnce(new Error("Credentials refused for synthetic-password"));
     render(<ConnectorsPage />);
     fireEvent.click((await screen.findAllByText(edit ? "Edit configuration" : "Enable"))[0]);
@@ -647,6 +647,25 @@ describe("ConnectorsPage — editing, warnings and multiple instances", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/could not/i);
     expect(screen.getByRole("button", { name: action })).toBeEnabled();
     expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes paused health after a failed save without replaying a secret or replacing a newer draft", async () => {
+    const save = deferredAction();
+    api.patchConnectorConfig.mockReturnValueOnce(save.promise);
+    render(<ConnectorsPage />);
+    fireEvent.click(await screen.findByText("Edit configuration"));
+    fireEvent.change(screen.getByLabelText(/API key/), { target: { value: "fixture-secret" } });
+    fireEvent.click(screen.getByText("Save configuration"));
+    fireEvent.change(screen.getByLabelText(/Poll interval/), { target: { value: "17" } });
+    api.fetchEnabledConnectors.mockResolvedValueOnce([{
+      ...REMOTE, health: { status: "disconnected", lastSeen: 0, errorMessage: "Connector paused. Check settings." },
+    }]);
+    await act(async () => save.reject(new Error("private response fixture-secret")));
+    expect(await screen.findByText(/Connector paused/)).toBeVisible();
+    expect(screen.getByLabelText(/Poll interval/)).toHaveValue(17);
+    expect(screen.queryByText(/fixture-secret/)).not.toBeInTheDocument();
+    expect(api.patchConnectorConfig).toHaveBeenCalledTimes(1);
+    expect(api.retryConnector).not.toHaveBeenCalled();
   });
 
   it("shows why an edit was refused and keeps the form open", async () => {

@@ -1,5 +1,5 @@
 // Drive connector setup through the page and hold individual API responses.
-// Only a successful session should trigger the final connector list refresh.
+// Only an active session should trigger a follow-up connector list refresh.
 import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -186,6 +186,24 @@ it("ignores a late connected status after closing the page", async () => {
   api.fetchAvailableConnectors.mockClear();
   await pending.resolve([bridge]);
   expect(api.fetchAvailableConnectors).not.toHaveBeenCalled();
+});
+
+it("refreshes health after a rejected wizard save and explains how to disable a paused connector", async () => {
+  api.patchConnectorConfig.mockImplementationOnce(async () => {
+    api.fetchEnabledConnectors.mockClear().mockResolvedValueOnce([{
+      ...bridge, health: { status: "disconnected", errorMessage: "Connector paused." },
+    }]);
+    throw new Error("rejected credential " + paired.data.apiKey);
+  });
+  await open();
+  expect(api.fetchEnabledConnectors).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("alert")).toHaveTextContent(/paused.*Cancel to disable/i);
+  expect(document.body).not.toHaveTextContent(paired.data.apiKey);
+  expect(api.disableConnector).not.toHaveBeenCalled();
+  await click("Cancel");
+  expect(api.disableConnector).toHaveBeenCalledExactlyOnceWith("bridge");
+  expect(api.patchConnectorConfig).toHaveBeenCalledTimes(1);
+  expect(api.retryConnector).not.toHaveBeenCalled();
 });
 
 it.each(["rejection", "negative response"])("retries a failed save without repeating pairing (%s)", async (failure) => {

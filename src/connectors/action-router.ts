@@ -121,6 +121,9 @@ export class ActionRouter {
     const owner = this.resolveOwningInstance(device);
     // Check ownership before choosing a transport. An existing MQTT row
     // can also carry an owner after connector discovery with the same id.
+    if (owner?.updating || owner?.paused) {
+      return { success: false, failureKind: "transport", error: "Connector settings unavailable. Command not sent." };
+    }
     if (owner?.closing) {
       return { success: false, failureKind: "transport", error: "Owning connector is closing. Command not sent." };
     }
@@ -162,7 +165,8 @@ export class ActionRouter {
             return { success: true };
           }
           const registration = this.deviceRegistry.getRegistration(deviceId);
-          const stillCurrent = () => !instance.closing && registration !== undefined &&
+          const record = instance.record;
+          const stillCurrent = () => !instance.closing && instance.record === record && registration !== undefined &&
             registration === this.deviceRegistry.getRegistration(deviceId);
           const connectorResult = await instance.connector.execute(action);
 

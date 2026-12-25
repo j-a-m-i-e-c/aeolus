@@ -30,7 +30,10 @@ function setup(instance: ReturnType<typeof connector>, schema = [{ id: "host", t
   const createConnector = vi.fn().mockReturnValue(instance);
   const mod = { metadata: { displayName: "Mock", icon: "plug" }, configSchema: schema, createConnector };
   const registry = { getModule: vi.fn().mockReturnValue(mod), listAvailable: vi.fn() };
-  const store = { save: vi.fn(), disable: vi.fn(), loadEnabled: vi.fn().mockReturnValue([]), loadAll: vi.fn() };
+  const store = {
+    save: vi.fn(), disable: vi.fn(), loadEnabled: vi.fn().mockReturnValue([]), loadAll: vi.fn(),
+    saveUpdate(record: unknown, apply: () => void) { this.save(record); apply(); },
+  };
   const deviceRegistry = { getAll: vi.fn().mockReturnValue([]), getById: vi.fn(), remove: vi.fn() };
   const bus = new EventEmitter();
   const manager = new ConnectorManager(registry as never, store as never, deviceRegistry as never, bus);
@@ -83,17 +86,21 @@ describe("connector host behaviour", () => {
     await manager.disposeAll();
   });
 
-  it("leaves live config ahead of the saved snapshot when storage rejects the update", async () => {
+  it("keeps the live settings and merges a later partial edit only into the last saved config", async () => {
     const c = connector();
     const { manager, store } = setup(c);
-    let savedHost: unknown;
-    store.save.mockImplementation(({ config }) => { savedHost = config.host; });
-    const id = await manager.enable("mock", { host: "before" });
+    const saved = { host: "before", apiKey: "original" };
+    const id = await manager.enable("mock", saved);
     store.save.mockImplementationOnce(() => { throw new Error("storage unavailable"); });
-    await expect(manager.updateConfig(id, { host: "after" })).rejects.toThrow("storage unavailable");
-    expect(c.onConfigUpdate).toHaveBeenCalledWith({ host: "after" });
-    expect(manager.getStatus(id)?.config.host).toBe("after");
-    expect(savedHost).toBe("before");
+    await expect(manager.updateConfig(id, { host: "after", apiKey: "replacement" })).rejects.toThrow("previous settings");
+    expect(c.onConfigUpdate).not.toHaveBeenCalled();
+    expect(manager.getStatus(id)?.config).toEqual(saved);
+    await vi.advanceTimersByTimeAsync(CONNECTOR_POLL_DEFAULT_MS);
+    expect(c.discoverDevices).toHaveBeenCalledTimes(2);
+    await manager.updateConfig(id, { label: "Kitchen", apiKey: PASSWORD_MASK });
+    const config = { ...saved, label: "Kitchen" };
+    expect(c.onConfigUpdate).toHaveBeenCalledExactlyOnceWith(config);
+    expect(store.save).toHaveBeenLastCalledWith(expect.objectContaining({ config }));
     await manager.disposeAll();
   });
 });
@@ -164,8 +171,10 @@ describe("polling", () => {
 
   it("polls promptly after a config change, or straight after a poll in flight", async () => {
     const c = connector({ getPollIntervalMs: () => 60_000 });
-    const { manager } = setup(c);
+    const { manager, bus } = setup(c);
     const id = await manager.enable("mock", {});
+    const emitted = vi.fn();
+    bus.on(DEVICE_STATE_CHANGE, emitted);
     c.discoverDevices.mockClear();
     await manager.updateConfig(id, { host: "h2" });
     await vi.advanceTimersByTimeAsync(0);
@@ -180,6 +189,8 @@ describe("polling", () => {
     release();
     await vi.advanceTimersByTimeAsync(0);
     expect(c.discoverDevices).toHaveBeenCalledTimes(3);
+    // The second poll began against h2. Only the first and third may publish.
+    expect(emitted).toHaveBeenCalledTimes(2);
   });
 
   it("runs a retry through the same guard, and stops every instance on disposeAll", async () => {
@@ -216,13 +227,26 @@ describe("secrets in config updates", () => {
     expect(store.save).toHaveBeenCalledTimes(1);
   });
 
-  it("does not persist an update the connector rejects", async () => {
+  it("does not publish an update when the connector hook throws", async () => {
     const c = connector({ onConfigUpdate: vi.fn(() => { throw new Error("bad endpoint"); }) });
-    const { manager, store } = setup(c);
+    const { manager } = setup(c);
     const id = await manager.enable("mock", { host: "h", apiKey: "real-secret" });
-    await expect(manager.updateConfig(id, { host: "h2", apiKey: PASSWORD_MASK })).rejects.toThrow("bad endpoint");
-    expect(store.save).toHaveBeenCalledTimes(1);
+    await expect(manager.updateConfig(id, { host: "h2", apiKey: PASSWORD_MASK })).rejects.toThrow("paused");
+    expect(manager.getStatus(id)?.health.status).toBe("disconnected");
     expect(manager.getStatus(id)?.config).toEqual({ host: "h", apiKey: "real-secret" });
+  });
+
+  it.each(["promise", "thenable"])("stops an unsupported %s hook without accepting its settings or retrying", async kind => {
+    const failure = new Error("private detail");
+    const c = connector({ onConfigUpdate: vi.fn((): unknown => kind === "promise" ? Promise.reject(failure) : {
+      then: (_resolve: unknown, reject: (error: Error) => void) => reject(failure),
+    }) });
+    const { manager } = setup(c);
+    const id = await manager.enable("mock", { host: "h" });
+    await expect(manager.updateConfig(id, { host: "h2" })).rejects.toThrow("paused");
+    expect(manager.getStatus(id)?.config).toEqual({ host: "h" });
+    expect(c.onConfigUpdate).toHaveBeenCalledTimes(1);
+    await manager.disposeAll();
   });
 
   it("does not persist an update the module's validation rejects", async () => {
@@ -232,6 +256,7 @@ describe("secrets in config updates", () => {
     await expect(manager.enable("mock", { host: "bad" })).rejects.toThrow("host is bad");
     const id = await manager.enable("mock", { host: "ok" });
     await expect(manager.updateConfig(id, { host: "bad" })).rejects.toThrow("host is bad");
+    expect(manager.getConnectorInstance(id)).toBe(c);
     expect(c.onConfigUpdate).not.toHaveBeenCalled();
     expect(store.save).toHaveBeenCalledTimes(1);
   });

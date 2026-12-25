@@ -74,7 +74,7 @@ function watchButton(
 
 export function useConnectorSetup(
   connectorId: string, steps: Step[], signal: AbortSignal,
-  onSaved: () => void, confirmConnection: () => Promise<boolean>,
+  onSaved: () => void, onSaveFailed: () => void, confirmConnection: () => Promise<boolean>,
   onFinish: (discard: boolean, confirmed?: boolean) => void,
 ) {
   const [currentStepIdx, setCurrentStepIdx] = useState(0);
@@ -124,13 +124,14 @@ export function useConnectorSetup(
     if (signal.aborted) return;
     if (result?.success !== true) {
       setPhase("saveFailed");
-      setMessage("Paired. Could not confirm the configuration was saved. Retry saving without pairing again.");
+      setMessage("Paired. Could not confirm the configuration was saved. If the connector is paused, select Cancel to disable it before starting setup again. Otherwise, retry saving without pairing again.");
+      onSaveFailed();
       return;
     }
     saved.current = true;
     onSaved();
     await connect();
-  }, [connect, connectorId, onSaved, signal]);
+  }, [connect, connectorId, onSaveFailed, onSaved, signal]);
 
   useEffect(() => {
     if (!polling || signal.aborted) return;

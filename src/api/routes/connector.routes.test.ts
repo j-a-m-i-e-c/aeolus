@@ -5,7 +5,7 @@ import express from "express";
 import { ConnectorConfigError } from "../../connectors/connector-config.js";
 import { createConnectorRoutes } from "./connector.routes.js";
 import { errorHandler } from "../middleware/error-handler.js";
-import { ConnectorClosingError, type ConnectorManager } from "../../connectors/connector-manager.js";
+import { ConnectorClosingError, ConnectorUpdateError, type ConnectorManager } from "../../connectors/connector-manager.js";
 import type { ConnectorRegistry } from "../../connectors/connector-registry.js";
 import type { ConnectorModule, ConnectorInstanceInfo, ConnectorHealthStatus } from "../../connectors/connector.interface.js";
 
@@ -262,6 +262,13 @@ describe("connector.routes", () => {
       });
       expect(res.status).toBe(200);
       expect(mockManager.updateConfig).toHaveBeenCalledWith("inst-1", { timeout: 10000 });
+    });
+
+    it.each([true, false])("reports whether the connector was paused after a failed save (%s)", async paused => {
+      mockManager.updateConfig.mockRejectedValueOnce(new ConnectorUpdateError(paused));
+      const res = await request(app, "PATCH", "/api/connectors/inst-1", { config: { host: "changed" } });
+      expect(res.status).toBe(500);
+      expect(res.body).toEqual({ error: expect.stringContaining(paused ? "paused" : "previous settings") });
     });
 
     it("reports a refused config as 400 with its problems", async () => {

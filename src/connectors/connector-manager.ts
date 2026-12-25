@@ -51,10 +51,22 @@ export interface ManagedInstance {
   /** Retry callers share connection and discovery. Only connect can reopen a closed session. */
   retrying?: Promise<void>;
   connecting?: Promise<void>;
+  /** Fence synchronous re-entry from a config hook, including SDK abort listeners. */
+  updating?: boolean;
+  /** A config hook ran but its transaction did not finish. Only Disable is safe. */
+  paused?: boolean;
   /** Closing the connector is irreversible, even if a subsequent store write fails. */
   closing?: Promise<void>;
   /** Concurrent disable callers share one attempt to remove the instance. */
   disabling?: Promise<void>;
+}
+
+const PAUSED_MESSAGE = "Connector paused. Its settings could not be confirmed. Disable this instance and check its settings before enabling it again.";
+
+export class ConnectorUpdateError extends Error {
+  constructor(paused: boolean) {
+    super(paused ? PAUSED_MESSAGE : "Could not save connector settings. The previous settings are still in use.");
+  }
 }
 
 export class ConnectorClosingError extends Error {
@@ -268,7 +280,8 @@ export class ConnectorManager {
 
     // Publish the attempt before aborting a poll. An abort listener can call back
     // into the manager synchronously. A failed write permits an explicit retry.
-    instance.disabling = this.closeConnector(instanceId, instance, "disable")
+    instance.paused = false;
+    instance.disabling = this.closeConnector(instanceId, instance)
       .then(() => this.removeDisabledInstance(instanceId, instance))
       .finally(() => { instance.disabling = undefined; });
     this.stopPolling(instance);
@@ -276,13 +289,8 @@ export class ConnectorManager {
   }
 
   /** Share the physical close with shutdown. Only explicit disable releases a live registration. */
-  private closeConnector(instanceId: string, instance: ManagedInstance, reason: "disable" | "shutdown"): Promise<void> {
+  private closeConnector(instanceId: string, instance: ManagedInstance): Promise<void> {
     instance.closing ??= Promise.resolve().then(async () => {
-      if (reason === "disable") {
-        const mod = this.registry.getModule(instance.record.connectorType);
-        if (mod) this.unregisterContributions(instance.record.connectorType, mod);
-      }
-
       // connect() has no cancellation contract. Disconnecting before it
       // settles could leave a live connection after a successful disable.
       if (instance.connecting) {
@@ -294,13 +302,13 @@ export class ConnectorManager {
       }
       try {
         await instance.connector.disconnect();
-      } catch (err) {
-        logger.error({ instanceId, error: (err as Error).message }, "Error during connector disconnect");
+      } catch {
+        logger.error({ instanceId }, "Error during connector disconnect");
       }
       try {
         await instance.connector.dispose();
-      } catch (err) {
-        logger.error({ instanceId, error: (err as Error).message }, "Error during connector dispose");
+      } catch {
+        logger.error({ instanceId }, "Error during connector dispose");
       }
     });
     return instance.closing;
@@ -329,6 +337,11 @@ export class ConnectorManager {
 
     this.instances.delete(instanceId);
 
+    // A pause closes the session but must leave condition factories available
+    // to rules rebuilt before the operator successfully disables the instance.
+    const mod = this.registry.getModule(connectorType);
+    if (mod) this.unregisterContributions(connectorType, mod);
+
     logger.info({ instanceId, connectorType }, "Connector disabled");
   }
 
@@ -337,7 +350,9 @@ export class ConnectorManager {
     if (!instance) {
       throw new Error(`Connector instance '${instanceId}' not found`);
     }
+    if (instance.paused) throw new ConnectorUpdateError(true);
     if (instance.closing) throw new ConnectorClosingError();
+    if (instance.updating) throw new Error("Connector settings are being updated");
     return instance;
   }
 
@@ -355,14 +370,39 @@ export class ConnectorManager {
       throw new Error(`Connector type '${instance.record.connectorType}' not found in registry`);
     }
 
-    // Resolve the mask to the stored secret and validate. Nothing is applied or
-    // persisted unless this and the connector's own update both succeed.
+    // Resolve partial edits and password masks against the last committed snapshot.
+    // A rejected validation or SQLite write must not disturb the running session.
     const resolved = resolveConfigUpdate(instance.record.config, config, mod);
-    instance.connector.onConfigUpdate(resolved);
-
-    instance.record.config = resolved;
-    instance.record.updatedAt = Date.now();
-    this.store.save(instance.record);
+    const candidate = { ...instance.record, config: resolved, updatedAt: Date.now() };
+    const settings = structuredClone(resolved);
+    let touched = false;
+    instance.updating = true;
+    try {
+      this.store.saveUpdate(candidate, () => {
+        touched = true;
+        const result: unknown = instance.connector.onConfigUpdate(settings);
+        // A JavaScript connector can violate the synchronous hook contract.
+        // Never let its pending rejection escape or commit an unconfirmed edit.
+        if (typeof (result as PromiseLike<unknown> | null)?.then === "function") {
+          void Promise.resolve(result).catch(() => {});
+          throw new Error("Connector settings must apply synchronously");
+        }
+        if (instance.closing) throw new ConnectorClosingError();
+      });
+      instance.record = candidate;
+    } catch {
+      // Neither a partially applied hook nor a failed COMMIT is safe to undo
+      // by replaying the hook. Close just this runtime, leaving the saved row
+      // and the visible registration in place for an explicit Disable.
+      if (touched && !instance.closing) {
+        instance.paused = true;
+        void this.closeConnector(instanceId, instance);
+        this.stopPolling(instance);
+      }
+      throw new ConnectorUpdateError(touched);
+    } finally {
+      instance.updating = false;
+    }
 
     // Poll promptly with the new config: now, or straight after a poll in flight.
     if (instance.poll.current) {
@@ -394,6 +434,7 @@ export class ConnectorManager {
       });
     }
     await instance.retrying;
+    if (instance.paused) throw new ConnectorUpdateError(true);
     if (instance.closing) throw new ConnectorClosingError();
   }
 
@@ -453,7 +494,7 @@ export class ConnectorManager {
     if (!instance) {
       throw new Error(`Connector instance '${instanceId}' not found`);
     }
-    return instance.closing ? [] : instance.connector.getSetupSteps?.() ?? [];
+    return instance.closing || instance.updating ? [] : instance.connector.getSetupSteps?.() ?? [];
   }
 
   /**
@@ -525,7 +566,7 @@ export class ConnectorManager {
    */
   getConnectorInstance(instanceId: string): Connector | undefined {
     const instance = this.instances.get(instanceId);
-    return instance?.closing ? undefined : instance?.connector;
+    return instance?.closing || instance?.updating ? undefined : instance?.connector;
   }
 
   /**
@@ -540,8 +581,9 @@ export class ConnectorManager {
     const mod = this.registry.getModule(instance.record.connectorType);
     // Keep failed disables visible for manual recovery without calling a disposed connector.
     const health: ConnectorInstanceInfo["health"] = instance.closing
-      ? { status: "disconnected", lastSeen: 0, errorMessage: instance.disabling
-        ? "Disabling connector…" : "Disable did not finish. Select Disable to retry." }
+      ? { status: "disconnected", lastSeen: 0, errorMessage: instance.paused
+        ? PAUSED_MESSAGE
+        : instance.disabling ? "Disabling connector…" : "Disable did not finish. Select Disable to retry." }
       : instance.connector.getHealthStatus();
 
     return {
@@ -624,7 +666,7 @@ export class ConnectorManager {
     // must not leave the others dispatching or polling during shutdown.
     const closing: Promise<void>[] = [];
     for (const [instanceId, instance] of this.instances) {
-      closing.push(this.closeConnector(instanceId, instance, "shutdown"));
+      closing.push(this.closeConnector(instanceId, instance));
       this.stopPolling(instance);
     }
     await Promise.all(closing);
@@ -660,16 +702,18 @@ export class ConnectorManager {
     const { poll, connector, devices } = instance;
     if (poll.stopped) return Promise.resolve();
     if (poll.current) return poll.current;
-    const connectorType = instance.record.connectorType;
+    const record = instance.record;
+    const connectorType = record.connectorType;
     const run = (async () => {
       try {
         const discovered = await connector.discoverDevices(poll.abort.signal);
-        if (poll.stopped) return;
+        if (poll.stopped || record !== instance.record) return;
         // Sync the device set — replace with current poll results, not just accumulate.
         // This ensures the device count reflects reality, not a high-water mark.
         if (discovered.length > 0) {
           devices.clear();
           for (const device of discovered) {
+            if (poll.stopped || record !== instance.record) return;
             this.emitDeviceEvent(device, instanceId);
             devices.add(device.id);
           }
@@ -679,7 +723,7 @@ export class ConnectorManager {
         // Emit successful poll event for metrics (regardless of device count)
         this.eventBus.emit(CONNECTOR_POLL, { connectorType, instanceId, devicesDiscovered: discovered.length });
       } catch (err) {
-        if (poll.stopped) return;
+        if (poll.stopped || record !== instance.record) return;
         logger.error(
           { instanceId, error: (err as Error).message },
           "discoverDevices() failed during poll",
