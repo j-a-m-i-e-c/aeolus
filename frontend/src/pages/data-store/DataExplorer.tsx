@@ -32,10 +32,12 @@ import {
   AlertCircle,
   LockKeyhole,
 } from "lucide-react";
+import { useAuthStore } from "../../store/auth-store";
 import { useDataStoreStore } from "../../store/data-store-store";
 import { ESTIMATED_BYTES_PER_RECORD } from "./history-budget";
 import { CollectionsTab } from "./CollectionsTab";
 import { SharedStateExplorer } from "./SharedStateExplorer";
+import { HistoryMeasurement } from "./HistoryMeasurement";
 import { SettingsPanel } from "./SettingsPanel";
 import { SetupWizard } from "./SetupWizard";
 import { useReadOnlyDemo } from "../../hooks/useReadOnlyDemo";
@@ -44,6 +46,7 @@ type Tab = "collections" | "shared-state" | "storage";
 
 export function DataExplorer() {
   const readOnly = useReadOnlyDemo();
+  const admin = useAuthStore(s => s.user?.role === "admin");
   // Lands on Collections, the reason most operators opened this page. When history
   // is off this shows its own enable prompt, which is a useful first thing to see
   // rather than a dead end — and the amber dot on the tab says so before you click.
@@ -226,7 +229,12 @@ export function DataExplorer() {
       {activeTab === "shared-state" && <SharedStateExplorer />}
       {/* Storage is where historical accumulation is configured: the setup flow
           before it is enabled, the live limits afterwards. */}
-      {activeTab === "storage" && (enabled ? <SettingsPanel /> : <SetupWizard />)}
+      {activeTab === "storage" && (
+        <>
+          {admin && !readOnly && <HistoryMeasurement />}
+          {enabled ? <SettingsPanel /> : <SetupWizard />}
+        </>
+      )}
     </div>
   );
 }

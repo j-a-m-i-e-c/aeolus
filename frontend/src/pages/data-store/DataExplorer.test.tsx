@@ -6,6 +6,7 @@
 // (ADR-0016).
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { useAuthStore } from "../../store/auth-store";
 import { render, screen, fireEvent } from "@testing-library/react";
 
 const demoState = vi.hoisted(() => ({ readOnly: false }));
@@ -38,6 +39,7 @@ import { DataExplorer } from "./DataExplorer";
 describe("DataExplorer", () => {
   beforeEach(() => {
     demoState.readOnly = false;
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
     mockFetchStats.mockReset();
     mockFetchCollections.mockReset();
     mockFetchSharedStateBuckets.mockReset();
@@ -140,6 +142,23 @@ describe("DataExplorer", () => {
     fireEvent.click(screen.getByRole("button", { name: /Shared Automation State/ }));
     expect(screen.getByTestId("shared-state-explorer")).toBeInTheDocument();
     expect(screen.queryByTestId("collections-tab")).not.toBeInTheDocument();
+  });
+
+  it.each([true, false])("offers an explicit measurement to administrators with recording enabled=%s", enabled => {
+    useAuthStore.setState({ user: { role: "admin", id: "a", username: "admin", groupId: null } });
+    mockStoreState = { ...mockStoreState, enabled };
+    render(<DataExplorer />);
+    fireEvent.click(screen.getByRole("button", { name: "Storage Settings" }));
+    expect(screen.getByRole("button", { name: "Measure stored JSON" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: /Shared Automation State/ }));
+    expect(screen.queryByRole("button", { name: "Measure stored JSON" })).toBeNull();
+  });
+
+  it("keeps manual scans out of the read-only demo", () => {
+    demoState.readOnly = true;
+    render(<DataExplorer />);
+    fireEvent.click(screen.getByRole("button", { name: "Storage Settings" }));
+    expect(screen.queryByRole("button", { name: "Measure stored JSON" })).toBeNull();
   });
 
   it("shows the live storage settings on the Storage Settings tab when history is enabled", () => {

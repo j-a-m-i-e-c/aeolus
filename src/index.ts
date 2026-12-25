@@ -652,8 +652,8 @@ async function main(): Promise<void> {
     retention: { settings: retentionSettings, applyNow: () => { housekeeping.runOnce(); } },
   }));
   app.use("/api/layout", createLayoutRoutes(db, permissionResolver));
-  const exportShutdown = new AbortController();
-  app.use("/api/data-store", createDataStoreRoutes(dataStore, permissionResolver, collectionOwnershipStore, exportShutdown.signal));
+  const storageShutdown = new AbortController();
+  app.use("/api/data-store", createDataStoreRoutes(dataStore, permissionResolver, collectionOwnershipStore, storageShutdown.signal));
   // Shared State is mounted separately from the historical Data Store because it
   // is a separate concept, not a storage mode of it (ADR-0016). The older
   // /api/data-store/buckets/* paths remain as deprecated aliases over this store.
@@ -806,8 +806,8 @@ async function main(): Promise<void> {
       // 1. Stop automation admission before waiting for open HTTP requests.
       // Queued manual runs settle now, including callers waiting on those requests.
       engine.dispose();
-      // A paused download must not hold open the server during shutdown.
-      exportShutdown.abort();
+      // Release history readers and paused downloads before waiting for HTTP shutdown.
+      storageShutdown.abort();
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
       });

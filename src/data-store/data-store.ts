@@ -11,6 +11,7 @@ import logger from "../logger.js";
 import { DATA_STORE_COLLECTION_DELETED, DATA_STORE_QUERY, DATA_STORE_WRITE } from "../core/event-bus.js";
 import { SharedStateStore } from "../shared-state/shared-state-store.js";
 import { readExportSnapshot, type ExportSnapshot } from "./export-snapshot.js";
+import { measureHistory } from "./history-measurement.js";
 import { parseDuration } from "./duration.js";
 
 // ─── Interfaces ──────────────────────────────────────────────────────────────
@@ -848,6 +849,10 @@ export class DataStore {
       updatedAt: row.updated_at,
       ...(includeRevision && { revision: readRevision(row.revision), generation: readRevision(row.generation) }),
     }));
+  }
+
+  measureHistory(signal: AbortSignal) {
+    return measureHistory(this.db, signal);
   }
 
   getStats(): DataStoreStats {

@@ -261,6 +261,7 @@ describe("Public demo mode (integration)", () => {
       ["put", "/api/layout", { tabs: [], panes: [] }],
       ["post", "/api/mqtt/publish", { topic: "x", payload: "{}" }],
       ["post", "/api/data-store/collections", { name: "x" }],
+      ["get", "/api/data-store/stats/history-json"],
       ["get", "/api/definitely/not/a/route", undefined],
     ];
 

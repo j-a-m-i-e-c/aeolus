@@ -5,6 +5,7 @@ import { collectionCsv } from "./collection-csv.js";
 import { Router } from "express";
 import type { Request, Response, NextFunction } from "express";
 import { DataStoreRevisionConflict, type DataStore, type QueryOptions } from "../../data-store/data-store.js";
+import { HistoryMeasurementUnavailable, type HistoryMeasurement } from "../../data-store/history-measurement.js";
 import { requireIfMatchRevision } from "../middleware/revision-precondition.js";
 import type { PermissionResolver } from "../../auth/permission-resolver.js";
 import type { CollectionOwnershipStore } from "../../auth/collection-ownership-store.js";
@@ -344,6 +345,49 @@ export function createDataStoreRoutes(
     const stats = dataStore.getStats();
     res.json(stats);
   });
+
+  // Share only an in-flight snapshot. Each client can leave independently.
+  let measuring: {
+    result: Promise<HistoryMeasurement>;
+    controller: AbortController;
+    clients: number;
+  } | undefined;
+  router.get("/stats/history-json", requireAdmin, asyncHandler(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
+    if (shutdown?.aborted || res.destroyed) {
+      res.destroy();
+      return;
+    }
+    if (!measuring || measuring.controller.signal.aborted) {
+      const controller = new AbortController();
+      const signal = shutdown ? AbortSignal.any([shutdown, controller.signal]) : controller.signal;
+      const result = dataStore.measureHistory(signal).finally(() => {
+        if (measuring?.controller === controller) measuring = undefined;
+      });
+      measuring = { result, controller, clients: 0 };
+    }
+
+    const scan = measuring;
+    scan.clients++;
+    const disconnect = () => {
+      if (--scan.clients === 0) scan.controller.abort();
+    };
+    res.once("close", disconnect);
+    try {
+      const measurement = await scan.result;
+      if (!res.destroyed) res.json(measurement);
+    } catch (error) {
+      if (shutdown?.aborted || res.destroyed) res.destroy();
+      else if (error instanceof HistoryMeasurementUnavailable) throw new AppError(503, error.message);
+      else throw error;
+    } finally {
+      res.off("close", disconnect);
+    }
+  }));
 
   /** POST /enable — enable DataStore with provided config (admin-only; constraints enforced by the schema) */
   router.post("/enable", requireAdmin, validate({ body: enableDataStoreBodySchema }), asyncHandler((req, res) => {
