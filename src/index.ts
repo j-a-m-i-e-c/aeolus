@@ -104,6 +104,16 @@ import { MetricsHistoryService } from "./metrics/metrics-history-service.js";
 
 const startTime = Date.now();
 
+// Once HTTP has drained, a failed close must not skip the remaining services.
+// Keep each attempt inside the same shutdown deadline and never retry it.
+async function cleanupStep(step: string, close: () => void | Promise<void>): Promise<void> {
+  try {
+    await close();
+  } catch {
+    logger.error({ step }, "Error during shutdown cleanup");
+  }
+}
+
 async function main(): Promise<void> {
   logger.info("Starting Aeolus...");
 
@@ -699,28 +709,18 @@ async function main(): Promise<void> {
         server.close(() => resolve());
       });
 
-      // 2. Close WebSocket connections (send close frames)
-      wsServer.closeAll();
-
-      // 3. Stop retention timers, polling intervals and connectors
-      await metricsHistoryService.dispose();
-      dataStore.dispose();
-      housekeeping.stop();
-      await connectorManager.disposeAll();
-
-      // 4. Dispose the registry
-      registry.dispose();
-
-      // 4b. Dispose MetricsService
-      metricsService.dispose();
-
-      // 5. Disconnect MQTT cleanly
-      await mqttService.disconnect();
-
-      // 6. Close database connection
-      closeDatabase();
-    } catch (err) {
-      logger.error({ error: (err as Error).message }, "Error during shutdown cleanup");
+      // Shut down producers before flushing the registry. SQLite closes last.
+      await cleanupStep("WebSocket", () => wsServer.closeAll());
+      await cleanupStep("metrics history", () => metricsHistoryService.dispose());
+      await cleanupStep("data store", () => dataStore.dispose());
+      await cleanupStep("housekeeping", () => housekeeping.stop());
+      await cleanupStep("connectors", () => connectorManager.disposeAll());
+      await cleanupStep("device registry", () => registry.dispose());
+      await cleanupStep("metrics", () => metricsService.dispose());
+      await cleanupStep("MQTT", () => mqttService.disconnect());
+      await cleanupStep("database", closeDatabase);
+    } catch {
+      logger.error({ step: "admission and HTTP drain" }, "Error during shutdown cleanup");
     } finally {
       clearTimeout(forceExitTimeout);
       process.exit(0);
