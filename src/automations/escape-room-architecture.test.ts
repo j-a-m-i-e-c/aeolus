@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { gameMasterAutomation as gameMasterManifest } from "../../demo/seed/tabs/escape-room/game-master.mjs";
 import { puzzleProgressAutomation as puzzleProgressManifest } from "../../demo/seed/tabs/escape-room/puzzles.mjs";
 import { roomFxAutomation as roomFxManifest } from "../../demo/seed/tabs/escape-room/room-fx.mjs";
+import { emittedTopics } from "../__test-helpers__/seed-event-topics.js";
+import { matchesTopicFilter } from "../mqtt/topic-filter.js";
+import { RESERVED_EVENT_NAMESPACE } from "./automation-event-service.js";
 import { withSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
 
 const gameMasterAutomation = withSeedProjectSource(gameMasterManifest);
@@ -66,25 +69,25 @@ describe("Escape Room showcase",()=>{
     expect(gameMasterAutomation.scriptSource).toContain("payload.unreached");
   });
 
-  // Current observed physical facts use Shared State while operator requests remain
-  // domain events, so Game Master cannot trigger itself through its own look requests.
-  //
-  // Note what this covers now: the loop below compares an emitted topic against a
-  // trigger pattern, so it skips Game Master entirely — its trigger is no longer a
-  // topic. The equivalent check for a `shared-state` rule (writing into a bucket its own
-  // pattern matches) is in showcase-shared-state.test.ts, across every tab.
-  it("never triggers an automation on the events it emits itself",()=>{
-    const emitted=(source: string)=>[...String(source).matchAll(/events\.emit\("([^"]+)"/g)].map((m)=>m[1]);
-    // An MQTT `+` matches one level and `#` the rest, so a trigger claims an event
-    // exactly when it shares the trigger's fixed prefix.
-    const prefixOf=(trigger: string)=>trigger.replace(/^aeolus\/events\/\+\//,"").replace(/\/?#$/,"");
-    for(const rule of rules){
-      if(!String(rule.triggerTopic).startsWith("aeolus/events/"))continue;
-      const prefix=prefixOf(String(rule.triggerTopic));
-      for(const name of emitted(rule.scriptSource)){
-        expect(name.startsWith(prefix+"/"),`${rule.name} is triggered by its own ${name}`).toBe(false);
+  // Use the seed key for the publisher's single topic level. Game Master wakes
+  // on Shared State, whose feedback check lives in showcase-shared-state.test.ts.
+  it("routes look requests to Room Systems without routing any event back to its producer", () => {
+    const routes = [];
+    for (const sender of rules) {
+      for (const event of emittedTopics(sender.scriptSource)) {
+        const topic = `${RESERVED_EVENT_NAMESPACE}/${sender.key}/${event}`;
+        for (const receiver of rules) {
+          if ("triggerType" in receiver && receiver.triggerType !== "mqtt") continue;
+          if (matchesTopicFilter(receiver.triggerTopic, topic)) {
+            routes.push({ from: sender.key, to: receiver.key, event });
+          }
+        }
       }
     }
+    expect(routes).toContainEqual({
+      from: gameMasterAutomation.key, to: roomFxAutomation.key, event: "escape/game/look-request",
+    });
+    expect(routes.filter(route => route.from === route.to)).toEqual([]);
   });
 
   // showcase-cleanup §8.1 — the game waits in READY. Behaviour is covered in
@@ -130,8 +133,7 @@ describe("Escape Room showcase",()=>{
   });
 
   it("keeps the physical room controller owned by Room Systems alone",()=>{
-    const fxCommands=(source: string)=>[...String(source).matchAll(/switch\/escape\/fx\/set/g)].length;
-    expect(fxCommands(roomFxAutomation.scriptSource)).toBeGreaterThanOrEqual(0);
+    expect(roomFxAutomation.scriptSource).toContain('devices.action(fx.id, "command"');
     expect(roomFxAutomation.scriptSource).toContain("switch/escape/fx/state");
     expect(puzzleProgressAutomation.scriptSource).not.toContain("switch/escape/fx");
   });

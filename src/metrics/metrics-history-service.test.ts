@@ -363,14 +363,21 @@ describe("MetricsHistoryService", () => {
       // Should still write other metrics (mqtt, automations, http)
     });
 
-    it("handles createCollection errors gracefully (collection already exists)", async () => {
+    it("writes the first sample to all four live collections when they already exist", async () => {
       const deps = createMockDeps();
-      (deps.dataStore.createCollection as ReturnType<typeof vi.fn>).mockImplementation(() => {
+      vi.mocked(deps.dataStore.createCollection).mockImplementation(() => {
         throw new Error("collection already exists");
       });
-      const service = new MetricsHistoryService(deps);
-      // Should not throw
-      await service.sampleOnce();
+      (deps.registry.getSingleMetric as ReturnType<typeof vi.fn>).mockImplementation((name: string) =>
+        name === "process_resident_memory_bytes" ? { get: async () => ({ values: [{ value: 32 * 1024 * 1024 }] }) } : undefined);
+      await new MetricsHistoryService(deps).sampleOnce();
+
+      const expected = ["_metrics:live:automations", "_metrics:live:http", "_metrics:live:mqtt", "_metrics:live:system"];
+      expect(vi.mocked(deps.dataStore.createCollection).mock.calls.map(([name]) => name).sort()).toEqual(expected);
+      expect(vi.mocked(deps.dataStore.write).mock.calls.map(([name]) => name).sort()).toEqual(expected);
+      expect(deps.dataStore.write).toHaveBeenCalledWith(
+        "_metrics:live:system", expect.objectContaining({ memoryUsageMb: 32 }), { timestamp: 300_000 },
+      );
     });
   });
 

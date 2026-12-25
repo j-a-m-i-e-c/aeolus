@@ -107,9 +107,22 @@ describe("SdkBroker", () => {
       expect(unsubscribe).toHaveBeenCalled();
     });
 
-    it("unregister is a no-op for unknown frameId", () => {
-      // Should not throw
+    it("leaves the live port and subscriptions intact when unregistering an unknown frame", () => {
+      const grant = makeGrant();
+      const stopState = vi.fn();
+      const stopCommands = vi.fn();
+      vi.mocked(deps.subscribeState).mockReturnValue(stopState);
+      vi.mocked(deps.subscribeCommands).mockReturnValue(stopCommands);
+      broker.register(grant);
       broker.unregister("nonexistent");
+
+      expect(broker.has(grant.frameId)).toBe(true);
+      expect(grant.port.close).not.toHaveBeenCalled();
+      expect(stopState).not.toHaveBeenCalled();
+      expect(stopCommands).not.toHaveBeenCalled();
+      broker.unregister(grant.frameId);
+      expect(stopState).toHaveBeenCalledOnce();
+      expect(stopCommands).toHaveBeenCalledOnce();
     });
 
     it("re-registering same frameId cleans up first", () => {
@@ -229,9 +242,20 @@ describe("SdkBroker", () => {
       expect(msg.data).toEqual({ devices: [], lastFired: 12345 });
     });
 
-    it("is a no-op for unknown frameId", () => {
-      // Should not throw
-      broker.emitProps("nonexistent", { devices: [] });
+    it("does not route a retired frame's props to a replacement for the same rule", () => {
+      const original = makeGrant();
+      const replacement = makeGrant({ frameId: "replacement" });
+      broker.register(original);
+      broker.unregister(original.frameId);
+      broker.register(replacement);
+      broker.emitProps(original.frameId, { lastFired: 123 });
+
+      expect(original.port.postMessage).not.toHaveBeenCalled();
+      expect(replacement.port.postMessage).not.toHaveBeenCalled();
+      broker.emitProps(replacement.frameId, { lastFired: 456 });
+      expect(replacement.port.postMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ event: "props", data: { lastFired: 456 } }),
+      );
     });
   });
 });

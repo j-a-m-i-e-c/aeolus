@@ -103,11 +103,32 @@ describe("useEventContractsCheck", () => {
     expect(result.current.check).toEqual({ state: "unavailable", message: "The contracts could not be checked" });
   });
 
-  it("ignores a cancelled check that fails", async () => {
+  it("keeps the newer draft's result if a cancelled check fails late", async () => {
     const pending = deferred<InspectResult>();
-    const { unmount } = setup({ inspect: vi.fn().mockReturnValueOnce(pending.promise) });
+    const inspect = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(ok(B));
+    const { result, update } = setup({ inspect });
     await advance();
+    const signal = inspect.mock.calls[0][1] as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    update({ source: "newer draft" });
+    expect(signal.aborted).toBe(true);
+    await advance(400);
+    expect(result.current.check).toEqual({ state: "ok", contracts: B });
+
+    pending.reject(new DOMException("aborted", "AbortError"));
+    await advance();
+    expect(result.current).toEqual({ check: { state: "ok", contracts: B }, lastGood: B });
+  });
+
+  it("aborts the in-flight check on unmount", async () => {
+    const pending = deferred<InspectResult>();
+    const inspect = vi.fn().mockReturnValueOnce(pending.promise);
+    const { unmount } = setup({ inspect });
+    await advance();
+    const signal = inspect.mock.calls[0][1] as AbortSignal;
+    expect(signal.aborted).toBe(false);
     unmount();
+    expect(signal.aborted).toBe(true);
     pending.reject(new DOMException("aborted", "AbortError"));
     await advance();
   });
