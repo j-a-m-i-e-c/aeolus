@@ -1,13 +1,42 @@
 // frontend/src/components/packages/InstallForm.tsx — install a Library entry as a new,
 // disabled automation: review the trigger for this site and bind its device roles.
 // Enabling is a separate step on the activation screen.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AutomationAuthoringFields } from "../AutomationAuthoringFields";
 import { isAutomationTriggerType, triggerCarriesPattern, triggerIsConfigured, type AutomationTriggerType } from "../automation-authoring";
-import type { LibraryEntryDetail } from "../../lib/package-api";
+import { checkLibraryInstallation, PackageRequestError, type LibraryEntryDetail } from "../../lib/package-api";
+import { useAuthStore } from "../../store/auth-store";
 import { useLibraryInstallStore } from "../../store/library-install-store";
 import { Button, Notice } from "../endpoints/ui";
 import { BINDINGS_SELECT_HARDWARE, BindingPicker } from "./BindingPicker";
+
+function InstallationCheck({ libraryId, submission }: { libraryId: string; submission: string }) {
+  const [checking, setChecking] = useState(false);
+  const [message, setMessage] = useState("");
+  const check = async () => {
+    setChecking(true);
+    setMessage("");
+    try {
+      const result = await checkLibraryInstallation(libraryId, submission);
+      if (!result?.automationId || typeof result.name !== "string" || typeof result.enabled !== "boolean") {
+        throw new Error("Invalid status");
+      }
+      setMessage(`Installed “${result.name}” (${result.automationId}). Currently ${result.enabled ? "enabled" : "disabled"}.`);
+    } catch (error) {
+      setMessage(error instanceof PackageRequestError && error.status === 410
+        ? "The installed automation was deleted."
+        : "No installation confirmed. The request may still be in progress. Check Automations before creating another copy.");
+    } finally {
+      setChecking(false);
+    }
+  };
+  return (
+    <>
+      <Button disabled={checking} onClick={() => { void check(); }}>{checking ? "Checking…" : "Check installation"}</Button>
+      {message && <p role="status" className="text-xs text-[#BFE8FF]">{message}</p>}
+    </>
+  );
+}
 
 export function InstallForm({ detail, onActivate }: {
   detail: LibraryEntryDetail;
@@ -17,14 +46,17 @@ export function InstallForm({ detail, onActivate }: {
   const attempt = useLibraryInstallStore(s => s.attempts.get(detail.entry.id));
   const installEntry = useLibraryInstallStore(s => s.install);
   const reset = useLibraryInstallStore(s => s.reset);
-  const suggested = attempt?.request.trigger ?? detail.trigger;
-  const [name, setName] = useState(attempt?.request.name ?? detail.summary.name);
+  const recover = useLibraryInstallStore(s => s.recover);
+  const session = useAuthStore(s => s.session);
+  useEffect(() => { void recover(detail.entry.id); }, [detail.entry.id, session, recover]);
+  const suggested = attempt?.request?.trigger ?? detail.trigger;
+  const [name, setName] = useState(attempt?.request?.name ?? detail.summary.name);
   const [triggerType, setTriggerType] = useState<AutomationTriggerType>(isAutomationTriggerType(suggested.type) ? suggested.type : "mqtt");
   const [topic, setTopic] = useState(suggested.topic ?? "");
   const [cronExpression, setCronExpression] = useState(suggested.cronExpression ?? "");
   const [triggerValid, setTriggerValid] = useState(true);
   const emptyBindings = () => Object.fromEntries(detail.roles.map(role => [role.name, ""]));
-  const [bindings, setBindings] = useState<Record<string, string>>(() => ({ ...emptyBindings(), ...attempt?.request.bindings }));
+  const [bindings, setBindings] = useState<Record<string, string>>(() => ({ ...emptyBindings(), ...attempt?.request?.bindings }));
   const busy = attempt?.status === "pending";
   const error = attempt?.status === "refused" ? attempt.error : null;
 
@@ -45,19 +77,33 @@ export function InstallForm({ detail, onActivate }: {
     });
   };
 
-  if (attempt?.status === "unknown") {
+  if (!attempt) return <p role="status">Checking for an earlier installation…</p>;
+
+  if (attempt.status === "unavailable") {
+    return (
+      <Notice tone="error">
+        Browser storage is unavailable. Installation was not sent. Allow site storage and reopen the Library.
+        <Button onClick={() => { reset(detail.entry.id); void recover(detail.entry.id); }}>Check browser storage</Button>
+      </Notice>
+    );
+  }
+
+  if (attempt.status === "unknown") {
     return (
       <div className="space-y-3">
         <Notice tone="error">
-          Could not confirm installation of “{attempt.request.name}”. A disabled automation may have been created.
+          {attempt.confirmedElsewhere
+            ? "A copy was installed in another tab."
+            : `Could not confirm installation${attempt.request ? ` of “${attempt.request.name}”` : " from this browser"}. A disabled automation may have been created.`}{" "}
           Check Automations before installing another copy.
         </Notice>
+        <InstallationCheck key={attempt.submission} libraryId={detail.entry.id} submission={attempt.submission} />
         <Button onClick={() => reset(detail.entry.id)}>Prepare another installation</Button>
       </div>
     );
   }
 
-  if (attempt?.status === "installed") {
+  if (attempt.status === "installed") {
     const { result, request } = attempt;
     return (
       <div className="space-y-3">

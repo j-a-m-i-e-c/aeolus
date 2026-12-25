@@ -135,11 +135,11 @@ function ImportSection({ onImported }: { onImported: (entry: LibraryEntry, creat
 
 function InstallSummary({ libraryId }: { libraryId: string }) {
   const attempt = useLibraryInstallStore(s => s.attempts.get(libraryId));
-  if (!attempt) return null;
+  if (!attempt || attempt.status === "prepared" || attempt.status === "unavailable") return null;
   const label = {
     pending: "Installing", installed: "Installed", refused: "Installation refused for", unknown: "Installation unconfirmed for",
   }[attempt.status];
-  return <p role="status" className="text-xs text-[#BFE8FF]">{label} “{attempt.request.name}”</p>;
+  return <p role="status" className="text-xs text-[#BFE8FF]">{label} {attempt.request ? `“${attempt.request.name}”` : "this package"}</p>;
 }
 
 function EntryDetail({ libraryId, onDeleted, onActivate }: { libraryId: string; onDeleted: () => void; onActivate: (automationId: string) => void }) {

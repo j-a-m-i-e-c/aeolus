@@ -3,18 +3,19 @@
 import { useAuthStore } from "../store/auth-store";
 
 /** Retry a 401 at most once, and only within the original login. */
-export async function authFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+export async function authFetch(input: RequestInfo | URL, init?: RequestInit & { retryUnauthorized?: boolean }): Promise<Response> {
+  const { retryUnauthorized = true, ...request } = init ?? {};
   const { accessToken, session } = useAuthStore.getState();
 
   function send(token: string | null) {
     const headers = new Headers(init?.headers);
     if (token) headers.set("Authorization", `Bearer ${token}`);
     if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-    return fetch(input, { ...init, headers, credentials: "include" });
+    return fetch(input, { ...request, headers, credentials: "include" });
   }
 
   const response = await send(accessToken);
-  if (response.status !== 401 || !accessToken || init?.signal?.aborted) return response;
+  if (!retryUnauthorized || response.status !== 401 || !accessToken || init?.signal?.aborted) return response;
 
   const current = useAuthStore.getState();
   if (current.session !== session) return response;

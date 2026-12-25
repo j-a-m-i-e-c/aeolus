@@ -237,6 +237,12 @@ Nothing ever substitutes another device. Capabilities are free-form strings that
 3. In one transaction, the bindings are checked again (a device removed during the compile is caught), and then the automation, its project, its metadata with provenance and its bindings are inserted. The insert is `insertScriptAutomation`, the same function `POST /api/automations` now uses, called with `enabled: false`.
 4. Nothing registers the rule. No Project API record, client, key or grant is created. Only `configuration:invalidated` is emitted, so dashboards refresh their automation lists.
 
+**Installation receipts (migration 031).** For a [keyed request](../reference/api.md#portable-packages-admin-only), look up the admin’s submission before compilation and again in an immediate SQLite transaction after compilation. Check the reviewed digest again there. The first successful writer commits its receipt together with the disabled project, metadata, bindings and deployment. Returning an existing receipt skips registration, reconciliation and notifications. A receipt failure rolls back the whole installation.
+
+The server keeps the original result, including the initial binding IDs, for the life of the automation. Removing the Library entry leaves it intact. Deleting the automation clears the result and automation ID. The actor, Library entry and submission IDs and intent fingerprint remain indefinitely to refuse late requests. There is one row per successful keyed installation. The table contains no package source, raw request body or login credentials.
+
+Schema 30 binaries refuse schema 31. For rollback, restore a verified pre-migration database backup with the [normal recovery procedure](../reference/operations.md#machine-access-after-a-restore). Restoring a backup also rolls back its receipts. Inspect the restored automations before deciding whether to submit again.
+
 The response carries the trust notice, which checkpoint 4 shows before the operator enables the automation:
 
 > Imported projects contain executable automation code. Enabling this project allows it to run using your installation's automation permissions, including controlling physical devices and accessing permitted network and event capabilities. Device bindings configure which hardware the project expects; they do not restrict all other capabilities. Review the source and enable only projects you trust.

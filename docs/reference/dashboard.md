@@ -76,6 +76,10 @@ Admins see a **Library** page (`/library`; not in the public demo). Importing a 
 
 **Install** creates a new, disabled automation from an entry. The package's trigger is only a starting point to review for this site. Each role gets a device picker of suitable local devices; a required role may be left unbound, which the form says will block enabling.
 
+If the install response is lost, open the entry and choose **Check installation**. This reads the server’s result without submitting the form again. If no result is visible yet, check Automations before choosing **Prepare another installation**. A new copy has its own ID and starts disabled.
+
+Tabs in the same browser profile share one submission ID and a confirmation flag per site, account and Library entry. A stale form stops if another tab has already submitted it. The dashboard needs IndexedDB to claim an installation and sends nothing if it cannot store the claim. Clearing site data, using another browser profile or switching sites removes this coordination. The dashboard never retries an install automatically.
+
 ### Activation screen
 
 Enabling an installed project is a separate screen. It shows:

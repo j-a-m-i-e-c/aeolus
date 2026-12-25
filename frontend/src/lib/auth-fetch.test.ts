@@ -7,6 +7,7 @@ vi.mock("../store/auth-store", () => ({
   useAuthStore: { getState: vi.fn() },
 }));
 
+import { installLibraryEntry } from "./package-api";
 import { authFetch } from "./auth-fetch";
 import { useAuthStore } from "../store/auth-store";
 
@@ -53,6 +54,15 @@ describe("authFetch", () => {
 
     const [, init] = vi.mocked(fetch).mock.calls[0];
     expect(new Headers(init?.headers).get("Content-Type")).toBe("text/plain");
+  });
+
+  it("never replays a Library installation after a 401", async () => {
+    const refresh = vi.fn(async () => true);
+    mockGetState.mockReturnValue({ accessToken: "token", refresh } as never);
+    vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 401 }));
+    await expect(installLibraryEntry("lib", { trigger: { type: "none" } })).rejects.toMatchObject({ status: 401 });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it("refreshes and retries once on a 401 when a token is present", async () => {

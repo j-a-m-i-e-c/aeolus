@@ -26,6 +26,7 @@ import { eventContractsFromFiles, type EventContracts } from "../../automations/
 import { readAutomationProject, AutomationProjectCompileError, compileAutomationProject, type AutomationProject, type CompiledAutomationProject } from "../../automations/automation-project.js";
 import type { AuthorizationScope } from "../../automations/automation-scope-resolver.js";
 import { resolveTriggerConfig } from "./automation-trigger.js";
+import { checkInstallation, installationReceipt } from "./installation-receipt.js";
 import { insertScriptAutomation } from "./script-create.js";
 import { deviceProblem, type RoleBindings } from "../../project-package/role-bindings.js";
 import type { ActivationService } from "../../project-deployments/activation-service.js";
@@ -172,7 +173,9 @@ function bindingsRefused(problems: Array<{ role: string; message: string }>): Ap
 
 const ROLE_KEY = z.string().min(1).max(32);
 const DEVICE_ID = z.string().min(1).max(255);
+const submissionId = z.string().regex(/^[0-9a-f]{32}$/);
 const installBodySchema = z.object({
+  submission: z.object({ id: submissionId, digest: z.string().regex(/^[0-9a-f]{64}$/) }).strict().optional(),
   name: z.string().trim().min(1).max(200).optional(),
   /** The trigger, reviewed for this site. Required: a package's topic is only a suggestion. */
   trigger: z.object({
@@ -487,6 +490,11 @@ export function createProjectPackageRoutes(options: ProjectPackageRouteOptions):
     });
   });
 
+  router.get("/library/:libraryId/installations/:submissionId", (req, res) => {
+    res.set("Cache-Control", "no-store");
+    res.json(checkInstallation(options.db, actorOf(req).userId, String(req.params.libraryId), submissionId.parse(req.params.submissionId)));
+  });
+
   /**
    * POST /api/project-packages/library/:libraryId/install — create a new, DISABLED
    * automation from a Library entry: a new local id, the package source, a reviewed
@@ -499,6 +507,14 @@ export function createProjectPackageRoutes(options: ProjectPackageRouteOptions):
    */
   router.post("/library/:libraryId/install", asyncHandler(async (req, res) => {
     const body = installBodySchema.parse(req.body);
+    const actor = actorOf(req);
+    const libraryId = String(req.params.libraryId);
+    const receipt = body.submission && installationReceipt(options.db, actor.userId, libraryId, { ...body, submission: body.submission });
+    const previous = receipt?.previous();
+    if (previous) {
+      res.json(previous);
+      return;
+    }
     let found: ReturnType<typeof store.getLibraryEntry>;
     try {
       found = store.getLibraryEntry(String(req.params.libraryId));
@@ -507,6 +523,7 @@ export function createProjectPackageRoutes(options: ProjectPackageRouteOptions):
     }
     if (!found) throw new NotFoundError("Library entry not found");
     const { entry, document } = found;
+    if (body.submission && entry.digest !== body.submission.digest) throw new ConflictError("The reviewed package has changed");
     const trigger = resolveTriggerConfig({ rawTriggerType: body.trigger.type, triggerTopic: body.trigger.topic, cronExpression: body.trigger.cronExpression });
     const bindings = body.bindings ?? {};
     const roles = document.requirements.roles;
@@ -514,9 +531,14 @@ export function createProjectPackageRoutes(options: ProjectPackageRouteOptions):
     if (early.length) throw bindingsRefused(early);
     const compiled = await compiler.compile(projectOf(document));
     const id = randomUUID();
-    const actor = actorOf(req);
     const now = Date.now();
-    options.db.transaction(() => {
+    const result = options.db.transaction(() => {
+      // Serialize the final check with the write, including other connections.
+      const concurrent = receipt?.previous();
+      if (concurrent) return { replay: true, body: concurrent };
+      if (receipt && !options.db.prepare("SELECT 1 FROM library_projects WHERE id = ? AND digest = ?").get(libraryId, entry.digest)) {
+        throw new ConflictError("The reviewed package was removed or changed");
+      }
       // Again after the compile, which yielded: a device removed meanwhile is caught here.
       const problems = options.roleBindings.proposalProblems(roles, bindings);
       if (problems.length) throw bindingsRefused(problems);
@@ -528,21 +550,26 @@ export function createProjectPackageRoutes(options: ProjectPackageRouteOptions):
       store.insertInstalledMetadata(id, document, actor);
       options.roleBindings.write(id, bindings, actor.userId, now);
       options.activation?.commit(id, { origin: "installed", actor: actor.userId, provenanceDigest: document.integrity.document });
-    })();
+      const blockers = options.roleBindings.activationProblems(id);
+      const response = {
+        automationId: id, revision: 1, enabled: false,
+        installedFrom: { libraryId: entry.id, packageId: entry.packageId, version: entry.version, digest: entry.digest },
+        bindings: options.roleBindings.list(id),
+        activation: { ready: blockers.length === 0, problems: blockers },
+        notices: [TRUST_NOTICE, ...notices(document).filter((notice) => notice === API_NOTICE)],
+      };
+      receipt?.record(response);
+      return { replay: false, body: response };
+    }).immediate();
+    if (result.replay) {
+      res.json(result.body);
+      return;
+    }
     // Disabled, so nothing registers; this records that it is stopped.
     options.activation?.reconcile(id);
     logger.info({ automationId: id, libraryId: entry.id, packageId: entry.packageId, version: entry.version, digest: entry.digest, actor: actor.userId }, "Library package installed as a disabled automation");
     eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "automation", id, revision: 1, mutationId: mutationIdFromRequest(req) });
-    const problems = options.roleBindings.activationProblems(id);
-    res.status(201).json({
-      automationId: id,
-      revision: 1,
-      enabled: false,
-      installedFrom: { libraryId: entry.id, packageId: entry.packageId, version: entry.version, digest: entry.digest },
-      bindings: options.roleBindings.list(id),
-      activation: { ready: problems.length === 0, problems },
-      notices: [TRUST_NOTICE, ...notices(document).filter((notice) => notice === API_NOTICE)],
-    });
+    res.status(201).json(result.body);
   }));
 
   /** DELETE /api/project-packages/library/:libraryId — remove the stored document only. */
