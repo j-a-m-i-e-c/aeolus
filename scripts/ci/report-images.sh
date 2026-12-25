@@ -2,6 +2,11 @@
 # GitHub-hosted Linux x64 runners. Inspect local images only, never push them.
 set -euo pipefail
 umask 077
+script_dir=$(cd "$(dirname "$0")" && pwd)
+if ! bash "$script_dir/test-image-fix-counts.sh"; then
+  echo "::warning::Image reports unavailable. Offline summary check failed."
+  exit 1
+fi
 dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/aeolus-image-report.XXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
 summary=${GITHUB_STEP_SUMMARY:-/dev/null}
@@ -34,6 +39,7 @@ say ""
 say "| Image | Platform | Critical | High | Medium | Low | Other |"
 say "| --- | --- | ---: | ---: | ---: | ---: | ---: |"
 failed=0
+: >fixes.md
 for component in backend frontend; do
   source="oci-archive:${RUNNER_TEMP:?}/$component.tar"
   for arch in amd64 arm64; do
@@ -46,7 +52,10 @@ for component in backend frontend; do
         ["critical", "high", "medium", "low"] |
         map(. as $level | [$levels[] | select(. == $level)] | length) |
         . + [(($levels|length) - add)] | join(" | ")
-      ' matches.json); then
+      ' matches.json) &&
+      jq -r --arg component "$component" --arg arch "$arch" \
+        -f "$script_dir/image-fix-counts.jq" matches.json >rows.md; then
+      cat rows.md >>fixes.md
       say "| $component | linux/$arch | $counts |"
     else
       failed=1
@@ -54,6 +63,16 @@ for component in backend frontend; do
     fi
   done
 done
+if [[ -s fixes.md ]]; then
+  say ""
+  say "#### Critical and high matches by package type and fix status"
+  say ""
+  say "Reported means the scanner lists a fix version. Check availability and compatibility separately."
+  say ""
+  say "| Image | Platform | Severity | Package type | Reported | Not fixed | Won’t fix | Unknown |"
+  say "| --- | --- | --- | --- | ---: | ---: | ---: | ---: |"
+  tee -a "$summary" <fixes.md
+fi
 if [[ $failed = 1 ]]; then
   warn "One or more image reports are unavailable. See the job summary."
   exit 1

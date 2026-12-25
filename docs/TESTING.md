@@ -292,6 +292,14 @@ match counts. Matches are advisory. Missing scanner or database evidence
 and failed scans are reported separately and do not block release validation.
 Do not interpret an absent or incomplete report as zero matches.
 
+The second table breaks critical and high matches down by package type and
+fix status. It includes only successful scans with matches in those severities.
+A reported version is a lead to investigate, with no guarantee of a compatible
+vendor update. Other or missing fix states, including `fixed` without a version,
+count as unknown. Check the original image privately before changing a base
+image or dependency. A match is not proof that the code can be reached.
+Keep architecture totals separate because they can include the same packages.
+
 To check a disposable build on a Docker host with
 [Grype](https://oss.anchore.com/docs/reference/grype/cli/) installed, build
 both images from the intended commit. Inspect them locally by ID. Record
