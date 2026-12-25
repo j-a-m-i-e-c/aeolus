@@ -7,7 +7,7 @@ import path from "node:path";
 import { config } from "./config.js";
 import logger from "./logger.js";
 import { getDatabase, closeDatabase } from "./db/database.js";
-import { eventBus, DECLARED_EVENT_OUTCOME, EVENT_DISPATCH_OUTCOME, EVENT_BROKER_COPY_FAILED, DEVICE_STATE_CHANGE, AUTOMATION_STATE_CHANGE, WS_STATE_CHANGE, MQTT_RAW_MESSAGE, AUTOMATION_FIRED, AUTOMATION_COMPLETED, DATA_STORE_WRITE, DATA_STORE_COLLECTION_DELETED, COMMAND_LIFECYCLE_TRANSITION, AUTOMATION_EVENT, SHARED_STATE_CHANGE, CONFIGURATION_INVALIDATED } from "./core/event-bus.js";
+import { eventBus, DECLARED_EVENT_OUTCOME, EVENT_DISPATCH_OUTCOME, EVENT_BROKER_COPY_FAILED, DEVICE_STATE_CHANGE, AUTOMATION_STATE_CHANGE, COMMAND_LIFECYCLE_TRANSITION } from "./core/event-bus.js";
 import { DeviceRegistry } from "./core/device-registry.js";
 import { ACK_TOPIC_FILTER } from "./mqtt/command-routing.js";
 import { MqttService } from "./mqtt/mqtt-service.js";
@@ -30,7 +30,7 @@ import { AutomationEventService } from "./automations/automation-event-service.j
 import { Sandbox } from "./automations/sandbox.js";
 import { AutomationStateStore } from "./automations/automation-state-store.js";
 import { WsServer } from "./websocket/ws-server.js";
-import type { WsEventMapping, BroadcastEnvelope } from "./websocket/ws-server.js";
+import { createDashboardMappings } from "./websocket/dashboard-mappings.js";
 import { createDeviceRoutes } from "./api/routes/device.routes.js";
 import { createCommandRoutes } from "./api/routes/command.routes.js";
 import { createStateRoutes } from "./api/routes/state.routes.js";
@@ -46,7 +46,6 @@ import type { EmissionEligibility, EmittingRun } from "./project-deployments/act
 import { createConnectorRoutes } from "./api/routes/connector.routes.js";
 import { createResourceOwnershipStore } from "./auth/resource-ownership-store.js";
 import { createCollectionOwnershipStore } from "./auth/collection-ownership-store.js";
-import { createDataStoreVisibility } from "./websocket/data-store-visibility.js";
 import { createDeviceExposureResolver } from "./auth/device-exposure-resolver.js";
 import { createAutomationScopeResolver } from "./automations/automation-scope-resolver.js";
 import { createPermissionResolver } from "./auth/permission-resolver.js";
@@ -662,119 +661,10 @@ async function main(): Promise<void> {
   // 10. HTTP + WebSocket server
   const server = createServer(app);
 
-  // Server-derived broadcast visibility. Producers never decorate events with a
-  // visibility field; these resolvers compute authorization scope from resource
-  // identity using the same authoritative resolvers as the REST layer. Anything
-  // without a resource→tab mapping is admin-only (fail-closed).
-  const stringField = (data: unknown, field: string): string | null => {
-    if (data && typeof data === "object" && field in data) {
-      const value = (data as Record<string, unknown>)[field];
-      return typeof value === "string" ? value : null;
-    }
-    return null;
-  };
-  // A device event is visible on exactly the tabs whose panes expose the device.
-  // No exposing tabs (unknown/unplaced device) ⇒ empty scope ⇒ admin-only.
-  const deviceVisibility = (data: unknown): BroadcastEnvelope => {
-    const deviceId = stringField(data, "deviceId");
-    if (!deviceId) return { visibility: "admin" };
-    return { visibility: "tabs", tabIds: deviceExposureResolver.getExposingTabs(deviceId) };
-  };
-  // An automation event is visible on the tabs that own/expose the automation.
-  const automationVisibility = (data: unknown): BroadcastEnvelope => {
-    const ruleId = stringField(data, "ruleId");
-    if (!ruleId) return { visibility: "admin" };
-    return { visibility: "tabs", tabIds: ownershipStore.getExposingTabs(ruleId) };
-  };
-  // Configuration invalidations carry no document content. Layout revision
-  // notices are safe for every authenticated client; an automation invalidation
-  // follows the automation's existing tab scope. The REST refetch remains the
-  // source of truth and applies the caller's normal authorization filters.
-  const configurationVisibility = (data: unknown): BroadcastEnvelope => {
-    const resource = stringField(data, "resource");
-    if (resource === "layout") return { visibility: "public" };
-    if (resource === "automation") {
-      const id = stringField(data, "id");
-      if (!id) return { visibility: "admin" };
-      if (data && typeof data === "object" && (data as Record<string, unknown>).deleted === true) {
-        // The FK assignments disappear with a deletion, so the route captures
-        // their server-derived tab IDs immediately before deleting the row.
-        const tombstoneTabs = (data as Record<string, unknown>).tabIds;
-        if (Array.isArray(tombstoneTabs) && tombstoneTabs.every((value) => typeof value === "string")) {
-          return { visibility: "tabs", tabIds: tombstoneTabs as string[] };
-        }
-      }
-      return { visibility: "tabs", tabIds: ownershipStore.getExposingTabs(id) };
-    }
-    return { visibility: "admin" };
-  };
-  const configurationPayload = (data: unknown): unknown => {
-    if (!data || typeof data !== "object") return data;
-    const { tabIds: _serverOnlyTabIds, ...clientData } = data as Record<string, unknown>;
-    return clientData;
-  };
-  // The raw MQTT feed is a discovery/debugging firehose: its value is showing
-  // topics BEFORE anything consumes them (building an automation, onboarding a
-  // device), so it is public by default rather than tab-scoped. Admins can carve
-  // out sensitive topics via the private-topic filters; a message matching one
-  // is withheld from non-admins (admin-only) while everything else stays public.
-  const mqttVisibility = (data: unknown): BroadcastEnvelope => {
-    const topic = stringField(data, "topic");
-    if (topic && privateTopicStore.isPrivate(topic)) {
-      return { visibility: "admin" };
-    }
-    return { visibility: "public" };
-  };
-  // A Data Store event is visible on the tabs whose data-collection panes surface
-  // the collection. No surfacing pane ⇒ empty scope ⇒ admin-only (fail-closed).
-  const dataStoreVisibility = createDataStoreVisibility(collectionOwnershipStore);
-
-  const WS_MAPPINGS: WsEventMapping[] = [
-    { eventName: CONFIGURATION_INVALIDATED, messageType: "configuration-invalidated", visibility: configurationVisibility, payload: configurationPayload },
-    { eventName: WS_STATE_CHANGE, messageType: "state-change", visibility: deviceVisibility },
-    // The raw MQTT feed is a discovery firehose — visible to all authenticated
-    // clients so it stays useful for building automations and onboarding.
-    { eventName: MQTT_RAW_MESSAGE, messageType: "mqtt-message", visibility: mqttVisibility },
-    { eventName: AUTOMATION_FIRED, messageType: "automation-fired", visibility: automationVisibility },
-    { eventName: AUTOMATION_COMPLETED, messageType: "automation-completed", visibility: automationVisibility },
-    { eventName: AUTOMATION_STATE_CHANGE, messageType: "automation-state", visibility: automationVisibility },
-    // Data Store events are scoped to the tabs whose data-collection panes
-    // surface the collection; a collection no pane surfaces stays admin-only.
-    { eventName: DATA_STORE_WRITE, messageType: "data-store-write", visibility: dataStoreVisibility },
-    { eventName: DATA_STORE_COLLECTION_DELETED, messageType: "data-store-collection-deleted", visibility: dataStoreVisibility },
-    // A command lifecycle transition is visible on the tabs that expose the
-    // automation which issued it — the same scope as that automation's state and
-    // execution history, resolved by the same resolver.
-    //
-    // This was admin-only while nothing rendered it, which was the right default
-    // for an unconsumed event. A pane now shows its own commands climbing the
-    // evidence stages as they happen (showcase-cleanup §2.8), so the scope has to
-    // be decided rather than left fail-closed.
-    //
-    // It discloses nothing new at that scope. The payload carries a device *id*,
-    // an action type and a lifecycle state; a client who can reach the exposing tab
-    // already reads that automation's projected state, its execution history with
-    // per-action targets, and the exposed devices themselves. What it does not carry
-    // is a device name, a payload, or a condition value.
-    //
-    // A command with no `ruleId` — REST or system origin — has no automation and
-    // therefore no exposing tab, so `automationVisibility` returns admin-only.
-    // That is the correct answer, not a gap: such a command belongs to no pane.
-    { eventName: COMMAND_LIFECYCLE_TRANSITION, messageType: "command-lifecycle", visibility: automationVisibility },
-    // Still admin-only: no consumer, so scoping it would be speculative work on a
-    // security-sensitive path.
-    { eventName: AUTOMATION_EVENT, messageType: "automation-event" },
-    // Shared State changes reach the dashboard so the Shared State browser shows
-    // current values live. Admin-only by omitting a visibility resolver, matching
-    // the Shared State REST surface: it is global state with no bucket-to-tab
-    // ownership model, so there is no scope at which to expose it to a non-admin.
-    //
-    // This is a WebSocket broadcast to authorised dashboard clients, NOT an MQTT
-    // publish. Shared State never reaches the broker (ADR-0016).
-    { eventName: SHARED_STATE_CHANGE, messageType: "shared-state-change" },
-  ];
-
-  const wsServer = new WsServer(server, registry, eventBus, WS_MAPPINGS, deviceExposureResolver);
+  const mappings = createDashboardMappings({
+    deviceExposureResolver, ownershipStore, collectionOwnershipStore, privateTopicStore,
+  });
+  const wsServer = new WsServer(server, registry, eventBus, mappings, deviceExposureResolver);
 
   server.listen({ port: config.port, ...(config.listenHost ? { host: config.listenHost } : {}) }, () => {
     logger.info(

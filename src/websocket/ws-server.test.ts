@@ -19,7 +19,9 @@ vi.mock("../db/database.js", async (importOriginal) => {
 const { WsServer } = await import("./ws-server.js");
 const { generateAccessToken, _resetSecretCache } = await import("../auth/token-service.js");
 const { createDeviceExposureResolver } = await import("../auth/device-exposure-resolver.js");
-const { USER_AUTHORITY_REDUCED } = await import("../core/event-bus.js");
+const { USER_AUTHORITY_REDUCED, COMMAND_LIFECYCLE_TRANSITION, CONFIGURATION_INVALIDATED, SHARED_STATE_CHANGE } =
+  await import("../core/event-bus.js");
+const { createDashboardMappings } = await import("./dashboard-mappings.js");
 
 // Minimal DeviceRegistry mock
 function createMockRegistry() {
@@ -143,6 +145,12 @@ describe("WsServer Authentication", () => {
     port = (httpServer.address() as any).port;
 
     wsServer = new WsServer(httpServer, createMockRegistry(), eventBus, [
+      ...createDashboardMappings({
+        ownershipStore: { getExposingTabs: id => id === "visible" ? ["tab-1"] : ["tab-3"] },
+        deviceExposureResolver: { getExposingTabs: () => [] },
+        collectionOwnershipStore: { getExposingTabs: () => [] },
+        privateTopicStore: { isPrivate: () => false },
+      }),
       // No visibility resolver → unscoped → admin-only (fail-closed default).
       { eventName: "unscoped-event", messageType: "unscoped" },
       // Explicitly public → all authenticated clients.
@@ -322,6 +330,32 @@ describe("WsServer Authentication", () => {
   });
 
   describe("Event Filtering (fail-closed)", () => {
+    it("delivers only the reader's commands and strips internal deletion scope", async () => {
+      const token = generateAccessToken({ userId: "user-1", username: "user1", role: "user", groupId: "group-1" });
+      const socket = authenticatedWebSocket(port, token);
+      const reader = collectMessages(socket);
+      try {
+        await reader.waitForCount(1); // Authenticated snapshot.
+        eventBus.emit(COMMAND_LIFECYCLE_TRANSITION, { ruleId: "visible" });
+        eventBus.emit(COMMAND_LIFECYCLE_TRANSITION, { ruleId: "other" });
+        eventBus.emit(COMMAND_LIFECYCLE_TRANSITION, { deviceId: "system" });
+        eventBus.emit(SHARED_STATE_CHANGE, { key: "admin" });
+        eventBus.emit(CONFIGURATION_INVALIDATED, {
+          resource: "automation", id: "removed", deleted: true, tabIds: ["tab-1"],
+        });
+        // Ordered delivery makes this public message a boundary for the negative assertions.
+        eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "layout", revision: 9 });
+        const frames = await reader.waitForCount(4);
+        expect(frames.slice(1)).toEqual([
+          { type: "command-lifecycle", data: { ruleId: "visible" } },
+          { type: "configuration-invalidated", data: { resource: "automation", id: "removed", deleted: true } },
+          { type: "configuration-invalidated", data: { resource: "layout", revision: 9 } },
+        ]);
+      } finally {
+        socket.close();
+      }
+    });
+
     it("does NOT deliver unscoped events to non-admins, but does to admins", async () => {
       // "unscoped-event" has no visibility resolver → admin-only by default.
       const adminToken = generateAccessToken({
