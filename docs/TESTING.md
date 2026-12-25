@@ -299,9 +299,13 @@ projects set `strict-allow-scripts=true`. Docker builds pass the flag explicitly
 When updating a dependency, review the resolved source, integrity, lifecycle
 commands, secondary downloads and platform needs before updating its exact
 approval. Review changes to the project's own scripts separately. The
-package approval is not a sandbox. The backend image checks the native
-SQLite, bcrypt and isolate bindings after pruning, with install hooks disabled
-during the prune.
+package approval is not a sandbox. The build disables install hooks during
+the production prune. The backend copies the exact builder Node binary and
+pruned dependencies into a matching Debian Bookworm slim runtime. On both
+architectures, the final image checks the Node pin, SQLite, bcrypt, isolate
+and esbuild as the application user. Run npm commands in the builder or
+development checkout. The runtime excludes global package managers. Both
+application manifests remain available for inspection.
 
 The image job exports temporary OCI archives and runs a checksum-pinned
 Grype scanner on the finished backend and frontend for Linux amd64 and

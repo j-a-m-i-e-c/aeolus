@@ -1,5 +1,5 @@
 // A local build of better-sqlite3 binds to the installed Node headers.
-// Keep both image stages, test tools and supported development installs in step.
+// Keep the builder, runtime, test tools and supported development installs in step.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";

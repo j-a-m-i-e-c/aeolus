@@ -1,4 +1,4 @@
-FROM node:24.24.0-slim AS builder
+FROM node:24.24.0-bookworm-slim AS builder
 WORKDIR /app
 
 # Build info passed as build args instead of copying .git
@@ -25,15 +25,16 @@ RUN VERSION=$(node -p "require('./package.json').version") \
     && echo "{\"version\":\"${VERSION}\",\"commit\":\"${BUILD_COMMIT}\",\"buildDate\":\"${BUILD_DATE}\"}" > /tmp/build-info.json
 RUN npm run build
 RUN npm pkg delete scripts.prepare && npm prune --omit=dev --ignore-scripts && npm cache clean --force
-# Verify the production tree on the target architecture, after pruning.
-RUN node --no-node-snapshot -e "require('bcrypt'); new (require('better-sqlite3'))(':memory:').close(); new (require('isolated-vm').Isolate)().dispose()"
 
-# Production stage
-FROM node:24.24.0-slim AS production
+# Use the same Debian release and Node binary that built the native modules.
+# Only the builder needs npm, Corepack, Yarn, headers and the compiler.
+FROM debian:bookworm-slim AS production
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends wget ca-certificates gosu \
+RUN apt-get update && apt-get install -y --no-install-recommends wget ca-certificates gosu libstdc++6 libatomic1 \
     && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /usr/local/bin/node /usr/local/bin/node
 
 # Non-root user
 RUN groupadd -r aeolus && useradd -r -g aeolus -d /app -s /sbin/nologin aeolus
@@ -48,6 +49,13 @@ COPY src/automations/ui-types.d.ts ./dist/automations/ui-types.d.ts
 COPY scripts/radar/ ./scripts/radar/
 
 RUN mkdir -p /app/data /app/secrets && chown -R aeolus:aeolus /app && chmod 0700 /app/secrets
+
+# Exercise the final filesystem, with the same permissions as the application.
+USER aeolus
+RUN node -e "require('assert/strict').equal(require('./package.json').engines.node, '>=' + process.versions.node + ' <25')" \
+    && node --no-node-snapshot -e "require('bcrypt'); new (require('better-sqlite3'))(':memory:').close(); new (require('isolated-vm').Isolate)().dispose(); require('esbuild').transformSync('1 + 1')" \
+    && for tool in npm npx yarn corepack; do if command -v "$tool"; then exit 1; fi; done
+USER root
 
 COPY scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
