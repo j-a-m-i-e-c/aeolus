@@ -25,6 +25,8 @@ jobs:
           pkg="$(node -p "require('./package.json').version")"
           echo "tag=$tag package.json=$pkg"
           test "$tag" = "$pkg"
+      - name: List dependency install scripts across all platforms
+        run: node scripts/ci/list-install-scripts.mjs
       - run: npm ci
       - name: Install dashboard dependencies for typed lint
         run: npm ci --prefix frontend
