@@ -272,12 +272,25 @@ that depend on an affected version, so raw totals can differ.
 ### Dependency install scripts and finished images
 
 Run `node scripts/ci/list-install-scripts.mjs` before installing dependencies.
-The lint and release validation jobs list the entries marked
-`hasInstallScript` in both lockfiles, including optional macOS dependencies
-and nested versions. This inventory reads JSON only. It cannot establish
-what an installer downloads or restrict which code runs. Check the package
-version, source, integrity, lifecycle commands, native builds and platform
-constraints in review. Check the project's own scripts separately.
+Lint and release validation check that the exact `allowScripts` approvals in
+each package manifest match every `hasInstallScript` entry in its lockfile.
+Nested and optional packages count even on other platforms. Stale and broad
+approvals fail. Use the npm supplied with the pinned Node version. Both
+projects set `strict-allow-scripts=true`. Docker builds pass the flag explicitly.
+
+When updating a dependency, review the resolved source, integrity, lifecycle
+commands, secondary downloads and platform needs before updating its exact
+approval. Review changes to the project's own scripts separately. The
+package approval is not a sandbox. The backend image checks the native
+SQLite, bcrypt and isolate bindings after pruning, with install hooks disabled
+during the prune.
+
+The image job exports temporary OCI archives and runs a checksum-pinned
+Grype scanner on the finished backend and frontend for Linux amd64 and
+arm64. No image is pushed. Read the job summary for package and advisory
+match counts. Matches are advisory. Missing scanner or database evidence
+and failed scans are reported separately and do not block release validation.
+Do not interpret an absent or incomplete report as zero matches.
 
 To check a disposable build on a Docker host with
 [Grype](https://oss.anchore.com/docs/reference/grype/cli/) installed, build
@@ -324,12 +337,12 @@ case from the same file to serial integration. In GitHub Actions a missing
 Docker daemon fails serial integration and a failed native isolate import fails
 the real sandbox suite. Ordinary local runs can still skip unavailable services.
 
-### Pushes to `main`
+### Multi-platform builds
 
-After lint, backend, frontend and integration pass, CI builds the backend and
-frontend images for amd64 and arm64. The browser job runs independently of
-these builds. Image builds check compatibility. Review operating system
-packages and other container contents separately from the npm audits.
+After lint, backend, frontend and integration pass, CI builds both images
+on pushes to `main` and on PRs changing package or npm configuration,
+Dockerfiles, CI scripts, or CI and release workflows. The browser job runs
+independently. Tag validation runs both builds and the same advisory report.
 
 ### Full Docker E2E suite
 
