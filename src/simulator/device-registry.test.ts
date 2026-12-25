@@ -60,6 +60,14 @@ describe("SimulatorDeviceRegistry validation", () => {
     expect(() => registry.register(sensorDef("a", "sensor/other"))).toThrow(/duplicate/i);
   });
 
+  it("keeps the key and both topics free after rejecting a blank topic", () => {
+    const { registry } = makeRegistry();
+    expect(() => registry.register(actuatorDef("pump", "  ", "pump/set"))).toThrow(/state topic/);
+    expect(() => registry.register(actuatorDef("pump", "pump/state", ""))).toThrow(/command topic/);
+    registry.register(actuatorDef("pump", "pump/state", "pump/set"));
+    expect(registry.commandTopicList()).toEqual(["pump/set"]);
+  });
+
   it("rejects wildcards in a concrete state or command topic", () => {
     const { registry } = makeRegistry();
     expect(() => registry.register(sensorDef("a", "sensor/+"))).toThrow(/wildcard/i);

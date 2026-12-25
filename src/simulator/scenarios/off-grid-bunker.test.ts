@@ -221,6 +221,20 @@ describe("bunker simulator", () => {
     expect(Number(state(BUNKER_DEVICE_KEYS.generator).fuel)).toBeLessThan(full);
   });
 
+  it("stops generation when the tank runs dry and restores the bus after reset", async () => {
+    const { send, state, fire } = setup();
+    await send(BUNKER_COMMAND_TOPICS.generator, { on: true });
+    // The initial 62% of a nine-hour tank lasts about 670 s at the 30x power clock.
+    vi.advanceTimersByTime(650_000);
+    expect(state(BUNKER_DEVICE_KEYS.generator)).toMatchObject({ on: true, outputW: 2200 });
+    vi.advanceTimersByTime(30_000);
+    expect(state(BUNKER_DEVICE_KEYS.generator)).toMatchObject({ on: false, fuel: 0, outputW: 0 });
+    const bus = state(BUNKER_DEVICE_KEYS.power);
+    expect(bus.netW).toBe(Number(bus.solarW) - Number(bus.loadW));
+    await fire(BUNKER_STIMULUS.powerReset);
+    expect(state(BUNKER_DEVICE_KEYS.generator)).toMatchObject({ on: false, fuel: 62, outputW: 0 });
+  });
+
   it("winds generator output down when it is stopped", async () => {
     const { send, state } = setup();
     await send(BUNKER_COMMAND_TOPICS.generator, { on: true });
@@ -240,6 +254,22 @@ describe("bunker simulator", () => {
     expect(lit).toBeGreaterThan(idle);
     await send(BUNKER_COMMAND_TOPICS.filter, { sealed: true });
     expect(Number(state(BUNKER_DEVICE_KEYS.power).loadW)).toBeGreaterThan(lit);
+  });
+
+  it("returns to idle load when lights, filter and radio are released", async () => {
+    const { send, state } = setup();
+    await send(BUNKER_COMMAND_TOPICS.lights, { on: true });
+    await send(BUNKER_COMMAND_TOPICS.filter, { sealed: true });
+    await send(BUNKER_COMMAND_TOPICS.radio, { tx: true });
+    const transmission = state(BUNKER_DEVICE_KEYS.radio).lastTx;
+    expect(state(BUNKER_DEVICE_KEYS.power).loadW).toBe(1375);
+    await send(BUNKER_COMMAND_TOPICS.radio, { tx: false });
+    await send(BUNKER_COMMAND_TOPICS.filter, { sealed: false });
+    await send(BUNKER_COMMAND_TOPICS.lights, { on: false });
+    expect(state(BUNKER_DEVICE_KEYS.filter)).toMatchObject({ sealed: false, overpressure: 8, tempC: 19.4 });
+    expect(state(BUNKER_DEVICE_KEYS.radio)).toMatchObject({ tx: false, lastTx: transmission });
+    expect(state(BUNKER_DEVICE_KEYS.lights)).toMatchObject({ on: false, brightness: 0 });
+    expect(state(BUNKER_DEVICE_KEYS.power).loadW).toBe(890);
   });
 
   it("measures the water and leaves the counted stores as counted stores", () => {

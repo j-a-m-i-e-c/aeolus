@@ -34,4 +34,44 @@ describe("underground-mining simulator scenario",()=>{
   it("models a temporary personnel tag dropout without changing headcount",async()=>{vi.useFakeTimers();const {fire,last}=setup();await fire(UNDERGROUND_MINING_STIMULUS.tagDropout);expect(last(UNDERGROUND_MINING_STATE_TOPICS.personnel)).toMatchObject({underground:14,unaccounted:1});await vi.advanceTimersByTimeAsync(2700);expect(last(UNDERGROUND_MINING_STATE_TOPICS.personnel)).toMatchObject({underground:14,unaccounted:0});});
 
   it("models heavy inflow and a real pump-driven sump recovery",async()=>{vi.useFakeTimers();const {registry,fire,last,command}=setup();await fire(UNDERGROUND_MINING_STIMULUS.heavyInflow);await vi.advanceTimersByTimeAsync(700);expect(last(UNDERGROUND_MINING_STATE_TOPICS.sump)).toMatchObject({levelM:4.4,status:"high"});const pump=registry.get(UNDERGROUND_MINING_DEVICE_KEYS.sumpPump)!;await pump.model.onCommand!(command(UNDERGROUND_MINING_COMMAND_TOPICS.sumpPump,{on:true}));expect(last(UNDERGROUND_MINING_STATE_TOPICS.sumpPump)).toMatchObject({on:true,flowLps:55});await vi.advanceTimersByTimeAsync(2300);expect(last(UNDERGROUND_MINING_STATE_TOPICS.sump)).toMatchObject({levelM:1.3,status:"low"});});
+
+  it("cancels an interrupted muster and stops a draining pump without changing the gas countdown", async () => {
+    vi.useFakeTimers();
+    const { registry, command, fire, last } = setup();
+    const topics = UNDERGROUND_MINING_STATE_TOPICS;
+    const send = (key: keyof typeof UNDERGROUND_MINING_COMMAND_TOPICS, params: Record<string, unknown>) => {
+      const topic = UNDERGROUND_MINING_COMMAND_TOPICS[key];
+      return registry.getByCommandTopic(topic)!.model.onCommand!(command(topic, params));
+    };
+    await fire(UNDERGROUND_MINING_STIMULUS.gasRise);
+    await send("ventilation", { mode: "boost" });
+    await send("muster", { active: true });
+    await send("sumpPump", { on: true });
+    vi.advanceTimersByTime(700);
+    expect(last(topics.personnel)).toMatchObject({ refuge: 4, musterState: "mustering" });
+    expect(last(topics.sump)).toMatchObject({ levelM: 1.3, dischargeLps: 55 });
+    expect(last(topics.gasD7)).toMatchObject({ ch4: 0.82 });
+    await send("muster", { active: false });
+    await send("sumpPump", { on: false });
+    vi.advanceTimersByTime(3000);
+    expect(last(topics.muster)).toMatchObject({ active: false, alarm: false });
+    expect(last(topics.personnel)).toMatchObject({ refuge: 0, underground: 14, musterState: "normal" });
+    expect(last(topics.sump)).toMatchObject({ status: "normal", dischargeLps: 0 });
+    expect(last(topics.gasD7)).toMatchObject({ ch4: 0.36 });
+    await send("ventilation", { mode: "auto" });
+    expect(last(topics.ventilation)).toMatchObject({ mode: "auto", airflow: 258 });
+  });
+
+  it("clears all pending domain updates on mine reset", async () => {
+    vi.useFakeTimers();
+    const { fire, last } = setup();
+    await fire(UNDERGROUND_MINING_STIMULUS.gasRise);
+    await fire(UNDERGROUND_MINING_STIMULUS.tagDropout);
+    await fire(UNDERGROUND_MINING_STIMULUS.heavyInflow);
+    await fire(UNDERGROUND_MINING_STIMULUS.reset);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(last(UNDERGROUND_MINING_STATE_TOPICS.sump)).toMatchObject({ levelM: 1.8, status: "normal" });
+    expect(last(UNDERGROUND_MINING_STATE_TOPICS.personnel)).toMatchObject({ unaccounted: 0 });
+    expect(last(UNDERGROUND_MINING_STATE_TOPICS.gasD7)).toMatchObject({ ch4: 0.42, co: 16 });
+  });
 });

@@ -166,6 +166,20 @@ describe("wildlife simulator scenario", () => {
     expect(fled.species).toBe("red-fox");
   });
 
+  it("uses the default pulse when a cat is detected and stops the fan at 4.2 seconds", async () => {
+    const { fire, state, sendDeterrent } = setup(500);
+    await fire(WILDLIFE_STIMULUS.cat);
+    expect(state(WILDLIFE_DEVICE_KEYS.detection)).toMatchObject({ category: "predator", species: "feral-cat" });
+    await sendDeterrent({ active: true });
+    vi.advanceTimersByTime(4199);
+    expect(state(WILDLIFE_DEVICE_KEYS.deterrent)).toMatchObject({ active: true, target: "predator", measuredRpm: 2400 });
+    expect(state(WILDLIFE_DEVICE_KEYS.detection).movement).toBe("fleeing");
+    vi.advanceTimersByTime(1);
+    expect(state(WILDLIFE_DEVICE_KEYS.deterrent)).toMatchObject({ active: false, commandRpm: 0 });
+    vi.advanceTimersByTime(900);
+    expect(state(WILDLIFE_DEVICE_KEYS.deterrent).measuredRpm).toBe(0);
+  });
+
   it("leaves a native animal alone when the deterrent fires", async () => {
     const { fire, state, sendDeterrent } = setup();
     await fire(WILDLIFE_STIMULUS.native);

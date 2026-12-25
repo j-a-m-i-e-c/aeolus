@@ -38,4 +38,47 @@ describe("stage show simulator", () => {
     });
     expect(result.accepted).toBe(false);
   });
+
+  it.each([
+    ["pyro", { pyroArmed: false }, /pyro/],
+    ["pyro", { exclusionZoneClear: false }, /pyro/],
+    ["rain", { waterFxReady: false }, /water/],
+    ["haze", { fxLoopHealthy: false }, /loop/],
+  ] as const)("inhibits %s on %j until safety reset", async (effect, fault, reason) => {
+    const { devices, command, fire } = bindSimulatorScenario(createStageShowScenario());
+    const safety = devices.getController(STAGE_SHOW_DEVICE_KEYS.safety)!;
+    const fx = devices.getController(STAGE_SHOW_DEVICE_KEYS.fx)!;
+    const start = () => command(STAGE_SHOW_DEVICE_KEYS.fx, STAGE_SHOW_COMMAND_TOPICS.fx, { active: true, effect });
+    const initial = fx.read();
+    safety.update(fault);
+    expect(await start()).toMatchObject({ accepted: false, error: expect.stringMatching(reason) });
+    expect(fx.read()).toEqual(initial);
+    expect(vi.getTimerCount()).toBe(0);
+    await fire(STAGE_SHOW_STIMULUS.resetSafety);
+    expect(await start()).toMatchObject({ accepted: true });
+    expect(fx.read()).toMatchObject({ active: true, effect });
+  });
+
+  it("bounds a blackout transition and cancels pending cues and effects on reset", async () => {
+    const { devices, command, fire } = bindSimulatorScenario(createStageShowScenario());
+    const dmx = devices.getController(STAGE_SHOW_DEVICE_KEYS.dmx)!;
+    const fx = devices.getController(STAGE_SHOW_DEVICE_KEYS.fx)!;
+    const defaults = { dmx: dmx.read(), fx: fx.read() };
+    await command(STAGE_SHOW_DEVICE_KEYS.dmx, STAGE_SHOW_COMMAND_TOPICS.dmx, {
+      scene: "blackout", master: 0, transitionMs: 10,
+    });
+    vi.advanceTimersByTime(149);
+    expect(dmx.read()).toMatchObject({ scene: "blackout", on: false, master: 0, transitioning: true });
+    vi.advanceTimersByTime(1);
+    expect(dmx.read()).toMatchObject({ transitioning: false, fromScene: "blackout" });
+    await command(STAGE_SHOW_DEVICE_KEYS.dmx, STAGE_SHOW_COMMAND_TOPICS.dmx, { transitionMs: 0 });
+    expect(dmx.read()).toMatchObject({ scene: "wash", master: 72, transitionMs: 900 });
+    await command(STAGE_SHOW_DEVICE_KEYS.fx, STAGE_SHOW_COMMAND_TOPICS.fx, { active: true });
+    expect(fx.read()).toMatchObject({ active: true, effect: "haze", haze: 55 });
+    await command(STAGE_SHOW_DEVICE_KEYS.fx, STAGE_SHOW_COMMAND_TOPICS.fx, { active: false });
+    expect(fx.read()).toMatchObject({ active: false, effect: "none" });
+    await fire(STAGE_SHOW_STIMULUS.reset);
+    expect(vi.getTimerCount()).toBe(0);
+    expect({ dmx: dmx.read(), fx: fx.read() }).toEqual(defaults);
+  });
 });

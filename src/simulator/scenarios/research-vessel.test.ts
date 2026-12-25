@@ -68,6 +68,23 @@ describe("research-vessel simulator scenario", () => {
     expect(winchState().on).toBe(false);
   });
 
+  it("uses the default cast and dive depths, then recovers both instruments without target overrides", async () => {
+    const { send, state, winchState, sondeState } = setup(400);
+    const topic = RESEARCH_VESSEL_COMMAND_TOPICS;
+    await send(topic.ctdWinch, { mode: "deploy" });
+    await send(topic.rovVehicle, { mode: "dive" });
+    vi.advanceTimersByTime(12000);
+    expect(sondeState().depth).toBe(420);
+    expect(state(RESEARCH_VESSEL_DEVICE_KEYS.rovTelemetry).depth).toBe(355);
+    await send(topic.ctdWinch, { mode: "recover" });
+    await send(topic.rovVehicle, { mode: "recover" });
+    vi.advanceTimersByTime(12000);
+    await send(topic.ctdWinch, { mode: "hold" });
+    expect(winchState()).toMatchObject({ mode: "on-deck", tension: 220 });
+    expect(sondeState().depth).toBe(3);
+    expect(state(RESEARCH_VESSEL_DEVICE_KEYS.rovTelemetry)).toMatchObject({ mode: "at-surface", depth: 60 });
+  });
+
   it("takes longer to reach a deeper target, because the wire has one speed", async () => {
     const shallow = setup(400);
     await shallow.send(RESEARCH_VESSEL_COMMAND_TOPICS.ctdWinch, { mode: "deploy", targetDepth: 60 });
@@ -310,6 +327,17 @@ describe("research-vessel simulator scenario", () => {
   it("rejects an unknown ROV mode rather than guessing", async () => {
     const { send } = setup();
     expect(await send(RESEARCH_VESSEL_COMMAND_TOPICS.rovVehicle, { mode: "wander" })).toMatchObject({ accepted: false });
+  });
+
+  it("ignores an ocean front while no seawater is flowing", async () => {
+    const { send, state, fire } = setup(2000);
+    await send(RESEARCH_VESSEL_COMMAND_TOPICS.tsgPump, { on: false });
+    vi.advanceTimersByTime(120);
+    const stopped = state(RESEARCH_VESSEL_DEVICE_KEYS.tsg);
+    expect(stopped.flow).toBe(0);
+    await fire(RESEARCH_VESSEL_STIMULUS.oceanFront);
+    vi.advanceTimersByTime(2000);
+    expect(state(RESEARCH_VESSEL_DEVICE_KEYS.tsg)).toEqual(stopped);
   });
 
   it("gives underway science a real pump and hydrographic-front progression", async () => {

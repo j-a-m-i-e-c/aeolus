@@ -136,6 +136,7 @@ describe("SimulatorMqttClient", () => {
     const correlationData = Buffer.from("corr-1", "utf8");
     client.publish("aeolus/acks/pump", JSON.stringify({ correlationId: "corr-1", success: true }), {
       qos: 1,
+      messageExpiryInterval: 30,
       correlationData,
       responseTopic: "aeolus/acks/pump",
     });
@@ -144,9 +145,9 @@ describe("SimulatorMqttClient", () => {
     const sent = clients[0].published[0];
     expect(sent.topic).toBe("aeolus/acks/pump");
     expect(sent.opts.qos).toBe(1);
-    const properties = sent.opts.properties as { correlationData?: Buffer; responseTopic?: string };
-    expect(properties.correlationData).toEqual(correlationData);
-    expect(properties.responseTopic).toBe("aeolus/acks/pump");
+    expect(sent.opts.properties).toEqual({
+      correlationData, responseTopic: "aeolus/acks/pump", messageExpiryInterval: 30,
+    });
   });
 
   it("throws when publishing while disconnected", () => {
@@ -215,6 +216,37 @@ describe("SimulatorMqttClient", () => {
 
     expect(client.isConnected()).toBe(true);
     expect(clients[1].subscribed).toContain("sensor/reference-water/source-tank");
+  });
+
+  it("backs off after two refused connections and resets the delay once connected", async () => {
+    vi.useFakeTimers();
+    const { connectFn, clients } = fakeConnectFactory();
+    const client = new SimulatorMqttClient({
+      brokerUrl: "mqtt://localhost:1883", clientId: "sim",
+      baseRetryDelayMs: 100, maxBackoffMs: 1000, logger: stubLogger(), connectFn,
+    });
+    const topic = "switch/pump/set";
+    await client.subscribe(topic);
+    const started = client.connect();
+    clients[0].emit("error", new Error("broker unavailable"));
+    await started;
+    expect(clients[0].ended).toBe(true);
+    await vi.advanceTimersByTimeAsync(100);
+    clients[1].emit("error", new Error("still unavailable"));
+    await vi.advanceTimersByTimeAsync(199);
+    expect(clients).toHaveLength(2);
+    expect(clients[1].ended).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    clients[2].emit("connect");
+    expect(clients[2].subscribed).toEqual([topic]);
+    clients[2].emit("close");
+    clients[2].emit("close");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(clients).toHaveLength(4);
+    clients[3].emit("connect");
+    expect(clients[3].subscribed).toEqual([topic]);
+    await client.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("does not reconnect after an intentional disconnect", async () => {
