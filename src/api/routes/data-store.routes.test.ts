@@ -8,6 +8,7 @@ import {
   MAX_RECORD_QUERY_LIMIT,
 } from "./data-store.routes.js";
 import { errorHandler } from "../middleware/error-handler.js";
+import { HistoryMeasurementUnavailable } from "../../data-store/history-measurement.js";
 import type { DataStore } from "../../data-store/data-store.js";
 import type { PermissionResolver } from "../../auth/permission-resolver.js";
 import type { CollectionOwnershipStore } from "../../auth/collection-ownership-store.js";
@@ -111,6 +112,7 @@ function createMockDataStore(): Record<string, any> {
       maxCollections: 50,
     }),
     updateConfig: vi.fn(),
+    measureHistory: vi.fn(),
     getStats: vi.fn().mockReturnValue({
       totalRecords: 0,
       totalCollections: 0,
@@ -535,6 +537,71 @@ describe("data-store.routes", () => {
       const body = res.body as any;
       expect(body).toHaveProperty("totalRecords");
       expect(body).toHaveProperty("totalCollections");
+      expect(mockDataStore.measureHistory).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("GET /api/data-store/stats/history-json", () => {
+    const path = "/api/data-store/stats/history-json";
+    const result = { rows: 1, asOf: 42, payloadBytes: 4, tagBytes: 2 };
+
+    it("only measures on GET, clears failures and never caches a completed scan", async () => {
+      await request(app, "HEAD", path);
+      expect(mockDataStore.measureHistory).not.toHaveBeenCalled();
+      mockDataStore.measureHistory.mockRejectedValueOnce(new HistoryMeasurementUnavailable("Unavailable"))
+        .mockRejectedValueOnce(new Error("Reader failed"))
+        .mockResolvedValueOnce(result).mockResolvedValueOnce({ ...result, rows: 3 });
+      expect((await request(app, "GET", path)).status).toBe(503);
+      expect((await request(app, "GET", path)).status).toBe(500);
+      expect((await request(app, "GET", path)).body).toEqual(result);
+      expect((await request(app, "GET", path)).body).toMatchObject({ rows: 3 });
+    });
+
+    it.each(["finish", "disconnect", "shutdown"])("shares one scan until %s", async reason => {
+      const shutdown = new AbortController();
+      const measuring = express();
+      const clients: express.Response[] = [];
+      measuring.use(setAdminUser);
+      measuring.use((req, res, next) => { clients.push(res); next(); });
+      measuring.use("/api/data-store", createDataStoreRoutes(
+        mockDataStore as unknown as DataStore, stubResolver, stubOwnership, shutdown.signal,
+      ));
+      let finish!: () => void;
+      mockDataStore.measureHistory.mockImplementationOnce((signal: AbortSignal) => new Promise((resolve, reject) => {
+        finish = () => resolve(result);
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }));
+      const server = measuring.listen(0, "127.0.0.1");
+      try {
+        await new Promise<void>(resolve => server.once("listening", resolve));
+        const address = server.address();
+        if (!address || typeof address === "string") throw Error("No test port");
+        const url = `http://127.0.0.1:${address.port}${path}`;
+        const first = new AbortController();
+        const second = new AbortController();
+        const a = fetch(url, { signal: first.signal });
+        await vi.waitFor(() => expect(clients).toHaveLength(1));
+        const b = fetch(url, { signal: second.signal });
+        await vi.waitFor(() => expect(clients).toHaveLength(2));
+        expect(mockDataStore.measureHistory).toHaveBeenCalledTimes(1);
+        const scan = mockDataStore.measureHistory.mock.calls[0][0] as AbortSignal;
+        first.abort();
+        await expect(a).rejects.toThrow();
+        await vi.waitFor(() => expect(clients[0].destroyed).toBe(true));
+        expect(scan.aborted).toBe(false);
+        if (reason === "finish") {
+          finish();
+          expect(await (await b).json()).toEqual(result);
+        } else {
+          if (reason === "disconnect") second.abort();
+          else shutdown.abort();
+          await expect(b).rejects.toThrow();
+          await vi.waitFor(() => expect(scan.aborted).toBe(true));
+        }
+      } finally {
+        server.close();
+        server.closeAllConnections();
+      }
     });
   });
 

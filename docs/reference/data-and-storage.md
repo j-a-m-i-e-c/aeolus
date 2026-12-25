@@ -300,7 +300,17 @@ Historical Collections are disabled until configured, because history accumulate
 bound and a constrained edge device has to be told how much of it to keep. Shared State is
 unaffected by this setting.
 
-It supports:
+The history budget counts 200 bytes per record. Administrators can select
+**Data → Storage Settings → Measure stored JSON** to see the actual UTF-8
+bytes in payloads and tags at a particular time. This read leaves the budget
+and eviction rules unchanged. It excludes Shared State, indexes and other
+database overhead. Check disk usage separately.
+
+The scan reads all collections in batches and allows writes to continue.
+A long snapshot can delay reclamation of SQLite journal space. Cancel the
+measurement or leave Storage Settings to release your request.
+
+The Data Store supports the following safeguards.
 
 - global size limits;
 - per-collection capacity;

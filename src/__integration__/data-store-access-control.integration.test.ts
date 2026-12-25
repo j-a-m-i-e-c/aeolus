@@ -103,6 +103,7 @@ describe("Data Store access control (integration)", () => {
       ["get", "/api/data-store/config"],
       ["put", "/api/data-store/config", { maxStorageMb: 50 }],
       ["get", "/api/data-store/stats"],
+      ["get", "/api/data-store/stats/history-json"],
       ["post", "/api/data-store/enable", {}],
       ["post", "/api/data-store/disable"],
     ];
@@ -111,6 +112,19 @@ describe("Data Store access control (integration)", () => {
       const req = (request(app) as any)[method](path).set("Authorization", `Bearer ${userToken()}`);
       const res = body !== undefined ? await req.send(body) : await req;
       expect(res.status).toBe(403);
+    });
+
+    it("returns just the measured totals to an administrator across all collections", async () => {
+      const admin = request.agent(app).set("Authorization", `Bearer ${adminToken()}`);
+      const payload = { temperature: "22 °C" };
+      for (const name of ["temps", "secret"]) {
+        await admin.post(`/api/data-store/collections/${name}/records`).send({ payload }).expect(201);
+      }
+      const res = await admin.get("/api/data-store/stats/history-json").expect(200);
+      expect(res.headers["cache-control"]).toBe("no-store");
+      expect(res.body).toEqual({
+        asOf: expect.any(Number), rows: 2, payloadBytes: 2 * Buffer.byteLength(JSON.stringify(payload)), tagBytes: 4,
+      });
     });
 
     it("allows an admin to write a record and manage buckets", async () => {

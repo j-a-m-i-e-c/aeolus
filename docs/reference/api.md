@@ -280,9 +280,17 @@ names, 5,000 total entries, or a name containing `/`, `+` or `#`. See
 | `GET`, `POST` | `/api/data-store/collections/:name/records` | Query or write records |
 | `GET` | `/api/data-store/collections/:name/export` | Export a collection |
 | `GET`, `PUT` | `/api/data-store/config` | Read or update configuration |
-| `GET` | `/api/data-store/stats` | Usage statistics |
+| `GET` | `/api/data-store/stats` | Usage statistics and the estimated history budget |
+| `GET` | `/api/data-store/stats/history-json` | Measure stored history JSON on request (administrator only) |
 | `POST` | `/api/data-store/enable` | Enable and configure historical Collections |
 | `POST` | `/api/data-store/disable` | Disable historical Collections |
+
+`GET /api/data-store/stats/history-json` returns `asOf` (Unix milliseconds at
+snapshot start), `rows`, `payloadBytes` and `tagBytes`. The byte counts cover the
+UTF-8 JSON in all historical records, including retained data while recording
+is disabled. Concurrent requests share a snapshot. The server discards the
+result after the scan and stops if all clients disconnect. A file database
+without WAL or UTF-8 returns HTTP 503. See [storage limits](data-and-storage.md#retention-and-safeguards).
 
 For an administrator, `GET /api/data-store/config` includes a positive integer
 `revision`, even before setup. Each row from `GET /api/data-store/collections`
