@@ -35,6 +35,33 @@ describe("underground-mining simulator scenario",()=>{
 
   it("models heavy inflow and a real pump-driven sump recovery",async()=>{vi.useFakeTimers();const {registry,fire,last,command}=setup();await fire(UNDERGROUND_MINING_STIMULUS.heavyInflow);await vi.advanceTimersByTimeAsync(700);expect(last(UNDERGROUND_MINING_STATE_TOPICS.sump)).toMatchObject({levelM:4.4,status:"high"});const pump=registry.get(UNDERGROUND_MINING_DEVICE_KEYS.sumpPump)!;await pump.model.onCommand!(command(UNDERGROUND_MINING_COMMAND_TOPICS.sumpPump,{on:true}));expect(last(UNDERGROUND_MINING_STATE_TOPICS.sumpPump)).toMatchObject({on:true,flowLps:55});await vi.advanceTimersByTimeAsync(2300);expect(last(UNDERGROUND_MINING_STATE_TOPICS.sump)).toMatchObject({levelM:1.3,status:"low"});});
 
+  it("ignores duplicate tag loss and restores the original count on schedule", async () => {
+    vi.useFakeTimers();
+    const { fire, last } = setup();
+    const people = () => last(UNDERGROUND_MINING_STATE_TOPICS.personnel);
+    await fire(UNDERGROUND_MINING_STIMULUS.tagDropout);
+    vi.advanceTimersByTime(1300);
+    await fire(UNDERGROUND_MINING_STIMULUS.tagDropout);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(1299);
+    expect(people()).toMatchObject({ underground: 14, unaccounted: 1 });
+    vi.advanceTimersByTime(1);
+    expect(people()).toMatchObject({ underground: 14, unaccounted: 0 });
+  });
+
+  it("boosts ventilation without manufacturing a purge event when methane is already low", async () => {
+    vi.useFakeTimers();
+    const { registry, command, last } = setup();
+    const gas = registry.getController(UNDERGROUND_MINING_DEVICE_KEYS.gasD7)!;
+    const initial = gas.read();
+    const fan = registry.get(UNDERGROUND_MINING_DEVICE_KEYS.ventilation)!.model;
+    await fan.onCommand!(command(UNDERGROUND_MINING_COMMAND_TOPICS.ventilation, { mode: "boost" }));
+    expect(last(UNDERGROUND_MINING_STATE_TOPICS.ventilation)).toMatchObject({ mode: "boost", airflow: 330 });
+    vi.advanceTimersByTime(3000);
+    expect(gas.read()).toEqual(initial);
+    expect(last(UNDERGROUND_MINING_STATE_TOPICS.gasD7)).toBeUndefined();
+  });
+
   it("cancels an interrupted muster and stops a draining pump without changing the gas countdown", async () => {
     vi.useFakeTimers();
     const { registry, command, fire, last } = setup();

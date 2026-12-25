@@ -137,6 +137,60 @@ describe("agriculture simulator scenario", () => {
     expect(last(AGRICULTURE_STATE_TOPICS.dam)).toMatchObject({ litres: 47450 });
   });
 
+  it("does not count idle stops or an empty dam as transferred water", async () => {
+    const { registry, command, last } = setup();
+    const keys = AGRICULTURE_DEVICE_KEYS;
+    const send = (on: boolean) => registry.get(keys.pump)!.model.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.pump, { on }));
+    const initialHeader = registry.getController(keys.header)!.read();
+    registry.getController(keys.dam)!.update({ value: 0, litres: 0 });
+    await send(false);
+    expect(last(AGRICULTURE_STATE_TOPICS.flow)).toMatchObject({
+      batchActive: false, batchTargetLitres: 0, batchTransferredLitres: 0,
+    });
+    await send(true);
+    vi.advanceTimersByTime(5000);
+    expect(registry.getController(keys.header)!.read()).toEqual(initialHeader);
+    expect(registry.getController(keys.flow)!.read()).toMatchObject({
+      batchActive: false, litresPerMinute: 0, totalLitres: 18420, batchTransferredLitres: 0,
+    });
+  });
+
+  it("caps a new totalizer's first batch at the water remaining in the dam", async () => {
+    const { registry, command, last } = setup();
+    const keys = AGRICULTURE_DEVICE_KEYS;
+    registry.getController(keys.dam)!.update({ value: 0.5, litres: 300 });
+    registry.getController(keys.header)!.update({ value: 0, litres: 0 });
+    registry.getController(keys.flow)!.update({ totalLitres: 0 });
+    await registry.get(keys.pump)!.model.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.pump, { on: true, litres: 500 }));
+    expect(last(AGRICULTURE_STATE_TOPICS.flow)).toMatchObject({ batchActive: true, batchTargetLitres: 300 });
+
+    vi.advanceTimersByTime(5000);
+    expect(last(AGRICULTURE_STATE_TOPICS.dam)).toMatchObject({ litres: 0, value: 0 });
+    expect(last(AGRICULTURE_STATE_TOPICS.header)).toMatchObject({ litres: 300, value: 6 });
+    expect(last(AGRICULTURE_STATE_TOPICS.flow)).toMatchObject({
+      totalLitres: 300, batchTransferredLitres: 300, batchActive: false,
+    });
+  });
+
+  it("uses each zone's default fill level and cannot fill from an empty header", async () => {
+    const { registry, command, last } = setup();
+    const keys = AGRICULTURE_DEVICE_KEYS;
+    const fill = (zone: "houseFill" | "shedFill") => registry.get(keys[zone])!.model.onCommand!(
+      command(AGRICULTURE_COMMAND_TOPICS[zone], { on: true }),
+    );
+    await fill("houseFill");
+    await fill("shedFill");
+    expect(last(AGRICULTURE_STATE_TOPICS.house)).toMatchObject({ value: 75, litres: 3000 });
+    expect(last(AGRICULTURE_STATE_TOPICS.shed)).toMatchObject({ value: 80, litres: 6400 });
+    expect(last(AGRICULTURE_STATE_TOPICS.header)).toMatchObject({ litres: 2170 });
+
+    registry.getController(keys.header)!.update({ value: 0, litres: 0 });
+    registry.getController(keys.house)!.update({ value: 0, litres: 0 });
+    await fill("houseFill");
+    expect(registry.getController(keys.house)!.read()).toMatchObject({ value: 0, litres: 0 });
+    expect(registry.getController(keys.header)!.read()).toMatchObject({ value: 0, litres: 0 });
+  });
+
   it("retains the header reserve even if a downstream fill is requested again", async () => {
     const { registry, command, last } = setup();
     const fill = registry.get(AGRICULTURE_DEVICE_KEYS.shedFill)!.model;
@@ -164,6 +218,22 @@ describe("agriculture simulator scenario", () => {
     await shedFill.model.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.shedFill, { on: true, targetPct: 75 }));
     expect(last(AGRICULTURE_STATE_TOPICS.shed)).toMatchObject({ value: 75, litres: 6000 });
     expect(last(AGRICULTURE_STATE_TOPICS.header)).toMatchObject({ value: 21, litres: 1050 });
+  });
+
+  it("rotates back to A and never invents strays on a precautionary recall", async () => {
+    const { registry, command, fire, published, last } = setup();
+    await fire(AGRICULTURE_STIMULUS.moveHerd);
+    expect(last(AGRICULTURE_STATE_TOPICS.collars)).toMatchObject({ paddock: "B" });
+    await fire(AGRICULTURE_STIMULUS.moveHerd);
+    const recall = registry.get(AGRICULTURE_DEVICE_KEYS.recall)!.model;
+    await recall.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.recall, { active: true }));
+    vi.advanceTimersByTime(8000);
+    const collars = published.filter((message) => message.topic === AGRICULTURE_STATE_TOPICS.collars);
+    for (const reading of collars) {
+      expect(JSON.parse(reading.payload)).toMatchObject({ strays: 0, breachSector: null, strayPositions: [] });
+    }
+    expect(last(AGRICULTURE_STATE_TOPICS.collars)).toMatchObject({ paddock: "A", movement: "grazing" });
+    expect(last(AGRICULTURE_STATE_TOPICS.dogs)).toMatchObject({ working: false, deployed: 0 });
   });
 
   it("recall changes collar telemetry instead of letting the automation fake containment", async () => {
@@ -528,6 +598,27 @@ describe("agriculture trough visits", () => {
     await vi.advanceTimersByTimeAsync(9000);
     return (helpers.last(AGRICULTURE_STATE_TOPICS.troughs)!.lowIds as string[]).slice().sort();
   }
+
+  it("primes a drained trough before the first herd visit without recording drinking", async () => {
+    const helpers = setup();
+    const { registry, command, last } = helpers;
+    const troughs = registry.getController(AGRICULTURE_DEVICE_KEYS.troughs)!;
+    const [, ...otherLevels] = troughs.read().levels as number[];
+    troughs.update({ levels: [0, ...otherLevels], lowIds: ["T1"], consumptionTodayLitres: 0 });
+    const manifold = registry.get(AGRICULTURE_DEVICE_KEYS.troughRefill)!.model;
+    await manifold.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.troughRefill, { active: true, targets: ["T1"] }));
+    expect(last(AGRICULTURE_STATE_TOPICS.troughs)).toMatchObject({ refillTargets: ["T1"], refilling: 1 });
+    vi.advanceTimersByTime(6000);
+    expect(last(AGRICULTURE_STATE_TOPICS.troughs)).toMatchObject({
+      phase: "idle", visit: 0, levels: [78, ...otherLevels], consumptionTodayLitres: 0, lastDrinkLitres: 0,
+    });
+
+    await visit(helpers);
+    const after = last(AGRICULTURE_STATE_TOPICS.troughs)!;
+    expect(after.visit).toBe(1);
+    expect(after.lastDrinkLitres).toBeGreaterThan(0);
+    expect(after.consumptionTodayLitres).toBe(after.lastDrinkLitres);
+  });
 
   it("uses the current low troughs when targets are omitted and leaves a full paddock alone", async () => {
     const helpers = setup();

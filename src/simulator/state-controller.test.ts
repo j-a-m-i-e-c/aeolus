@@ -107,6 +107,7 @@ describe("DeviceStateController", () => {
     expect(published).toHaveLength(0);
 
     controller.update({ level: 8 });
+    controller.publish({ force: true });
     expect(published).toHaveLength(0);
   });
 });
@@ -405,11 +406,15 @@ describe("DeviceStateController transitions", () => {
     const running = controller.transition({
       durationMs: 5000,
       steps: 10,
-      frame: (progress) => ({ level: progress * 100 }),
+      frame: (progress, index) => {
+        if (index === 1) return { on: true };
+        if (index % 2 === 1) return undefined;
+        return { level: progress * 100 };
+      },
     });
 
     expect(running.settled).toBe(true);
-    expect(controller.read().level).toBe(100);
+    expect(controller.read()).toEqual({ on: true, level: 100 });
     expect(published).toHaveLength(1);
     expect(levels(published)).toEqual([100]);
   });

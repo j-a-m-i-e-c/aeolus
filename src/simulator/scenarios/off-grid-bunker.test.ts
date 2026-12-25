@@ -372,6 +372,34 @@ describe("bunker simulator", () => {
     });
   });
 
+  it("counts inbound radio contacts without transmitting and clears the signal after 3.5 seconds", async () => {
+    const { state, fire } = setup();
+    const receiver = () => state(BUNKER_DEVICE_KEYS.radioRx);
+    const start = Date.now();
+    await fire(BUNKER_STIMULUS.radioRx);
+    expect(receiver()).toMatchObject({ signal: "weak", contactsToday: 4, ts: start, message: expect.stringContaining("respond") });
+    expect(state(BUNKER_DEVICE_KEYS.radio)).toMatchObject({ tx: false, lastTx: "none" });
+    vi.advanceTimersByTime(3499);
+    expect(receiver().signal).toBe("weak");
+    vi.advanceTimersByTime(1);
+    expect(receiver()).toMatchObject({ signal: "quiet", contactsToday: 4 });
+    await fire(BUNKER_STIMULUS.radioRx);
+    expect(receiver()).toMatchObject({ signal: "weak", contactsToday: 5, ts: start + 3500 });
+  });
+
+  it("dims an already lit perimeter in steps when power is switched off", async () => {
+    const { state, send } = setup(500);
+    const lamp = () => state(BUNKER_DEVICE_KEYS.lights);
+    await send(BUNKER_COMMAND_TOPICS.lights, { on: true });
+    vi.advanceTimersByTime(700);
+    expect(lamp().brightness).toBe(100);
+    await send(BUNKER_COMMAND_TOPICS.lights, { on: false });
+    vi.advanceTimersByTime(300);
+    expect(lamp()).toMatchObject({ on: false, brightness: 57 });
+    vi.advanceTimersByTime(400);
+    expect(lamp().brightness).toBe(0);
+  });
+
   it("radio transmission is bounded", async () => {
     const { send, state } = setup();
     await send(BUNKER_COMMAND_TOPICS.radio, { tx: true });

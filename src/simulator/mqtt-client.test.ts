@@ -59,6 +59,50 @@ describe("computeRetryDelay", () => {
 });
 
 describe("SimulatorMqttClient", () => {
+  it("does not retry an outstanding connection that fails during shutdown", async () => {
+    vi.useFakeTimers();
+    const { connectFn, clients } = fakeConnectFactory();
+    const client = new SimulatorMqttClient({
+      brokerUrl: "mqtt://localhost:1883", clientId: "test", baseRetryDelayMs: 100,
+      maxBackoffMs: 500, logger: stubLogger(), connectFn,
+    });
+    const pending = client.connect();
+    await client.disconnect();
+    clients[0].emit("error", new Error("connection cancelled"));
+    await pending;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(client.getState()).toBe("disconnected");
+    expect(clients).toHaveLength(1);
+    expect(clients[0].ended).toBe(true);
+  });
+
+  it("reports broker callback failures with their topics and restores failed subscriptions on reconnect", async () => {
+    vi.useFakeTimers();
+    const { connectFn, clients } = fakeConnectFactory();
+    const logger = stubLogger();
+    const errors = vi.spyOn(logger, "error");
+    const client = new SimulatorMqttClient({
+      brokerUrl: "mqtt://localhost:1883", clientId: "test", baseRetryDelayMs: 100,
+      maxBackoffMs: 500, logger, connectFn,
+    });
+    const pending = client.connect();
+    clients[0].emit("connect");
+    await pending;
+    vi.spyOn(clients[0], "subscribe").mockImplementationOnce((_topic, cb) => cb(new Error("denied")));
+    vi.spyOn(clients[0], "publish").mockImplementationOnce((_topic, _data, _opts, cb) => cb(new Error("offline")));
+    await client.subscribe("pump/command");
+    client.publish("pump/state", "off");
+    expect(errors).toHaveBeenCalledWith({ topic: "pump/command", error: "denied" }, expect.any(String));
+    expect(errors).toHaveBeenCalledWith({ topic: "pump/state", error: "offline" }, expect.any(String));
+
+    clients[0].emit("close");
+    await vi.advanceTimersByTimeAsync(100);
+    clients[1].emit("connect");
+    expect(clients[1].subscribed).toEqual(["pump/command"]);
+    expect(clients[1].published).toHaveLength(0);
+    await client.disconnect();
+  });
+
   it("resolves connect and reports connected once the broker acknowledges", async () => {
     const { connectFn, clients } = fakeConnectFactory();
     const client = new SimulatorMqttClient({

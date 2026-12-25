@@ -49,6 +49,9 @@ describe("FaultController", () => {
     const second = fc.consume("dev");
     expect(second.ackDelayMs).toBe(1000);
     expect(second.stateDelayMs).toBe(200);
+
+    fc.arm("dev", { ackDelayMs: 0, stateDelayMs: -20 });
+    expect(fc.consume("dev")).toMatchObject({ ackDelayMs: 0, stateDelayMs: 0 });
   });
 
   it("clears faults for a device", () => {
