@@ -335,9 +335,13 @@ describe("handleDelay", () => {
 
   it("delays for specified duration", async () => {
     const action: ActionDescriptor = { type: "delay", target: "", params: { duration: 100 } };
-    const promise = handleDelay(action, "rule-d1", deps);
-    vi.advanceTimersByTime(100);
-    await promise;
+    const finished = vi.fn();
+    const completion = Promise.resolve(handleDelay(action, "rule-d1", deps)).then(finished);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(finished).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(finished).toHaveBeenCalledOnce();
+    await completion;
   });
 
   it("treats zero duration as no-op and logs warning", async () => {

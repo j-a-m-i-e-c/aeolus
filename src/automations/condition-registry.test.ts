@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { ConditionRegistry, type ConditionFactory } from "./condition-registry.js";
+import { ConditionRegistry, createBuiltinConditionRegistry, type ConditionFactory } from "./condition-registry.js";
 import type { EventContext } from "../core/types.js";
 
 describe("ConditionRegistry", () => {
@@ -11,13 +11,11 @@ describe("ConditionRegistry", () => {
 
   describe("registerCondition / buildCondition", () => {
     it("registers a condition factory and builds a predicate from it", () => {
-      const factory: ConditionFactory = (value) => (context) =>
-        Number(context.state.value) > Number(value);
+      const factory: ConditionFactory = (expected) => (context) => context.state.mode === expected;
+      registry.registerCondition("mode", factory);
 
-      registry.registerCondition("value_above", factory);
-
-      const predicate = registry.buildCondition("value_above", "25");
-      expect(predicate).toBeDefined();
+      const predicate = registry.buildCondition("mode", "dry");
+      expect(predicate!({ topic: "soil", deviceId: "probe", state: { mode: "dry" }, timestamp: 1 })).toBe(true);
     });
 
     it("overwrites an existing factory when re-registering the same type", () => {
@@ -39,93 +37,32 @@ describe("ConditionRegistry", () => {
     });
   });
 
-  describe("evaluating conditions against device state", () => {
+  describe("built-in conditions", () => {
     beforeEach(() => {
-      // Register built-in condition types matching production setup
-      registry.registerCondition(
-        "value_above",
-        (v) => (context) => Number((context.state as Record<string, unknown>).value) > Number(v),
-      );
-      registry.registerCondition(
-        "value_below",
-        (v) => (context) => Number((context.state as Record<string, unknown>).value) < Number(v),
-      );
-      registry.registerCondition(
-        "equals",
-        (v) => (context) => String((context.state as Record<string, unknown>).value) === v,
-      );
+      registry = createBuiltinConditionRegistry();
     });
 
-    it("value_above returns true when state value exceeds threshold", () => {
-      const predicate = registry.buildCondition("value_above", "20");
-      const context: EventContext = {
-        topic: "sensors/temp1",
-        deviceId: "temp1",
-        state: { value: 25 },
-        timestamp: Date.now(),
-      };
-
-      expect(predicate!(context)).toBe(true);
+    it.each([
+      { reading: 24, above: false, below: true },
+      { reading: 25, above: false, below: false },
+      { reading: 26, above: true, below: false },
+      { reading: "9", above: false, below: true },
+      { reading: "100", above: true, below: false },
+      { reading: "unavailable", above: false, below: false },
+    ])("compares $reading numerically against a strict threshold of 25", ({ reading, above, below }) => {
+      const context = { topic: "sensors/temp1", deviceId: "temp1", state: { value: reading }, timestamp: 1 };
+      expect(registry.buildCondition("value_above", "25")!(context)).toBe(above);
+      expect(registry.buildCondition("value_below", "25")!(context)).toBe(below);
     });
 
-    it("value_above returns false when state value is below threshold", () => {
-      const predicate = registry.buildCondition("value_above", "30");
-      const context: EventContext = {
-        topic: "sensors/temp1",
-        deviceId: "temp1",
-        state: { value: 25 },
-        timestamp: Date.now(),
-      };
-
-      expect(predicate!(context)).toBe(false);
-    });
-
-    it("value_below returns true when state value is under threshold", () => {
-      const predicate = registry.buildCondition("value_below", "30");
-      const context: EventContext = {
-        topic: "sensors/humidity1",
-        deviceId: "humidity1",
-        state: { value: 22 },
-        timestamp: Date.now(),
-      };
-
-      expect(predicate!(context)).toBe(true);
-    });
-
-    it("value_below returns false when state value exceeds threshold", () => {
-      const predicate = registry.buildCondition("value_below", "10");
-      const context: EventContext = {
-        topic: "sensors/humidity1",
-        deviceId: "humidity1",
-        state: { value: 22 },
-        timestamp: Date.now(),
-      };
-
-      expect(predicate!(context)).toBe(false);
-    });
-
-    it("equals returns true when state value matches string comparison", () => {
-      const predicate = registry.buildCondition("equals", "on");
-      const context: EventContext = {
-        topic: "lights/lamp1",
-        deviceId: "lamp1",
-        state: { value: "on" },
-        timestamp: Date.now(),
-      };
-
-      expect(predicate!(context)).toBe(true);
-    });
-
-    it("equals returns false when state value does not match", () => {
-      const predicate = registry.buildCondition("equals", "on");
-      const context: EventContext = {
-        topic: "lights/lamp1",
-        deviceId: "lamp1",
-        state: { value: "off" },
-        timestamp: Date.now(),
-      };
-
-      expect(predicate!(context)).toBe(false);
+    it.each([
+      { reading: "on", expected: "on", matches: true },
+      { reading: "off", expected: "on", matches: false },
+      { reading: 0, expected: "0", matches: true },
+      { reading: 1, expected: "01", matches: false },
+    ])("compares $reading with the exact text $expected", ({ reading, expected, matches }) => {
+      const context = { topic: "lights/lamp", deviceId: "lamp", state: { value: reading }, timestamp: 1 };
+      expect(registry.buildCondition("equals", expected)!(context)).toBe(matches);
     });
   });
 
@@ -136,8 +73,7 @@ describe("ConditionRegistry", () => {
     });
 
     it("returns undefined when value is null", () => {
-      registry.registerCondition("value_above", (v) => (ctx) => Number(ctx.state.value) > Number(v));
-      const predicate = registry.buildCondition("value_above", null);
+      const predicate = createBuiltinConditionRegistry().buildCondition("value_above", null);
       expect(predicate).toBeUndefined();
     });
 

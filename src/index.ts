@@ -19,7 +19,7 @@ import { ConnectorStore } from "./connectors/connector-store.js";
 import { BUNDLED_CONNECTOR_MODULES, secretFieldLookup } from "./connectors/bundled.js";
 import { migrateLegacyHueCredentials } from "./connectors/migrate-legacy-hue.js";
 import { CommandService, handlePublish, handleToggle, handleDeviceAction, handleLog, handleDelay, handleWebhook } from "./automations/command-service.js";
-import { ConditionRegistry } from "./automations/condition-registry.js";
+import { createBuiltinConditionRegistry } from "./automations/condition-registry.js";
 import { ExecutionLog } from "./automations/execution-log.js";
 import { ExecutionRecorder } from "./automations/execution-recorder.js";
 import { CommandResultCollector } from "./automations/command-result-collector.js";
@@ -344,10 +344,7 @@ async function main(): Promise<void> {
   commandService.registerHandler("webhook", handleWebhook);
 
   // Condition Registry — register built-in condition factories
-  const conditionRegistry = new ConditionRegistry();
-  conditionRegistry.registerCondition("value_above", (v) => (context) => Number((context.state as Record<string, unknown>).value) > Number(v));
-  conditionRegistry.registerCondition("value_below", (v) => (context) => Number((context.state as Record<string, unknown>).value) < Number(v));
-  conditionRegistry.registerCondition("equals", (v) => (context) => String((context.state as Record<string, unknown>).value) === v);
+  const conditionRegistry = createBuiltinConditionRegistry();
 
   // Wire registries into ConnectorManager so contributed handlers are registered on restore
   connectorManager.setRegistries(commandService, conditionRegistry);

@@ -39,3 +39,12 @@ export class ConditionRegistry {
     return factory(value);
   }
 }
+
+/** Create a fresh registry before connectors add their own conditions. */
+export function createBuiltinConditionRegistry(): ConditionRegistry {
+  const registry = new ConditionRegistry();
+  registry.registerCondition("value_above", (v) => (context) => Number(context.state.value) > Number(v));
+  registry.registerCondition("value_below", (v) => (context) => Number(context.state.value) < Number(v));
+  registry.registerCondition("equals", (v) => (context) => String(context.state.value) === v);
+  return registry;
+}
