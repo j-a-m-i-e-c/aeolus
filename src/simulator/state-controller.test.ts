@@ -220,6 +220,16 @@ describe("DeviceStateController transitions", () => {
     expect(controller.read().level).toBe(100);
   });
 
+  it("preserves the final deadline when a step needs fractional waits under the clamp", () => {
+    vi.useFakeTimers();
+    const { controller, published } = makeController({ maxDelayMs: 500 });
+    controller.transition({ durationMs: 4200, steps: 1, frame: () => ({ level: 100 }) });
+    vi.advanceTimersByTime(4199);
+    expect(published).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    expect(levels(published)).toEqual([100]);
+  });
+
   it("keeps the step count the clamp forced it to subdivide", () => {
     // Waiting a step out in several timers must not turn into extra frames: `steps`
     // is what a frame's `progress` and `index` are derived from.

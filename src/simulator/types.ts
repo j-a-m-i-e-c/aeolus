@@ -54,6 +54,8 @@ export type SimulatedCommandOutcome =
       /** Resulting physical state change to publish after acceptance. */
       state?: {
         patch?: SimulatedState;
+        /** Recheck that the physical operation still owns this report after ACK and state delays. */
+        isCurrent?: () => boolean;
         /** Optional bounded delay before the resulting state is published. */
         delayMs?: number;
         /** Publish the resulting state (default true when a patch is present). */
@@ -160,6 +162,8 @@ export interface StateTransitionOptions<TState extends SimulatedState = Simulate
 
 /** Options controlling a single {@link SimulatedStateController.update}. */
 export interface StateUpdateOptions {
+  /** Skip a delayed merge if its physical operation has ended or been replaced. */
+  isCurrent?: () => boolean;
   /** Publish the resulting state (default true). */
   publish?: boolean;
   /** Publish even if the serialized state is unchanged (default false). */

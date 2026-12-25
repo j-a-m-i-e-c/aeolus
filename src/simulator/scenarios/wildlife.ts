@@ -6,6 +6,7 @@ import type {
   SimulatedState,
   SimulatedStateController,
   SimulatorScenario,
+  StateTransition,
 } from "../types.js";
 
 export const WILDLIFE_SCENARIO_KEY = "wildlife";
@@ -45,7 +46,8 @@ export const WILDLIFE_STIMULUS = {
 
 /** Transition group for the animal's own movement through the camera's field. */
 const ANIMAL_MOVE_GROUP = "animal-move";
-/** Transition group for the deterrent fan spinning up and down. */
+/** The pulse deadline is independent of the fan's spin-up and spin-down. */
+const DETERRENT_PULSE_GROUP = "deterrent-pulse";
 const DETERRENT_RPM_GROUP = "deterrent-rpm";
 /** Fan speed the deterrent controller is asked for, in rpm. */
 const DETERRENT_TARGET_RPM = 2400;
@@ -55,6 +57,8 @@ const DETERRENT_VERIFIED_RPM = 2000;
 const DEN_FAN_RPM_GROUP = "den-fan-rpm";
 /** Transition group for the den box's own temperature moving. */
 const DEN_TEMP_GROUP = "den-temp";
+/** The parent's visit and departure are independent of thermal transitions. */
+const NEST_VISIT_GROUP = "nest-visit";
 /** Impeller speed the den fan is asked for, in rpm. */
 const DEN_FAN_TARGET_RPM = 1800;
 /** Tachometer reading at which the fan is actually moving air. */
@@ -82,25 +86,20 @@ const INITIAL = {
 
 class WildlifeEnvironment {
   private controllers = new Map<string, SimulatedStateController>();
-  private timers = new Set<ReturnType<typeof setTimeout>>();
   private seq = 10;
   private nativeIndex = 0;
 
   register(key: string, controller: SimulatedStateController): void { this.controllers.set(key, controller); }
   controller(key: string): SimulatedStateController | undefined { return this.controllers.get(key); }
-  later(delayMs: number, fn: () => void): void {
-    const timer = setTimeout(() => { this.timers.delete(timer); fn(); }, delayMs);
-    this.timers.add(timer);
-  }
-  clearTimers(): void { for (const timer of this.timers) clearTimeout(timer); this.timers.clear(); }
 
   reset(): void {
-    this.clearTimers();
     // Stop any movement or spin-up still in flight, or it would keep writing over
     // the state this reset is restoring.
     this.controller(WILDLIFE_DEVICE_KEYS.detection)?.cancelTransitions(ANIMAL_MOVE_GROUP);
+    this.controller(WILDLIFE_DEVICE_KEYS.deterrent)?.cancelTransitions(DETERRENT_PULSE_GROUP);
     this.controller(WILDLIFE_DEVICE_KEYS.deterrent)?.cancelTransitions(DETERRENT_RPM_GROUP);
     this.controller(WILDLIFE_DEVICE_KEYS.nest)?.cancelTransitions(DEN_TEMP_GROUP);
+    this.controller(WILDLIFE_DEVICE_KEYS.nest)?.cancelTransitions(NEST_VISIT_GROUP);
     this.controller(WILDLIFE_DEVICE_KEYS.denFan)?.cancelTransitions(DEN_FAN_RPM_GROUP);
     this.controller(WILDLIFE_DEVICE_KEYS.camera)?.update({ ...INITIAL.camera }, { forcePublish: true });
     this.controller(WILDLIFE_DEVICE_KEYS.detection)?.update({ ...INITIAL.detection, ts: Date.now() - 16000 }, { forcePublish: true });
@@ -160,7 +159,17 @@ class WildlifeEnvironment {
         // Nothing is ever deleted from the scene. An animal the deterrent never
         // touches loses interest and wanders off on its own; if a deterrent fires
         // first, the flight replaces this because both use the same group.
-        if (completed) this.later(4200, () => this.animalDeparts(2.2, 6200));
+        if (!completed) return;
+        detection.transition({
+          group: ANIMAL_MOVE_GROUP,
+          durationMs: 4200,
+          steps: 1,
+          frame: () => undefined,
+          forcePublish: false,
+          onSettled: (undisturbed) => {
+            if (undisturbed) this.animalDeparts(2.2, 6200);
+          },
+        });
       },
     });
   }
@@ -187,19 +196,21 @@ class WildlifeEnvironment {
     });
   }
 
-  setDeterrent(controller: SimulatedStateController, active: boolean, target: string, pulseMs: number, commandRpm: number): void {
+  setDeterrent(controller: SimulatedStateController, active: boolean, target: string, pulseMs: number, commandRpm: number): StateTransition {
+    // A stop or new pulse supersedes the previous deadline before the new
+    // tachometer ramp starts. Cancellation must never trigger a second stop.
+    controller.cancelTransitions(DETERRENT_PULSE_GROUP);
     if (!active) {
       const from = Number(controller.read().measuredRpm ?? 0);
       controller.update({ active: false, target: "none", pulseMs: 0, commandRpm: 0 }, { forcePublish: true });
       // Spin-down is physical too, so a stop is verified by the fan actually
       // slowing rather than by the actuator reporting its own flag.
-      controller.transition({
+      return controller.transition({
         durationMs: 900,
         steps: 6,
         group: DETERRENT_RPM_GROUP,
         frame: (progress) => ({ measuredRpm: Math.round(from * (1 - progress)) }),
       });
-      return;
     }
 
     const activations = Number(controller.read().activationsToday ?? 0) + 1;
@@ -233,8 +244,15 @@ class WildlifeEnvironment {
       },
     });
 
-    this.later(Math.max(800, Math.min(7000, pulseMs || 4200)), () => {
-      this.setDeterrent(controller, false, "none", 0, 0);
+    return controller.transition({
+      group: DETERRENT_PULSE_GROUP,
+      durationMs: Math.max(800, Math.min(7000, pulseMs || 4200)),
+      steps: 1,
+      frame: () => undefined,
+      forcePublish: false,
+      onSettled: (completed) => {
+        if (completed) this.setDeterrent(controller, false, "none", 0, 0);
+      },
     });
   }
 
@@ -246,9 +264,22 @@ class WildlifeEnvironment {
   }
 
   nestVisit(): void {
-    const nest = this.controller(WILDLIFE_DEVICE_KEYS.nest); if (!nest || Boolean(nest.read().adultPresent)) return;
-    nest.update({ adultPresent: true, occupied: true, visitsToday: Number(nest.read().visitsToday ?? 11) + 1, temp: Math.min(34, Number(nest.read().temp ?? DEN_NORMAL_TEMP) + 0.4) }, { forcePublish: true });
-    this.later(2400, () => nest.update({ adultPresent: false }, { forcePublish: true }));
+    const nest = this.controller(WILDLIFE_DEVICE_KEYS.nest);
+    if (!nest || Boolean(nest.read().adultPresent)) return;
+    const temp = Number(nest.read().temp ?? DEN_NORMAL_TEMP);
+    nest.update({
+      adultPresent: true,
+      occupied: true,
+      visitsToday: Number(nest.read().visitsToday ?? 11) + 1,
+      // A visit can warm a cool den but cannot clear an existing heatwave.
+      temp: temp >= 34 ? temp : Math.min(34, temp + 0.4),
+    }, { forcePublish: true });
+    nest.transition({
+      group: NEST_VISIT_GROUP,
+      durationMs: 2400,
+      steps: 1,
+      frame: () => ({ adultPresent: false }),
+    });
   }
 
   /**
@@ -348,11 +379,16 @@ class WildlifeEnvironment {
 
   nestReset(): void {
     this.controller(WILDLIFE_DEVICE_KEYS.nest)?.cancelTransitions(DEN_TEMP_GROUP);
+    this.controller(WILDLIFE_DEVICE_KEYS.nest)?.cancelTransitions(NEST_VISIT_GROUP);
     this.controller(WILDLIFE_DEVICE_KEYS.denFan)?.cancelTransitions(DEN_FAN_RPM_GROUP);
     this.controller(WILDLIFE_DEVICE_KEYS.nest)?.update({ ...INITIAL.nest }, { forcePublish: true });
     this.controller(WILDLIFE_DEVICE_KEYS.denFan)?.update({ ...INITIAL.denFan }, { forcePublish: true });
   }
-  dispose(): void { this.clearTimers(); }
+
+  dispose(): void {
+    this.controller(WILDLIFE_DEVICE_KEYS.nest)?.cancelTransitions(NEST_VISIT_GROUP);
+    this.controller(WILDLIFE_DEVICE_KEYS.deterrent)?.cancelTransitions(DETERRENT_PULSE_GROUP);
+  }
 }
 
 function sensorDefinition(key: string, name: string, topic: string, initialState: SimulatedState, env: WildlifeEnvironment): AnyDeviceDefinition {
@@ -383,8 +419,8 @@ export function createWildlifeScenario(): SimulatorScenario {
       // The runtime's own resulting-state patch is deliberately not used here:
       // setDeterrent publishes the commanded target immediately and then ramps the
       // tachometer, so the two facts stay separately observable.
-      env.setDeterrent(ctx.state, active, target, pulseMs, commandRpm);
-      return { accepted: true };
+      const cycle = env.setDeterrent(ctx.state, active, target, pulseMs, commandRpm);
+      return { accepted: true, state: { isCurrent: () => !cycle.settled } };
     },
   );
 

@@ -5,10 +5,10 @@ import { FaultController } from "../simulator/fault-controller.js";
 import type { SimulatedState, SimulatorScenario } from "../simulator/types.js";
 
 /** Exercise scenario models with real state controllers and no broker connection. */
-export function bindSimulatorScenario(scenario: SimulatorScenario) {
+export function bindSimulatorScenario(scenario: SimulatorScenario, maxDelayMs = 0) {
   const logger = pino({ enabled: false });
-  const devices = new SimulatorDeviceRegistry({ logger, maxDelayMs: 0, publish: () => undefined });
-  const faults = new FaultController({ logger, maxDelayMs: 0 });
+  const devices = new SimulatorDeviceRegistry({ logger, maxDelayMs, publish: () => undefined });
+  const faults = new FaultController({ logger, maxDelayMs });
   for (const device of scenario.devices) devices.register(device);
   onTestFinished(async () => {
     await scenario.dispose?.();
