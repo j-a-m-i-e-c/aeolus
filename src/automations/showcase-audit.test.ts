@@ -18,6 +18,7 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { readSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
 import { tabModules } from "../../demo/seed/tabs/index.mjs";
+import { toModel as regionalModel } from "../../demo/seed/projects/regional-conditions/ui/model.js";
 
 const PROJECTS_DIR = join(process.cwd(), "demo", "seed", "projects");
 
@@ -281,7 +282,17 @@ describe("showcase audit — every seeded tab", () => {
         }
       }
 
-      const read = [...project.ui.matchAll(/aeolus\.read\(\s*["']([^"']+)["']/g)].map((m) => m[1]);
+      const read = new Set([...project.ui.matchAll(/aeolus\.read\(\s*["']([^"']+)["']/g)].map((m) => m[1]));
+      // This pane passes aeolus.read through a callback. Exercise the model so
+      // helper reads count too, including the base keys of sharded histories.
+      if (project.name === "regional-conditions") {
+        regionalModel(
+          (key) => { read.add(key); return undefined; },
+          (key) => { read.add(key); return {}; },
+        );
+        for (const match of code.matchAll(/\bwriteHistory\(\s*["']([^"']+)["']/g)) written.add(match[1]);
+      }
+      expect(read.size, "no projection reads recognised for this pane").toBeGreaterThan(0);
       for (const key of read) {
         expect(
           written.has(key),
@@ -416,14 +427,13 @@ describe("showcase audit — every seeded tab", () => {
   // exactly when a pane has demo-only controls. Keying it on the logic emitting a `/sim/`
   // topic would be wrong: Game Master resets the room through the room's own reset path
   // as part of starting a game, which is a real operator action, not a demo control.
-  it.each(WITH_UI.map((p) => [p.name, p] as const))(
+  it.each(WITH_UI.filter((p) => p.hasDemoActions).map((p) => [p.name, p] as const))(
     "%s separates demo-world injection from real operator controls",
     (_name, project) => {
       // Only that demo controls are labelled as such. Requiring an OPERATOR section
       // alongside would be wrong: Puzzle Progress and Wildlife Detection are observation
       // panes whose physical work is done by participants or by another automation, so
       // having nothing for an operator to press is the correct answer for them.
-      if (!project.hasDemoActions) return;
       expect(project.ui, "has demo-only controls but no DEMO SCENARIO block").toContain("DEMO SCENARIO");
       expect(project.ui, "demo-only controls are not marked for media capture mode").toContain(
         "data-aeolus-demo-scenario",

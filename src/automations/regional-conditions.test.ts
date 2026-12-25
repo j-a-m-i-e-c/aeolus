@@ -20,6 +20,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadProject } from "../../demo/seed/project-loader.mjs";
 import { compileAutomationProject } from "./automation-project.js";
+import { toModel } from "../../demo/seed/projects/regional-conditions/ui/model.js";
+import { readHistory } from "../../demo/seed/projects/regional-conditions/ui/history.js";
 
 const FIXTURES = join(__dirname, "__fixtures__", "regional-conditions");
 const fixture = (name: string) => readFileSync(join(FIXTURES, name), "utf8");
@@ -106,6 +108,22 @@ describe("Regional Conditions against real feed responses", () => {
       expect(get(world, `${source}Error`), source).toBe("");
     }
     expect(world.warnings).toEqual([]);
+  });
+
+  it("the UI reads the actual gauge projections and their history shards", async () => {
+    const world = makeWorld(liveFeeds());
+    await run(world);
+    const read = world.state.get;
+    const model = toModel(read, (key) => readHistory(read, key) as Record<string, unknown>);
+
+    expect(model.riverGauges.length).toBeGreaterThan(0);
+    expect(model.riverGauges).toEqual(read("riverGauges"));
+    expect(model.rainGauges.length).toBeGreaterThan(0);
+    expect(model.rainGauges).toEqual(read("rainGauges"));
+    expect(model.riverHistory["203004"].length).toBeGreaterThan(0);
+    expect(model.riverHistory).toEqual(history(world, "riverHistory"));
+    expect(Object.keys(model.rainHistory).length).toBeGreaterThan(0);
+    expect(model.rainHistory).toEqual(history(world, "rainHistory"));
   });
 
   it("asks WaterNSW the way the service requires", async () => {

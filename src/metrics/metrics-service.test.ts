@@ -14,6 +14,7 @@ describe("MetricsService", () => {
   beforeEach(() => {
     eventBus = new EventEmitter();
     vi.resetModules();
+    vi.clearAllMocks();
   });
 
   afterEach(() => {
@@ -27,6 +28,23 @@ describe("MetricsService", () => {
 
     const { metricsService } = await import("./metrics-service.js");
     return metricsService;
+  }
+
+  type Service = Awaited<ReturnType<typeof createFreshService>>;
+
+  async function samples(service: Service, name: string) {
+    const metric = service.getRegistry().getSingleMetric(name);
+    expect(metric, name).toBeDefined();
+    return (await metric!.get()).values.map(({ labels, value }) => ({ labels, value }));
+  }
+
+  async function expectDuration(service: Service, name: string, seconds: number, labels = {}) {
+    const metric = service.getRegistry().getSingleMetric(name);
+    expect(metric, name).toBeDefined();
+    expect((await metric!.get()).values).toEqual(expect.arrayContaining([
+      expect.objectContaining({ metricName: name + "_count", labels, value: 1 }),
+      expect.objectContaining({ metricName: name + "_sum", labels, value: seconds }),
+    ]));
   }
 
   describe("initialization", () => {
@@ -59,12 +77,17 @@ describe("MetricsService", () => {
       const service = await createFreshService();
       const deps = { eventBus, getDeviceCount: () => 0, getRuleCount: () => 0 };
       service.initialize(deps);
-      service.initialize(deps); // Should warn
+      const { default: logger } = await import("../logger.js");
+      service.initialize(deps);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("more than once"));
+      const { MQTT_MESSAGE_PUBLISHED } = await import("../core/event-bus.js");
+      eventBus.emit(MQTT_MESSAGE_PUBLISHED, {});
+      expect(await samples(service, "aeolus_mqtt_messages_published_total")).toEqual([{ labels: {}, value: 1 }]);
     });
   });
 
   describe("recordHttpRequest", () => {
-    it("records HTTP request metrics without throwing", async () => {
+    it("counts HTTP requests by method, route and status and records duration in seconds", async () => {
       const service = await createFreshService();
       service.initialize({
         eventBus,
@@ -72,9 +95,17 @@ describe("MetricsService", () => {
         getRuleCount: () => 0,
       });
 
-      // Should not throw
       service.recordHttpRequest("GET", "/api/devices", 200, 0.05);
       service.recordHttpRequest("POST", "/api/automations", 201, 0.12);
+
+      const get = { method: "GET", route: "/api/devices" };
+      const post = { method: "POST", route: "/api/automations" };
+      expect(await samples(service, "aeolus_http_requests_total")).toEqual(expect.arrayContaining([
+        { labels: { ...get, status_code: "200" }, value: 1 },
+        { labels: { ...post, status_code: "201" }, value: 1 },
+      ]));
+      await expectDuration(service, "aeolus_http_request_duration_seconds", 0.05, get);
+      await expectDuration(service, "aeolus_http_request_duration_seconds", 0.12, post);
     });
   });
 
@@ -87,7 +118,6 @@ describe("MetricsService", () => {
         getRuleCount: () => 0,
       });
 
-      // Emit event — should not throw
       const { DEVICE_STATE_CHANGE } = await import("../core/event-bus.js");
       eventBus.emit(DEVICE_STATE_CHANGE, {
         deviceId: "sensor-1",
@@ -95,6 +125,10 @@ describe("MetricsService", () => {
         state: { temperature: 22 },
         topic: "home/sensor-1",
       });
+      expect(await samples(service, "aeolus_device_messages_total")).toEqual([
+        { labels: { device_type: "sensor" }, value: 1 },
+      ]);
+      expect(await samples(service, "aeolus_devices_registered_total")).toEqual([{ labels: {}, value: 3 }]);
     });
 
     it("handles MQTT_CONNECTION_STATE events", async () => {
@@ -107,6 +141,7 @@ describe("MetricsService", () => {
 
       const { MQTT_CONNECTION_STATE } = await import("../core/event-bus.js");
       eventBus.emit(MQTT_CONNECTION_STATE, { previous: "disconnected", current: "connected" });
+      expect(await samples(service, "aeolus_mqtt_connection_state")).toEqual([{ labels: {}, value: 1 }]);
     });
 
     it("handles MQTT_MESSAGE_PROCESSED events", async () => {
@@ -119,6 +154,10 @@ describe("MetricsService", () => {
 
       const { MQTT_MESSAGE_PROCESSED } = await import("../core/event-bus.js");
       eventBus.emit(MQTT_MESSAGE_PROCESSED, { topic: "home/sensor", durationMs: 5 });
+      expect(await samples(service, "aeolus_mqtt_messages_received_total")).toEqual([
+        { labels: { topic_prefix: "home" }, value: 1 },
+      ]);
+      await expectDuration(service, "aeolus_mqtt_message_processing_duration_seconds", 0.005);
     });
 
     it("handles AUTOMATION_EXECUTION_COMPLETE events", async () => {
@@ -136,6 +175,10 @@ describe("MetricsService", () => {
         status: "success",
         durationMs: 10,
       });
+      expect(await samples(service, "aeolus_automations_executions_total")).toEqual([
+        { labels: { rule_name: "test-rule", status: "success" }, value: 1 },
+      ]);
+      await expectDuration(service, "aeolus_automations_execution_duration_seconds", 0.01);
     });
 
     it("handles WS_CLIENT_CONNECT and WS_CLIENT_DISCONNECT events", async () => {
@@ -148,14 +191,16 @@ describe("MetricsService", () => {
 
       const { WS_CLIENT_CONNECT, WS_CLIENT_DISCONNECT } = await import("../core/event-bus.js");
       eventBus.emit(WS_CLIENT_CONNECT, {});
+      expect(await samples(service, "aeolus_websocket_connections_active")).toEqual([{ labels: {}, value: 1 }]);
       eventBus.emit(WS_CLIENT_DISCONNECT, {});
+      expect(await samples(service, "aeolus_websocket_connections_active")).toEqual([{ labels: {}, value: 0 }]);
     });
 
     it("catches errors in event listeners without crashing", async () => {
       const service = await createFreshService();
       service.initialize({
         eventBus,
-        getDeviceCount: () => { throw new Error("boom"); },
+        getDeviceCount: vi.fn().mockImplementationOnce(() => { throw new Error("boom"); }).mockReturnValue(2),
         getRuleCount: () => 0,
       });
 
@@ -169,6 +214,13 @@ describe("MetricsService", () => {
           topic: "test",
         });
       }).not.toThrow();
+      const { default: logger } = await import("../logger.js");
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ event: DEVICE_STATE_CHANGE, error: expect.any(Error) }),
+        expect.stringContaining("Non-fatal"),
+      );
+      eventBus.emit(DEVICE_STATE_CHANGE, { deviceType: "sensor" });
+      expect(await samples(service, "aeolus_devices_registered_total")).toEqual([{ labels: {}, value: 2 }]);
     });
   });
 
@@ -179,6 +231,8 @@ describe("MetricsService", () => {
 
       const { MQTT_MESSAGE_PUBLISHED } = await import("../core/event-bus.js");
       eventBus.emit(MQTT_MESSAGE_PUBLISHED, {});
+      eventBus.emit(MQTT_MESSAGE_PUBLISHED, {});
+      expect(await samples(service, "aeolus_mqtt_messages_published_total")).toEqual([{ labels: {}, value: 2 }]);
     });
 
     it("handles MQTT_MESSAGE_PROCESSED with empty topic prefix (unknown branch)", async () => {
@@ -186,8 +240,10 @@ describe("MetricsService", () => {
       service.initialize({ eventBus, getDeviceCount: () => 0, getRuleCount: () => 0 });
 
       const { MQTT_MESSAGE_PROCESSED } = await import("../core/event-bus.js");
-      // Empty string split produces [""], which is falsy-ish — but actually "" is falsy so || "unknown" fires
       eventBus.emit(MQTT_MESSAGE_PROCESSED, { topic: "", durationMs: 2 });
+      expect(await samples(service, "aeolus_mqtt_messages_received_total")).toEqual([
+        { labels: { topic_prefix: "unknown" }, value: 1 },
+      ]);
     });
 
     it("handles AUTOMATION_RULE_REGISTERED events", async () => {
@@ -196,6 +252,7 @@ describe("MetricsService", () => {
 
       const { AUTOMATION_RULE_REGISTERED } = await import("../core/event-bus.js");
       eventBus.emit(AUTOMATION_RULE_REGISTERED, { ruleId: "r1" });
+      expect(await samples(service, "aeolus_automations_active_rules")).toEqual([{ labels: {}, value: 4 }]);
     });
 
     it("handles AUTOMATION_RULE_UNREGISTERED events", async () => {
@@ -204,14 +261,30 @@ describe("MetricsService", () => {
 
       const { AUTOMATION_RULE_UNREGISTERED } = await import("../core/event-bus.js");
       eventBus.emit(AUTOMATION_RULE_UNREGISTERED, { ruleId: "r1" });
+      expect(await samples(service, "aeolus_automations_active_rules")).toEqual([{ labels: {}, value: 1 }]);
     });
 
-    it("handles CONNECTOR_POLL events", async () => {
+    it("counts polls by connector type and replaces a previous discovery count with zero", async () => {
       const service = await createFreshService();
       service.initialize({ eventBus, getDeviceCount: () => 0, getRuleCount: () => 0 });
 
       const { CONNECTOR_POLL } = await import("../core/event-bus.js");
       eventBus.emit(CONNECTOR_POLL, { connectorType: "zigbee", instanceId: "z1", devicesDiscovered: 3 });
+      const zigbee = { connector_type: "zigbee" };
+      const hue = { connector_type: "hue" };
+      expect(await samples(service, "aeolus_connector_devices_discovered")).toEqual([{ labels: zigbee, value: 3 }]);
+      eventBus.emit(CONNECTOR_POLL, { connectorType: "hue", instanceId: "h1", devicesDiscovered: 5 });
+      eventBus.emit(CONNECTOR_POLL, { connectorType: "zigbee", instanceId: "z1", devicesDiscovered: 0 });
+      const polls = await samples(service, "aeolus_connector_polls_total");
+      expect(polls).toHaveLength(2);
+      expect(polls).toEqual(expect.arrayContaining([
+        { labels: zigbee, value: 2 }, { labels: hue, value: 1 },
+      ]));
+      const devices = await samples(service, "aeolus_connector_devices_discovered");
+      expect(devices).toHaveLength(2);
+      expect(devices).toEqual(expect.arrayContaining([
+        { labels: zigbee, value: 0 }, { labels: hue, value: 5 },
+      ]));
     });
 
     it("handles CONNECTOR_ERROR events", async () => {
@@ -220,6 +293,9 @@ describe("MetricsService", () => {
 
       const { CONNECTOR_ERROR } = await import("../core/event-bus.js");
       eventBus.emit(CONNECTOR_ERROR, { connectorType: "zigbee", instanceId: "z1", error: "timeout" });
+      expect(await samples(service, "aeolus_connector_errors_total")).toEqual([
+        { labels: { connector_type: "zigbee" }, value: 1 },
+      ]);
     });
 
     it("handles WS_BROADCAST events", async () => {
@@ -228,6 +304,9 @@ describe("MetricsService", () => {
 
       const { WS_BROADCAST } = await import("../core/event-bus.js");
       eventBus.emit(WS_BROADCAST, { messageType: "state-update", clientCount: 2 });
+      expect(await samples(service, "aeolus_websocket_messages_sent_total")).toEqual([
+        { labels: { message_type: "state-update" }, value: 1 },
+      ]);
     });
 
     it("handles DATA_STORE_WRITE events", async () => {
@@ -236,6 +315,9 @@ describe("MetricsService", () => {
 
       const { DATA_STORE_WRITE } = await import("../core/event-bus.js");
       eventBus.emit(DATA_STORE_WRITE, { collection: "devices", record: { id: "d1" } });
+      expect(await samples(service, "aeolus_datastore_records_written_total")).toEqual([
+        { labels: { collection: "devices" }, value: 1 },
+      ]);
     });
 
     it("handles DATA_STORE_QUERY events", async () => {
@@ -244,6 +326,7 @@ describe("MetricsService", () => {
 
       const { DATA_STORE_QUERY } = await import("../core/event-bus.js");
       eventBus.emit(DATA_STORE_QUERY, { collection: "devices", durationMs: 15 });
+      await expectDuration(service, "aeolus_datastore_query_duration_seconds", 0.015);
     });
 
     it("handles MQTT_CONNECTION_STATE disconnected", async () => {
@@ -251,7 +334,10 @@ describe("MetricsService", () => {
       service.initialize({ eventBus, getDeviceCount: () => 0, getRuleCount: () => 0 });
 
       const { MQTT_CONNECTION_STATE } = await import("../core/event-bus.js");
+      eventBus.emit(MQTT_CONNECTION_STATE, { previous: "disconnected", current: "connected" });
+      expect(await samples(service, "aeolus_mqtt_connection_state")).toEqual([{ labels: {}, value: 1 }]);
       eventBus.emit(MQTT_CONNECTION_STATE, { previous: "connected", current: "disconnected" });
+      expect(await samples(service, "aeolus_mqtt_connection_state")).toEqual([{ labels: {}, value: 0 }]);
     });
   });
 
@@ -347,6 +433,7 @@ describe("MetricsService", () => {
       // Event bus should have no listeners from the service
       const { DEVICE_STATE_CHANGE } = await import("../core/event-bus.js");
       expect(eventBus.listenerCount(DEVICE_STATE_CHANGE)).toBe(0);
+      expect(service.getRegistry().getMetricsAsArray()).toEqual([]);
     });
   });
 });
