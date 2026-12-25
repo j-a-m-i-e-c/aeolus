@@ -185,6 +185,19 @@ test.describe("Automation Project editor", () => {
     await replaceActiveContent(page, `export const LABEL = "edited-label";`);
     await expect(page.locator(".monaco-editor").first()).toContainText("edited-label");
 
+    // Format a literal data file with the self-hosted JSON worker. The generic
+    // editor worker can display the file but cannot format its contents.
+    const jsonPath = "shared/config.json";
+    page.once("dialog", dialog => dialog.accept(jsonPath));
+    await page.getByTitle("Add project file").click();
+    await expect(tree(page).getByTitle(jsonPath)).toHaveAttribute("aria-current", "true");
+    await replaceActiveContent(page, '{"sensor":{"enabled":true,"limit":23}}');
+    const editor = page.locator(".monaco-editor").first();
+    await expect(editor).toContainText("sensor");
+    await page.getByTitle("Format current file").click();
+    await expect(editor.locator(".view-line").nth(1)).toBeVisible();
+    await expect(page.getByText("Could not format this file.")).toHaveCount(0);
+
     // ── Create a new module, then import it from the logic entry ──
     page.once("dialog", (dialog) => dialog.accept("logic/extra.ts"));
     await page.getByTitle("Add project file").click();
@@ -208,8 +221,11 @@ test.describe("Automation Project editor", () => {
     // ── Server-side truth: the authored tree moved ──
     const stored = await readProject(request, seeded);
     expect(stored.files.map((f) => f.path).sort()).toEqual([
-      "logic/constants.ts", "logic/extra.ts", "logic/index.ts", "ui/index.tsx",
+      "logic/constants.ts", "logic/extra.ts", "logic/index.ts", jsonPath, "ui/index.tsx",
     ]);
+    const formatted = stored.files.find(file => file.path === jsonPath)!.content;
+    expect(formatted).toContain("\n");
+    expect(JSON.parse(formatted)).toEqual({ sensor: { enabled: true, limit: 23 } });
     expect(stored.files.find((f) => f.path === "logic/extra.ts")!.content).toContain("extra-value");
     expect(stored.files.find((f) => f.path === "logic/constants.ts")!.content).toContain("edited-label");
 
