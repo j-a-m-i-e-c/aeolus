@@ -331,16 +331,15 @@ describe("sandbox-host — panel path + subscribeState coalescing", () => {
     sandboxBroker.unregister("fp4");
   });
 
-  it("subscribeState for panel returns a no-op unsubscribe", () => {
-    const port = createFakePort();
-    const grant = { frameId: "fp5", entityType: "panel" as const, entityId: "panel-1", port };
-    // Panel registration should not call the automation store subscribe
-    mockSubscribe.mockClear();
+  it("does not subscribe a panel to the automation state store", () => {
+    const grant = { frameId: "fp5", entityType: "panel" as const, entityId: "rule-1", port: createFakePort() };
     sandboxBroker.register(grant);
-    // The subscribe mock should not be called for panels (no panel store yet)
-    // Actually it IS called because the broker always calls deps.subscribeState
-    // which for panels returns () => {} (no-op). That's fine.
-    sandboxBroker.unregister("fp5");
+    try {
+      expect(sandboxBroker.has(grant.frameId)).toBe(true);
+      expect(mockSubscribe).not.toHaveBeenCalled();
+    } finally {
+      sandboxBroker.unregister(grant.frameId);
+    }
   });
 
   it("subscribeState coalescing delivers state changes via the store subscriber", () => {

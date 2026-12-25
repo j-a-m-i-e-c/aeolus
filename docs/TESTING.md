@@ -186,9 +186,11 @@ such as stale responses, permission changes, display of sampled data and layout
 updates. Browser tests separately exercise real gestures and rendering. Playwright
 runs do not add to the Vitest coverage counts.
 
-The aggregate still excludes app bootstrap, the Monaco editor and its worker
-setup, the flow diagram and the iframe runtime and host components. Review those
-exclusions as the relevant component and browser tests evolve.
+The frontend counts all TypeScript and TSX under `frontend/src/` except tests,
+test setup and declarations. This includes app startup, Monaco worker setup, the
+project editor and flow diagram, and the sandbox host and runtime. Host tests
+simulate the frame peer. Keep the Chromium checks for worker packaging, real
+cross-window message transfer and iframe isolation.
 
 ## Common commands
 
