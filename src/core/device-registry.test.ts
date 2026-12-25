@@ -6,6 +6,7 @@ import type { Database as DatabaseType } from "better-sqlite3";
 import { EventEmitter } from "node:events";
 import { DeviceRegistry, deserializeDevice } from "./device-registry.js";
 import { initSchema } from "../db/database.js";
+import logger from "../logger.js";
 import { OPTIMISTIC_ECHO, type Device } from "./types.js";
 
 vi.mock("../logger.js", () => ({
@@ -654,13 +655,83 @@ describe("DeviceRegistry — unit tests", () => {
       expect(row.last_seen).toBe(3);
     });
 
-    it("flushes dirty state during dispose", () => {
-      registry.registerDevice({
-        id: "shutdown-device", name: "Shutdown Device", type: "sensor", capabilities: ["temperature"],
-        state: { temperature: 21 }, integration: "mqtt", lastSeen: 1, topic: "shutdown/device/state",
+    describe("scheduled telemetry writes", () => {
+      const update = (value: number) => registry.upsert({
+        deviceId: "tank", deviceType: "sensor", state: { value }, topic: "tank/state", timestamp: value,
       });
-      registry.dispose();
-      expect(db.prepare("SELECT id FROM devices WHERE id = ?").get("shutdown-device")).toBeDefined();
+      const persisted = () => db.prepare("SELECT last_seen FROM devices WHERE id = 'tank'").pluck().get();
+
+      beforeEach(() => {
+        vi.useFakeTimers();
+        vi.clearAllMocks();
+      });
+
+      afterEach(() => {
+        registry.dispose();
+        vi.useRealTimers();
+      });
+
+      it("retries a rolled-back batch once with the latest reading, then accepts new writes", () => {
+        db.exec(`
+          CREATE TEMP TRIGGER reject_reading BEFORE INSERT ON devices WHEN NEW.id = 'tank'
+          BEGIN SELECT RAISE(ABORT, 'storage busy'); END;
+        `);
+        registry.upsert({
+          deviceId: "other", deviceType: "sensor", state: { value: 7 }, topic: "other/state", timestamp: 7,
+        });
+        const other = () => db.prepare("SELECT last_seen FROM devices WHERE id = 'other'").pluck().get();
+        update(1);
+        vi.advanceTimersByTime(99);
+        expect(persisted()).toBeUndefined();
+        expect(logger.error).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(logger.error).toHaveBeenCalledWith(
+          expect.objectContaining({ count: 2, error: "storage busy" }), "Failed to persist device batch",
+        );
+        expect(persisted()).toBeUndefined();
+        expect(other()).toBeUndefined();
+        db.exec("DROP TRIGGER reject_reading");
+        vi.advanceTimersByTime(50);
+        update(2);
+        vi.advanceTimersByTime(49);
+        expect(persisted()).toBeUndefined();
+        vi.advanceTimersByTime(1);
+        expect(persisted()).toBe(2);
+        expect(other()).toBe(7);
+        expect(vi.getTimerCount()).toBe(0);
+        update(3);
+        vi.advanceTimersByTime(100);
+        expect(persisted()).toBe(3);
+      });
+
+      it("drops a late batch when SQLite is already closed without logging or scheduling retries", () => {
+        update(1);
+        expect(vi.getTimerCount()).toBe(1);
+        db.close();
+        vi.advanceTimersByTime(100);
+        expect(vi.getTimerCount()).toBe(0);
+        expect(logger.error).not.toHaveBeenCalled();
+      });
+
+      it("flushes pending telemetry during disposal and cancels its timer", () => {
+        update(1);
+        expect(persisted()).toBeUndefined();
+        registry.dispose();
+        expect(persisted()).toBe(1);
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it("does not retry a failed final flush or accept new configuration after disposal", () => {
+        update(1);
+        db.pragma("query_only = ON");
+        registry.dispose();
+        expect(logger.error).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+        db.pragma("query_only = OFF");
+        expect(() => registry.setMqttCommandProfile("tank", { qos: 1 })).toThrow("disposed");
+        vi.advanceTimersByTime(100);
+        expect(persisted()).toBeUndefined();
+      });
     });
   });
 
