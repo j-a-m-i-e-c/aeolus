@@ -33,10 +33,10 @@ import { AutomationAuthoringFields } from "./AutomationAuthoringFields";
 import { ActivationDialog } from "./packages/ActivationDialog";
 import { ExportPackageDialog } from "./packages/ExportPackageDialog";
 import {
+  buildScriptSaveRequest,
   createDefaultAutomationProject,
   describeAutomationTrigger,
   matchingAutomationProject,
-  triggerCarriesPattern,
   triggerIsConfigured,
   type AutomationTriggerType,
   parseSaveRefusal,
@@ -338,36 +338,14 @@ export function AutomationsPage() {
     const owner = reserveDraftKey(draftKey);
     const isEditing = !!editingRuleId;
     const revision = serverRevisionAtOpen.current;
-    const url = isEditing
-      ? `${API_URL}/api/automations/${editingRuleId}`
-      : `${API_URL}/api/automations`;
-    const method = isEditing ? "PUT" : "POST";
 
     try {
       const mutationId = createMutationId();
       localMutationIds.current.add(mutationId);
-      const res = await authFetch(url, {
-        method,
-        headers: {
-          "Content-Type": "application/json",
-          "X-Aeolus-Mutation-Id": mutationId,
-          ...(isEditing && revision != null
-            ? { "If-Match": `"${revision}"` }
-            : {}),
-        },
-        body: JSON.stringify({
-          name: scriptName.trim(),
-          // `mqtt` and `shared-state` both carry a pattern; cron and manual do not.
-          triggerTopic: triggerCarriesPattern(triggerType) ? scriptTriggerTopic.trim() : undefined,
-          triggerType,
-          cronExpression: triggerType === "cron" ? cronExpression : undefined,
-          ruleType: "script",
-          project: projectSource,
-          // Owning tab only matters on create; a non-admin binds scope to a tab
-          // they can write. On edit (PUT) the server ignores scope fields.
-          ...(isEditing || isAdmin ? {} : { tabId: ownerTabId }),
-        }),
-      });
+      const { url, init } = buildScriptSaveRequest(API_URL, draftPayload, isEditing
+        ? { surface: "page", ruleId: editingRuleId, revision, mutationId }
+        : { surface: "page", ruleId: null, mutationId, tabId: isAdmin ? undefined : ownerTabId });
+      const res = await authFetch(url, init);
 
       if (!res.ok) {
         const reason = requireSaveRefusal(res.status);

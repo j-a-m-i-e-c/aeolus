@@ -16,6 +16,46 @@ export interface TranspileError {
   message: string;
 }
 
+interface ScriptDraft {
+  name: string;
+  topic: string;
+  triggerType: AutomationTriggerType;
+  cronExpression: string;
+  project: AutomationProjectSource;
+}
+
+// Page saves and pane edits carry a mutation ID. Scope is chosen on
+// creation and cannot be reassigned through an edit.
+type ScriptSaveTarget =
+  | { surface: "page"; ruleId: null; tabId?: string; mutationId: string }
+  | { surface: "pane"; ruleId: null; tabId?: string; mutationId?: never }
+  | { surface: "page" | "pane"; ruleId: string; revision: number | null; mutationId: string };
+
+export function buildScriptSaveRequest(apiUrl: string, draft: ScriptDraft, target: ScriptSaveTarget) {
+  const { name, topic, triggerType, cronExpression, project } = draft;
+  const base = `${apiUrl}/api/automations`;
+  const creating = target.ruleId === null;
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (target.mutationId) headers["X-Aeolus-Mutation-Id"] = target.mutationId;
+  if (!creating && target.revision != null) headers["If-Match"] = `"${target.revision}"`;
+
+  const fields = {
+    name: name.trim(),
+    triggerTopic: triggerCarriesPattern(triggerType) ? topic.trim() : undefined,
+    triggerType,
+    cronExpression: triggerType === "cron" ? cronExpression : undefined,
+  };
+  // The page sends the rule type on every save. The pane sends it only on POST.
+  const tabId = creating ? target.tabId : undefined;
+  const body = target.surface === "page"
+    ? { ...fields, ruleType: "script", project, tabId }
+    : { ...fields, project, ...(creating && { ruleType: "script", tabId }) };
+  return {
+    url: creating ? base : `${base}/${target.ruleId}`,
+    init: { method: creating ? "POST" : "PUT", headers, body: JSON.stringify(body) },
+  };
+}
+
 type SaveRefusal = "validation" | "forbidden" | "conflict";
 
 // Only these responses establish that the write was refused. A timeout or

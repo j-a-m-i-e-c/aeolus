@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AUTOMATION_TRIGGER_TYPES,
+  buildScriptSaveRequest,
   createDefaultAutomationProject,
   describeAutomationTrigger,
   describeSharedStatePatternProblem,
@@ -10,6 +11,58 @@ import {
   triggerCarriesPattern,
   triggerIsConfigured,
 } from "./automation-authoring";
+
+describe("script save requests", () => {
+  const project = createDefaultAutomationProject();
+  const draft = {
+    name: "  Start pump  ", topic: "  plant/+  ", triggerType: "mqtt" as const,
+    cronExpression: " 0 2 * * * ", project, ownerTabId: "old-draft-tab",
+  };
+  const url = "/api/automations";
+  const json = { "Content-Type": "application/json" };
+  const mutation = { ...json, "X-Aeolus-Mutation-Id": "change" };
+  const fields = { name: "Start pump", triggerTopic: "plant/+", triggerType: "mqtt" };
+
+  it.each(["selected", "", undefined])("uses the page's current create scope (%s) and mutation ID", tabId => {
+    expect(buildScriptSaveRequest("", draft, { surface: "page", ruleId: null, tabId, mutationId: "change" }))
+      .toEqual({ url, init: {
+        method: "POST", headers: mutation, body: JSON.stringify({ ...fields, ruleType: "script", project, tabId }),
+      } });
+  });
+
+  it.each(["owning-tab", undefined])("uses the pane's create scope (%s) without a mutation ID", tabId => {
+    expect(buildScriptSaveRequest("", draft, { surface: "pane", ruleId: null, tabId }))
+      .toEqual({ url, init: {
+        method: "POST", headers: json, body: JSON.stringify({ ...fields, project, ruleType: "script", tabId }),
+      } });
+  });
+
+  it.each(["page", "pane"] as const)("updates from the %s against the open revision without rebinding", surface => {
+    const request = buildScriptSaveRequest("https://example.test", draft, {
+      surface, ruleId: "r2", revision: 17, mutationId: "change",
+    });
+    expect(request.url).toBe("https://example.test/api/automations/r2");
+    expect(request.init.method).toBe("PUT");
+    expect(request.init.headers).toEqual({ ...mutation, "If-Match": '"17"' });
+    expect(JSON.parse(request.init.body)).toEqual(surface === "page"
+      ? { ...fields, ruleType: "script", project }
+      : { ...fields, project });
+  });
+
+  it.each([
+    ["mqtt", { triggerTopic: "plant/+" }],
+    ["shared-state", { triggerTopic: "plant/+" }],
+    ["cron", { cronExpression: draft.cronExpression }],
+    ["none", {}],
+    ["events", {}],
+  ] as const)("sends only active trigger fields for %s and omits an absent page revision", (triggerType, active) => {
+    const { init } = buildScriptSaveRequest("", { ...draft, triggerType }, {
+      surface: "page", ruleId: "r2", revision: null, mutationId: "change",
+    });
+    expect(init.headers).toEqual(mutation);
+    expect(JSON.parse(init.body)).toEqual({ name: "Start pump", triggerType, ...active, ruleType: "script", project });
+  });
+});
 
 describe("automation authoring contract", () => {
   it("keeps field validation paths separate from compiler filenames on a 400", () => {
