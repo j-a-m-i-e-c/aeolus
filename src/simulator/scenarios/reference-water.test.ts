@@ -22,7 +22,7 @@ interface Published {
   payload: string;
 }
 
-function setup() {
+function setup(ackDelayMs = 0) {
   const published: Published[] = [];
   const registry = new SimulatorDeviceRegistry({
     publish: (topic, payload) => published.push({ topic, payload }),
@@ -32,7 +32,7 @@ function setup() {
   const faults = new FaultController({ maxDelayMs: 5000, logger: stubLogger() });
   // Publish the flow observation synchronously in these unit tests — ordering
   // relative to the ACK is exercised by the vertical E2E, not here.
-  const scenario = createReferenceWaterScenario({ observationDelayMs: 0 });
+  const scenario = createReferenceWaterScenario({ observationDelayMs: 0, ackDelayMs });
   for (const def of scenario.devices) registry.register(def);
 
   const fire = async (name: string): Promise<void> => {
@@ -79,6 +79,15 @@ describe("reference-water scenario", () => {
     expect(lastOn(STATE_TOPICS.headerTank)).toMatchObject({ levelPct: 100 });
     expect(lastOn(STATE_TOPICS.sourceTank)).toMatchObject({ levelPct: 70 });
     expect(published.length).toBeGreaterThan(0);
+  });
+
+  it("reports the configured acknowledgement delay while refilling an empty header", async () => {
+    const { registry, command, lastOn } = setup(80);
+    registry.getController(DEVICE_KEYS.headerTank)!.update({ levelPct: 0, litres: 0 });
+    const result = await registry.get(DEVICE_KEYS.pump)!.model.onCommand!(command({ on: true }));
+    expect(result).toMatchObject({ accepted: true, acknowledgement: { delayMs: 80 } });
+    expect(lastOn(STATE_TOPICS.headerTank)).toMatchObject({ levelPct: 40, litres: 2000 });
+    expect(lastOn(STATE_TOPICS.sourceTank)).toMatchObject({ levelPct: 70, litres: 42000 });
   });
 
   it("rejects a pump command without a boolean 'on'", async () => {

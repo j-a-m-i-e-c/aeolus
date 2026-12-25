@@ -92,6 +92,14 @@ describe("redactBrokerUrl", () => {
 });
 
 describe("describeSimulatorConfig", () => {
+  it("accepts a trimmed replay seed while only reporting whether one was supplied", () => {
+    const config = loadSimulatorConfig({ AEOLUS_SIMULATOR_RANDOM_SEED: "  replay-3  " });
+    expect(config.randomSeed).toBe("replay-3");
+    const description = describeSimulatorConfig(config);
+    expect(description.hasRandomSeed).toBe(true);
+    expect(JSON.stringify(description)).not.toContain("replay-3");
+  });
+
   it("never exposes credentials, only their presence", () => {
     const config = loadSimulatorConfig({
       MQTT_BROKER_URL: "mqtt://user:pass@mosquitto:1883",

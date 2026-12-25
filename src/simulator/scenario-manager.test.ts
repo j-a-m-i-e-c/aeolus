@@ -172,6 +172,10 @@ describe("ScenarioManager event handling", () => {
     const { manager, statePublished } = setup();
     manager.load(referenceScenario());
 
+    // A valid event at the namespace root has no trusted source rule.
+    await manager.handleAutomationEvent("aeolus/events", eventBuf("reference-water.restricted", {}));
+    expect(statePublished).toHaveLength(0);
+
     // Wrong rule -> ignored by the handler.
     await manager.handleAutomationEvent(
       "aeolus/events/rule-other/reference-water.restricted",

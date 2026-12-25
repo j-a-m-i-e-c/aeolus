@@ -174,6 +174,37 @@ describe("SimulatorCommandRouter — acknowledgement", () => {
     expect(t.invocations).toEqual(["(none)"]);
   });
 
+  it("preserves plain-text device commands without treating characters as named params", async () => {
+    const t = setup();
+    const publish = vi.fn();
+    const router = new SimulatorCommandRouter({
+      registry: t.registry, logger: stubLogger(), maxDelayMs: 5000, publish,
+    });
+    const handler = vi.fn<OutcomeFn>(() => ({ accepted: true }));
+    t.setOutcome(handler);
+    await router.handleCommand(PUMP_COMMAND, Buffer.from("ON"), mqtt5("plain", "aeolus/acks/pump"));
+    expect(handler).toHaveBeenCalledWith(expect.objectContaining({ rawPayload: "ON", params: {} }));
+    expect(publish).toHaveBeenCalledExactlyOnceWith(
+      "aeolus/acks/pump", JSON.stringify({ correlationId: "plain", success: true }), expect.any(Object),
+    );
+  });
+
+  it("does not acknowledge a device without a command handler or consume its correlation ID", async () => {
+    const t = setup();
+    t.registry.register({
+      key: "meter", name: "Passive meter", initialState: { litres: 400 },
+      stateTopic: "water/meter", commandTopic: "water/meter/command",
+      createModel: (ctx) => ({ getState: () => ctx.state.read() }),
+    });
+    const packet = mqtt5("shared", "aeolus/acks/water");
+    await t.router.handleCommand("water/meter/command", buf({ reset: true }), packet);
+    expect(t.ackPublished).toHaveLength(0);
+    expect(t.statePublished).toHaveLength(0);
+    await t.router.handleCommand(PUMP_COMMAND, buf({ on: true }), packet);
+    expect(t.invocations).toEqual(["shared"]);
+    expect(t.ackPublished).toHaveLength(1);
+  });
+
   it("ignores a command on an unknown topic", async () => {
     const t = setup();
     await expect(t.router.handleCommand("switch/unknown/command", buf({ on: true }))).resolves.toBeUndefined();
@@ -237,6 +268,19 @@ describe("SimulatorCommandRouter — fault injection", () => {
     expect(t.invocations).toEqual(["f1b"]);
   });
 
+  it("consumes a one-shot rejection even when the sender requested no acknowledgement", async () => {
+    const t = setup();
+    t.faults.arm("pump", { rejectNext: { reason: "interlock" } });
+    t.setOutcome(() => ({ accepted: true, state: { patch: { on: true } } }));
+    await t.router.handleCommand(PUMP_COMMAND, buf({ on: true }));
+    expect(t.invocations).toHaveLength(0);
+    expect(t.statePublished).toHaveLength(0);
+    await t.router.handleCommand(PUMP_COMMAND, buf({ on: true }));
+    expect(t.invocations).toEqual(["(none)"]);
+    expect(t.statePublished).toHaveLength(1);
+    expect(t.ackPublished).toHaveLength(0);
+  });
+
   it("dropNextAck suppresses the ACK but still applies state (drives an ACK timeout)", async () => {
     const t = setup();
     t.setOutcome(() => ({ accepted: true, state: { patch: { on: true } } }));
@@ -261,6 +305,25 @@ describe("SimulatorCommandRouter — fault injection", () => {
     expect(t.ackPublished).toHaveLength(1);
     expect(JSON.parse(t.ackPublished[0].payload).success).toBe(true);
     expect(t.statePublished).toHaveLength(0);
+  });
+
+  it("delays a mismatched observation once and then reports the real device state", async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    t.setOutcome(() => ({ accepted: true, state: { patch: { on: true, running: true } } }));
+    t.faults.arm("pump", { mismatchNextState: { on: true, running: false }, stateDelayMs: 100 });
+
+    await t.router.handleCommand(PUMP_COMMAND, buf({ on: true }), mqtt5("first", "aeolus/acks/pump"));
+    expect(t.ackPublished).toHaveLength(1);
+    vi.advanceTimersByTime(99);
+    expect(t.statePublished).toHaveLength(0);
+    vi.advanceTimersByTime(1);
+    expect(JSON.parse(t.statePublished[0].payload)).toEqual({ on: true, running: false });
+
+    await t.router.handleCommand(PUMP_COMMAND, buf({ on: true }), mqtt5("second", "aeolus/acks/pump"));
+    expect(t.statePublished).toHaveLength(1);
+    vi.advanceTimersByTime(100);
+    expect(JSON.parse(t.statePublished[1].payload)).toEqual({ on: true, running: true });
   });
 
   it("mismatchNextState publishes a wrong state (drives a state mismatch)", async () => {
@@ -296,6 +359,27 @@ describe("SimulatorCommandRouter — serialization and delays", () => {
     releaseFirst();
     await Promise.all([p1, p2]);
     expect(t.invocations).toEqual(["s1", "s2"]);
+  });
+
+  it("suppresses late acknowledgements and queued work when a device shuts down mid-command", async () => {
+    const t = setup();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    t.setOutcome(async () => {
+      await gate;
+      return { accepted: true, state: { patch: { on: true } } };
+    });
+    const first = t.router.handleCommand(PUMP_COMMAND, buf({ on: true }), mqtt5("a", "aeolus/acks/pump"));
+    const queued = t.router.handleCommand(PUMP_COMMAND, buf({ on: false }), mqtt5("b", "aeolus/acks/pump"));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(t.invocations).toEqual(["a"]);
+    t.router.dispose();
+    await t.registry.dispose();
+    release();
+    await Promise.all([first, queued]);
+    expect(t.invocations).toEqual(["a"]);
+    expect(t.ackPublished).toHaveLength(0);
+    expect(t.statePublished).toHaveLength(0);
   });
 
   it("delays the ACK independently and clamps it to the maximum", async () => {

@@ -232,6 +232,32 @@ describe("wildlife simulator scenario", () => {
     expect(state(WILDLIFE_DEVICE_KEYS.deterrent).measuredRpm).toBe(0);
   });
 
+  it("does not count a second sighting during the same nest visit or delay departure", async () => {
+    const { state, fire } = setup();
+    const nest = () => state(WILDLIFE_DEVICE_KEYS.nest);
+    const visits = Number(nest().visitsToday);
+    await fire(WILDLIFE_STIMULUS.nestVisit);
+    const occupied = nest();
+    vi.advanceTimersByTime(1200);
+    await fire(WILDLIFE_STIMULUS.nestVisit);
+    expect(nest()).toEqual(occupied);
+    vi.advanceTimersByTime(1200);
+    expect(nest()).toMatchObject({ adultPresent: false, visitsToday: visits + 1 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps the den stable when a fan test is stopped before it moves air", async () => {
+    const { state, sendDenFan } = setup(1000);
+    const before = state(WILDLIFE_DEVICE_KEYS.nest);
+    await sendDenFan({ active: true, rpm: 1800 });
+    vi.advanceTimersByTime(150);
+    expect(state(WILDLIFE_DEVICE_KEYS.denFan).measuredRpm).toBeGreaterThan(0);
+    await sendDenFan({ active: false });
+    vi.advanceTimersByTime(10000);
+    expect(state(WILDLIFE_DEVICE_KEYS.denFan)).toMatchObject({ active: false, measuredRpm: 0 });
+    expect(state(WILDLIFE_DEVICE_KEYS.nest)).toEqual(before);
+  });
+
   it("models an adult den visit and departure", async () => {
     const { fire, state } = setup();
     await fire(WILDLIFE_STIMULUS.nestVisit);
