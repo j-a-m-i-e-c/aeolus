@@ -1,6 +1,6 @@
 // frontend/src/components/AutomationProjectEditor.tsx — Progressive multi-file Automation Project editor
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import {
@@ -281,6 +281,18 @@ export function AutomationProjectEditor({
   const firstPath = project.logicEntry || project.files[0]?.path || "logic/index.ts";
   const [activePath, setActivePath] = useState(firstPath);
   const [toolPanel, setToolPanel] = useState<ToolPanel>(null);
+  const toolsId = useId();
+  const filesButton = useRef<HTMLButtonElement>(null);
+  const currentFileButton = useRef<HTMLButtonElement>(null);
+  // The editor captures Tab. Move straight to the current file when the
+  // disclosure opens, and return to the disclosure when dismissed.
+  useLayoutEffect(() => {
+    if (toolPanel === "files") currentFileButton.current?.focus();
+  }, [toolPanel]);
+  const closeFiles = () => {
+    setToolPanel(null);
+    filesButton.current?.focus();
+  };
   // "endpoints" and "events" replace the code area with a view of their own. Monaco stays
   // mounted underneath so its models, cursor and undo history survive the switch.
   const [view, setView] = useState<"code" | "endpoints" | "events">("code");
@@ -509,6 +521,7 @@ export function AutomationProjectEditor({
       <div className="min-h-12 shrink-0 flex flex-wrap items-stretch border-b border-[#2A3441] bg-[#10161F]">
         <div className="flex items-stretch px-2">
           <button
+            aria-pressed={logicSelected && codeTabActive}
             onClick={() => { setView("code"); setActivePath(project.logicEntry); setToolPanel(null); }}
             className={`relative min-w-24 px-4 text-xs font-semibold transition-colors ${logicSelected && codeTabActive ? "text-[#5CE1E6]" : "text-[#7E8A98] hover:text-[#C3CDD7]"}`}
           >
@@ -522,6 +535,7 @@ export function AutomationProjectEditor({
               if (project.uiEntry) setActivePath(project.uiEntry);
               else if (!readOnly) addUi();
             }}
+            aria-pressed={uiSelected && codeTabActive}
             disabled={readOnly && !project.uiEntry}
             className={`relative min-w-24 px-4 text-xs font-semibold transition-colors ${uiSelected && codeTabActive ? "text-[#3BA4FF]" : "text-[#7E8A98] hover:text-[#C3CDD7] disabled:opacity-40 disabled:hover:text-[#7E8A98]"}`}
             title={project.uiEntry ? "Edit automation UI" : readOnly ? "This automation has no custom UI" : "Create automation UI"}
@@ -557,6 +571,9 @@ export function AutomationProjectEditor({
           {canRevealFiles && (
             <>
               <button
+                ref={filesButton}
+                aria-expanded={toolPanel === "files"}
+                aria-controls={toolPanel === "files" ? toolsId : undefined}
                 onClick={() => toggleTool("files")}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-[10px] font-semibold transition-colors ${
                   toolPanel === "files" || extraFileSelected
@@ -571,13 +588,17 @@ export function AutomationProjectEditor({
             </>
           )}
           <button
-              onClick={() => toggleTool("insert")}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[10px] font-medium transition-colors ${toolPanel === "insert" ? "bg-[#1A2330] text-[#E6EDF3]" : "text-[#7E8A98] hover:text-[#C3CDD7] hover:bg-[#171E28]"}`}
-              title="Insert an Aeolus pattern at the cursor"
-            >
-              <Blocks size={12} /> Insert
-            </button>
+            aria-expanded={toolPanel === "insert"}
+            aria-controls={toolPanel === "insert" ? toolsId : undefined}
+            onClick={() => toggleTool("insert")}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[10px] font-medium transition-colors ${toolPanel === "insert" ? "bg-[#1A2330] text-[#E6EDF3]" : "text-[#7E8A98] hover:text-[#C3CDD7] hover:bg-[#171E28]"}`}
+            title="Insert an Aeolus pattern at the cursor"
+          >
+            <Blocks size={12} /> Insert
+          </button>
           <button
+            aria-expanded={toolPanel === "api"}
+            aria-controls={toolPanel === "api" ? toolsId : undefined}
             onClick={() => toggleTool("api")}
             className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[10px] font-medium transition-colors ${toolPanel === "api" ? "bg-[#1A2330] text-[#E6EDF3]" : "text-[#7E8A98] hover:text-[#C3CDD7] hover:bg-[#171E28]"}`}
             title="Show the API available to this file"
@@ -656,6 +677,7 @@ export function AutomationProjectEditor({
               onChange={(value) => updateFile(activeFile.path, value ?? "")}
               keepCurrentModel
               options={{
+                ariaLabel: `Project file ${activeFile.path}`,
                 readOnly: false,
                 fontFamily: "'JetBrains Mono', monospace",
                 fontSize: 13,
@@ -698,7 +720,16 @@ export function AutomationProjectEditor({
         </section>
 
         {toolPanel && !showingView && (
-          <aside className="w-[280px] max-w-[42%] shrink-0 border-l border-[#2A3441] bg-[#10161F] overflow-hidden">
+          <aside
+            id={toolsId}
+            aria-label={toolPanel === "files" ? "Project files" : toolPanel === "api" ? "File API" : "Insert pattern"}
+            onKeyDown={(event) => {
+              if (toolPanel !== "files" || event.key !== "Escape" || event.defaultPrevented) return;
+              event.preventDefault();
+              event.stopPropagation();
+              closeFiles();
+            }}
+            className="w-[280px] max-w-[42%] shrink-0 border-l border-[#2A3441] bg-[#10161F] overflow-hidden">
             {toolPanel === "insert" && (
               <SnippetPicker
                 title="Insert"
@@ -734,7 +765,7 @@ export function AutomationProjectEditor({
                       <Plus size={11} /> New
                     </button>
                   )}
-                  <button onClick={() => setToolPanel(null)} className="p-1 rounded text-[#6B7785] hover:text-[#C3CDD7] hover:bg-[#1A2330]" title="Close project files">
+                  <button onClick={closeFiles} className="p-1 rounded text-[#6B7785] hover:text-[#C3CDD7] hover:bg-[#1A2330]" title="Close project files">
                     <X size={13} />
                   </button>
                 </div>
@@ -745,6 +776,8 @@ export function AutomationProjectEditor({
                     return (
                       <button
                         key={file.path}
+                        ref={selected ? currentFileButton : undefined}
+                        aria-current={selected ? "true" : undefined}
                         onClick={() => setActivePath(file.path)}
                         className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-[10px] font-mono text-left transition-colors ${selected ? "bg-[#1A2330] text-[#E6EDF3]" : "text-[#7E8A98] hover:bg-[#171E28] hover:text-[#B9C4CF]"}`}
                         title={file.path}

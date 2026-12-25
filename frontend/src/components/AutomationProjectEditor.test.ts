@@ -341,3 +341,35 @@ describe("project file operations", () => {
     expect(onChange).toHaveBeenCalledExactlyOnceWith(PROJECT);
   });
 });
+
+describe("project keyboard navigation", () => {
+  it("reports the active entry and moves focus into and back out of the file list", () => {
+    render(createElement(AutomationProjectEditor, { project: PROJECT, projectKey: "files", onChange: vi.fn() }));
+    const button = (name: string) => screen.getByRole("button", { name });
+    const logic = button("Logic");
+    const ui = button("UI");
+    const files = button("Files");
+    expect(logic).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(ui);
+    expect(ui).toHaveAttribute("aria-pressed", "true");
+    expect(logic).toHaveAttribute("aria-pressed", "false");
+    expect(editorHarness.props?.options).toMatchObject({ ariaLabel: "Project file ui/index.tsx" });
+    expect(files).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(files);
+    const panel = screen.getByRole("complementary", { name: "Project files" });
+    expect(files).toHaveAttribute("aria-controls", panel.id);
+    expect(files).toHaveAttribute("aria-expanded", "true");
+    expect(button("ui/index.tsx")).toHaveFocus();
+    fireEvent.click(button("logic/policy.ts"));
+    expect(button("logic/policy.ts")).toHaveAttribute("aria-current", "true");
+    expect(button("ui/index.tsx")).not.toHaveAttribute("aria-current");
+    fireEvent.keyDown(button("logic/policy.ts"), { key: "Escape" });
+    expect(files).toHaveFocus();
+    expect(files).toHaveAttribute("aria-expanded", "false");
+    expect(panel).not.toBeInTheDocument();
+    fireEvent.click(files);
+    expect(button("logic/policy.ts")).toHaveFocus();
+    fireEvent.click(screen.getByTitle("Close project files"));
+    expect(files).toHaveFocus();
+  });
+});
