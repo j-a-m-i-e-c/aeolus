@@ -1,0 +1,104 @@
+import { act, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { authFetch } from "../lib/auth-fetch";
+import { RPC_CHANNEL, type PropsPayload, type RpcMessage } from "./rpc-types";
+import { SandboxHost } from "./SandboxHost";
+import { sandboxPool } from "./sandbox-pool";
+import { sandboxBroker } from "./sandbox-host";
+
+vi.mock("../lib/auth-fetch", () => ({ authFetch: vi.fn() }));
+const ports: MessagePort[] = [];
+beforeEach(() => {
+  vi.mocked(authFetch).mockImplementation(async url =>
+    String(url).endsWith("/ui-module") ? new Response("compiled module") : Response.json({ success: true }));
+});
+afterEach(() => {
+  for (const port of ports.splice(0)) port.close();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+function pane(reading: number, readOnly = false) {
+  const props: PropsPayload = {
+    entityType: "automation", ruleId: "tank", ruleName: "Gauge",
+    enabled: true, lastFired: null, devices: [], history: [], state: { reading },
+  };
+  return <SandboxHost entityType="automation" entityId="tank" readOnly={readOnly} hasUiSource props={props} />;
+}
+
+// Stand in for the iframe peer. The real host and broker communicate with this
+// end of their MessageChannel. Chromium covers actual cross-window transfer.
+function handshake(frame: HTMLIFrameElement) {
+  const child = frame.contentWindow!;
+  const outbound = vi.spyOn(child, "postMessage").mockImplementation(() => {});
+  act(() => {
+    window.dispatchEvent(new MessageEvent("message", {
+      source: child, data: { channel: RPC_CHANNEL, kind: "handshake" },
+    }));
+  });
+  expect(outbound).toHaveBeenCalledExactlyOnceWith({ channel: RPC_CHANNEL, kind: "ack" }, "*", [expect.any(MessagePort)]);
+  const [, , [port]] = outbound.mock.calls[0] as unknown as [unknown, string, [MessagePort]];
+  ports.push(port);
+  const received: RpcMessage[] = [];
+  port.onmessage = event => { received.push(event.data); };
+  return { port, received };
+}
+
+it("forwards a zero reading without rebuilding the frame or duplicating an unchanged patch", async () => {
+  const view = render(pane(20));
+  const frame = await screen.findByTitle<HTMLIFrameElement>("Custom UI sandbox");
+  const { received } = handshake(frame);
+  await vi.waitFor(() => expect(received[0]).toMatchObject({
+    kind: "init", moduleSource: "compiled module", props: { state: { reading: 20 } },
+  }));
+  view.rerender(pane(20));
+  view.rerender(pane(0));
+  await vi.waitFor(() => expect(received.slice(1)).toMatchObject([
+    { kind: "event", event: "props", data: { state: { reading: 20 } } },
+    { kind: "event", event: "props", data: { state: { reading: 0 } } },
+  ]));
+  expect(screen.getByTitle("Custom UI sandbox")).toBe(frame);
+});
+
+it("releases the old frame and denies device control on its read-only replacement", async () => {
+  const request = {
+    channel: RPC_CHANNEL, kind: "request", id: "control", op: "control",
+    params: { deviceId: "pump", actionType: "toggle" },
+  };
+  const view = render(pane(7));
+  const original = await screen.findByTitle<HTMLIFrameElement>("Custom UI sandbox");
+  const writable = handshake(original);
+  writable.port.postMessage(request);
+  await vi.waitFor(() => expect(writable.received).toContainEqual(expect.objectContaining({
+    kind: "response", id: "control", ok: true, result: { success: true },
+  })));
+  expect(authFetch).toHaveBeenCalledWith(expect.stringContaining("/api/devices/pump/action"), expect.anything());
+
+  view.rerender(pane(7, true));
+  const replacement = await screen.findByTitle<HTMLIFrameElement>("Custom UI sandbox");
+  expect(original.isConnected).toBe(false);
+  expect(sandboxPool.size).toBe(0);
+  expect(sandboxBroker.size).toBe(0);
+  const reader = handshake(replacement);
+  vi.mocked(authFetch).mockClear();
+  reader.port.postMessage(request);
+  await vi.waitFor(() => expect(reader.received).toContainEqual(expect.objectContaining({
+    kind: "response", id: "control", ok: true, result: expect.objectContaining({ success: false }),
+  })));
+  expect(authFetch).not.toHaveBeenCalled();
+  view.unmount();
+  expect(sandboxPool.size).toBe(0);
+  expect(sandboxBroker.size).toBe(0);
+});
+
+it("reports a missing handshake and removes the stalled frame at the deadline", async () => {
+  vi.useFakeTimers();
+  await act(async () => { render(pane(7)); });
+  act(() => { vi.advanceTimersByTime(4999); });
+  expect(screen.getByTitle("Custom UI sandbox")).toBeInTheDocument();
+  act(() => { vi.advanceTimersByTime(1); });
+  expect(screen.getByText(/handshake timeout/)).toBeVisible();
+  expect(screen.queryByTitle("Custom UI sandbox")).toBeNull();
+  expect(sandboxPool.size).toBe(0);
+  expect(sandboxBroker.size).toBe(0);
+});

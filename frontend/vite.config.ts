@@ -45,19 +45,7 @@ export default defineConfig({
       exclude: [
         "src/**/*.test.{ts,tsx}",
         "src/test-setup.ts",
-        "src/main.tsx",
-        "src/vite-env.d.ts",
         "src/**/*.d.ts",
-        "src/types/**",
-        "src/components/panes/types.ts", // type-only module
-        // Count page and chart logic even where tests substitute a browser API.
-        "src/lib/monaco-setup.ts", // Monaco worker wiring
-        // Sandbox runtime/host — requires real iframe + MessagePort (exercised by
-        // Playwright e2e, not jsdom unit tests). The pure logic (rpc-types, sdk-broker,
-        // sdk-client, module-loader, shim, sandbox-pool) IS unit-tested.
-        "src/sandbox/runtime/entry.ts", // iframe bootstrap (postMessage + createRoot)
-        "src/sandbox/useSandboxedComponent.ts", // iframe lifecycle hook (real DOM + MessageChannel)
-        "src/sandbox/SandboxHost.tsx", // React component mounting real iframes (hook requires real iframe)
       ],
       thresholds: {
         lines: 90,
