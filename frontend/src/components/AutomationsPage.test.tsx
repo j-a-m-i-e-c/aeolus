@@ -623,10 +623,10 @@ describe("AutomationsPage", () => {
     });
     render(<AutomationsPage />);
     fireEvent.click(await screen.findByText("Script Rule"));
-    const restore = await screen.findByRole("button", { name: "Restore local draft" });
+    // Wait for IndexedDB and the access check before querying the editor's buttons.
+    expect(await screen.findByText(/server version changed since this draft/i, {}, { timeout: 3000 })).toBeInTheDocument();
     expect(screen.getByLabelText("Name")).toHaveValue("Script Rule");
-    expect(screen.getByText(/server version changed since this draft/i)).toBeInTheDocument();
-    fireEvent.click(restore);
+    fireEvent.click(screen.getByRole("button", { name: "Restore local draft" }));
     await waitFor(() => expect(screen.getByLabelText("Name")).toHaveValue("Night shift"));
     expect(lastCallWithMethod("PUT")).toBeUndefined();
 

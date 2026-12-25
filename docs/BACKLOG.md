@@ -182,11 +182,6 @@ model, but should remain visible:
   checked at connection time (the preflight-to-connect TOCTOU window was closed in
   hardening H1, see ADR-0020), redirects are disabled, and request/response sizes
   and execution time are bounded.
-- Check both npm lockfiles against current advisories before release. Use
-  `npm audit --package-lock-only` from the repository root and again from
-  `frontend`. Repeat with `--omit=dev` to distinguish production dependencies
-  from build and test tooling. A previously patched version can acquire new
-  advisories. Review container packages separately.
 - Keep the fix for GHSA-864f-rcv7-6rh4 when updating `isolated-vm`.
   An `isolated-vm` major is a runtime migration.
   First adopt a line that supports both the old and new Node versions, then

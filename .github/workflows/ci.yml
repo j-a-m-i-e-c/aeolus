@@ -25,6 +25,9 @@ jobs:
       - name: Install dashboard dependencies for typed lint
         run: npm ci --prefix frontend
 
+      - name: Audit backend and dashboard npm dependencies
+        run: bash scripts/ci/audit-dependencies.sh
+
       - name: Lint (repo-wide — backend TS + frontend TSX)
         run: npx eslint . --max-warnings 0
 

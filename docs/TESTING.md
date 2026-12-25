@@ -243,6 +243,22 @@ make e2e-down
 
 ## CI
 
+### Dependency audits
+
+Run `bash scripts/ci/audit-dependencies.sh` with registry access. The lint job
+and tag release validation run this separately from installation. The script
+reports both lockfiles, including build and test tools. High or critical
+findings, missing lockfiles and failed registry checks fail the job. Lower
+severities still appear in the report.
+
+To triage a finding, record the commit, lockfile, advisory ID and resolved
+version. Use `npm explain <package>` in the affected project after `npm ci` to
+trace the dependency. Repeat the audit with
+`npm audit --package-lock-only --offline=false --omit=dev` to check the
+production subset. A clean subset leaves build and test findings to resolve.
+Compare GitHub alerts by advisory and manifest. npm can also flag packages
+that depend on an affected version, so raw totals can differ.
+
 ### Pushes and pull requests
 
 - repository-wide ESLint with zero warnings, including typed promise checks in application code, Vitest and Playwright
@@ -265,7 +281,10 @@ the real sandbox suite. Ordinary local runs can still skip unavailable services.
 
 ### Pushes to `main`
 
-After the normal checks pass, CI builds backend and frontend Docker images.
+After lint, backend, frontend and integration pass, CI builds the backend and
+frontend images for amd64 and arm64. The browser job runs independently of
+these builds. Image builds check compatibility. Review operating system
+packages and other container contents separately from the npm audits.
 
 ### Daily E2E
 
