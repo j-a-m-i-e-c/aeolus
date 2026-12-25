@@ -83,6 +83,8 @@ Add or update an [ADR](docs/adr/README.md) when changing a security boundary, de
 
 Run `make verify` for type checks, lint and coverage. Type-aware ESLint rules check backend code, dashboard code and Playwright tests for unhandled promises, async callbacks in synchronous slots and awaiting non-promises. Give each asynchronous operation a caller that awaits it or handles its failure. A timer or event listener must account for its own errors.
 
+Run `bash scripts/ci/audit-dependencies.sh` separately with registry access. CI and release validation check both npm lockfiles, including development dependencies. High or critical findings and incomplete audits fail the check. Review both reports and rerun after resolving findings or restoring registry access.
+
 Install dependencies in both the repository root and `frontend` before linting so TypeScript can resolve the dashboard libraries. Run `npm run lint:dashboard-async` from the root to check dashboard application code alone, or `npx eslint --max-warnings 0 frontend/src/lib/auth-fetch.ts` for one file. These use the same promise rules as the repository lint gate.
 
 For event handlers, check what happens when the operation rejects, the user changes views or the server accepts a write and the reply is lost. Test that a stale response cannot overwrite a newer edit or trigger a second write. Use `void` only when the called code already handles rejection.
