@@ -44,6 +44,7 @@
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
+import type { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { BUNDLED_CONNECTOR_MODULES, secretFieldLookup } from "../connectors/bundled.js";
 import { decideBootstrap, readBinding, scanEnvelopes } from "../secrets/binding.js";
@@ -546,26 +547,37 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
 }
 
+type TerminalInput = Readable & { readonly isRaw: boolean; setRawMode(enabled: boolean): void };
+
 /** A hidden-input prompt on a terminal. */
-function terminalPrompt(question: string): Promise<string> {
+export function terminalPrompt(
+  question: string,
+  stdin: TerminalInput = process.stdin,
+  write: (text: string) => void = text => process.stderr.write(text),
+): Promise<string> {
   return new Promise((resolve, reject) => {
-    const stdin = process.stdin;
-    process.stderr.write(question);
+    const wasRaw = stdin.isRaw;
+    write(question);
     let value = "";
-    stdin.setRawMode(true);
-    stdin.resume();
-    stdin.setEncoding("utf8");
     const onData = (chunk: string) => {
       for (const char of chunk) {
-        if (char === "\r" || char === "\n") {
-          stdin.setRawMode(false); stdin.pause(); stdin.off("data", onData); process.stderr.write("\n");
-          resolve(value); return;
+        if (char === "\r" || char === "\n" || char === "\u0003") {
+          // A resumed terminal keeps the CLI alive, even after cancellation.
+          stdin.off("data", onData);
+          stdin.pause();
+          stdin.setRawMode(wasRaw);
+          write("\n");
+          if (char === "\u0003") reject(new UsageError("Cancelled"));
+          else resolve(value);
+          return;
         }
-        if (char === "\u0003") { stdin.setRawMode(false); reject(new UsageError("Cancelled")); return; }
         if (char === "\u007f" || char === "\b") value = value.slice(0, -1); else value += char;
       }
     };
+    stdin.setRawMode(true);
+    stdin.setEncoding("utf8");
     stdin.on("data", onData);
+    stdin.resume();
   });
 }
 

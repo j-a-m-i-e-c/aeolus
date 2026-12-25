@@ -306,6 +306,15 @@ describe("Property 5: An invalid script tier fails validation without dispatchin
     );
   });
 
+  it("reports the object tag and never dispatches when the tier cannot be converted to text", async () => {
+    const spy = makeExecuteSpy();
+    const result = await dispatchScriptAction(spy, descriptor, "rule-1", undefined, { toString: null });
+    expect(result).toEqual({
+      success: false, lifecycleState: "FAILED", error: "Invalid completion tier '[object Object]'",
+    });
+    expect(spy.calls).toHaveLength(0);
+  });
+
   it("a valid per-call tier is passed through to execute unchanged", async () => {
     await fc.assert(
       fc.asyncProperty(
