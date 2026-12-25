@@ -250,6 +250,7 @@ interface SetupSession {
   controller: AbortController;
   version: number;
   onSaved: () => void;
+  onSaveFailed: () => void;
   confirmConnection: () => Promise<boolean>;
 }
 
@@ -261,7 +262,9 @@ function SetupWizard({ session, onFinish }: {
   const {
     currentStepIdx, stepParams, setStepParams, accumulatedConfig, phase, message, close,
     isButtonPressStep, polling, pollSeconds, executeStep,
-  } = useConnectorSetup(connectorId, steps, controller.signal, session.onSaved, session.confirmConnection, onFinish);
+  } = useConnectorSetup(
+    connectorId, steps, controller.signal, session.onSaved, session.onSaveFailed, session.confirmConnection, onFinish,
+  );
   const currentStep = steps[currentStepIdx];
   if (!currentStep) return null;
 
@@ -611,6 +614,7 @@ function ConnectorManagement({ readOnly }: { readOnly: boolean }) {
       const id = connectorId;
       setSetup({
         type, connectorId, steps, controller, version: ++setupVersion.current,
+        onSaveFailed: refresh,
         onSaved: () => {
           reserveType(type, refreshVersion.current);
           setSavedIds(previous => new Set(previous).add(id));
@@ -695,6 +699,9 @@ function ConnectorManagement({ readOnly }: { readOnly: boolean }) {
         const type = enabled.find(conn => conn.id === id)?.connectorType;
         const schema = available.find(item => item.metadata.id === type)?.configSchema;
         setEdit(current => current === submitted ? { ...submitted, error: errorText(err, submitted.values, schema) } : current);
+        // A failed save can pause the connector. Refresh the card even when a
+        // new draft or a submitted secret prevents showing the response text.
+        refresh();
       } else {
         const message = action === "disable" ? "Could not disable" : "Could not retry";
         setActionErrors(previous => new Map(previous).set(id, message));

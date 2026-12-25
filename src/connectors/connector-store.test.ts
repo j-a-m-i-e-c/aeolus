@@ -72,6 +72,42 @@ describe("ConnectorStore", () => {
     expect(loaded[0].updatedAt).toBe(record.updatedAt);
   });
 
+  it("does not apply settings when SQLite refuses the write or an outer transaction owns the commit", () => {
+    const previous = makeRecord();
+    store.save(previous);
+    const candidate = makeRecord({ config: { bridgeIp: "new", apiKey: "replacement" } });
+    const apply = vi.fn();
+    db.pragma("query_only = ON");
+    expect(() => store.saveUpdate(candidate, apply)).toThrow(/readonly/i);
+    db.pragma("query_only = OFF");
+    db.transaction(() => {
+      expect(() => store.saveUpdate(candidate, apply)).toThrow(/own transaction/);
+    })();
+    expect(apply).not.toHaveBeenCalled();
+    expect(store.loadEnabled()).toEqual([previous]);
+  });
+
+  it.each(["hook", "commit"])("rolls back the sealed edit on a %s failure after the write", failure => {
+    db.exec(`
+      CREATE TABLE parent (id INTEGER PRIMARY KEY);
+      CREATE TABLE child (id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+    `);
+    const previous = makeRecord();
+    store.save(previous);
+    const before = storedConfig(db, previous.id);
+    const candidate = makeRecord({ config: { bridgeIp: "new", apiKey: "replacement" } });
+    const apply = vi.fn(() => {
+      expect(store.loadEnabled()).toEqual([candidate]);
+      if (failure === "hook") throw new Error("rejected hook");
+      db.exec("INSERT INTO child VALUES (1)");
+    });
+    expect(() => store.saveUpdate(candidate, apply)).toThrow(failure === "hook" ? /rejected hook/ : /foreign key/i);
+    expect(apply).toHaveBeenCalledOnce();
+    expect(db.inTransaction).toBe(false);
+    expect(store.loadEnabled()).toEqual([previous]);
+    expect(storedConfig(db, previous.id)).toEqual(before);
+  });
+
   it("should upsert on save (update existing record)", () => {
     const record = makeRecord();
     store.save(record);

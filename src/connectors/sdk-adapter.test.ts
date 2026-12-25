@@ -97,6 +97,7 @@ describe("private polling SDK", () => {
     const records = new Map<string, ConnectorRecord>();
     const store = {
       save: (r: ConnectorRecord) => records.set(r.id, structuredClone(r)),
+      saveUpdate(r: ConnectorRecord, apply: () => void) { apply(); this.save(r); },
       loadEnabled: () => [...records.values()], disable: (id: string) => records.delete(id),
     };
     const devices = new Map<string, Device>();

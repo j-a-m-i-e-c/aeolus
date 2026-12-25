@@ -51,6 +51,7 @@ function createMockRegistry(connector = createMockConnector()) {
 function createMockStore() {
   return {
     save: vi.fn(),
+    saveUpdate(record: unknown, apply: () => void) { this.save(record); apply(); },
     disable: vi.fn(),
     loadEnabled: vi.fn().mockReturnValue([]),
     loadAll: vi.fn().mockReturnValue([]),
@@ -194,6 +195,42 @@ describe("ConnectorManager", () => {
       return { first, sibling, checkSibling };
     }
 
+    it("pauses only the uncertain instance after a late commit failure and fences its outstanding poll", async () => {
+      const { first, checkSibling } = await enableSiblings();
+      const device = { id: "device-1", connectorInstanceId: first, integration: "mock", capabilities: [] };
+      mockDeviceRegistry.getById.mockReturnValue(device);
+      const emit = vi.fn();
+      eventBus.on(DEVICE_STATE_CHANGE, emit);
+      let release!: () => void;
+      mockConnector.discoverDevices.mockImplementationOnce(() => new Promise(resolve => {
+        release = () => resolve([{ ...device, type: "light", name: "stale", state: {}, lastSeen: 1 }]);
+      }));
+      await vi.advanceTimersByTimeAsync(60_000);
+      const signal = mockConnector.discoverDevices.mock.calls.at(-1)![0]!;
+      mockStore.saveUpdate = (_, apply) => { apply(); throw new Error("commit failed"); };
+      await expect(manager.updateConfig(first, { host: "new" })).rejects.toThrow("paused");
+      expect(signal.aborted).toBe(true);
+      expect(manager.getStatus(first)).toMatchObject({
+        config: {}, health: { status: "disconnected", errorMessage: expect.stringMatching(/paused/) },
+      });
+      expect(manager.getConnectorInstance(first)).toBeUndefined();
+      await expect(manager.retry(first)).rejects.toThrow("paused");
+      await expect(manager.updateConfig(first, {})).rejects.toThrow("paused");
+      await expect(manager.executeSetupStep(first, "pair", {})).rejects.toThrow("paused");
+      expect((await manager.executeAction(device.id, { deviceId: device.id, type: "on", params: {} })).success).toBe(false);
+      expect(mockConnector.execute).not.toHaveBeenCalled();
+      release();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(emit).not.toHaveBeenCalled();
+      expect(mockConnector.onConfigUpdate).toHaveBeenCalledTimes(1);
+      expect(mockConnector.discoverDevices).toHaveBeenCalledTimes(2);
+      expect(mockStore.disable).not.toHaveBeenCalled();
+      await manager.disable(first);
+      expect(mockConnector.disconnect).toHaveBeenCalledTimes(1);
+      expect(mockConnector.dispose).toHaveBeenCalledTimes(1);
+      await checkSibling();
+    });
+
     it.each([true, false])("waits for an in-flight reconnect before closing once (connect success %s)", async success => {
       const { first, sibling } = await enableSiblings();
       mockConnector.connect.mockClear();
@@ -320,6 +357,28 @@ describe("ConnectorManager", () => {
       await manager.disable(id);
     });
 
+    it("keeps condition factories available while the sole instance is paused, until Disable succeeds", async () => {
+      const conditions = new ConditionRegistry();
+      const remove = vi.spyOn(conditions, "unregisterCondition");
+      const predicate = () => false;
+      manager.setRegistries(new CommandService({
+        connectorManager: manager, logger,
+        mqttService: new MqttService({ brokerUrl: "mqtt://test.invalid", topics: [] }, eventBus),
+      }), conditions);
+      Object.assign(mockRegistry.getModule(), { conditions: { custom_condition: () => predicate } });
+      const id = await manager.enable("mock", {});
+      mockConnector.onConfigUpdate.mockImplementationOnce(() => { throw new Error("apply failed"); });
+      await expect(manager.updateConfig(id, { host: "new" })).rejects.toThrow("paused");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(conditions.buildCondition("custom_condition", "value")).toBe(predicate);
+      mockStore.disable.mockImplementationOnce(() => { throw new Error("store unavailable"); });
+      await expect(manager.disable(id)).rejects.toThrow("store unavailable");
+      expect(conditions.buildCondition("custom_condition", "value")).toBe(predicate);
+      await manager.disable(id);
+      expect(remove).toHaveBeenCalledExactlyOnceWith("custom_condition");
+      expect(conditions.buildCondition("custom_condition", "value")).toBeUndefined();
+    });
+
     it("unregisters contributed action handlers", async () => {
       const mockExecutor = { registerHandler: vi.fn(), unregisterHandler: vi.fn() };
       const mockConditionReg = { registerCondition: vi.fn(), unregisterCondition: vi.fn() };
@@ -427,6 +486,28 @@ describe("ConnectorManager", () => {
   });
 
   describe("executeAction", () => {
+    it.each(["commit", "rollback"])("keeps the outcome of a pending command without publishing stale state after %s", async outcome => {
+      const id = await manager.enable("mock", {});
+      mockDeviceRegistry.getById.mockReturnValue({
+        id: "device-1", connectorInstanceId: id, integration: "mock", state: { on: true }, capabilities: [],
+      });
+      const emit = vi.fn();
+      eventBus.on(DEVICE_STATE_CHANGE, emit);
+      let finish!: () => void;
+      mockConnector.execute.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+      const action = manager.executeAction("device-1", { type: "toggle", deviceId: "device-1", params: {} });
+      if (outcome === "rollback") {
+        mockStore.saveUpdate = (_, apply) => { apply(); throw new Error("commit failed"); };
+        await expect(manager.updateConfig(id, { host: "new" })).rejects.toThrow("paused");
+      } else {
+        await manager.updateConfig(id, { host: "new" });
+      }
+      finish();
+      await expect(action).resolves.toEqual({ success: true });
+      expect(mockConnector.execute).toHaveBeenCalledTimes(1);
+      expect(emit).not.toHaveBeenCalled();
+    });
+
     it("routes action to correct connector and returns success", async () => {
       mockDeviceRegistry.getById.mockReturnValue({
         id: "device-1",

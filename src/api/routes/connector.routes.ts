@@ -1,9 +1,9 @@
 // src/api/routes/connector.routes.ts — Generic Connector REST API
 
 import { Router } from "express";
-import { ConnectorClosingError, type ConnectorManager } from "../../connectors/connector-manager.js";
+import { ConnectorClosingError, ConnectorUpdateError, type ConnectorManager } from "../../connectors/connector-manager.js";
 import type { ConnectorRegistry } from "../../connectors/connector-registry.js";
-import { BadRequestError, ConflictError, NotFoundError } from "../middleware/error-handler.js";
+import { AppError, BadRequestError, ConflictError, NotFoundError } from "../middleware/error-handler.js";
 import { asyncHandler } from "../middleware/async-handler.js";
 import { requireAdmin } from "../../auth/auth-middleware.js";
 import logger from "../../logger.js";
@@ -14,6 +14,7 @@ async function withConnectorErrors<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
+    if (error instanceof ConnectorUpdateError) throw new AppError(500, error.message);
     if (error instanceof ConnectorClosingError) throw new ConflictError(error.message);
     if (error instanceof ConnectorConfigError) throw new BadRequestError(error.message);
     throw error;

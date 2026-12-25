@@ -47,6 +47,19 @@ export class ConnectorStore {
     );
   }
 
+  /**
+   * Stage the sealed record before touching a live connector. Its synchronous
+   * config hook may still reject the edit, in which case SQLite rolls back.
+   * Do not publish an edit under a savepoint that could later be rolled back.
+   */
+  saveUpdate(record: ConnectorRecord, apply: () => void): void {
+    if (this.db.inTransaction) throw new Error("Connector updates require their own transaction");
+    this.db.transaction(() => {
+      this.save(record);
+      apply();
+    })();
+  }
+
   /** Mark a connector as disabled (sets enabled = 0, preserves config). */
   disable(instanceId: string): void {
     this.db.prepare(
