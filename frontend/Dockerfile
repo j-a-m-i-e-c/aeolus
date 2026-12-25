@@ -23,6 +23,11 @@ ENV VITE_WS_URL=$VITE_WS_URL
 RUN npm run build
 
 FROM nginx/nginx-unprivileged:1.30.9-alpine-slim
+# Refresh signed packages on the image's own Alpine branch. Keep the upstream
+# Nginx version and restore the runtime user before copying application files.
+USER root
+RUN apk upgrade --no-cache && test "$(nginx -v 2>&1)" = "nginx version: nginx/$NGINX_VERSION"
+USER 101
 COPY --chown=101:0 --from=builder /app/dist /usr/share/nginx/html
 COPY --chown=101:0 nginx.conf /etc/nginx/conf.d/default.conf
 # Check the shipped config as the runtime user on each target architecture.
