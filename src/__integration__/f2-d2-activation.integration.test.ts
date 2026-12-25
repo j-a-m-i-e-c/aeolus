@@ -18,6 +18,7 @@ import { createTestApp, createAuthToken, cleanup } from "../__test-helpers__/ind
 import { runMigrations } from "../db/migration-runner.js";
 import { migrations } from "../db/migrations/index.js";
 import type { AutomationEngine } from "../automations/automation-engine.js";
+import type { ConditionRegistry } from "../automations/condition-registry.js";
 import type { DeviceRegistry } from "../core/device-registry.js";
 import type { DeploymentLimits, DeploymentStore } from "../project-deployments/deployment-store.js";
 import type { ActivationService } from "../project-deployments/activation-service.js";
@@ -205,6 +206,43 @@ describe("F2-D2 activation through the routes", () => {
     expect(current.text).toContain("panel-2");
 
     for (const bad of ["0", "-1", "1.5", "two"]) expect((await module(`?generation=${bad}`)).status, bad).toBe(400);
+  });
+
+  it("keeps a verified script and its UI but cannot run Logic without the saved condition", async () => {
+    boot();
+    const install = () => (app.locals.conditionRegistry as ConditionRegistry)
+      .registerCondition("water-level", v => ctx => Number(ctx.state.value) > Number(v));
+    install();
+    const id = (await create([logic("v1"), ui("panel")], {
+      triggerType: "cron", cronExpression: "*/5 * * * *", conditionType: "water-level", conditionValue: "60",
+    })).body.id as string;
+    expectActive(id, 1);
+    expect(engine.hasCronTimer(id)).toBe(true);
+    const pointer = pointerOf(id);
+
+    engine.dispose();
+    boot(db); // the connector did not return after restart
+    expect(activation.startup()).toEqual({ running: 0, notRunning: 1, stopped: 0 });
+    const runtime = {
+      state: "not-running", reason: "registration-failed", generation: 1, message: expect.stringMatching(/saved condition/i),
+    };
+    expect(await listed(id)).toMatchObject({ enabled: true, hasCondition: true, activeGeneration: 1, runtime });
+    expect(engine.getRule(id)).toBeUndefined();
+    expect(engine.hasCronTimer(id)).toBe(false);
+    const base = `/api/automations/${id}`;
+    expect((await request(app).get(`${base}/ui-module?generation=1`).set("Authorization", admin())).status).toBe(200);
+    for (const body of [{ eventName: "start" }, { stateSet: { key: "level", value: 80 } }, {}]) {
+      expect((await request(app).post(`${base}/fire`).set("Authorization", admin()).send(body)).status).toBe(404);
+    }
+    expect((await request(app).get(`${base}/state`).set("Authorization", admin())).body).toEqual({});
+    expect((await toggle(id, false)).body.runtime).toMatchObject({ state: "stopped" });
+    expect((await toggle(id, true)).body.runtime).toMatchObject(runtime);
+    await toggle(id, false);
+    install();
+    expect((await toggle(id, true)).body.runtime).toMatchObject({ state: "running" });
+    expectActive(id, 1);
+    expect(engine.hasCronTimer(id)).toBe(true);
+    expect(pointerOf(id)).toBe(pointer);
   });
 
   it("verifies every automation at restart and fails closed, visibly, on a mismatch; enabling does the same", async () => {

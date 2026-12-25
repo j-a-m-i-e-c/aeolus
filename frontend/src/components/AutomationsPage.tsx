@@ -45,6 +45,7 @@ import {
 } from "./automation-authoring";
 import { reserveDraftKey, useAutomationDraft } from "../hooks/useAutomationDraft";
 import { isAutomationSaveReceipt } from "../lib/automation-save";
+import type { RuntimeStatus } from "../lib/deployment-api";
 import { canRecoverDraft } from "../lib/draft-access";
 import { AutomationDraftBanner } from "./AutomationDraftBanner";
 import { authFetch } from "../lib/auth-fetch";
@@ -64,6 +65,7 @@ interface AutomationRule {
   source: "ui";
   ruleType: "form" | "script";
   enabled: boolean;
+  runtime?: RuntimeStatus | null;
   actionType?: string;
   actionTarget?: string;
   actionParams?: Record<string, unknown>;
@@ -92,6 +94,7 @@ function isRuleList(rows: unknown): rows is AutomationRule[] {
       && Number.isSafeInteger(row.revision)
       && (row.topic == null || typeof row.topic === "string")
       && (row.cronExpression == null || typeof row.cronExpression === "string")
+      && (row.runtime?.state !== "not-running" || typeof row.runtime.message === "string")
       && (row.package == null || typeof row.package.installed === "boolean");
   });
 }
@@ -684,12 +687,12 @@ export function AutomationsPage() {
                 }
               }}
             >
-              <div className="flex items-center gap-3">
+              <div className="flex min-w-0 items-center gap-3">
                 <GitBranch
                   size={14}
                   className={rule.enabled ? "text-primary" : "text-[#6B7785]"}
                 />
-                <div>
+                <div className="min-w-0 break-words">
                   <div className="text-sm text-[#E6EDF3] font-medium">
                     {rule.name}
                   </div>
@@ -699,6 +702,9 @@ export function AutomationsPage() {
                     {rule.actionType && ` → ${rule.actionType}`}
                     {rule.ruleType === "script" && " → Logic"}
                   </div>
+                  {rule.runtime?.state === "not-running" && (
+                    <p role="alert" className="mt-1 text-xs text-[#FCA5A5]">{rule.runtime.message}</p>
+                  )}
                 </div>
               </div>
               <div className="flex items-center gap-2">

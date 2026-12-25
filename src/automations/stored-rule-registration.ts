@@ -51,6 +51,19 @@ export function createStoredRuleActivation(options: RegistrationDeps & {
   });
 }
 
+function savedCondition(stored: StoredRule, registry: RegistrationDeps["conditionRegistry"]): Rule["condition"] {
+  // Clearing the type explicitly removes the condition, even if a previous
+  // value remains. A declared condition must never become unconditional.
+  if (!stored.condition_type) return undefined;
+  try {
+    const predicate = registry?.buildCondition(stored.condition_type, stored.condition_value);
+    if (typeof predicate === "function") return predicate;
+  } catch {
+    // Registration errors are shown to readers. Never expose a connector's error.
+  }
+  throw new Error("The saved condition is unavailable. Check its settings and connector, then disable and re-enable this automation.");
+}
+
 function registerStoredRule(
   { engine, commandService, conditionRegistry }: RegistrationDeps,
   stored: StoredRule,
@@ -68,10 +81,7 @@ function registerStoredRule(
   const triggerType = (stored.trigger_type as AutomationTriggerType) || "mqtt";
   const cronExpression = stored.cron_expression || undefined;
 
-  // Build condition via the registry (falls back to undefined if type/value are null or unregistered)
-  const condition = conditionRegistry
-    ? conditionRegistry.buildCondition(stored.condition_type, stored.condition_value)
-    : undefined;
+  const condition = savedCondition(stored, conditionRegistry);
 
   if (stored.rule_type === "script" && stored.compiled_js) {
     // Script rule — action runs compiled JS through the Sandbox
