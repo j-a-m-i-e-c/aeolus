@@ -23,6 +23,7 @@
 // than swept along with the migration.
 
 import { describe, expect, it } from "vitest";
+import { emittedTopics } from "../__test-helpers__/seed-event-topics.js";
 import { readSeedProjectSource } from "../__test-helpers__/seed-project-source.js";
 import { tabModules } from "../../demo/seed/tabs/index.mjs";
 import { bunkerOverviewAutomation } from "../../demo/seed/tabs/off-grid-bunker/overview.mjs";
@@ -86,11 +87,6 @@ const DOMAINS: Domain[] = [
 
 const logicOf = (projectDir: string) => readSeedProjectSource(projectDir).scriptSource;
 
-/** Every `events.emit("<topic>"` in one project's Logic. */
-function emittedTopics(projectDir: string): string[] {
-  return [...logicOf(projectDir).matchAll(/events\.emit\(\s*["']([^"']+)["']/g)].map((m) => m[1]!);
-}
-
 describe("showcase information model (ADR-0016)", () => {
   // The eleven publishers named in the spec. Counted, because "all of them migrated" is
   // the claim, and a producer silently dropped from the list would satisfy every other
@@ -111,9 +107,8 @@ describe("showcase information model (ADR-0016)", () => {
       // The specific regression: a current snapshot on the `aeolus/events/...`
       // namespace. Matched loosely so any `<domain>/summary/<key>` topic fails,
       // not just the four exact strings that existed when this was written.
-      for (const topic of emittedTopics(projectDir)) {
-        expect(topic, `${projectDir} still emits "${topic}" as an event`).not.toMatch(/\/summary\//);
-      }
+      const violations = emittedTopics(logicOf(projectDir)).filter(topic => topic.includes("/summary/"));
+      expect(violations, `${projectDir} still emits a summary as an event`).toEqual([]);
     });
 
     it("the overview is woken by Shared State, not by a broker topic", () => {
@@ -140,6 +135,16 @@ describe("showcase information model (ADR-0016)", () => {
       expect(logic).not.toContain("devices.action(");
       expect(logic).not.toContain("shared.set(");
     });
+  });
+
+  it("finds summary events in executable calls while ignoring commented-out examples", () => {
+    const source = `
+      // events.emit("test/summary/comment", {});
+      events.emit('test/summary/air', {});
+      events.emit("test/sim/reset", {});
+    `;
+    expect(emittedTopics(source)).toEqual(["test/summary/air", "test/sim/reset"]);
+    expect(() => emittedTopics("events.emit(name, {});")).toThrow(/dynamic/);
   });
 
   describe("occurrences were left as Automation Events", () => {
@@ -200,11 +205,8 @@ describe("showcase information model (ADR-0016)", () => {
   });
 
   describe("a shared-state rule is never woken by its own write", () => {
-    // The event-side version of this invariant lives in escape-room-architecture.test.ts,
-    // where a trigger and an emitted topic can be compared as strings. It cannot see the
-    // shared-state form of the same hazard, and skips any rule whose trigger is not an
-    // `aeolus/events/...` topic — which is now every rule checked here. The loop looks
-    // different too: a `<bucket>/<key>` pattern that matches a bucket the rule writes
+    // The event-side check in escape-room-architecture.test.ts uses MQTT filters.
+    // A Shared State loop has a `<bucket>/<key>` pattern that matches a bucket the rule writes
     // itself. Nothing would break loudly; the causal-depth ceiling would absorb it
     // sixteen executions later, having run the rule sixteen times per change.
     //

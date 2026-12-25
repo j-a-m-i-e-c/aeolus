@@ -350,11 +350,18 @@ describe("ConnectorManager", () => {
       await expect(manager.disable("nonexistent")).rejects.toThrow("not found");
     });
 
-    it("handles disconnect error gracefully", async () => {
+    it("finishes disabling and stops polling even when disconnect rejects", async () => {
       mockConnector.disconnect.mockRejectedValue(new Error("already closed"));
       const id = await manager.enable("mock", {});
-      // Should not throw
       await manager.disable(id);
+
+      expect(mockConnector.disconnect).toHaveBeenCalledOnce();
+      expect(mockConnector.dispose).toHaveBeenCalledOnce();
+      expect(mockStore.disable).toHaveBeenCalledExactlyOnceWith(id);
+      expect(manager.getStatus(id)).toBeUndefined();
+      mockConnector.discoverDevices.mockClear();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(mockConnector.discoverDevices).not.toHaveBeenCalled();
     });
 
     it("keeps condition factories available while the sole instance is paused, until Disable succeeds", async () => {

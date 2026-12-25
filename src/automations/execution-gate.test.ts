@@ -250,10 +250,25 @@ describe("ExecutionGate", () => {
   });
 
   describe("complete — slot release and drain", () => {
-    it("is idempotent for unknown/stale handles", () => {
-      const gate = new ExecutionGate();
-      // Should not throw
+    it("keeps the current slot and queue intact for unknown and already completed handles", async () => {
+      const gate = new ExecutionGate({ maxActive: 1 });
+      const first = gate.submit(makeRequest({ execute: async () => {} }));
+      if (first.status !== "admitted") throw new Error("Expected the first request to start");
+      await expect(gate.waitForIdle("rule-1", 500)).resolves.toMatchObject({ idle: true });
+
+      let release!: () => void;
+      const running = new Promise<void>(resolve => { release = resolve; });
+      const next = vi.fn(async () => {});
+      expect(gate.submit(makeRequest({ execute: () => running })).status).toBe("admitted");
+      expect(gate.submit(makeRequest({ deviceId: "next", execute: next })).status).toBe("queued");
       gate.complete("nonexistent-handle");
+      gate.complete(first.handle);
+      expect(gate.stats()).toEqual({ activeCount: 1, queueDepths: { "rule-1": 1 } });
+      expect(next).not.toHaveBeenCalled();
+
+      release();
+      await expect(gate.waitForIdle("rule-1", 500)).resolves.toMatchObject({ idle: true });
+      expect(next).toHaveBeenCalledOnce();
     });
 
     it("frees a slot and promotes the oldest queued entry", async () => {

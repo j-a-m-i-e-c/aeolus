@@ -224,11 +224,26 @@ describe("HueConnector", () => {
   });
 
   describe("disconnect", () => {
-    it("clears search poll timer on disconnect", async () => {
-      setupConnectedConnector();
-      await connector.connect();
-      await connector.disconnect();
-      // Should not throw
+    it("clears an active search and discards partial results on disconnect", async () => {
+      vi.useFakeTimers();
+      try {
+        setupConnectedConnector();
+        await connector.connect();
+        mockFetch
+          .mockResolvedValueOnce({ ok: true, json: async () => [{ success: {} }] })
+          .mockResolvedValueOnce({ ok: true, json: async () => ({ lastscan: "active", "4": { name: "Desk" } }) });
+        await connector.searchForNewLights();
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(connector.getSearchStatus()).toMatchObject({ active: true, newLights: [{ id: "4", name: "Desk" }] });
+
+        await connector.disconnect();
+        expect(connector.getSearchStatus()).toEqual({ active: false, startedAt: null, newLights: [], error: null });
+        mockFetch.mockClear();
+        await vi.advanceTimersByTimeAsync(40_000);
+        expect(mockFetch).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
@@ -627,15 +642,14 @@ describe("HueConnector", () => {
   });
 
   describe("onConfigUpdate", () => {
-    it("updates bridge IP and API key", () => {
-      connector.onConfigUpdate({ bridgeIp: "192.168.1.200", apiKey: "new-key" });
-      // Verify by checking that subsequent calls use new IP (indirectly)
-      expect(connector).toBeDefined();
-    });
-
-    it("handles partial config update", () => {
-      connector.onConfigUpdate({ bridgeIp: "10.0.0.1" });
-      expect(connector).toBeDefined();
+    it.each([
+      { patch: { bridgeIp: "192.168.1.200", apiKey: "new-key" }, expected: "192.168.1.200/api/new-key" },
+      { patch: { bridgeIp: "10.0.0.1" }, expected: "10.0.0.1/api/test-api-key" },
+    ])("uses the updated bridge and preserves omitted settings for $expected", async ({ patch, expected }) => {
+      connector.onConfigUpdate(patch);
+      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => MOCK_LIGHTS });
+      await connector.discoverDevices();
+      expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([`https://${expected}/lights`]);
     });
   });
 

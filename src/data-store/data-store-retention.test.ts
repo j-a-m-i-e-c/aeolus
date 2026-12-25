@@ -119,16 +119,21 @@ describe("DataStore — retention enforcement", () => {
       expect(spy).not.toHaveBeenCalled();
     });
 
-    it("handles enforceRetention errors gracefully in timer", () => {
-      vi.spyOn(dataStore, "enforceRetention").mockImplementation(() => {
-        throw new Error("retention failed");
-      });
+    it("preserves records on a failed timer pass and removes only expired rows next hour", () => {
+      dataStore.createCollection("readings", "Test", 1);
+      dataStore.write("readings", { value: 1 }, { timestamp: Date.now() - 172_800_000 });
+      dataStore.write("readings", { value: 2 });
+      db.exec("CREATE TEMP TRIGGER block_retention BEFORE DELETE ON ds_records BEGIN SELECT RAISE(ABORT, 'blocked'); END");
+      vi.mocked(logger.error).mockClear();
       dataStore.startRetentionTimer();
 
-      // Should not throw
       vi.advanceTimersByTime(3_600_000);
+      expect(logger.error).toHaveBeenCalledWith(expect.anything(), "Retention enforcement failed");
+      expect(dataStore.getStats().totalRecords).toBe(2);
 
-      dataStore.stopRetentionTimer();
+      db.exec("DROP TRIGGER block_retention");
+      vi.advanceTimersByTime(3_600_000);
+      expect(dataStore.query("readings")).toMatchObject({ total: 1, records: [{ payload: { value: 2 } }] });
     });
   });
 
