@@ -1,6 +1,6 @@
-import { createElement } from "react";
+import { createElement, useState } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { startProjectWorker } from "../lib/project-worker";
 import { automationProjectModelUri } from "../lib/automation-project-model";
 
@@ -284,3 +284,60 @@ describe("AutomationProjectEditor Endpoints view", () => {
   });
 });
 
+
+describe("project file operations", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function Workspace() {
+    const [project, setProject] = useState(PROJECT);
+    return createElement(AutomationProjectEditor, { project, projectKey: "files", onChange: setProject });
+  }
+  function click(name: string) {
+    fireEvent.click(screen.getByRole("button", { name }));
+  }
+
+  it("keeps an existing helper intact and returns to logic after confirmed deletion", () => {
+    vi.spyOn(window, "prompt").mockReturnValue(" logic/policy.ts ");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    render(createElement(Workspace));
+    click("Files");
+    click("New");
+    expect(screen.getByTestId("monaco-editor")).toHaveTextContent("export const policy = true;");
+    click("Delete");
+    expect(screen.getByTitle("logic/policy.ts")).toBeInTheDocument();
+    click("Delete");
+    expect(confirm).toHaveBeenLastCalledWith("Delete logic/policy.ts?");
+    expect(screen.queryByTitle("logic/policy.ts")).toBeNull();
+    expect(screen.getByTestId("monaco-editor")).toHaveTextContent("logic/index.ts");
+    expect(screen.queryByTitle("Delete current file")).toBeNull();
+    click("ui/index.tsx");
+    expect(screen.queryByTitle("Delete current file")).toBeNull();
+  });
+
+  it("ignores cancellation, rejects invalid paths and adds a valid helper once", () => {
+    const alert = vi.spyOn(window, "alert").mockImplementation(() => undefined);
+    vi.spyOn(window, "prompt").mockReturnValueOnce(null).mockReturnValueOnce("../outside.ts")
+      .mockReturnValueOnce("helpers.txt").mockReturnValue(" shared/read.ts ");
+    render(createElement(Workspace));
+    click("Files");
+    click("New");
+    expect(alert).not.toHaveBeenCalled();
+    click("New");
+    click("New");
+    expect(alert).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("monaco-editor")).toHaveTextContent("logic/index.ts");
+    click("New");
+    click("New");
+    expect(screen.getByTitle("shared/read.ts")).toBeInTheDocument();
+    expect(screen.getByTestId("monaco-editor")).toHaveTextContent("shared/read.ts");
+  });
+
+  it("uses existing UI source when assigning an entry and preserves other files", () => {
+    const onChange = vi.fn();
+    render(createElement(AutomationProjectEditor, {
+      project: { ...PROJECT, uiEntry: null }, projectKey: "files", onChange,
+    }));
+    click("UI");
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(PROJECT);
+  });
+});

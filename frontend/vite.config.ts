@@ -51,10 +51,7 @@ export default defineConfig({
         "src/types/**",
         "src/components/panes/types.ts", // type-only module
         // Count page and chart logic even where tests substitute a browser API.
-        // The project editor and flow diagram still need more direct coverage.
-        "src/components/AutomationProjectEditor.tsx", // Monaco editor and project tree
         "src/lib/monaco-setup.ts", // Monaco worker wiring
-        "src/components/FlowDiagram.tsx", // SVG diagram
         // Sandbox runtime/host — requires real iframe + MessagePort (exercised by
         // Playwright e2e, not jsdom unit tests). The pure logic (rpc-types, sdk-broker,
         // sdk-client, module-loader, shim, sandbox-pool) IS unit-tested.

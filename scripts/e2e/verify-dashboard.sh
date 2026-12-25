@@ -11,6 +11,7 @@ specs=(
   e2e/storage-settings.spec.ts
   e2e/storage-creation.spec.ts
   e2e/library-install.spec.ts
+  e2e/reader-navigation.spec.ts
 )
 # Playwright treats paths as filters and silently ignores a missing one.
 for spec in "${specs[@]}"; do

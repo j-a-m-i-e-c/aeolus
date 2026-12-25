@@ -36,15 +36,15 @@
 # already allows localhost on any port (api/middleware/cors-config.ts).
 #
 # Public-demo mode defaults to off, so automation-project-demo.spec.ts skips itself
-# exactly as it does in CI. Turning it on runs that spec too — it is API-level, so it
-# needs only the backend in demo mode, not a frontend rebuild:
+# on an ordinary run. Full CI switches just the disposable backend for a
+# separate required pass. After normal setup, reproduce in PowerShell with
 #
 #   $env:AEOLUS_PUBLIC_DEMO="true"
 #   docker compose --project-directory . -f e2e/docker-compose.e2e.yml up -d --no-deps backend
 #
-# That takes the suite from 7 passed / 1 skipped to 8 passed, and is the only way to
-# exercise the demo capability envelope (project reads allowed, every authoring route
-# 403) against a real server.
+#   npx playwright test e2e/automation-project-demo.spec.ts --project=chromium --no-deps --retries=0
+#
+# Return to ordinary mode before starting another ordinary run.
 
 name: aeolus-e2e
 
