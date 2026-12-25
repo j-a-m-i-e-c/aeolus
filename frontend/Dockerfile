@@ -1,7 +1,7 @@
 FROM node:24.24.0-alpine AS builder
 WORKDIR /app
 COPY package.json package-lock.json* ./
-RUN npm ci
+RUN npm ci --strict-allow-scripts
 COPY . .
 # Public demo flag, baked into the static bundle by Vite at build time. Defaults
 # to false so normal builds are unchanged; the demo compose overlay sets it true.

@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# GitHub-hosted Linux x64 runners. Inspect local images only, never push them.
+set -euo pipefail
+umask 077
+dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/aeolus-image-report.XXXXXXXX")
+trap 'rm -rf "$dir"' EXIT
+summary=${GITHUB_STEP_SUMMARY:-/dev/null}
+say() { printf '%s\n' "$1" | tee -a "$summary"; }
+warn() { echo "::warning::$1"; printf '%s\n\n' "**$1**" >> "$summary"; }
+say "### Finished image advisory matches"
+say ""
+say "Counts are package and advisory matches. These reports are advisory only."
+say ""
+
+# Verify the upstream release archive before extracting the executable.
+version=0.124.0
+sha=eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe
+cd "$dir"
+export GRYPE_CHECK_FOR_APP_UPDATE=false GRYPE_DB_CACHE_DIR="$dir/db"
+if ! curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 60 \
+     "https://github.com/anchore/grype/releases/download/v$version/grype_${version}_linux_amd64.tar.gz" -o scanner.tgz ||
+   ! echo "$sha  scanner.tgz" | sha256sum -c - ||
+   ! tar -xzf scanner.tgz grype; then
+  warn "Image reports unavailable. Scanner download or verification failed."
+  exit 1
+fi
+if ! timeout 180 ./grype db update >db.log 2>&1; then
+  warn "Image reports unavailable. Advisory database update failed."
+  exit 1
+fi
+export GRYPE_DB_AUTO_UPDATE=false
+say "Grype $version · fresh database check · $GITHUB_SHA"
+say ""
+say "| Image | Platform | Critical | High | Medium | Low | Other |"
+say "| --- | --- | ---: | ---: | ---: | ---: | ---: |"
+failed=0
+for component in backend frontend; do
+  source="oci-archive:${RUNNER_TEMP:?}/$component.tar"
+  for arch in amd64 arm64; do
+    if timeout 120 ./grype "$source" --platform "linux/$arch" -o json >matches.json 2>scan.log &&
+      counts=$(jq -er --arg arch "$arch" '
+        select(.descriptor.name == "grype" and .source.type == "image" and
+               .source.target.os == "linux" and .source.target.architecture == $arch and
+               (.matches | type == "array")) |
+        [.matches[].vulnerability.severity | ascii_downcase] as $levels |
+        ["critical", "high", "medium", "low"] |
+        map(. as $level | [$levels[] | select(. == $level)] | length) |
+        . + [(($levels|length) - add)] | join(" | ")
+      ' matches.json); then
+      say "| $component | linux/$arch | $counts |"
+    else
+      failed=1
+      say "| $component | linux/$arch | unavailable | — | — | — | — |"
+    fi
+  done
+done
+if [[ $failed = 1 ]]; then
+  warn "One or more image reports are unavailable. See the job summary."
+  exit 1
+fi

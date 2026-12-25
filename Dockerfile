@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
     && rm -rf /var/lib/apt/lists/*
 
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --strict-allow-scripts
 
 COPY tsconfig.json ./
 COPY src/ ./src/
@@ -24,7 +24,9 @@ COPY src/ ./src/
 RUN VERSION=$(node -p "require('./package.json').version") \
     && echo "{\"version\":\"${VERSION}\",\"commit\":\"${BUILD_COMMIT}\",\"buildDate\":\"${BUILD_DATE}\"}" > /tmp/build-info.json
 RUN npm run build
-RUN npm pkg delete scripts.prepare && npm prune --omit=dev && npm cache clean --force
+RUN npm pkg delete scripts.prepare && npm prune --omit=dev --ignore-scripts && npm cache clean --force
+# Verify the production tree on the target architecture, after pruning.
+RUN node --no-node-snapshot -e "require('bcrypt'); new (require('better-sqlite3'))(':memory:').close(); new (require('isolated-vm').Isolate)().dispose()"
 
 # Production stage
 FROM node:24.24.0-slim AS production

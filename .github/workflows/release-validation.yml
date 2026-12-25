@@ -81,5 +81,9 @@ jobs:
             --platform linux/amd64,linux/arm64 \
             --build-arg BUILD_COMMIT=$(git rev-parse --short HEAD) \
             --build-arg BUILD_DATE=$(git log -1 --format=%cI HEAD) \
-            --output=type=cacheonly .
-          docker buildx build --platform linux/amd64,linux/arm64 --output=type=cacheonly ./frontend
+            --output="type=oci,dest=$RUNNER_TEMP/backend.tar" .
+          docker buildx build --platform linux/amd64,linux/arm64 --output="type=oci,dest=$RUNNER_TEMP/frontend.tar" ./frontend
+      - name: Report finished image advisory matches
+        continue-on-error: true
+        timeout-minutes: 12
+        run: bash scripts/ci/report-images.sh

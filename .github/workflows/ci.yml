@@ -10,8 +10,23 @@ on:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    outputs:
+      images: ${{ steps.inputs.outputs.images }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+
+      # On PRs HEAD is GitHub's test merge. Compare to its first parent.
+      - name: Identify changes to image builds or dependency policy
+        id: inputs
+        if: github.event_name == 'pull_request'
+        run: |
+          changed=$(git diff --name-only HEAD^1 HEAD -- .npmrc frontend/.npmrc \
+            package.json package-lock.json frontend/package.json frontend/package-lock.json \
+            Dockerfile frontend/Dockerfile scripts/bench/Dockerfile.project-api \
+            scripts/ci/ .github/workflows/ci.yml .github/workflows/release-validation.yml)
+          if [[ -n "$changed" ]]; then echo 'images=true' >> "$GITHUB_OUTPUT"; fi
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -160,7 +175,7 @@ jobs:
 
 
   build-images:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || needs.lint.outputs.images == 'true'
     needs: [lint, backend, frontend, integration]
     runs-on: ubuntu-latest
     steps:
@@ -178,7 +193,11 @@ jobs:
             --platform linux/amd64,linux/arm64 \
             --build-arg BUILD_COMMIT=$(git rev-parse --short HEAD) \
             --build-arg BUILD_DATE=$(git log -1 --format=%cI HEAD) \
-            --output=type=cacheonly .
+            --output="type=oci,dest=$RUNNER_TEMP/backend.tar" .
 
       - name: Validate frontend image on amd64 and arm64
-        run: docker buildx build --platform linux/amd64,linux/arm64 --output=type=cacheonly ./frontend
+        run: docker buildx build --platform linux/amd64,linux/arm64 --output="type=oci,dest=$RUNNER_TEMP/frontend.tar" ./frontend
+      - name: Report finished image advisory matches
+        continue-on-error: true
+        timeout-minutes: 12
+        run: bash scripts/ci/report-images.sh
