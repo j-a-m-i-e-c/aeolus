@@ -7,8 +7,16 @@
 // the whole editor self-hosted — no network access required at runtime.
 
 import { loader } from "@monaco-editor/react";
-import * as monaco from "monaco-editor";
+// Keep the standalone editor commands, but register only language modes the
+// project editor selects. The package entry point registers every language.
+import "monaco-editor/esm/vs/editor/edcore.main.js";
+import * as monaco from "monaco-editor/esm/vs/editor/editor.api.js";
+import "monaco-editor/esm/vs/basic-languages/typescript/typescript.contribution.js";
+import "monaco-editor/esm/vs/basic-languages/javascript/javascript.contribution.js";
+import "monaco-editor/esm/vs/language/typescript/monaco.contribution.js";
+import "monaco-editor/esm/vs/language/json/monaco.contribution.js";
 import editorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
+import jsonWorker from "monaco-editor/esm/vs/language/json/json.worker?worker";
 import tsWorker from "./project-ts.worker?worker";
 import { startProjectWorker } from "./project-worker";
 
@@ -18,14 +26,13 @@ declare global {
   }
 }
 
-// The dashboard only edits TypeScript/TSX, so we bundle just the core editor
-// worker and the TypeScript language worker. Any other language falls back to
-// the core worker.
+// TypeScript and JavaScript use the project worker. JSON needs its own formatting and diagnostics worker.
 self.MonacoEnvironment = {
   getWorker(_workerId, label) {
     if (label === "typescript" || label === "javascript") {
       return startProjectWorker(label, () => new tsWorker());
     }
+    if (label === "json") return new jsonWorker();
     return new editorWorker();
   },
 };
