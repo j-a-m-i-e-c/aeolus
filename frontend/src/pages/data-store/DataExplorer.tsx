@@ -33,6 +33,7 @@ import {
   LockKeyhole,
 } from "lucide-react";
 import { useDataStoreStore } from "../../store/data-store-store";
+import { ESTIMATED_BYTES_PER_RECORD } from "./history-budget";
 import { CollectionsTab } from "./CollectionsTab";
 import { SharedStateExplorer } from "./SharedStateExplorer";
 import { SettingsPanel } from "./SettingsPanel";
@@ -103,9 +104,7 @@ export function DataExplorer() {
             </div>
             <p className="mt-1 text-xs leading-relaxed text-[#8B9AAA]">
               Aeolus keeps historical measurements and shared current values locally on the edge device.
-              Browse the showcase data, then open Storage Settings to see the limits that prevent a small
-              device from silently filling its disk. This public demo lets you inspect the real controls
-              without saving changes.
+              Open Storage Settings to explore the history budget and record limits without saving changes.
             </p>
           </div>
         </div>
@@ -167,10 +166,12 @@ export function DataExplorer() {
                 <Database size={12} className="text-[#6B7785]" />
               )}
               <span className="text-[10px] text-[#6B7785] uppercase tracking-wider">
-                History Storage
+                Estimated history budget
               </span>
             </div>
-            {enabled ? (
+            {!enabled ? (
+              <p className="text-[10px] text-[#6B7785]">Not recording history</p>
+            ) : stats && Number.isFinite(stats.estimatedStorageMb) && Number.isFinite(stats.maxStorageMb) ? (
               <>
                 <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#0D1117]">
                   <div
@@ -185,11 +186,11 @@ export function DataExplorer() {
                   />
                 </div>
                 <p className="text-[10px] text-[#6B7785]">
-                  {(stats?.estimatedStorageMb ?? 0).toFixed(1)} MB of {stats?.maxStorageMb ?? 0} MB
+                  {stats.estimatedStorageMb.toFixed(1)} MB of {stats.maxStorageMb} MB · {ESTIMATED_BYTES_PER_RECORD} bytes per record
                 </p>
               </>
             ) : (
-              <p className="text-[10px] text-[#6B7785]">Not recording history</p>
+              <p className="text-[10px] text-[#6B7785]">Estimate unavailable</p>
             )}
           </div>
         </div>

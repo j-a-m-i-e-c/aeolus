@@ -62,6 +62,7 @@ describe("CollectionList", () => {
     render(<CollectionList />);
     expect(screen.getByText("energy-daily")).toBeInTheDocument();
     expect(screen.getByText("1,200 records")).toBeInTheDocument();
+    expect(screen.getByText("Estimated 234.4 KB")).toBeInTheDocument();
     expect(screen.getByText("30d retention")).toBeInTheDocument();
   });
 

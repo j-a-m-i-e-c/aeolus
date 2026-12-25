@@ -1,38 +1,17 @@
 // frontend/src/pages/data-store/SetupWizard.tsx — Setup wizard for enabling the Data Store
 
 import { StorageConflict } from "./StorageConflict";
-import { useState, useEffect, useId } from "react";
-import { Database, HardDrive, Settings, Check, Info, Cpu, Share2 } from "lucide-react";
+import { useState, useId } from "react";
+import { Database, Check, Info, Share2 } from "lucide-react";
 import { useDataStoreStore, validStorageLimits, type StorageLimits } from "../../store/data-store-store";
 import { useReadOnlyDemo } from "../../hooks/useReadOnlyDemo";
-import { API_URL } from "../../lib/env";
-import { authFetch } from "../../lib/auth-fetch";
+import { HISTORY_BUDGET_HELP } from "./history-budget";
 
-// ---- Types ----
-
-interface SystemInfo {
-  diskAvailableGb: number;
-  totalRamGb: number;
-  currentDbSizeMb: number;
-}
-
-// ---- Tier-based defaults ----
-
-function getRecommendedDefaults(diskGb: number): StorageLimits {
-  if (diskGb < 8) {
-    return { maxStorageMb: 200, maxRecordsPerCollection: 50000, maxCollections: 50 };
-  }
-  if (diskGb <= 32) {
-    return { maxStorageMb: 500, maxRecordsPerCollection: 100000, maxCollections: 50 };
-  }
-  return { maxStorageMb: 2000, maxRecordsPerCollection: 500000, maxCollections: 50 };
-}
-
-function getTierLabel(diskGb: number): string {
-  if (diskGb < 8) return "Constrained (< 8 GB free)";
-  if (diskGb <= 32) return "Standard (8–32 GB free)";
-  return "Generous (> 32 GB free)";
-}
+const DEFAULT_LIMITS: StorageLimits = {
+  maxStorageMb: 500,
+  maxRecordsPerCollection: 100_000,
+  maxCollections: 50,
+};
 
 export function SetupWizard() {
   // A disabled store can still have limits saved by another administrator.
@@ -53,48 +32,16 @@ function SetupForm() {
   const enabling = setup?.status === "pending";
   const locked = !current || current.enabled || read !== "ready" || write?.status === "pending";
 
-  // System info — fetched from stats or use placeholders
-  const [systemInfo, setSystemInfo] = useState<SystemInfo>({
-    diskAvailableGb: 16,
-    totalRamGb: 4,
-    currentDbSizeMb: 12,
-  });
-
   const [config, setConfig] = useState<StorageLimits>(() => ({
-    ...(current?.revision && validStorageLimits(current) ? current : getRecommendedDefaults(systemInfo.diskAvailableGb)),
+    ...(current?.revision && validStorageLimits(current) ? current : DEFAULT_LIMITS),
     ...(locked && setup?.status !== "conflict" && setup?.changes),
   }));
   const valid = validStorageLimits(config);
-
-  // Try to fetch system info from stats endpoint on mount
-  useEffect(() => {
-    const controller = new AbortController();
-    async function loadSystemInfo() {
-      try {
-        const res = await authFetch(`${API_URL}/api/data-store/stats`, { signal: controller.signal });
-        if (res.ok) {
-          const stats = await res.json();
-          if (!controller.signal.aborted && Number.isFinite(stats?.estimatedStorageMb)) {
-            setSystemInfo((prev) => ({
-              ...prev,
-              currentDbSizeMb: stats.estimatedStorageMb,
-            }));
-          }
-        }
-      } catch {
-        // Stats endpoint may not be available yet — use placeholders
-      }
-    }
-    void loadSystemInfo();
-    return () => controller.abort();
-  }, []);
 
   const handleEnable = () => {
     if (!current || readOnly || locked || !valid) return;
     void saveConfig(current, config, "enable");
   };
-
-  const tierLabel = getTierLabel(systemInfo.diskAvailableGb);
 
   return (
     <div className="max-w-2xl mx-auto py-8 px-4 space-y-6">
@@ -132,43 +79,8 @@ function SetupForm() {
           </p>
         </div>
         <p className="text-xs text-[#6B7785] leading-relaxed">
-          Retention policies automatically prune old records to keep storage manageable. You can
-          configure per-collection retention or rely on the global storage limit.
+          You can also set a retention period for each collection to remove old records automatically.
         </p>
-      </div>
-
-      {/* System info card */}
-      <div className="bg-[#161B22] border border-[#30363D] rounded-xl p-5 space-y-4">
-        <div className="flex items-center gap-2">
-          <Settings size={16} className="text-[#9AA6B2]" />
-          <h2 className="text-sm font-semibold text-[#E6EDF3]">System Information</h2>
-        </div>
-        <div className="grid grid-cols-3 gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-1.5">
-              <HardDrive size={12} className="text-[#6B7785]" />
-              <span className="text-[10px] text-[#6B7785] uppercase tracking-wider">Disk Available</span>
-            </div>
-            <p className="text-lg font-semibold text-[#E6EDF3]">{systemInfo.diskAvailableGb} GB</p>
-          </div>
-          <div className="space-y-1">
-            <div className="flex items-center gap-1.5">
-              <Cpu size={12} className="text-[#6B7785]" />
-              <span className="text-[10px] text-[#6B7785] uppercase tracking-wider">Total RAM</span>
-            </div>
-            <p className="text-lg font-semibold text-[#E6EDF3]">{systemInfo.totalRamGb} GB</p>
-          </div>
-          <div className="space-y-1">
-            <div className="flex items-center gap-1.5">
-              <Database size={12} className="text-[#6B7785]" />
-              <span className="text-[10px] text-[#6B7785] uppercase tracking-wider">Current DB</span>
-            </div>
-            <p className="text-lg font-semibold text-[#E6EDF3]">{systemInfo.currentDbSizeMb} MB</p>
-          </div>
-        </div>
-        <div className="text-xs text-[#6B7785]">
-          Detected tier: <span className="text-primary font-medium">{tierLabel}</span>
-        </div>
       </div>
 
       {/* Configuration form card */}
@@ -177,10 +89,10 @@ function SetupForm() {
           <h2 className="text-sm font-semibold text-[#E6EDF3]">Storage Configuration</h2>
           <button
             disabled={locked}
-            onClick={() => setConfig(getRecommendedDefaults(systemInfo.diskAvailableGb))}
+            onClick={() => setConfig(DEFAULT_LIMITS)}
             className="text-[10px] text-primary hover:text-primary/80 transition-colors"
           >
-            Reset to recommended
+            Reset to defaults
           </button>
         </div>
 
@@ -188,10 +100,11 @@ function SetupForm() {
           {/* Max Storage */}
           <div className="space-y-1.5">
             <label htmlFor={`${id}-maxStorageMb`} className="text-[10px] text-[#6B7785] uppercase tracking-wider block">
-              Maximum Storage (MB)
+              Estimated history budget (MB)
             </label>
             <input
               id={`${id}-maxStorageMb`}
+              aria-describedby={`${id}-budget-help`}
               disabled={locked}
               type="number"
               min={0}
@@ -203,8 +116,8 @@ function SetupForm() {
               }
               className="w-full text-sm bg-[#0D1117] border border-[#30363D] rounded-lg px-3 py-2 text-[#E6EDF3] font-mono focus:outline-none focus:border-primary transition-colors"
             />
-            <p className="text-[10px] text-[#6B7785]">
-              Approximate disk budget for history. As it fills, the oldest records are evicted across collections.
+            <p id={`${id}-budget-help`} className="text-xs text-[#9AA6B2]">
+              {HISTORY_BUDGET_HELP}
             </p>
           </div>
 

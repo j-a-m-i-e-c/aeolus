@@ -70,6 +70,7 @@ describe("SettingsPanel", () => {
 
   it("initializes the form and keeps Save disabled until a value changes", () => {
     render(<SettingsPanel />);
+    expect(screen.getByLabelText("Estimated history budget (MB)")).toHaveAccessibleDescription(/200 bytes per record.*disk use can be higher/i);
     expect(screen.getByDisplayValue("500")).toBeInTheDocument();
     expect(screen.getByDisplayValue("100000")).toBeInTheDocument();
     expect(screen.getByDisplayValue("50")).toBeInTheDocument();

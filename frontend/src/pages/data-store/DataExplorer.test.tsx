@@ -84,7 +84,15 @@ describe("DataExplorer", () => {
     expect(screen.getByText("3")).toBeInTheDocument(); // collections
     expect(screen.getByText("1,500")).toBeInTheDocument(); // records
     expect(screen.getByText("12")).toBeInTheDocument(); // shared values
-    expect(screen.getByText(/21\.3.*50 MB/)).toBeInTheDocument(); // history storage
+    expect(screen.getByText("Estimated history budget")).toBeInTheDocument();
+    expect(screen.getByText(/21\.3.*50 MB.*200 bytes per record/)).toBeInTheDocument();
+  });
+
+  it("does not show a zero budget while stats are unavailable", () => {
+    mockStoreState.stats = null;
+    render(<DataExplorer />);
+    expect(screen.getByText("Estimate unavailable")).toBeInTheDocument();
+    expect(screen.queryByText(/0 MB of 0 MB/)).toBeNull();
   });
 
   it("labels the shared-value count as Shared Values, not Buckets", () => {

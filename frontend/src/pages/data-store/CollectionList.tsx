@@ -1,5 +1,6 @@
 // frontend/src/pages/data-store/CollectionList.tsx — Card grid of collections with creation form
 
+import { ESTIMATED_BYTES_PER_RECORD } from "./history-budget";
 import { useMemo, type Ref } from "react";
 import {
   Plus,
@@ -85,7 +86,7 @@ export function CollectionList({ cardRef, returnTo, onOpen }: {
   }
 
   function estimateSize(recordCount: number): string {
-    const bytes = recordCount * 200;
+    const bytes = recordCount * ESTIMATED_BYTES_PER_RECORD;
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -275,7 +276,7 @@ export function CollectionList({ cardRef, returnTo, onOpen }: {
                 </div>
                 <div className="flex items-center gap-1 text-[#9AA6B2]">
                   <HardDrive size={10} className="text-[#6B7785]" />
-                  <span>{estimateSize(col.recordCount)}</span>
+                  <span>Estimated {estimateSize(col.recordCount)}</span>
                 </div>
               </div>
             </button>
