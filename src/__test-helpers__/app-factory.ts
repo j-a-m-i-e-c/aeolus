@@ -49,7 +49,7 @@ import { CommandHistoryStore } from "../automations/command-history-store.js";
 import { currentExecutionContext } from "../automations/execution-context.js";
 import { createCommandRoutes } from "../api/routes/command.routes.js";
 import { COMMAND_LIFECYCLE_TRANSITION, DECLARED_EVENT_OUTCOME, EVENT_BROKER_COPY_FAILED, EVENT_DISPATCH_OUTCOME } from "../core/event-bus.js";
-import { ConditionRegistry } from "../automations/condition-registry.js";
+import { createBuiltinConditionRegistry } from "../automations/condition-registry.js";
 import { ExecutionLog } from "../automations/execution-log.js";
 import { AutomationStateStore } from "../automations/automation-state-store.js";
 import { CommandResultCollector } from "../automations/command-result-collector.js";
@@ -168,10 +168,7 @@ export function createTestApp(
   commandService.registerHandler("delay", handleDelay);
   commandService.registerHandler("webhook", handleWebhook);
 
-  const conditionRegistry = new ConditionRegistry();
-  conditionRegistry.registerCondition("value_above", (v) => (context) => Number((context.state as Record<string, unknown>).value) > Number(v));
-  conditionRegistry.registerCondition("value_below", (v) => (context) => Number((context.state as Record<string, unknown>).value) < Number(v));
-  conditionRegistry.registerCondition("equals", (v) => (context) => String((context.state as Record<string, unknown>).value) === v);
+  const conditionRegistry = createBuiltinConditionRegistry();
 
   const executionLog = options?.runLogic ? new ExecutionLog(200, db) : new ExecutionLog();
   const stateStore = new AutomationStateStore(db);
