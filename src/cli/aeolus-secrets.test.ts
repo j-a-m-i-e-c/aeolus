@@ -6,14 +6,16 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { dashboardLock, lockDashboard } from "../auth/dashboard-lock.js";
 import { initSchema } from "../db/database.js";
 import { bindingFor, writeBinding } from "../secrets/binding.js";
 import { connectorContext, sealSecret, settingContext } from "../secrets/envelope.js";
 import { activeKey, createKeyringExclusive, generateKeyring, loadKeyring } from "../secrets/keyring.js";
 import { buildSyntheticDatabase } from "../__test-helpers__/secrets-fixtures.js";
 import { createInstallation, decryptAll, removeInstallation, type Installation } from "../__test-helpers__/h2c-fixtures.js";
-import { runCli, type CliIo } from "./aeolus-secrets.js";
+import { runCli, terminalPrompt, type CliIo } from "./aeolus-secrets.js";
 
 const PASS = "a long enough backup passphrase";
 let root = "";
@@ -89,6 +91,59 @@ describe("aeolus-secrets", () => {
     expect(await runCli(["backup", "--out", path.join(root, "b2.json")], io([PASS, PASS]))).toBe(0);
     expect(await runCli(["backup", "--out", path.join(root, "b3.json")], io())).toBe(2);
     expect(errors.join()).toMatch(/--passphrase-file/);
+  });
+
+  function fakeTerminal() {
+    return Object.assign(new PassThrough(), {
+      isRaw: false,
+      setRawMode(enabled: boolean) { this.isRaw = enabled; },
+    });
+  }
+
+  it("submits the edited value without echo and releases input after Enter", async () => {
+    const stdin = fakeTerminal();
+    const output: string[] = [];
+    try {
+      const answer = terminalPrompt("Password: ", stdin, text => output.push(text));
+      expect(stdin.isRaw).toBe(true);
+      expect(stdin.listenerCount("data")).toBe(1);
+      stdin.write("samplex\u007f9\b08\nignored");
+      await expect(answer).resolves.toBe("sample08");
+      expect(output).toEqual(["Password: ", "\n"]);
+      expect(stdin.isRaw).toBe(false);
+      expect(stdin.isPaused()).toBe(true);
+      expect(stdin.listenerCount("data")).toBe(0);
+    } finally {
+      stdin.destroy();
+    }
+  });
+
+  it.each([1, 2])("releases the terminal on Ctrl+C at dashboard password prompt %i", async cancelAt => {
+    const stdin = fakeTerminal();
+    const output: string[] = [];
+    const file = path.join(root, "unused.db");
+    let promptCount = 0;
+    try {
+      const code = await runCli(["dashboard-recovery", "--db", file, "--admin", "admin"], {
+        ...io(),
+        prompt: question => {
+          const answer = terminalPrompt(question, stdin, text => output.push(text));
+          stdin.write(++promptCount === cancelAt ? "partial\u0003ignored\n" : "sample08\r");
+          return answer;
+        },
+      });
+      expect(code).toBe(2);
+      expect(errors).toEqual(["Cancelled"]);
+      expect(promptCount).toBe(cancelAt);
+      expect(stdin.isRaw).toBe(false);
+      expect(stdin.isPaused()).toBe(true);
+      expect(stdin.listenerCount("data")).toBe(0);
+      expect(stdin.emit("data", "later\n")).toBe(false);
+      expect([...output, everything()].join("")).not.toMatch(/sample08|partial|ignored|later/);
+      expect(fs.existsSync(file)).toBe(false);
+    } finally {
+      stdin.destroy();
+    }
   });
 
   it("failed recovery leaves no keyring behind", async () => {
@@ -392,6 +447,55 @@ describe("aeolus-secrets", () => {
       expect(text()).not.toMatch(/Dashboard sign-in/);
       expect(await runCli(["dashboard-recovery", "--db", inst.dbPath, "--admin", "admin", "--password-file", passwordFile], io())).toBe(1);
       expect(errors.join()).toMatch(/not locked/);
+    });
+
+    it("only unlocks the dashboard after matching password entries of at least eight characters", async () => {
+      const db = new Database(inst.dbPath);
+      try {
+        db.transaction(() => lockDashboard(db, "journal-untrusted", 1))();
+      } finally {
+        db.close();
+      }
+      const argv = ["dashboard-recovery", "--db", inst.dbPath, "--admin", "admin"];
+      const before = sha(inst.dbPath);
+      const password = "sample08";
+      async function prompted(first: string, repeat: string) {
+        const questions: string[] = [];
+        const code = await runCli(argv, {
+          ...io(),
+          prompt: async question => {
+            questions.push(question);
+            return questions.length === 1 ? first : repeat;
+          },
+        });
+        expect(questions).toHaveLength(2);
+        const output = [everything(), ...questions].join("\n");
+        expect(output.includes(first) || output.includes(repeat)).toBe(false);
+        return code;
+      }
+
+      expect(await runCli(argv, io())).toBe(2);
+      expect(errors.at(-1)).toMatch(/No terminal.*--password-file/);
+      expect(sha(inst.dbPath)).toBe(before);
+      expect(await prompted(password, "other-08")).toBe(2);
+      expect(errors.at(-1)).toMatch(/passwords do not match/);
+      expect(sha(inst.dbPath)).toBe(before);
+      expect(await prompted("short07", "short07")).toBe(2);
+      expect(errors.at(-1)).toMatch(/at least 8 characters/);
+      expect(sha(inst.dbPath)).toBe(before);
+      expect(lines).toHaveLength(0);
+
+      expect(await prompted(password, password)).toBe(0);
+      expect(text()).toMatch(/Kept admin as the only administrator/);
+      expect(everything()).not.toMatch(/\$2[aby]\$/);
+      const recovered = new Database(inst.dbPath, { readonly: true });
+      try {
+        expect(dashboardLock(recovered)).toBeNull();
+        const hash = recovered.prepare("SELECT password_hash FROM users WHERE username = 'admin'").pluck().get() as string;
+        expect(await bcrypt.compare(password, hash)).toBe(true);
+      } finally {
+        recovered.close();
+      }
     });
 
     it("refuses while the backend has the database open", async () => {
