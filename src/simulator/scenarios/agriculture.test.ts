@@ -99,6 +99,56 @@ describe("agriculture simulator scenario", () => {
     expect(last(AGRICULTURE_STATE_TOPICS.battery)).toMatchObject({ pumpKw: 0, loadKw: 0.72 });
   });
 
+  it("preserves the partial transfer and charger load when the pump stops early", async () => {
+    const { registry, command, last } = setup();
+    const pump = registry.get(AGRICULTURE_DEVICE_KEYS.pump)!.model;
+    const charger = registry.get(AGRICULTURE_DEVICE_KEYS.chargerBank)!.model;
+    const topics = AGRICULTURE_STATE_TOPICS;
+    await charger.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.chargerBank, { on: true }));
+    await pump.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.pump, { on: true }));
+    expect(last(topics.battery)).toMatchObject({ chargerKw: 0.45, pumpKw: 1.05, loadKw: 2.22 });
+    vi.advanceTimersByTime(320);
+    await pump.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.pump, { on: false }));
+    vi.advanceTimersByTime(5000);
+    expect(last(topics.flow)).toMatchObject({
+      batchActive: false, batchTargetLitres: 500, batchTransferredLitres: 125, totalLitres: 18545,
+    });
+    expect(last(topics.dam)).toMatchObject({ litres: 49075 });
+    expect(last(topics.header)).toMatchObject({ litres: 3375 });
+    expect(last(topics.battery)).toMatchObject({ pumpKw: 0, loadKw: 1.17 });
+    const off = await charger.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.chargerBank, { on: false }));
+    expect(off).toMatchObject({ accepted: true, state: { patch: { on: false, watts: 0 } } });
+    expect(last(topics.battery)).toMatchObject({ chargerOn: false, loadKw: 0.72 });
+  });
+
+  it("does not count water twice when a full header is asked for another batch", async () => {
+    const { registry, command, last } = setup();
+    const pump = registry.get(AGRICULTURE_DEVICE_KEYS.pump)!.model;
+    const start = () => pump.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.pump, { on: true, litres: 3000 }));
+    await start();
+    vi.advanceTimersByTime(3400);
+    expect(last(AGRICULTURE_STATE_TOPICS.header)).toMatchObject({ value: 100, litres: 5000 });
+    expect(last(AGRICULTURE_STATE_TOPICS.flow)).toMatchObject({ batchTransferredLitres: 1750 });
+    await start();
+    vi.advanceTimersByTime(5000);
+    expect(last(AGRICULTURE_STATE_TOPICS.flow)).toMatchObject({
+      batchActive: false, litresPerMinute: 0, totalLitres: 20170,
+    });
+    expect(last(AGRICULTURE_STATE_TOPICS.dam)).toMatchObject({ litres: 47450 });
+  });
+
+  it("retains the header reserve even if a downstream fill is requested again", async () => {
+    const { registry, command, last } = setup();
+    const fill = registry.get(AGRICULTURE_DEVICE_KEYS.shedFill)!.model;
+    const fillToFull = () => fill.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.shedFill, { on: true, targetPct: 100 }));
+    const house = registry.get(AGRICULTURE_DEVICE_KEYS.houseFill)!.model;
+    await house.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.houseFill, { on: true, targetPct: 100 }));
+    await fillToFull();
+    await fillToFull();
+    expect(last(AGRICULTURE_STATE_TOPICS.header)).toMatchObject({ litres: 1000 });
+    expect(last(AGRICULTURE_STATE_TOPICS.shed)).toMatchObject({ litres: 6570 });
+  });
+
   it("makes house and shed tanks physically refill from header storage", async () => {
     const { registry, command, fire, last } = setup();
     await fire(AGRICULTURE_STIMULUS.propertyDemand);
@@ -478,6 +528,23 @@ describe("agriculture trough visits", () => {
     await vi.advanceTimersByTimeAsync(9000);
     return (helpers.last(AGRICULTURE_STATE_TOPICS.troughs)!.lowIds as string[]).slice().sort();
   }
+
+  it("uses the current low troughs when targets are omitted and leaves a full paddock alone", async () => {
+    const helpers = setup();
+    const { registry, command, last } = helpers;
+    const manifold = registry.get(AGRICULTURE_DEVICE_KEYS.troughRefill)!.model;
+    const refill = () => manifold.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.troughRefill, { active: true }));
+    await refill();
+    expect(last(AGRICULTURE_STATE_TOPICS.troughs)).toBeUndefined();
+    const lowIds = await visit(helpers);
+    expect(lowIds.length).toBeGreaterThan(0);
+    await refill();
+    expect(last(AGRICULTURE_STATE_TOPICS.troughs)).toMatchObject({
+      refilling: lowIds.length, refillTargets: expect.arrayContaining(lowIds),
+    });
+    vi.advanceTimersByTime(6000);
+    expect(last(AGRICULTURE_STATE_TOPICS.troughs)).toMatchObject({ lowIds: [], refillFlowLpm: 0 });
+  });
 
   it("does not drain the same troughs on every visit", async () => {
     // The old scenario always emptied T4, T5, T12 and T17, which made a repeated

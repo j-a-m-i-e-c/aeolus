@@ -23,7 +23,7 @@ interface Captured {
   options: Record<string, unknown>;
 }
 
-function setup(options?: { dedupeTtlMs?: number; nowRef?: { value: number }; maxQueueDepth?: number }) {
+function setup(options?: { dedupeMaxEntries?: number; dedupeTtlMs?: number; nowRef?: { value: number }; maxQueueDepth?: number }) {
   const statePublished: Captured[] = [];
   const ackPublished: Captured[] = [];
   const invocations: string[] = [];
@@ -60,6 +60,7 @@ function setup(options?: { dedupeTtlMs?: number; nowRef?: { value: number }; max
     maxDelayMs: 5000,
     faults,
     now: () => nowRef.value,
+    ...(options?.dedupeMaxEntries !== undefined ? { dedupeMaxEntries: options.dedupeMaxEntries } : {}),
     ...(options?.dedupeTtlMs !== undefined ? { dedupeTtlMs: options.dedupeTtlMs } : {}),
     ...(options?.maxQueueDepth !== undefined ? { maxQueueDepth: options.maxQueueDepth } : {}),
   });
@@ -151,6 +152,17 @@ describe("SimulatorCommandRouter — acknowledgement", () => {
     expect(t.statePublished).toHaveLength(0);
   });
 
+  it("keeps action and payload fields when delivering a command without a response topic", async () => {
+    const t = setup();
+    const capture = vi.fn<OutcomeFn>(() => ({ accepted: true }));
+    t.setOutcome(capture);
+    await t.router.handleCommand(PUMP_COMMAND, buf({ action: "set", on: false, correlationId: "no-reply" }));
+    expect(capture).toHaveBeenCalledWith(expect.objectContaining({
+      action: "set", params: { action: "set", on: false }, correlationId: "no-reply",
+    }));
+    expect(t.ackPublished).toHaveLength(0);
+  });
+
   it("runs a dispatch-only command (no correlation) without manufacturing an ACK", async () => {
     const t = setup();
     t.setOutcome(() => ({ accepted: true, state: { patch: { on: true } } }));
@@ -183,6 +195,16 @@ describe("SimulatorCommandRouter — deduplication", () => {
     expect(t.statePublished).toHaveLength(1); // state applied once
     expect(t.ackPublished).toHaveLength(2); // ACK resent on the duplicate
     expect(t.ackPublished[0].payload).toBe(t.ackPublished[1].payload);
+  });
+
+  it("forgets only the oldest correlation when the history is full", async () => {
+    const t = setup({ dedupeMaxEntries: 2 });
+    for (const id of ["a", "b", "c", "b", "c", "a"]) {
+      await t.router.handleCommand(PUMP_COMMAND, buf({}), mqtt5(id, "aeolus/acks/pump"));
+    }
+    expect(t.router.dedupeSize).toBe(2);
+    expect(t.invocations).toEqual(["a", "b", "c", "a"]);
+    expect(t.ackPublished).toHaveLength(6);
   });
 
   it("expires a remembered correlation id after the TTL", async () => {
@@ -220,8 +242,11 @@ describe("SimulatorCommandRouter — fault injection", () => {
     t.setOutcome(() => ({ accepted: true, state: { patch: { on: true } } }));
     t.faults.arm("pump", { dropNextAck: true });
 
-    await t.router.handleCommand(PUMP_COMMAND, buf({ on: true }), mqtt5("f2", "aeolus/acks/pump"));
-
+    const packet = mqtt5("f2", "aeolus/acks/pump");
+    await t.router.handleCommand(PUMP_COMMAND, buf({ on: true }), packet);
+    // Redelivery must neither reapply the physical effect nor invent an ACK.
+    await t.router.handleCommand(PUMP_COMMAND, buf({ on: true }), packet);
+    expect(t.invocations).toEqual(["f2"]);
     expect(t.ackPublished).toHaveLength(0);
     expect(t.statePublished).toHaveLength(1);
   });
@@ -310,6 +335,17 @@ describe("SimulatorCommandRouter — serialization and delays", () => {
     release();
     await Promise.all([p1, p2]);
     expect(t.invocations).toEqual(["q1"]); // q2 never processed
+  });
+
+  it("keeps an unpublished state patch available for the next explicit snapshot", async () => {
+    const t = setup();
+    t.setOutcome(() => ({ accepted: true, state: { patch: { on: true }, publish: false } }));
+    await t.router.handleCommand(PUMP_COMMAND, buf({ on: true }), mqtt5("silent", "aeolus/acks/pump"));
+    expect(t.ackPublished).toHaveLength(1);
+    expect(t.statePublished).toHaveLength(0);
+    t.registry.publishAll(true);
+    expect(t.statePublished).toHaveLength(1);
+    expect(JSON.parse(t.statePublished[0].payload)).toEqual({ on: true, running: false });
   });
 
   it("delays the resulting state independently of the ACK", async () => {

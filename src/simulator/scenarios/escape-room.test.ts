@@ -37,4 +37,29 @@ describe("escape room simulator", () => {
     const result = await command(ESCAPE_ROOM_DEVICE_KEYS.exit, ESCAPE_ROOM_COMMAND_TOPICS.exit, { locked: false });
     expect(result).toMatchObject({ accepted: true, state: { patch: { locked: false } } });
   });
+
+  it("resets the exit, puzzle progress and room devices for the next team", async () => {
+    const { devices, fire, command } = bindSimulatorScenario(createEscapeRoomScenario());
+    const read = () => Object.values(ESCAPE_ROOM_DEVICE_KEYS).map(key => devices.getController(key)!.read());
+    const initial = read();
+    for (let i = 0; i < 4; i++) await fire(ESCAPE_ROOM_STIMULUS.solveNext);
+    const completed = read();
+    await fire(ESCAPE_ROOM_STIMULUS.solveNext);
+    expect(read()).toEqual(completed);
+
+    const send = async (key: keyof typeof ESCAPE_ROOM_COMMAND_TOPICS, params: Record<string, unknown>) => {
+      const result = await command(ESCAPE_ROOM_DEVICE_KEYS[key], ESCAPE_ROOM_COMMAND_TOPICS[key], params);
+      if (!result.accepted || !result.state?.patch) throw new Error("Expected an accepted room command");
+      devices.getController(ESCAPE_ROOM_DEVICE_KEYS[key])!.update(result.state.patch);
+      return result.state.patch;
+    };
+    expect(await send("exit", { locked: false })).toEqual({ locked: false });
+    expect(await send("hint", { message: "Try the key" })).toMatchObject({ room: "Library", hintsSent: 1, hintId: 0 });
+    expect(await send("fx", { scene: "victory" })).toMatchObject({ audio: "fanfare", lightPct: 100 });
+    expect(await send("fx", {})).toMatchObject({ scene: "puzzle", smoke: false, lightPct: 62 });
+    await send("intercom", { room: "Vault", tx: true });
+    expect(await send("intercom", { tx: false })).toMatchObject({ tx: false, room: "Vault", transmissionsToday: 1 });
+    await fire(ESCAPE_ROOM_STIMULUS.reset);
+    expect(read()).toEqual(initial);
+  });
 });
