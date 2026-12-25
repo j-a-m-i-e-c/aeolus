@@ -39,7 +39,7 @@ export default defineConfig(({ mode }) => ({
         "mqtt/**/*.ts": { lines: 90 },
         "data-store/**/*.ts": { lines: 90 },
         "automations/**/*.ts": { lines: 90 },
-        "simulator/**/*.ts": { lines: 90 },
+        "simulator/**/*.ts": { lines: 90, branches: 90, functions: 90, statements: 90 },
       },
     },
   },

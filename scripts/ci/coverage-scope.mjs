@@ -18,6 +18,18 @@ function measured(path) {
     && path !== "frontend/src/test-setup.ts";
 }
 
+// The V8 provider also reads range and line-count hints from original source
+// lines, including text outside comments. A file inventory alone misses them.
+export function checkDirectives(path, source) {
+  const lineHint = /(?:istanbul|[cv]8|node:coverage)\s+ignore\s+(?:start|stop|next\s+\d+)\b/;
+  const commentHint = /(?:\/\/|\/\*\*?)\s*(?:istanbul|[cv]8|node:coverage)\s+ignore\s+(?:if|else|next|file)\b/;
+  const match = lineHint.exec(source) ?? commentHint.exec(source);
+  if (match) {
+    const line = source.slice(0, match.index).split("\n").length;
+    throw new Error("Inline coverage exclusion at " + path + ":" + line + ". Test the path or review the scope explicitly.");
+  }
+}
+
 export function checkScope(side, tracked, summary) {
   const { source } = scopes[side];
   const expected = tracked.filter(path => path.startsWith(source) && measured(path));
@@ -63,5 +75,9 @@ if (import.meta.main) {
   const { source, report } = scopes[side];
   const tracked = execFileSync("git", ["ls-files", "-z", "--", source], { cwd: root, encoding: "utf8" }).split("\0");
   const summary = JSON.parse(readFileSync(resolve(root, report), "utf8"));
-  console.table(checkScope(side, tracked, summary));
+  const rows = checkScope(side, tracked, summary);
+  for (const path of tracked.filter(measured)) {
+    checkDirectives(path, readFileSync(resolve(root, path), "utf8"));
+  }
+  console.table(rows);
 }

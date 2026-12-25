@@ -228,11 +228,14 @@ reset: ## Wipe database and restart fresh, BASE stack (deletes all data!)
 
 test: ## Run backend + frontend suites WITH coverage (mirrors CI's coverage thresholds)
 # Docker suites run separately in `test-integration`.
+	node --test scripts/ci/coverage-scope.test.mjs
 	npm run test:coverage:no-broker
+	node scripts/ci/coverage-scope.mjs backend
 	npm run test:radar
 	npm run test:e2e-safety
 	npm run test:h5-harness
 	cd frontend && npm run test:coverage
+	node scripts/ci/coverage-scope.mjs frontend
 
 test-integration: ## Run broker-backed integration tests (needs Docker; self-skips without it)
 	docker pull eclipse-mosquitto:2
