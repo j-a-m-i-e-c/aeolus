@@ -165,19 +165,25 @@ matter.
 ## Coverage thresholds
 
 Backend thresholds in `vitest.config.ts` use paths relative to Vitest’s `src/`
-root. The four directory line minimums apply in addition to the aggregate gate.
+root. The directory line minimums apply in addition to the aggregate gate.
 For example, `mqtt/**/*.ts` matches the MQTT implementation. Prefixing that
 pattern with `src/` would silently leave the group empty.
 
-| Scope | Lines | Branches | Functions |
-|---|---:|---:|---:|
-| Global | 90% | 90% | 90% |
-| `src/core/` | 85% | global | global |
-| `src/mqtt/` | 80% | global | global |
-| `src/data-store/` | 80% | global | global |
-| `src/automations/` | 50% | global | global |
+The backend requires 90% each for lines, branches, functions and statements.
+Core, MQTT, Data Store, automations and simulator each have an additional 90%
+line minimum for the directory as a whole. Startup, the TypeScript sandbox host
+and every runnable simulator scenario count towards the global thresholds.
+Only tests, declarations, test helpers, the integration harness, connector
+scaffolding, dependencies and generated reports are outside that measurement.
 
-The automation minimum applies to the directory as a whole. It includes the TypeScript host code in `sandbox.ts`. Native `isolated-vm` internals are outside the TypeScript report. Linux CI exercises the real isolate, and local tests that need the native module can skip when it is unavailable.
+PR and release checks compare the JSON summary with tracked source files. Run
+`node scripts/ci/coverage-scope.mjs backend` or
+`node scripts/ci/coverage-scope.mjs frontend` from the repository root after the
+respective full coverage run. Missing modules and extra files fail validation even
+if global coverage is high. Zero-hit files count. The backend also reports the simulator
+separately so gaps in its scenarios stay visible.
+
+Native `isolated-vm` internals are outside the TypeScript report. Linux CI exercises the real isolate, and local tests that need the native module can skip when it is unavailable.
 
 Frontend thresholds from `frontend/vite.config.ts` are 90% for lines, statements,
 functions and branches. The aggregate includes Data Store management and charts,
