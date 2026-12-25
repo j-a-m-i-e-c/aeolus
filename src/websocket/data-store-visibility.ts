@@ -25,7 +25,7 @@ function stringField(data: unknown, field: string): string | null {
  * payload, never from client input.
  */
 export function createDataStoreVisibility(
-  store: CollectionOwnershipStore,
+  store: Pick<CollectionOwnershipStore, "getExposingTabs">,
 ): (data: unknown) => BroadcastEnvelope {
   return (data: unknown): BroadcastEnvelope => {
     const collection = stringField(data, "collection");

@@ -1,79 +1,82 @@
-// showcase-cleanup §2.8 — who may observe a command lifecycle transition.
-//
-// The WS server's default is fail-closed: a mapping with no visibility resolver is
-// admin-only. `command-lifecycle` relied on that default while nothing rendered it.
-// A pane now shows its own commands climbing the evidence stages, so the scope is a
-// decision rather than a default, and this pins it.
-//
-// Asserted against the composition root's source because that is where the decision
-// lives — the mapping table is local to the bootstrap and the resolver is defined
-// inline beside it. A behavioural test would need the whole application wired.
+import { describe, expect, it } from "vitest";
+import {
+  AUTOMATION_COMPLETED, AUTOMATION_EVENT, AUTOMATION_FIRED, AUTOMATION_STATE_CHANGE,
+  COMMAND_LIFECYCLE_TRANSITION, CONFIGURATION_INVALIDATED, DATA_STORE_COLLECTION_DELETED,
+  DATA_STORE_WRITE, MQTT_RAW_MESSAGE, SHARED_STATE_CHANGE, WS_STATE_CHANGE,
+} from "../core/event-bus.js";
+import { createDashboardMappings } from "./dashboard-mappings.js";
 
-import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
-import path from "node:path";
-
-const INDEX = readFileSync(
-  path.join(path.resolve(import.meta.dirname, ".."), "index.ts"),
-  "utf8",
-);
-
-/** Strip comments so prose describing a pattern is not mistaken for the pattern. */
-function stripComments(source: string): string {
-  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+function setup() {
+  const owners = new Map([["pump", ["water"]]]);
+  const mappings = createDashboardMappings({
+    ownershipStore: { getExposingTabs: id => owners.get(id) ?? [] },
+    deviceExposureResolver: { getExposingTabs: id => id === "pump" ? ["equipment"] : [] },
+    collectionOwnershipStore: { getExposingTabs: name => name === "history" ? ["reports"] : [] },
+    privateTopicStore: { isPrivate: topic => topic.startsWith("restricted/") },
+  });
+  function mapping(event: string) {
+    const matches = mappings.filter(m => m.eventName === event);
+    expect(matches).toHaveLength(1);
+    return matches[0]!;
+  }
+  return { mapping, owners };
 }
 
-const CODE = stripComments(INDEX);
-
-/** The single mapping entry line for a message type. */
-function mappingFor(messageType: string): string {
-  const line = CODE.split("\n").find(
-    (candidate) => candidate.includes(`messageType: "${messageType}"`),
-  );
-  expect(line, `expected a WS mapping for "${messageType}"`).toBeDefined();
-  return line!;
-}
-
-describe("command-lifecycle WebSocket visibility", () => {
-  it("is scoped to the tabs exposing the automation that issued the command", () => {
-    // The same resolver as the automation's state and execution history, so a pane's
-    // live command feed reaches exactly the clients that already read that pane.
-    const mapping = mappingFor("command-lifecycle");
-    expect(mapping).toContain("visibility: automationVisibility");
+describe("dashboard event visibility", () => {
+  it.each([
+    [COMMAND_LIFECYCLE_TRANSITION, "command-lifecycle"],
+    [AUTOMATION_STATE_CHANGE, "automation-state"],
+    [AUTOMATION_FIRED, "automation-fired"],
+    [AUTOMATION_COMPLETED, "automation-completed"],
+  ])("%s follows the issuing rule across tab moves and removal", (event, type) => {
+    const { mapping, owners } = setup();
+    const { messageType, visibility } = mapping(event);
+    expect(messageType).toBe(type);
+    const data = { ruleId: "pump", deviceId: "pump", tabIds: ["unrelated"] };
+    expect(visibility!(data)).toEqual({ visibility: "tabs", tabIds: ["water"] });
+    owners.set("pump", ["irrigation"]);
+    expect(visibility!(data)).toEqual({ visibility: "tabs", tabIds: ["irrigation"] });
+    owners.delete("pump");
+    expect(visibility!(data)).toEqual({ visibility: "tabs", tabIds: [] });
+    for (const payload of [null, { deviceId: "pump" }, { ruleId: "" }, { ruleId: 42 }]) {
+      expect(visibility!(payload)).toEqual({ visibility: "admin" });
+    }
   });
 
-  it("no longer relies on the admin-only default", () => {
-    // A mapping with no resolver is admin-only, which would silently deliver nothing
-    // to the non-admin panes the feed was built for.
-    const mapping = mappingFor("command-lifecycle");
-    expect(/visibility:\s*\w+/.test(mapping)).toBe(true);
+  it("uses the device and collection resolvers for their own events", () => {
+    const { mapping } = setup();
+    const device = mapping(WS_STATE_CHANGE).visibility!;
+    expect(device({ deviceId: "pump" })).toEqual({ visibility: "tabs", tabIds: ["equipment"] });
+    expect(device({ ruleId: "pump" })).toEqual({ visibility: "admin" });
+    for (const event of [DATA_STORE_WRITE, DATA_STORE_COLLECTION_DELETED]) {
+      expect(mapping(event).visibility!({ collection: "history" })).toEqual({ visibility: "tabs", tabIds: ["reports"] });
+    }
   });
 
-  it("uses the same resolver as the automation's own state broadcast", () => {
-    // If these ever diverge, a client could observe an automation's commands without
-    // being able to observe the automation.
-    const commands = mappingFor("command-lifecycle");
-    const state = mappingFor("automation-state");
-    const resolverOf = (line: string) => /visibility:\s*(\w+)/.exec(line)?.[1];
-    expect(resolverOf(commands)).toBe(resolverOf(state));
+  it("keeps private topics and unscoped events out of the public feed", () => {
+    const { mapping } = setup();
+    const raw = mapping(MQTT_RAW_MESSAGE).visibility!;
+    expect(raw({ topic: "restricted/tank" })).toEqual({ visibility: "admin" });
+    expect(raw({ topic: "public/tank" })).toEqual({ visibility: "public" });
+    expect(mapping(AUTOMATION_EVENT).visibility).toBeUndefined();
+    expect(mapping(SHARED_STATE_CHANGE).visibility).toBeUndefined();
   });
 
-  it("resolves a command with no automation to admin-only", () => {
-    // A REST or system command belongs to no pane. `automationVisibility` returns an
-    // admin envelope when the payload carries no ruleId, so this is inherited rather
-    // than restated — but the resolver's contract is worth pinning here because the
-    // command feed is the first consumer that depends on it for withholding.
-    const resolver = /const automationVisibility[\s\S]*?\n  \};/.exec(CODE)?.[0] ?? "";
-    expect(resolver).not.toBe("");
-    expect(resolver).toContain('stringField(data, "ruleId")');
-    expect(resolver).toContain('return { visibility: "admin" }');
-  });
-
-  it("leaves automation-event admin-only, since nothing renders it", () => {
-    // Scoping an unconsumed event would be speculative work on a security-sensitive
-    // path — the reasoning ADR-0011 applied to command-lifecycle until it had a
-    // consumer.
-    const mapping = mappingFor("automation-event");
-    expect(/visibility:/.test(mapping)).toBe(false);
+  it("uses captured tabs only for deletions and removes them from the client payload", () => {
+    const { mapping, owners } = setup();
+    const { visibility, payload } = mapping(CONFIGURATION_INVALIDATED);
+    const update = { resource: "automation", id: "pump", revision: 3, tabIds: ["old"] };
+    expect(visibility!(update)).toEqual({ visibility: "tabs", tabIds: ["water"] });
+    owners.clear();
+    const deletion = { ...update, deleted: true };
+    expect(visibility!(deletion)).toEqual({ visibility: "tabs", tabIds: ["old"] });
+    expect(payload!(deletion)).toEqual({ resource: "automation", id: "pump", revision: 3, deleted: true });
+    for (const tabIds of [undefined, ["old", 42]]) {
+      expect(visibility!({ ...deletion, tabIds })).toEqual({ visibility: "tabs", tabIds: [] });
+    }
+    expect(visibility!({ resource: "layout" })).toEqual({ visibility: "public" });
+    expect(visibility!({ resource: "automation" })).toEqual({ visibility: "admin" });
+    expect(visibility!(null)).toEqual({ visibility: "admin" });
+    expect(payload!(null)).toBeNull();
   });
 });

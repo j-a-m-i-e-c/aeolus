@@ -22,9 +22,6 @@ export default defineConfig(({ mode }) => ({
       reportsDirectory: "./coverage",
       include: ["**/*.ts"],
       exclude: [
-        // Process bootstrap runs in a separate Node process in smoke and
-        // browser tests. This report covers code exercised inside Vitest.
-        "index.ts",
         "connectors/_template/**",
         "coverage/**",
         "**/*.test.ts",
