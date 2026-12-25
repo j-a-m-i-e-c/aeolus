@@ -53,12 +53,14 @@ describe("Property 1: classification precedence and determinism", () => {
 
 describe("Property 2: segment-boundary matching", () => {
   // Feature: mqtt-publish-confinement, Property 2: matches only at topic-level boundaries.
-  test.prop([fc.stringMatching(/^[a-z]+(\/[a-z]+){0,3}$/)], RUNS)(
-    "never matches a partial final segment",
-    (topic) => {
-      // aeolus/public should never match prefix aeolus/pub.
-      if (segmentBoundaryMatch(topic, "aeolus/pub")) {
-        expect(topic === "aeolus/pub" || topic.startsWith("aeolus/pub/")).toBe(true);
+  test.prop([fc.stringMatching(/^[a-z]+(\/[a-z0-9]+){0,3}$/)], RUNS)(
+    "matches the base and descendants but never a partial final segment",
+    (suffix) => {
+      for (const prefix of ["aeolus/pub", "aeolus/pub/"]) {
+        expect(segmentBoundaryMatch("aeolus/pub", prefix)).toBe(true);
+        expect(segmentBoundaryMatch(`aeolus/pub/${suffix}`, prefix)).toBe(true);
+        expect(segmentBoundaryMatch(`aeolus/pub${suffix}`, prefix)).toBe(false);
+        expect(segmentBoundaryMatch(`other/${suffix}/aeolus/pub`, prefix)).toBe(false);
       }
     },
   );

@@ -35,6 +35,7 @@ describe("KasaConnector", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockOn.mockReset();
     vi.useFakeTimers();
     connector = new KasaConnector({
       broadcastAddress: "192.168.1.255",
@@ -103,7 +104,12 @@ describe("KasaConnector", () => {
       vi.advanceTimersByTime(1100); // Past discoveryTimeout
       const devices = await devicesPromise;
 
-      expect(devices.length).toBeGreaterThanOrEqual(0);
+      expect(devices).toMatchObject([{
+        id: "kasa-192.168.1.50",
+        name: "Living Room Plug",
+        type: "plug",
+        state: { on: true, online: true },
+      }]);
       expect(mockStartDiscovery).toHaveBeenCalledWith(
         expect.objectContaining({
           broadcast: "192.168.1.255",
@@ -122,7 +128,7 @@ describe("KasaConnector", () => {
 
       const health = connector.getHealthStatus();
       // First discovery with no devices = disconnected
-      expect(["connected", "disconnected"]).toContain(health.status);
+      expect(health.status).toBe("disconnected");
     });
   });
 
@@ -150,14 +156,29 @@ describe("KasaConnector", () => {
   });
 
   describe("onConfigUpdate", () => {
-    it("updates broadcastAddress", () => {
+    it("uses the new address and keeps the original timeout on the next scan", async () => {
+      await connector.connect();
       connector.onConfigUpdate({ broadcastAddress: "10.0.0.255" });
-      // Should not throw
+      const scan = connector.discoverDevices();
+      expect(mockStartDiscovery).toHaveBeenCalledWith(expect.objectContaining({
+        broadcast: "10.0.0.255", discoveryTimeout: 1000,
+      }));
+      vi.advanceTimersByTime(1000);
+      await scan;
     });
 
-    it("updates discoveryTimeout", () => {
+    it("keeps discovery open until the new timeout, preserving the broadcast address", async () => {
+      await connector.connect();
       connector.onConfigUpdate({ discoveryTimeout: 5000 });
-      // Should not throw
+      const scan = connector.discoverDevices();
+      expect(mockStartDiscovery).toHaveBeenCalledWith(expect.objectContaining({
+        broadcast: "192.168.1.255", discoveryTimeout: 5000,
+      }));
+      vi.advanceTimersByTime(4999);
+      expect(mockStopDiscovery).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(mockStopDiscovery).toHaveBeenCalledTimes(1);
+      await scan;
     });
   });
 
@@ -172,8 +193,9 @@ describe("KasaConnector", () => {
     });
 
     it("handles dispose when not connected", async () => {
-      // Should not throw
       await connector.dispose();
+      expect(mockStopDiscovery).not.toHaveBeenCalled();
+      expect(connector.getHealthStatus()).toMatchObject({ status: "disconnected", lastSeen: 0 });
     });
   });
 });
