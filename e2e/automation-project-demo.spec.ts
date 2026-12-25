@@ -9,11 +9,9 @@
 //   • PUT  /api/automations/:id/project → 403  (authoring stays forbidden)
 //   • PUT/POST/DELETE on automations    → 403  (fail-closed by default)
 //
-// Requires the stack in public-demo mode:
-//   backend  AEOLUS_PUBLIC_DEMO=true
-//   frontend VITE_PUBLIC_DEMO=true
-// The spec skips itself when the backend is not in demo mode, so it is safe to
-// run alongside the normal suite (CI runs the ordinary stack and skips this).
+// The API test needs only AEOLUS_PUBLIC_DEMO=true on the backend. Ordinary
+// runs skip it. The full-suite workflow then switches the disposable backend
+// to demo mode and requires the test to execute using the existing setup.
 //
 // Provisioning uses an admin session, which the demo guard does not constrain —
 // it only confines tokens stamped sessionType: "public-demo".
@@ -124,8 +122,10 @@ async function demoToken(request: APIRequestContext): Promise<string> {
 
 test.describe("Public demo — Automation Project access", () => {
   test.beforeAll(async ({ request }) => {
+    // A fresh demo backend can return 401 before the fixture creates its
+    // demo account. In the required pass, let the post-setup login decide.
+    if (process.env.AEOLUS_EXPECT_DEMO === "true") return;
     const probe = await request.post(`${API_URL}/api/auth/demo-session`);
-    // 404 means the backend is not running with AEOLUS_PUBLIC_DEMO=true.
     test.skip(probe.status() === 404, "backend is not in public-demo mode");
   });
 

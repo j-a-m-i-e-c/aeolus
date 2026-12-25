@@ -1,8 +1,7 @@
 // e2e/automation-project.spec.ts — Multi-file Automation Project authoring in a real browser.
 //
-// The project editor wraps Monaco, so it is excluded from jsdom unit coverage
-// (see frontend/vite.config.ts). This spec is where the multi-file workflow is
-// actually verified: navigate the tree, edit a module, add a module, import it
+// Unit tests substitute Monaco. This spec uses the actual editor to navigate
+// the tree, edit a module, add a module, import it
 // from the logic entry, save, reload and confirm the tree survived, then break
 // the build and confirm the failure is reported, non-destructive, and
 // recoverable.

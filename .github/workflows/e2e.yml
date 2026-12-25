@@ -1,11 +1,18 @@
-name: E2E (daily)
+name: E2E (full suite)
 
-# Runs once a day at 06:00 UTC, but only if main has new commits since the
-# last successful run. Can also be triggered manually.
+# Run the full suite on test infrastructure changes, on demand, and on
+# days with new commits on main. Each job creates its own disposable stack.
 on:
   schedule:
     - cron: "0 6 * * *"
   workflow_dispatch: {}
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/e2e.yml'
+      - 'e2e/**'
+      - 'scripts/e2e/**'
+      - 'playwright.config.ts'
 
 jobs:
   check-for-changes:
@@ -19,8 +26,8 @@ jobs:
 
       - name: Check for commits in the last 24h
         id: check
+        if: github.event_name == 'schedule'
         run: |
-          COMMITS=$(git log --oneline --since="24 hours ago" --count | head -1)
           COUNT=$(git log --oneline --since="24 hours ago" | wc -l)
           if [ "$COUNT" -gt "0" ]; then
             echo "has_changes=true" >> "$GITHUB_OUTPUT"
@@ -32,7 +39,7 @@ jobs:
 
   e2e:
     needs: check-for-changes
-    if: needs.check-for-changes.outputs.has_changes == 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.check-for-changes.outputs.has_changes == 'true' || github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -55,7 +62,20 @@ jobs:
         run: docker compose --project-directory . -f e2e/docker-compose.e2e.yml up -d --build
 
       - name: Run Playwright e2e
-        run: npm run test:e2e
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            npm run test:e2e -- --retries=0
+          else
+            npm run test:e2e
+          fi
+
+      # The API-only demo test skips the ordinary backend. Keep this project's
+      # disposable database, setup state and separate test output for both modes.
+      - name: Verify project access on the disposable public-demo backend
+        run: |
+          AEOLUS_PUBLIC_DEMO=true docker compose --project-directory . -f e2e/docker-compose.e2e.yml up -d --no-deps backend
+          AEOLUS_EXPECT_DEMO=true npx playwright test e2e/automation-project-demo.spec.ts \
+            --project=chromium --no-deps --retries=0 --reporter=list --output=test-results/demo
 
       # Logs are written to a file and printed only if the credential scan finds no
       # API key in them; CI logs are readable by anyone who can see the run.
@@ -80,7 +100,7 @@ jobs:
         run: node scripts/e2e/credential-scan.mjs test-results playwright-report
 
       - name: Upload Playwright report
-        if: failure() && steps.credential-scan.outcome == 'success'
+        if: failure() && github.event_name != 'pull_request' && steps.credential-scan.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: playwright-report

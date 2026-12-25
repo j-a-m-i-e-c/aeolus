@@ -312,7 +312,7 @@ npm audit or successful Docker build says nothing about OS package findings.
 - radar, E2E artifact scanner and validation harness tests
 - serial integration tests with real Mosquitto, simulator and Docker reset cases
 - frontend tests with coverage
-- Chromium checks for project editing and recovery with and without local diagnostics, custom UI iframe isolation, session and draft recovery, storage settings and creation, and Library installs.
+- Chromium checks for project editing and recovery with and without local diagnostics, custom UI iframe isolation, session and draft recovery, storage settings and creation, Library installs and read-only navigation after sign-in and reload.
 
 After the backend and frontend jobs pass, [the browser job](../.github/workflows/ci.yml) runs the selected specs once against a single disposable stack. They share the authenticated setup and run serially. A first-attempt failure fails the job. The daily suite runs all specs with one retry for diagnostics. Container logs print on failure only if the credential scan finds no API key in them.
 
@@ -330,6 +330,20 @@ After lint, backend, frontend and integration pass, CI builds the backend and
 frontend images for amd64 and arm64. The browser job runs independently of
 these builds. Image builds check compatibility. Review operating system
 packages and other container contents separately from the npm audits.
+
+### Full Docker E2E suite
+
+Changes to Playwright configuration, E2E tests, E2E scripts or the full-suite
+workflow trigger a separate run of every spec against a clean stack on a PR
+to `main`. This run has no retries and does not upload reports. It exercises
+test ordering and shared fixtures beyond the selected browser checks.
+The selected checks remain in normal CI and release validation.
+
+The full workflow follows the ordinary run with a separate API check against
+the same disposable backend in public-demo mode. It reuses authentication
+setup and requires demo sessions to work. The ordinary suite skips this
+mode-specific case. The second run keeps its output under `test-results/demo`
+so the credential scanner can check both runs.
 
 ### Daily E2E
 
