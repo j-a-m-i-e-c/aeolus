@@ -1,0 +1,52 @@
+import { strict as assert } from "node:assert";
+import { resolve } from "node:path";
+import test from "node:test";
+import { checkScope } from "./coverage-scope.mjs";
+
+function entry(path, covered, total) {
+  const absolute = resolve(import.meta.dirname, "../..", path);
+  const count = { covered, total };
+  return { [absolute]: { lines: count, statements: count, functions: count, branches: count } };
+}
+
+test("a high overall score cannot hide an omitted entry point, scenario or helper with runtime code", () => {
+  const report = { ...entry("src/main.ts", 100, 100), total: {} };
+  for (const name of ["src/index.ts", "src/simulator/scenarios/pump.ts", "src/__integration__/runtime.ts"]) {
+    assert.throws(() => checkScope("backend", ["src/main.ts", name], report), error => error.message.includes(name));
+  }
+});
+
+test("dashboard defaults and iframe hosts must appear even when they have no hits", () => {
+  const files = [
+    "frontend/src/types/defaults.ts", "frontend/src/sandbox/Host.tsx",
+    "frontend/src/test-setup.ts", "frontend/src/a.test.tsx", "frontend/src/lib/worker.d.ts",
+  ];
+  const report = entry(files[0], 1, 1);
+  assert.throws(() => checkScope("frontend", files, report), /Host\.tsx/);
+  const [dashboard] = checkScope("frontend", files, { ...report, ...entry(files[1], 0, 2) });
+  assert.equal(dashboard.files, 2);
+  assert.equal(dashboard.lines, "33.33%");
+});
+
+test("the simulator remains visible separately and contributes to the weighted backend result", () => {
+  const files = [
+    "src/index.ts", "src/simulator/runtime.ts", "src/simulator/only-types.ts",
+    "src/__integration__/simulator-harness.ts", "src/__test-helpers__/db.ts",
+    "src/index.test.ts", "src/connectors/_template/index.ts",
+  ];
+  const rows = checkScope("backend", files, {
+    ...entry(files[0], 90, 90), ...entry(files[1], 5, 10), ...entry(files[2], 0, 0),
+  });
+  assert.deepEqual(rows.map(row => [row.files, row.branches]), [[3, "95%"], [2, "50%"]]);
+});
+
+test("rejects empty inventories and malformed counters", () => {
+  assert.throws(() => checkScope("backend", ["src/a.test.ts"], {}), /No tracked/);
+  assert.throws(() => checkScope("backend", ["src/a.ts"], entry("src/a.ts", 3, 2)), /Invalid lines/);
+});
+
+test("rejects test files accidentally added to the runtime denominator", () => {
+  const files = ["src/index.ts", "src/index.test.ts"];
+  const summary = { ...entry(files[0], 0, 1), ...entry(files[1], 100, 100) };
+  assert.throws(() => checkScope("backend", files, summary), /Unexpected files.*\nsrc\/index\.test\.ts/);
+});

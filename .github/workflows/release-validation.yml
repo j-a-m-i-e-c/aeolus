@@ -38,7 +38,10 @@ jobs:
         run: npm run typecheck
       - name: Run backend coverage and operational tests
         run: |
+          node --test scripts/ci/coverage-scope.test.mjs
+          bash scripts/ci/test-image-fix-counts.sh
           npm run test:coverage:no-broker
+          node scripts/ci/coverage-scope.mjs backend
           npm run test:radar
           npm run test:e2e-safety
           npm run test:h5-harness
@@ -48,6 +51,7 @@ jobs:
         run: |
           npx tsc --noEmit -p tsconfig.json
           npm run test:coverage
+          node ../scripts/ci/coverage-scope.mjs frontend
           npm run build
       - name: Pre-pull MQTT broker image
         run: docker pull eclipse-mosquitto:2

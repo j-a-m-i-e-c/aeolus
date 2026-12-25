@@ -45,6 +45,11 @@ jobs:
       - name: Audit backend and dashboard npm dependencies
         run: bash scripts/ci/audit-dependencies.sh
 
+      - name: Check coverage inventory and offline image summary
+        run: |
+          node --test scripts/ci/coverage-scope.test.mjs
+          bash scripts/ci/test-image-fix-counts.sh
+
       - name: Lint (repo-wide — backend TS + frontend TSX)
         run: npx eslint . --max-warnings 0
 
@@ -68,6 +73,8 @@ jobs:
         # coverage can starve MQTT clients of CPU and exhaust their deadlines.
         # Keep SQLite and other non-Docker cases even in mixed test files.
         run: npm run test:coverage:no-broker
+      - name: Check backend coverage inventory
+        run: node scripts/ci/coverage-scope.mjs backend
 
       - name: Radar collector tests
         # scripts/radar runs outside src/, so vitest (rooted at src/) never sees it.
@@ -101,6 +108,8 @@ jobs:
 
       - name: Run tests with coverage
         run: npm run test:coverage
+      - name: Check dashboard coverage inventory
+        run: node ../scripts/ci/coverage-scope.mjs frontend
 
   # Broker-backed integration + vertical E2E tests. These require a real MQTT 5
   # broker (a throwaway eclipse-mosquitto:2 container). A missing daemon fails
