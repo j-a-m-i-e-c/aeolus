@@ -465,6 +465,48 @@ describe("LibraryPage", () => {
     expect(api.installLibraryEntry).toHaveBeenCalledOnce();
   });
 
+  it("resets before and after recovery without losing a confirmed submission", async () => {
+    const store = useLibraryInstallStore;
+    const { recover, reset } = store.getState();
+    const claim = { id: newSubmissionId(), confirmed: true };
+    await librarySubmission("admin", ENTRY.id, { next: claim });
+
+    // Removal can finish on either side of the IndexedDB read.
+    const recovering = recover(ENTRY.id);
+    reset(ENTRY.id);
+    expect(store.getState().attempts.has(ENTRY.id)).toBe(false);
+    await recovering;
+    expect(store.getState().attempts.get(ENTRY.id)).toEqual({ status: "prepared", submission: claim.id });
+
+    reset(ENTRY.id);
+    expect(store.getState().attempts.has(ENTRY.id)).toBe(false);
+    expect(await librarySubmission("admin", ENTRY.id)).toEqual(claim);
+    expect(api.installLibraryEntry).not.toHaveBeenCalled();
+  });
+
+  it("keeps the pending installation through reset and confirms only the original request", async () => {
+    const store = useLibraryInstallStore;
+    const { recover, reset, install } = store.getState();
+    const request = { name: ENTRY.name, trigger: DETAIL.trigger };
+    await recover(ENTRY.id);
+    const finish = holdInstallation();
+    const pending = install(DETAIL, request);
+    await waitFor(() => expect(api.installLibraryEntry).toHaveBeenCalledOnce());
+    const { id } = api.installLibraryEntry.mock.calls[0][1].submission;
+
+    reset(ENTRY.id);
+    await recover(ENTRY.id);
+    await install(DETAIL, { ...request, name: "Another copy" });
+    expect(store.getState().attempts.get(ENTRY.id)).toEqual({ status: "pending", request });
+
+    const result = receipt();
+    await finish(result);
+    await pending;
+    expect(store.getState().attempts.get(ENTRY.id)).toEqual({ status: "installed", submission: id, request, result });
+    expect(await librarySubmission("admin", ENTRY.id)).toEqual({ id, confirmed: true });
+    expect(api.installLibraryEntry).toHaveBeenCalledOnce();
+  });
+
   it.each([true, false])("preserves a previous claim (confirmed %s) when another copy is refused", async confirmed => {
     const store = useLibraryInstallStore;
     const { recover, install, reset } = store.getState();
@@ -507,6 +549,75 @@ describe("LibraryPage", () => {
     await sending;
     expect(await librarySubmission("admin", ENTRY.id)).toEqual(original);
     expect(api.installLibraryEntry).not.toHaveBeenCalled();
+  });
+
+  it("withholds the install if storage fails after the form is ready", async () => {
+    browse();
+    await openEntry(ENTRY);
+    expect(button(install)).toBeEnabled();
+    vi.stubGlobal("indexedDB", undefined);
+    fireEvent.click(button(install));
+    await screen.findByText(/Browser storage is unavailable/);
+    expect(screen.queryByText(install)).toBeNull();
+    expect(api.installLibraryEntry).not.toHaveBeenCalled();
+  });
+
+  it("keeps the receipt when its confirmation cannot be stored and checks the original claim after reload", async () => {
+    const storage = indexedDB;
+    const finish = holdInstallation();
+    const first = browse();
+    await openEntry(ENTRY);
+    fireEvent.click(button(install));
+    await waitFor(() => expect(api.installLibraryEntry).toHaveBeenCalledOnce());
+    const { id } = api.installLibraryEntry.mock.calls[0][1].submission;
+    vi.stubGlobal("indexedDB", undefined);
+    await finish(receipt());
+    await screen.findByText(/Installed “Water management” as/);
+    first.unmount();
+
+    vi.stubGlobal("indexedDB", storage);
+    expect(await librarySubmission("admin", ENTRY.id)).toEqual({ id, confirmed: false });
+    useAuthStore.setState({ session: Symbol() });
+    browse();
+    await openEntry(ENTRY);
+    await screen.findByText(/Could not confirm installation/);
+    expect(screen.queryByText(install)).toBeNull();
+    api.checkLibraryInstallation.mockResolvedValueOnce({ automationId: "auto-1", name: "Saved copy", enabled: false });
+    fireEvent.click(button("Check installation"));
+    await screen.findByText(/Saved copy.*auto-1.*Currently disabled/);
+    expect(api.checkLibraryInstallation).toHaveBeenCalledWith(ENTRY.id, id);
+    expect(api.installLibraryEntry).toHaveBeenCalledOnce();
+  });
+
+  it("does not replace a known claim that disappears after preparation", async () => {
+    const { recover, install } = useLibraryInstallStore.getState();
+    const claim = { id: newSubmissionId(), confirmed: true };
+    await librarySubmission("admin", ENTRY.id, { next: claim });
+    await recover(ENTRY.id);
+    await librarySubmission("admin", ENTRY.id, { expected: claim.id });
+    await install(DETAIL, { name: ENTRY.name, trigger: DETAIL.trigger });
+    expect(useLibraryInstallStore.getState().attempts.get(ENTRY.id)).toEqual({ status: "unavailable" });
+    expect(await librarySubmission("admin", ENTRY.id)).toBeUndefined();
+    expect(api.installLibraryEntry).not.toHaveBeenCalled();
+  });
+
+  it("does not send a second request if storage failed while releasing a refused install", async () => {
+    const { recover, install } = useLibraryInstallStore.getState();
+    const storage = indexedDB;
+    const request = { name: ENTRY.name, trigger: DETAIL.trigger };
+    await recover(ENTRY.id);
+    api.installLibraryEntry.mockImplementationOnce(async () => {
+      vi.stubGlobal("indexedDB", undefined);
+      throw new PackageRequestError(409, "Entry changed");
+    });
+    await install(DETAIL, request);
+    expect(useLibraryInstallStore.getState().attempts.get(ENTRY.id)).toMatchObject({ status: "refused" });
+    vi.stubGlobal("indexedDB", storage);
+    const { id } = api.installLibraryEntry.mock.calls[0][1].submission;
+    await install(DETAIL, request);
+    expect(useLibraryInstallStore.getState().attempts.get(ENTRY.id)).toMatchObject({ status: "unknown", submission: id });
+    expect(await librarySubmission("admin", ENTRY.id)).toEqual({ id, confirmed: false });
+    expect(api.installLibraryEntry).toHaveBeenCalledOnce();
   });
 
   it("sends nothing if browser storage is unavailable", async () => {
