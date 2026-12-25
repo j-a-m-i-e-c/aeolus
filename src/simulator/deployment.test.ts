@@ -135,7 +135,7 @@ describe("hardened public demo stack (demo/compose/hosted-runtime.yml)", () => {
 
 
   it("runs the public frontend as unprivileged nginx on a non-privileged port", () => {
-    expect(frontendDockerfile).toContain("nginxinc/nginx-unprivileged");
+    expect(frontendDockerfile).toContain("FROM nginx/nginx-unprivileged:");
     expect(frontendDockerfile).toContain("EXPOSE 8080");
     expect(frontendNginx).toContain("listen 8080;");
     // Probes must target 127.0.0.1: nginx binds IPv4 only, and `localhost`
