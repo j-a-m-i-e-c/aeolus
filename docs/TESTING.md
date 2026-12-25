@@ -269,6 +269,41 @@ production subset. A clean subset leaves build and test findings to resolve.
 Compare GitHub alerts by advisory and manifest. npm can also flag packages
 that depend on an affected version, so raw totals can differ.
 
+### Dependency install scripts and finished images
+
+Run `node scripts/ci/list-install-scripts.mjs` before installing dependencies.
+The lint and release validation jobs list the entries marked
+`hasInstallScript` in both lockfiles, including optional macOS dependencies
+and nested versions. This inventory reads JSON only. It cannot establish
+what an installer downloads or restrict which code runs. Check the package
+version, source, integrity, lifecycle commands, native builds and platform
+constraints in review. Check the project's own scripts separately.
+
+To check a disposable build on a Docker host with
+[Grype](https://oss.anchore.com/docs/reference/grype/cli/) installed, build
+both images from the intended commit. Inspect them locally by ID. Record
+the commit, image IDs, platform, scanner and database versions with results.
+The following example uses the local E2E image tags without starting services.
+
+```bash
+set -euo pipefail
+docker compose --project-directory . -f e2e/docker-compose.e2e.yml build backend frontend
+grype version
+grype db update
+grype db status
+for tag in aeolus-e2e-app:local aeolus-e2e-frontend:local; do
+  image=$(docker image inspect --format '{{.Id}}' "$tag")
+  docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image"
+  grype "docker:$image"
+done
+```
+
+Check each release platform separately. The example covers only the locally
+built images. Keep reports private during triage. Group matches by component,
+installed version, advisory and available fix. Rebuild and check the new
+image after remediation. Treat a scanner error as missing evidence. A green
+npm audit or successful Docker build says nothing about OS package findings.
+
 ### Pushes and pull requests
 
 - repository-wide ESLint with zero warnings, including typed promise checks in application code, Vitest and Playwright
