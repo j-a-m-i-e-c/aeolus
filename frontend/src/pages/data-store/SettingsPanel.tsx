@@ -1,5 +1,6 @@
 // frontend/src/pages/data-store/SettingsPanel.tsx — View and edit DataStore configuration
 
+import { HISTORY_BUDGET_HELP } from "./history-budget";
 import { StorageConflict } from "./StorageConflict";
 import { useId, useState } from "react";
 import { Settings, AlertTriangle, Check } from "lucide-react";
@@ -52,7 +53,7 @@ export function SettingsPanel() {
           Storage is disabled on a fresh install until these safeguards are chosen.
         </p>
         <p className="text-xs text-[#6B7785]">
-          Set an overall disk budget, a per-collection record ceiling and a collection count. FIFO eviction removes the oldest time-series records as either limit fills.
+          Set a history budget, a record limit per collection and a maximum number of collections.
         </p>
         {readOnly && <p className="text-xs text-[#72B7E6]">Public demo: change the fields to explore the configuration. Nothing here can be saved.</p>}
       </div>
@@ -93,10 +94,11 @@ export function SettingsPanel() {
           {/* Max Storage */}
           <div className="space-y-1.5">
             <label htmlFor={`${id}-maxStorageMb`} className="text-[10px] text-[#6B7785] uppercase tracking-wider block">
-              Maximum Storage (MB)
+              Estimated history budget (MB)
             </label>
             <input
               id={`${id}-maxStorageMb`}
+              aria-describedby={`${id}-budget-help`}
               disabled={locked}
               type="number"
               min={0}
@@ -106,9 +108,8 @@ export function SettingsPanel() {
               onChange={(e) => edit("maxStorageMb", Number(e.target.value))}
               className="w-full text-sm bg-[#0D1117] border border-[#30363D] rounded-lg px-3 py-2 text-[#E6EDF3] font-mono focus:outline-none focus:border-primary transition-colors"
             />
-            <p className="text-[10px] text-[#6B7785]">
-              Approximate disk budget for time-series history. The oldest records are
-              evicted globally as this budget fills.
+            <p id={`${id}-budget-help`} className="text-xs text-[#9AA6B2]">
+              {HISTORY_BUDGET_HELP}
             </p>
           </div>
 
@@ -192,7 +193,7 @@ export function SettingsPanel() {
               <ul className="text-xs text-[#9AA6B2] space-y-1 ml-4 list-disc">
                 {maxStorageMb !== config.maxStorageMb && (
                   <li>
-                    Storage limit:{" "}
+                    Estimated history budget{" "}
                     <span className="text-[#6B7785]">{config.maxStorageMb} MB</span>
                     {" → "}
                     <span className="text-[#E6EDF3]">{maxStorageMb} MB</span>

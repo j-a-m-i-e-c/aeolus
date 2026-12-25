@@ -23,7 +23,7 @@ const methods = () => requests().map(([, init]) => init?.method ?? "GET");
 async function open() {
   const page = render(<DataExplorer />);
   click("Storage Settings");
-  await screen.findByText("23 MB");
+  await screen.findByRole("button", { name: submit });
   return page;
 }
 
@@ -78,22 +78,28 @@ describe("SetupWizard", () => {
     expect(new Headers(requests()[0][1]?.headers).get("If-Match")).toBe('"2"');
   });
 
-  it("renders the wizard header, history-only explanation and recommended defaults", async () => {
+  it("shows the history estimate and defaults without claiming to measure hardware or database size", async () => {
     await open();
     expect(screen.getByRole("heading", { name: "Record historical observations" })).toBeInTheDocument();
     expect(screen.getByText("What this enables")).toBeInTheDocument();
-    expect(screen.getByText("Standard (8–32 GB free)")).toBeInTheDocument();
-    expect(screen.getByDisplayValue("500")).toBeInTheDocument();
+    expect(screen.queryByText(/disk available|total ram|current db|detected tier|GB free|23 MB/i)).toBeNull();
+    expect(http.mock.calls.filter(([url]) => String(url).endsWith("/stats"))).toHaveLength(1);
+    expect(screen.getByLabelText("Estimated history budget (MB)")).toHaveAccessibleDescription(/200 bytes per record.*disk use can be higher/i);
+    expect(screen.getByLabelText("Estimated history budget (MB)")).toHaveValue(500);
     expect(screen.getByText(/Shared Automation State is already available/i)).toBeInTheDocument();
     expect(screen.queryByText(/two storage modes/i)).toBeNull();
   });
 
-  it("resets the config inputs to recommended values", async () => {
+  it("resets all three limits to the standard defaults", async () => {
     await open();
     change("500", "123");
+    change("100000", "1200");
+    change("50", "25");
     expect(screen.getByDisplayValue("123")).toBeInTheDocument();
-    click("Reset to recommended");
+    click("Reset to defaults");
     expect(screen.getByDisplayValue("500")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("100000")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("50")).toBeInTheDocument();
   });
 
   it("sends all limits even when unchanged, then switches to the verified settings", async () => {
@@ -117,7 +123,6 @@ describe("SetupWizard", () => {
     expect(button(submit)).toBeDisabled();
     click("Collections");
     click("Storage Settings");
-    await screen.findByText("23 MB");
     expect(button(submit)).toBeDisabled();
     expect(screen.getByLabelText("Max Records Per Collection")).toHaveValue(1000);
     click("Refresh configuration");
@@ -154,8 +159,7 @@ describe("SetupWizard", () => {
     expect(methods()).toEqual(["POST"]);
     click("Collections");
     click("Storage Settings");
-    await screen.findByText("23 MB");
-    expect(button("Reset to recommended")).toBeDisabled();
+    expect(button("Reset to defaults")).toBeDisabled();
     expect(screen.getByDisplayValue("500")).toBeDisabled();
     await receipt.respond(Response.json({ success: true }));
     expect(button(submit)).toBeDisabled();
