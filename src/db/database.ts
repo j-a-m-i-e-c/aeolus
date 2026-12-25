@@ -447,13 +447,19 @@ export function getDatabase(): DatabaseType {
 
   const instance = new Database(config.dbPath);
 
-  // Enable WAL mode for better concurrent read performance
-  instance.pragma("journal_mode = WAL");
-  instance.pragma("foreign_keys = ON");
-
-  // Apply versioned migrations. If any fails, the instance is NOT assigned to
-  // the module singleton — no half-migrated database is exposed to the app.
-  runMigrations(instance, migrations, { dbPath: config.dbPath });
+  // Until startup succeeds, closeDatabase() cannot see this connection.
+  try {
+    instance.pragma("journal_mode = WAL");
+    instance.pragma("foreign_keys = ON");
+    runMigrations(instance, migrations, { dbPath: config.dbPath });
+  } catch (error) {
+    try {
+      instance.close();
+    } catch (closeError) {
+      logger.warn({ err: closeError }, "Failed to close database after startup error");
+    }
+    throw error;
+  }
 
   db = instance;
   logger.info({ dbPath: config.dbPath }, "Database initialized (migrations applied, WAL mode)");
