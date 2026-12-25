@@ -182,15 +182,16 @@ model, but should remain visible:
   checked at connection time (the preflight-to-connect TOCTOU window was closed in
   hardening H1, see ADR-0020), redirects are disabled, and request/response sizes
   and execution time are bounded.
-- Dependency posture is deliberate rather than "green at any cost": `ws` is on
-  the safe 8.21.3 line, and `isolated-vm` is on 6.2.0, which carries the fix for
-  the GHSA-864f-rcv7-6rh4 sandbox escape. Both are current; the note stays because
-  the *method* is the reusable part. An `isolated-vm` major is a runtime migration,
-  not a Dependabot merge, and the way through is to adopt a line that supports both
-  the old and new Node versions first, then move the runtime pin separately — which
-  is how 6.2.0 landed on Node 22 before the move to Node 24. `isolated-vm` 7.x
-  currently requires Node 24 or newer. See
-  [ADR-0010](adr/0010-node-24-runtime.md).
+- Check both npm lockfiles against current advisories before release. Use
+  `npm audit --package-lock-only` from the repository root and again from
+  `frontend`. Repeat with `--omit=dev` to distinguish production dependencies
+  from build and test tooling. A previously patched version can acquire new
+  advisories. Review container packages separately.
+- Keep the fix for GHSA-864f-rcv7-6rh4 when updating `isolated-vm`.
+  An `isolated-vm` major is a runtime migration.
+  First adopt a line that supports both the old and new Node versions, then
+  move the runtime pin separately. This is how 6.2.0 landed on Node 22 before
+  the move to Node 24. See [ADR-0010](adr/0010-node-24-runtime.md).
 - Internal automation MQTT publish bypasses the REST raw-publish namespace
   policy — acceptable for admin-authored code; scoped (non-admin) automations are
   already denied raw publish by the `AutomationScopeResolver`. A per-automation
