@@ -93,34 +93,51 @@ describe("aeolus-secrets", () => {
     expect(errors.join()).toMatch(/--passphrase-file/);
   });
 
-  it.each([1, 2])("releases the terminal on Ctrl+C at dashboard password prompt %i", async cancelAt => {
-    const stdin = Object.assign(new PassThrough(), {
+  function fakeTerminal() {
+    return Object.assign(new PassThrough(), {
       isRaw: false,
       setRawMode(enabled: boolean) { this.isRaw = enabled; },
     });
+  }
+
+  it("submits the edited value without echo and releases input after Enter", async () => {
+    const stdin = fakeTerminal();
+    const output: string[] = [];
+    try {
+      const answer = terminalPrompt("Password: ", stdin, text => output.push(text));
+      expect(stdin.isRaw).toBe(true);
+      expect(stdin.listenerCount("data")).toBe(1);
+      stdin.write("samplex\u007f9\b08\nignored");
+      await expect(answer).resolves.toBe("sample08");
+      expect(output).toEqual(["Password: ", "\n"]);
+      expect(stdin.isRaw).toBe(false);
+      expect(stdin.isPaused()).toBe(true);
+      expect(stdin.listenerCount("data")).toBe(0);
+    } finally {
+      stdin.destroy();
+    }
+  });
+
+  it.each([1, 2])("releases the terminal on Ctrl+C at dashboard password prompt %i", async cancelAt => {
+    const stdin = fakeTerminal();
     const output: string[] = [];
     const file = path.join(root, "unused.db");
     let promptCount = 0;
     try {
       const code = await runCli(["dashboard-recovery", "--db", file, "--admin", "admin"], {
         ...io(),
-        prompt: async question => {
+        prompt: question => {
           const answer = terminalPrompt(question, stdin, text => output.push(text));
-          expect(stdin.isRaw).toBe(true);
-          expect(stdin.listenerCount("data")).toBe(1);
           stdin.write(++promptCount === cancelAt ? "partial\u0003ignored\n" : "sample08\r");
-          try {
-            return await answer;
-          } finally {
-            expect(stdin.isRaw).toBe(false);
-            expect(stdin.isPaused()).toBe(true);
-            expect(stdin.listenerCount("data")).toBe(0);
-          }
+          return answer;
         },
       });
       expect(code).toBe(2);
       expect(errors).toEqual(["Cancelled"]);
       expect(promptCount).toBe(cancelAt);
+      expect(stdin.isRaw).toBe(false);
+      expect(stdin.isPaused()).toBe(true);
+      expect(stdin.listenerCount("data")).toBe(0);
       expect(stdin.emit("data", "later\n")).toBe(false);
       expect([...output, everything()].join("")).not.toMatch(/sample08|partial|ignored|later/);
       expect(fs.existsSync(file)).toBe(false);
