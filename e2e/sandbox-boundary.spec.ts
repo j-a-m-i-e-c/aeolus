@@ -50,7 +50,15 @@ test("custom UI sandbox has an opaque origin and no direct network/storage escap
         logicEntry: "logic/index.ts", uiEntry: "ui/index.tsx",
         files: [
           { path: "logic/index.ts", content: "export default async function run() {}" },
-          { path: "ui/index.tsx", content: `export default function View() { return <div>${tab}</div>; }` },
+          { path: "ui/index.tsx", content: `
+            export default function View(aeolus: CustomComponentProps) {
+              return <div>
+                <span>${tab}</span>
+                <span>Reading {String(aeolus.read("reading") ?? "pending")}</span>
+                <input aria-label="Local note" />
+              </div>;
+            }
+          ` },
         ],
       },
     },
@@ -72,7 +80,30 @@ test("custom UI sandbox has an opaque origin and no direct network/storage escap
     });
     await expect(layout).toBeOK();
     seededRevision = (await layout.json() as { revision: number }).revision;
+    // The iframe and the dashboard socket become ready independently.
+    let connected = false;
+    page.on("websocket", socket => {
+      if (new URL(socket.url()).pathname !== "/ws") return;
+      socket.on("framereceived", ({ payload }) => {
+        if (typeof payload === "string" && JSON.parse(payload).type === "snapshot") connected = true;
+      });
+    });
     await verifyRenderedPane(page, tab);
+    await expect.poll(() => connected).toBe(true);
+
+    // Exercise the full state update path through WebSocket and MessagePort.
+    // An uncontrolled input loses its local value if the frame is rebuilt.
+    const sandbox = page.getByTitle("Custom UI sandbox", { exact: true }).contentFrame();
+    const note = sandbox.getByRole("textbox", { name: "Local note" });
+    await note.fill("Keep this draft");
+    for (const value of [20, 0]) {
+      const update = await request.put(`${API_URL}/api/automations/${rule.id}/state`, {
+        headers: auth, data: { key: "reading", value },
+      });
+      await expect(update).toBeOK();
+      await expect(sandbox.getByText(`Reading ${value}`, { exact: true })).toBeVisible();
+      await expect(note).toHaveValue("Keep this draft");
+    }
   } finally {
     // Use the revisions we wrote. A competing edit must never be overwritten.
     try {
