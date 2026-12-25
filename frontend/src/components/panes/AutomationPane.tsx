@@ -27,8 +27,8 @@ import { ActivationDialog } from "../packages/ActivationDialog";
 import { DeploymentHistoryDialog } from "../deployments/DeploymentHistoryDialog";
 import type { RuntimeStatus } from "../../lib/deployment-api";
 import {
-  createDefaultAutomationProject, describeAutomationTrigger, isAutomationTriggerType,
-  matchingAutomationProject, parseSaveRefusal, requireSaveRefusal, triggerCarriesPattern,
+  buildScriptSaveRequest, createDefaultAutomationProject, describeAutomationTrigger, isAutomationTriggerType,
+  matchingAutomationProject, parseSaveRefusal, requireSaveRefusal,
   triggerIsConfigured, type AutomationTriggerType, type TranspileError,
 } from "../automation-authoring";
 import { SandboxHost } from "../../sandbox/SandboxHost";
@@ -341,27 +341,13 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
     });
     try {
       const revision = serverRevisionAtOpen.current;
-      const mutationId = editing ? createMutationId() : null;
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (mutationId) {
-        localMutationIds.current.add(mutationId);
-        headers["X-Aeolus-Mutation-Id"] = mutationId;
-        headers["If-Match"] = `"${revision}"`;
-      }
-      const url = `${API_URL}/api/automations`;
-      const res = await authFetch(editing ? `${url}/${ruleId}` : url, {
-        method: editing ? "PUT" : "POST",
-        headers,
-        body: JSON.stringify({
-          name: name.trim(),
-          triggerTopic: triggerCarriesPattern(triggerType) ? triggerTopic.trim() : undefined,
-          triggerType,
-          cronExpression: triggerType === "cron" ? cronExpression : undefined,
-          project: projectSource,
-          // Scope new non-admin rules to the pane's owning tab.
-          ...(!editing && { ruleType: "script", tabId: isAdmin ? undefined : paneTabId ?? undefined }),
-        }),
-      });
+      const target = editing
+        ? { ruleId, revision, mutationId: createMutationId() }
+        : { ruleId: null, tabId: isAdmin ? undefined : paneTabId ?? undefined };
+      const { mutationId } = target;
+      if (mutationId) localMutationIds.current.add(mutationId);
+      const { url, init } = buildScriptSaveRequest(API_URL, draftPayload, { surface: "pane", ...target });
+      const res = await authFetch(url, init);
       const data = await res.json();
       if (!owner.current()) return;
       if (!res.ok) {
