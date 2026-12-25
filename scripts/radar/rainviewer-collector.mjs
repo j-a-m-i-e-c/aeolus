@@ -68,14 +68,14 @@ export function createCollector({ fetch: request, publish, now = Date.now, dryRu
     const payload = JSON.stringify({ product: 'RAINVIEWER', frames });
     const bytes = Buffer.byteLength(payload);
     if (bytes > MAX_MESSAGE_BYTES) throw new Error('Radar MQTT message exceeds safety cap');
-    if (payload === lastPublished) return;
+    if (payload === lastPublished) return undefined;
     if (!dryRun) await publish(payload);
     lastPublished = payload;
     return { frames, bytes };
   }
 
   return async function run() {
-    if (running) return;
+    if (running) return undefined;
     running = true;
     try { return await collect(); }
     finally { running = false; }
