@@ -1,7 +1,8 @@
 // frontend/src/pages/LibraryPage.test.tsx — import inspects first and stores only on
 // request; entries are read-only; installing creates a disabled automation and hands
 // over to the separate activation screen.
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { IDBFactory } from "fake-indexeddb";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 
 const api = vi.hoisted(() => ({
@@ -11,6 +12,7 @@ const api = vi.hoisted(() => ({
   importPackage: vi.fn(),
   deleteLibraryEntry: vi.fn(),
   installLibraryEntry: vi.fn(),
+  checkLibraryInstallation: vi.fn(),
 }));
 vi.mock("../lib/package-api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../lib/package-api")>()), ...api }));
 vi.mock("../lib/env", () => ({ API_URL: "http://test.local:3001", PUBLIC_DEMO: false }));
@@ -25,7 +27,9 @@ vi.mock("../components/packages/ActivationDialog", () => ({
 }));
 
 import LibraryPage from "./LibraryPage";
+import { librarySubmission, newSubmissionId } from "../lib/library-submission";
 import { useAuthStore } from "../store/auth-store";
+import { useLibraryInstallStore } from "../store/library-install-store";
 import { PackageRequestError, type InspectResult, type InstallResult, type LibraryEntry, type LibraryEntryDetail } from "../lib/package-api";
 
 const DIGEST = "cd".repeat(32);
@@ -80,6 +84,7 @@ const install = "Install as disabled automation";
 async function openEntry(entry: LibraryEntry) {
   fireEvent.click(await screen.findByRole("button", { name: `Open ${entry.name} ${entry.version}` }));
   await screen.findByRole("heading", { name: `${entry.name} ${entry.version}` });
+  await waitFor(() => expect(screen.queryByText("Checking for an earlier installation…")).toBeNull());
 }
 
 function browse() {
@@ -94,7 +99,10 @@ function upload(content: string, name = "water.aeolus-project.json") {
   return file;
 }
 
+afterEach(() => { vi.unstubAllGlobals(); });
+
 beforeEach(() => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
   for (const mock of Object.values(api)) mock.mockReset();
   api.fetchLibrary.mockResolvedValue([]);
   useAuthStore.setState({
@@ -239,6 +247,7 @@ describe("LibraryPage", () => {
     render(<LibraryPage />);
     fireEvent.click(await screen.findByRole("button", { name: "Open Water management 1.0.0" }));
     await screen.findByText("export default 1;");
+    await screen.findByLabelText("Name");
     expect(screen.getByText("Publishes pump.on v2")).toBeInTheDocument();
     expect(screen.getByText("Subscribes to tank.low v1 as tank")).toBeInTheDocument();
     expect(screen.getByText(/Required role left unbound: pump/)).toBeInTheDocument();
@@ -246,7 +255,7 @@ describe("LibraryPage", () => {
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "  Tank A  " } });
     fireEvent.click(screen.getByRole("button", { name: "Install as disabled automation" }));
     expect(await screen.findByText(/Installed “Tank A” as a disabled automation/)).toBeInTheDocument();
-    expect(api.installLibraryEntry).toHaveBeenCalledWith("lib-1", { name: "Tank A", trigger: { type: "cron", cronExpression: "*/5 * * * *" }, bindings: { level: "tank" } });
+    expect(api.installLibraryEntry).toHaveBeenCalledWith("lib-1", { submission: { id: expect.stringMatching(/^[0-9a-f]{32}$/), digest: DIGEST }, name: "Tank A", trigger: { type: "cron", cronExpression: "*/5 * * * *" }, bindings: { level: "tank" } });
     expect(screen.getByText(/Installed with unbound aliases: tank/)).toBeInTheDocument();
     expect(screen.getByText("The package declares a Project API. It stays unpublished here.")).toBeInTheDocument();
     expect(screen.queryByText("TRUST")).toBeNull();
@@ -274,12 +283,13 @@ describe("LibraryPage", () => {
     render(<LibraryPage />);
     fireEvent.click(await screen.findByRole("button", { name: "Open Water management 1.0.0" }));
     await screen.findByText("export default 1;");
+    await screen.findByLabelText("Name");
     fireEvent.change(screen.getByLabelText("pump"), { target: { value: "pump-b" } });
     expect(screen.queryByText(/left unbound/)).toBeNull();
     const install = screen.getByRole("button", { name: "Install as disabled automation" });
     fireEvent.click(install);
     expect(await screen.findByText("No such device")).toBeInTheDocument();
-    expect(api.installLibraryEntry).toHaveBeenLastCalledWith("lib-1", { name: "Water management", trigger: { type: "mqtt", topic: "tank/level" }, bindings: { pump: "pump-b" } });
+    expect(api.installLibraryEntry).toHaveBeenLastCalledWith("lib-1", { submission: { id: expect.stringMatching(/^[0-9a-f]{32}$/), digest: DIGEST }, name: "Water management", trigger: { type: "mqtt", topic: "tank/level" }, bindings: { pump: "pump-b" } });
     fireEvent.click(install);
     expect(await screen.findByText("bad")).toBeInTheDocument();
     expect(screen.getByText("plain")).toBeInTheDocument();
@@ -289,7 +299,7 @@ describe("LibraryPage", () => {
     fireEvent.change(screen.getByLabelText("pump"), { target: { value: "" } });
     fireEvent.click(button("Install as disabled automation"));
     expect(await screen.findByText(/Installed “Water management”/)).toBeInTheDocument();
-    expect(api.installLibraryEntry).toHaveBeenLastCalledWith("lib-1", { name: "Water management", trigger: { type: "mqtt", topic: "tank/level" } });
+    expect(api.installLibraryEntry).toHaveBeenLastCalledWith("lib-1", { submission: { id: expect.stringMatching(/^[0-9a-f]{32}$/), digest: DIGEST }, name: "Water management", trigger: { type: "mqtt", topic: "tank/level" } });
     expect(screen.getByText(/Not ready to enable yet: pump/)).toBeInTheDocument();
   });
 
@@ -327,14 +337,14 @@ describe("LibraryPage", () => {
     const submit = button(install);
     const finish = holdInstallation();
     act(() => { submit.click(); submit.click(); });
-    expect(api.installLibraryEntry).toHaveBeenCalledOnce();
+    await waitFor(() => expect(api.installLibraryEntry).toHaveBeenCalledOnce());
     expect(screen.getByLabelText("Name")).toBeDisabled();
     expect(screen.getByLabelText("pump")).toBeDisabled();
     expect(button("Remove from Library")).toBeDisabled();
     // Even a synthetic change to the form must not rename the receipt.
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Never sent" } });
     await finish(receipt());
-    expect(screen.getByText(/Installed “Tank A”/)).toBeInTheDocument();
+    expect(await screen.findByText(/Installed “Tank A”/)).toBeInTheDocument();
     expect(api.installLibraryEntry.mock.calls[0][1].name).toBe("Tank A");
   });
 
@@ -354,12 +364,13 @@ describe("LibraryPage", () => {
     expect(button("Installing…")).toBeDisabled();
     expect(screen.getByLabelText("Name")).toHaveValue("Tank A");
     expect(screen.getByLabelText("pump")).toHaveValue("pump-b");
+    await waitFor(() => expect(api.installLibraryEntry).toHaveBeenCalledTimes(2));
     await second(receipt(OTHER));
-    expect(list.getByText(/Installed “Ventilation”/)).toBeInTheDocument();
+    expect(await list.findByText(/Installed “Ventilation”/)).toBeInTheDocument();
     expect(screen.queryByText("Review and enable…")).toBeNull();
     expect(button("Installing…")).toBeDisabled();
     await first(receipt(ENTRY, { pump: "pump-b" }));
-    expect(screen.getByText(/Installed “Tank A” as a disabled automation/)).toBeInTheDocument();
+    expect(await screen.findByText(/Installed “Tank A” as a disabled automation/)).toBeInTheDocument();
     expect(screen.queryByText(/Not ready to enable yet/)).toBeNull();
     fireEvent.click(button("Review and enable…"));
     expect(screen.getByRole("dialog")).toHaveTextContent("activation for installed-lib-1");
@@ -390,6 +401,7 @@ describe("LibraryPage", () => {
     await openEntry(ENTRY);
     expect(button("Installing…")).toBeDisabled();
     next.unmount();
+    await waitFor(() => expect(api.installLibraryEntry).toHaveBeenCalledOnce());
     await act(async () => reject(new Error("offline")));
     render(<LibraryPage />);
     await openEntry(ENTRY);
@@ -398,12 +410,125 @@ describe("LibraryPage", () => {
     expect(api.installLibraryEntry).toHaveBeenCalledOnce();
   });
 
+  it("recovers a lost response after reload by reading the receipt without another install", async () => {
+    api.installLibraryEntry.mockRejectedValueOnce(new Error("response lost"));
+    const first = browse();
+    await openEntry(ENTRY);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Private name" } });
+    fireEvent.click(button(install));
+    await screen.findByText(/Could not confirm installation/);
+    const submission = api.installLibraryEntry.mock.calls[0][1].submission;
+    first.unmount();
+    useAuthStore.setState({ session: Symbol() });
+    browse();
+    await openEntry(ENTRY);
+    await screen.findByText(/Could not confirm installation/);
+    expect(screen.queryByText(/Private name/)).toBeNull();
+    expect(api.checkLibraryInstallation).not.toHaveBeenCalled();
+    api.checkLibraryInstallation.mockRejectedValueOnce(new PackageRequestError(404, "not yet"))
+      .mockResolvedValueOnce({ automationId: "auto-1", name: "Private name", enabled: false })
+      .mockRejectedValueOnce(new PackageRequestError(410, "gone"));
+    fireEvent.click(button("Check installation"));
+    expect(await screen.findByText(/may still be in progress/)).toBeInTheDocument();
+    fireEvent.click(button("Check installation"));
+    expect(await screen.findByText(/Private name.*auto-1.*Currently disabled/)).toBeInTheDocument();
+    fireEvent.click(button("Check installation"));
+    expect(await screen.findByText(/installed automation was deleted/)).toBeInTheDocument();
+    expect(api.checkLibraryInstallation).toHaveBeenCalledWith(ENTRY.id, submission.id);
+    expect(api.installLibraryEntry).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Review and enable…")).toBeNull();
+
+    fireEvent.click(button("Prepare another installation"));
+    api.installLibraryEntry.mockResolvedValueOnce(receipt());
+    fireEvent.click(button(install));
+    await screen.findByText(/Installed “Water management” as/);
+    expect(api.installLibraryEntry.mock.calls[1][1].submission.id).not.toBe(submission.id);
+  });
+
+  it("stops a prepared form after another tab completes, but allows a fresh form to install", async () => {
+    const first = browse();
+    await openEntry(ENTRY);
+    const id = newSubmissionId();
+    await librarySubmission("admin", ENTRY.id, { next: { id, confirmed: false } });
+    await librarySubmission("admin", ENTRY.id, { expected: id, next: { id, confirmed: true } });
+    fireEvent.click(button(install));
+    await screen.findByText(/A copy was installed in another tab/);
+    expect(api.installLibraryEntry).not.toHaveBeenCalled();
+
+    first.unmount();
+    useAuthStore.setState({ session: Symbol() });
+    browse();
+    await openEntry(ENTRY);
+    api.installLibraryEntry.mockResolvedValueOnce(receipt());
+    fireEvent.click(button(install));
+    await screen.findByText(/Installed “Water management” as/);
+    expect(api.installLibraryEntry).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])("preserves a previous claim (confirmed %s) when another copy is refused", async confirmed => {
+    const store = useLibraryInstallStore;
+    const { recover, install, reset } = store.getState();
+    const request = { name: ENTRY.name, trigger: DETAIL.trigger };
+    await recover(ENTRY.id);
+    const staleTab = store.getState().attempts;
+    if (confirmed) api.installLibraryEntry.mockResolvedValueOnce(receipt());
+    else api.installLibraryEntry.mockRejectedValueOnce(new Error("lost response"));
+    await install(DETAIL, request);
+    const original = { id: api.installLibraryEntry.mock.calls[0][1].submission.id, confirmed };
+    reset(ENTRY.id);
+    api.installLibraryEntry.mockRejectedValueOnce(new PackageRequestError(422, "invalid binding"));
+    await install(DETAIL, request);
+    const refused = store.getState().attempts;
+    expect(refused.get(ENTRY.id)?.status).toBe("refused");
+    expect(await librarySubmission("admin", ENTRY.id)).toEqual(original);
+
+    // A form predating the first installation must still see its receipt.
+    store.setState({ attempts: staleTab });
+    await install(DETAIL, request);
+    expect(store.getState().attempts.get(ENTRY.id)).toMatchObject({ status: "unknown", submission: original.id });
+    expect(api.installLibraryEntry).toHaveBeenCalledTimes(2);
+
+    // Only the tab correcting the refusal has already requested another copy.
+    store.setState({ attempts: refused });
+    api.installLibraryEntry.mockResolvedValueOnce(receipt());
+    await install(DETAIL, request);
+    expect(store.getState().attempts.get(ENTRY.id)?.status).toBe("installed");
+    expect(api.installLibraryEntry).toHaveBeenCalledTimes(3);
+  });
+
+  it("restores the superseded claim if the session changes before sending", async () => {
+    const original = { id: newSubmissionId(), confirmed: false };
+    await librarySubmission("admin", ENTRY.id, { next: original });
+    const { recover, reset, install } = useLibraryInstallStore.getState();
+    await recover(ENTRY.id);
+    reset(ENTRY.id);
+    const sending = install(DETAIL, { name: ENTRY.name, trigger: DETAIL.trigger });
+    useAuthStore.setState({ session: Symbol() });
+    await sending;
+    expect(await librarySubmission("admin", ENTRY.id)).toEqual(original);
+    expect(api.installLibraryEntry).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing if browser storage is unavailable", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    browse();
+    await openEntry(ENTRY);
+    await screen.findByText(/Browser storage is unavailable/);
+    expect(screen.queryByText(install)).toBeNull();
+    expect(api.installLibraryEntry).not.toHaveBeenCalled();
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    fireEvent.click(button("Check browser storage"));
+    expect(await screen.findByRole("button", { name: install })).toBeEnabled();
+    expect(api.installLibraryEntry).not.toHaveBeenCalled();
+  });
+
   it.each(["logout", "scope change"])("retires the old request after %s, even for the same account", async transition => {
     const old = holdInstallation();
     const current = holdInstallation();
     const first = browse();
     await openEntry(ENTRY);
     fireEvent.click(button(install));
+    await waitFor(() => expect(api.installLibraryEntry).toHaveBeenCalledOnce());
     first.unmount();
     const user = useAuthStore.getState().user!;
     if (transition === "logout") {
@@ -414,11 +539,15 @@ describe("LibraryPage", () => {
     }
     render(<LibraryPage />);
     await openEntry(ENTRY);
+    await screen.findByText(/Could not confirm installation/);
+    expect(api.installLibraryEntry).toHaveBeenCalledOnce();
+    fireEvent.click(button("Prepare another installation"));
     fireEvent.click(button(install));
+    await waitFor(() => expect(api.installLibraryEntry).toHaveBeenCalledTimes(2));
     await old(receipt());
     expect(button("Installing…")).toBeDisabled();
     await current({ ...receipt(), automationId: "new" });
-    fireEvent.click(button("Review and enable…"));
+    fireEvent.click(await screen.findByRole("button", { name: "Review and enable…" }));
     expect(screen.getByRole("dialog")).toHaveTextContent("activation for new");
   });
 

@@ -201,7 +201,7 @@ async function failure(res: Response): Promise<PackageRequestError> {
   );
 }
 
-async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function call<T>(path: string, init: RequestInit & { retryUnauthorized?: boolean } = {}): Promise<T> {
   const mutating = init.method !== undefined && init.method !== "GET";
   const res = await authFetch(`${API_URL}${path}`, {
     ...init,
@@ -282,8 +282,14 @@ export const importPackage = (text: string) =>
 export const fetchLibrary = () => call<LibraryEntry[]>(`${BASE}/library`);
 export const fetchLibraryEntry = (libraryId: string) => call<LibraryEntryDetail>(`${BASE}/library/${id(libraryId)}`);
 export const deleteLibraryEntry = (libraryId: string) => call<void>(`${BASE}/library/${id(libraryId)}`, { method: "DELETE" });
-export const installLibraryEntry = (libraryId: string, body: { trigger: PackageTrigger; name?: string; bindings?: Record<string, string> }) =>
-  call<InstallResult>(`${BASE}/library/${id(libraryId)}/install`, { method: "POST", body: JSON.stringify(body) });
+export const installLibraryEntry = (libraryId: string, body: {
+  trigger: PackageTrigger; name?: string; bindings?: Record<string, string>; submission?: { id: string; digest: string };
+}) => call<InstallResult>(`${BASE}/library/${id(libraryId)}/install`, {
+  method: "POST", body: JSON.stringify(body), retryUnauthorized: false,
+});
+
+export const checkLibraryInstallation = (libraryId: string, submission: string) =>
+  call<{ automationId: string; name: string; enabled: boolean }>(`${BASE}/library/${id(libraryId)}/installations/${id(submission)}`);
 
 /** A package trigger in words. */
 export function describePackageTrigger(trigger: PackageTrigger): string {

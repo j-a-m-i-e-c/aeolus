@@ -11,6 +11,7 @@ import { createTestApp, createAuthToken, cleanup } from "../__test-helpers__/ind
 import { runMigrations } from "../db/migration-runner.js";
 import { migrations } from "../db/migrations/index.js";
 import { eventBus } from "../core/event-bus.js";
+import * as projects from "../automations/automation-project.js";
 import { AutomationEngine } from "../automations/automation-engine.js";
 import { loadUiRules } from "../api/routes/automation.routes.js";
 import type { DeviceRegistry } from "../core/device-registry.js";
@@ -110,6 +111,96 @@ describe("Installing a Library package as a disabled automation", () => {
   };
   const rule = (id: string) => db.prepare("SELECT enabled, authored_unrestricted, owner_tab_id, revision, trigger_type, cron_expression FROM automation_rules WHERE id = ?").get(id) as Record<string, unknown>;
   const bindingsOf = (id: string) => db.prepare("SELECT role, device_id FROM automation_role_bindings WHERE automation_id = ? ORDER BY role").all(id);
+
+  describe("durable installation submissions", () => {
+    const submission = { id: "ab".repeat(16), digest: JSON.parse(PACKAGE).integrity.document as string };
+    const body = { submission, name: "New pump", trigger: CRON, bindings: { pump: "pump-a", "level-sensor": "tank" } };
+    const status = (auth = admin()) => request(app)
+      .get(`/api/project-packages/library/${libraryId}/installations/${submission.id}`).set("Authorization", auth);
+
+    it("rechecks competing submissions after compilation, emitting and reconciling once", async () => {
+      const original = projects.compileAutomationProject;
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      const compile = vi.spyOn(projects, "compileAutomationProject").mockImplementationOnce(async project => {
+        await held;
+        return original(project);
+      });
+      const reconcile = vi.spyOn(app.locals.activation, "reconcile");
+      const invalidated = vi.fn();
+      eventBus.on("configuration:invalidated", invalidated);
+      const slow = install(body).then(response => response);
+      try {
+        await vi.waitFor(() => expect(compile).toHaveBeenCalledOnce());
+        await status().expect(404);
+        const winner = await install(body).expect(201);
+        release();
+        const replay = await slow;
+        expect(replay.status).toBe(200);
+        expect(replay.body).toEqual(winner.body);
+        expect(count(db, "automation_rules")).toBe(1);
+        expect(count(db, "project_deployments")).toBe(1);
+        expect(count(db, "library_install_receipts")).toBe(1);
+        expect(invalidated).toHaveBeenCalledOnce();
+        expect(reconcile).toHaveBeenCalledOnce();
+        expect(engine.listRules()).toEqual([]);
+      } finally {
+        release();
+        await slow;
+        compile.mockRestore();
+        reconcile.mockRestore();
+        eventBus.off("configuration:invalidated", invalidated);
+      }
+    });
+
+    it("returns the original receipt despite later changes, refuses changed intent and keeps deleted targets retired", async () => {
+      const first = await install(body).expect(201);
+      const id = first.body.automationId;
+      await toggle(id, true).expect(200);
+      expect((await status().expect(200)).body).toEqual({ automationId: id, enabled: true, name: body.name });
+      registry.remove("pump-a");
+      const reordered = { ...body, bindings: { "level-sensor": "tank", pump: "pump-a" } };
+      expect((await install(reordered).expect(200)).body).toEqual(first.body);
+      expect(rule(id).enabled).toBe(1);
+      for (const change of [
+        { name: "Different" }, { trigger: { type: "none" } }, { bindings: { pump: "pump-b" } },
+        { submission: { ...submission, digest: "00".repeat(32) } },
+      ]) await install({ ...body, ...change }).expect(409);
+      expect(count(db, "automation_rules")).toBe(1);
+      await request(app).delete(`/api/automations/${id}`).set("Authorization", admin()).set("If-Match", '"1"').expect(200);
+      await status().expect(410);
+      await install(body).expect(410);
+      expect(db.prepare("SELECT automation_id, result FROM library_install_receipts").get()).toEqual({ automation_id: null, result: null });
+      expect(count(db, "automation_rules")).toBe(0);
+    });
+
+    it("isolates admins and allows a deliberate second copy using a fresh ID", async () => {
+      db.exec("INSERT INTO users (id, username, password_hash, role, created_at) VALUES ('u-two', 'two', 'x', 'admin', 1)");
+      const other = `Bearer ${createAuthToken({ userId: "u-two", username: "two", role: "admin" })}`;
+      const first = await install(body).expect(201);
+      await status(operator()).expect(403);
+      await status(other).expect(404);
+      const second = await install(body, other).expect(201);
+      const copy = await install({ ...body, submission: { ...submission, id: "10".repeat(16) } }).expect(201);
+      expect(new Set([first, second, copy].map(res => res.body.automationId)).size).toBe(3);
+      expect((await status(other)).body.automationId).toBe(second.body.automationId);
+      expect(engine.listRules()).toEqual([]);
+    });
+
+    it("rejects invalid IDs and stale packages, and never commits a keyed install without its receipt", async () => {
+      await install({ ...body, submission: { ...submission, id: "bad" } }).expect(400);
+      await install({ ...body, submission: { ...submission, digest: "00".repeat(32) } }).expect(409);
+      db.exec(`CREATE TEMP TRIGGER fail_receipt BEFORE INSERT ON library_install_receipts
+        BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END`);
+      await install(body).expect(500);
+      for (const table of ["automation_rules", "automation_projects", "automation_project_files", "project_deployments",
+        "automation_package_metadata", "automation_role_bindings", "library_install_receipts"]) expect(count(db, table), table).toBe(0);
+      db.exec("DROP TRIGGER fail_receipt");
+      const first = await install(body).expect(201);
+      await request(app).delete(`/api/project-packages/library/${libraryId}`).set("Authorization", admin()).expect(204);
+      expect((await install(body).expect(200)).body).toEqual(first.body);
+    });
+  });
 
   describe.each(["author", "install"])("%s a script automation", route => {
     const submit = (topic: string) => route === "install"

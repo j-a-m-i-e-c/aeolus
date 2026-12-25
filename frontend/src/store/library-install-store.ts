@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { librarySubmission, newSubmissionId, type Claim } from "../lib/library-submission";
 import { useAuthStore } from "./auth-store";
 import {
   installLibraryEntry, PackageRequestError,
@@ -6,12 +7,13 @@ import {
 } from "../lib/package-api";
 
 type InstallRequest = { name: string; trigger: PackageTrigger; bindings?: Record<string, string> };
-type Installation = { request: InstallRequest } & (
-  | { status: "pending" }
-  | { status: "installed"; result: InstallResult }
-  | { status: "refused"; error: PackageRequestError }
-  | { status: "unknown" }
-);
+type Installation =
+  | { status: "unknown"; submission: string; request?: InstallRequest; confirmedElsewhere?: boolean }
+  | { status: "prepared"; submission?: string; request?: undefined }
+  | { status: "unavailable"; request?: undefined }
+  | { status: "pending"; request: InstallRequest }
+  | { status: "installed"; submission: string; request: InstallRequest; result: InstallResult }
+  | { status: "refused"; submission?: string; request: InstallRequest; error: PackageRequestError };
 
 // Each install creates a distinct disabled automation. Only hand off an ID
 // returned for this exact document and set of requested device bindings.
@@ -47,23 +49,42 @@ function confirmed(detail: LibraryEntryDetail, request: InstallRequest, result: 
 interface InstallState {
   attempts: ReadonlyMap<string, Installation>;
   install: (detail: LibraryEntryDetail, request: InstallRequest) => Promise<void>;
+  recover: (id: string) => Promise<void>;
   reset: (id: string) => void;
 }
 
-// Entry details and the whole Library route unmount during navigation. Keep
-// the current attempt per entry in memory for this browser session only.
+// A fresh form can supersede an already confirmed ID. A form that was
+// open before that success sees the changed ID and asks for a decision.
 export const useLibraryInstallStore = create<InstallState>((set, get) => ({
   attempts: new Map(),
 
+  async recover(id) {
+    const { user, session } = useAuthStore.getState();
+    if (!user || get().attempts.has(id)) return;
+    const submission = await librarySubmission(user.id, id).catch(() => null);
+    if (session !== useAuthStore.getState().session || get().attempts.has(id)) return;
+    const outcome: Installation = submission === null ? { status: "unavailable" }
+      : !submission || submission.confirmed ? { status: "prepared", submission: submission?.id }
+      : { status: "unknown", submission: submission.id };
+    set({ attempts: new Map(get().attempts).set(id, outcome) });
+  },
+
   reset(id) {
     const attempts = new Map(get().attempts);
-    if (attempts.get(id)?.status !== "pending" && attempts.delete(id)) set({ attempts });
+    const current = attempts.get(id);
+    if (!current || current.status === "pending") return;
+    // Only an explicit new copy may replace the exact claim the user saw.
+    if (current.status === "unknown" || current.status === "installed") {
+      attempts.set(id, { status: "prepared", submission: current.submission });
+    } else attempts.delete(id);
+    set({ attempts });
   },
 
   async install(detail, request) {
     const id = detail.entry.id;
+    const { user } = useAuthStore.getState();
     const previous = get().attempts.get(id);
-    if (previous && previous.status !== "refused") return;
+    if (!user || (previous?.status !== "refused" && previous?.status !== "prepared")) return;
     const pending: Installation = { status: "pending", request };
     set({ attempts: new Map(get().attempts).set(id, pending) });
 
@@ -72,19 +93,49 @@ export const useLibraryInstallStore = create<InstallState>((set, get) => ({
       if (attempts.get(id) === pending) set({ attempts: new Map(attempts).set(id, outcome) });
     }
 
+    let submission: string;
+    let prior: Claim | undefined;
     try {
-      const result = await installLibraryEntry(id, request);
+      submission = newSubmissionId();
+      prior = await librarySubmission(user.id, id, {
+        expected: previous.submission,
+        next: { id: submission, confirmed: false },
+      });
+      if (prior?.id !== previous.submission) {
+        finish(prior ? { status: "unknown", submission: prior.id, confirmedElsewhere: prior.confirmed } : { status: "unavailable" });
+        return;
+      }
+    } catch {
+      finish({ status: "unavailable" });
+      return;
+    }
+
+    // A stale tab can never release a newer claim. A failed cleanup leaves
+    // a recoverable warning, never a second POST.
+    const release = () => librarySubmission(user.id, id, { expected: submission, next: prior }).catch(() => undefined);
+    if (get().attempts.get(id) !== pending) {
+      await release();
+      return;
+    }
+    try {
+      const result = await installLibraryEntry(id, { ...request, submission: { id: submission, digest: detail.entry.digest } });
       if (confirmed(detail, request, result)) {
-        finish({ status: "installed", request, result });
+        if (get().attempts.get(id) === pending) {
+          await librarySubmission(user.id, id, {
+            expected: submission, next: { id: submission, confirmed: true },
+          }).catch(() => undefined);
+        }
+        finish({ status: "installed", submission, request, result });
         return;
       }
     } catch (error) {
       if (error instanceof PackageRequestError && error.status >= 400 && error.status < 500 && error.status !== 408) {
-        finish({ status: "refused", request, error });
+        await release();
+        finish({ status: "refused", submission: previous.submission, request, error });
         return;
       }
     }
-    finish({ status: "unknown", request });
+    finish({ status: "unknown", request, submission });
   },
 }));
 
