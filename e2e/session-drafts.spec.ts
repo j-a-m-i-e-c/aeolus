@@ -325,6 +325,7 @@ test.describe("ADR-0025 — resilient sessions and local draft recovery", () => 
     await page.route("**/api/**", route => route.abort("connectionrefused"));
     await saveButton(page).click();
     await expect(page.getByText(/Could not confirm the save/i)).toBeVisible();
+    await expect(saveButton(page)).toBeVisible();
     await expect(saveButton(page)).toBeEnabled();
     expect(writes).toBe(1);
     await expect(page.locator(".monaco-editor").first()).toContainText(LOCAL_MARKER);
