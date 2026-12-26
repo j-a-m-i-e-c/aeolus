@@ -81,6 +81,7 @@ describe("F3-D0 baseline: Automation Events today", () => {
   let db: DatabaseType;
   let bus: EventEmitter;
   let engine: AutomationEngine;
+  let sandbox: InstanceType<typeof Sandbox>;
   let published: Array<{ topic: string; payload: string }>;
   let brokerUp: boolean;
   let actions: Array<Record<string, unknown>>;
@@ -113,7 +114,7 @@ describe("F3-D0 baseline: Automation Events today", () => {
       return { success: true, lifecycleState: "DISPATCHED" as const };
     });
     const events = new AutomationEventService({ mqttService: mqtt as never, logger: silent as never });
-    const sandbox = new Sandbox({
+    sandbox = new Sandbox({
       commandService: commands,
       deviceRegistry: { getAll: () => [pump], getById: (id: string) => (id === pump.id ? pump : undefined) } as never,
       automationEventService: events,
@@ -147,6 +148,18 @@ describe("F3-D0 baseline: Automation Events today", () => {
   }
   const settle = () => new Promise((r) => setTimeout(r, 50));
   const triggers = () => db.prepare("SELECT trigger_kind AS kind, trigger_id AS id, trigger_topic AS topic FROM command_records ORDER BY requested_at, rowid").all();
+
+  realIt("refuses an event without execution context even when the sandbox has a producer id", async () => {
+    const result = await sandbox.execute(`
+      const refusal = events.emit("tank.low");
+      if (refusal.published !== false || refusal.reason !== "no-context") {
+        throw new Error("Expected an explicit refusal for missing execution context");
+      }
+    `, { topic: "sensor/tank", deviceId: "tank", state: {}, timestamp: 1 }, "producer-a");
+
+    expect(result).toEqual({ success: true });
+    expect(published).toEqual([]);
+  });
 
   realIt("attributes emission on the host: Logic cannot choose the producer in the topic or the envelope", async () => {
     bus.emit(DEVICE_STATE_CHANGE, sensor(18));
