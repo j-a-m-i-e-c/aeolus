@@ -116,6 +116,32 @@ describe("CommandPalette", () => {
     expect(onSelectDevice).toHaveBeenCalledWith("sensor-2");
   });
 
+  it("exposes the highlighted device while focus stays in the search field", () => {
+    render(<CommandPalette onSelectDevice={onSelectDevice} />);
+    openPalette();
+    const input = screen.getByRole("combobox", { name: /search devices/i });
+    const list = screen.getByRole("listbox");
+    expect(input).toHaveAttribute("aria-controls", list.id);
+    expect(input).toHaveAttribute("aria-expanded", "true");
+    const checkSelection = (name: RegExp) => {
+      const selected = screen.getByRole("option", { selected: true });
+      expect(selected).toHaveAccessibleName(name);
+      expect(input).toHaveAttribute("aria-activedescendant", selected.id);
+      expect(input).toHaveFocus();
+    };
+    checkSelection(/Bedroom Light/);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    checkSelection(/Kitchen Temp/);
+    fireEvent.change(input, { target: { value: "missing" } });
+    expect(screen.getByRole("status")).toHaveTextContent("No results");
+    expect(input).toHaveAttribute("aria-expanded", "false");
+    expect(input).not.toHaveAttribute("aria-activedescendant");
+    expect(input).not.toHaveAttribute("aria-controls");
+    fireEvent.change(input, { target: { value: "home/test" } });
+    checkSelection(/Publish to home/);
+    expect(mockPublishMqtt).not.toHaveBeenCalled();
+  });
+
   it("publishes MQTT message when publish option is selected", async () => {
     vi.spyOn(window, "prompt").mockReturnValue("test-payload");
     render(<CommandPalette onSelectDevice={onSelectDevice} />);
@@ -171,10 +197,10 @@ describe("CommandPalette", () => {
     fireEvent.keyDown(input, { key: "Enter", repeat: true });
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
     expect(prompt).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: /Publish to home/ }));
+    fireEvent.click(screen.getByRole("option", { name: /Publish to home/ }));
     expect(await screen.findByRole("alert")).not.toHaveTextContent("private");
     expect(mockPublishMqtt).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: /Publish to home/ }));
+    fireEvent.click(screen.getByRole("option", { name: /Publish to home/ }));
     await waitFor(() => expect(screen.queryByPlaceholderText(/search devices/i)).not.toBeInTheDocument());
     expect(mockPublishMqtt).toHaveBeenCalledTimes(2);
     prompt.mockRestore();
