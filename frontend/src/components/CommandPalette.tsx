@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useDeviceStore } from "../store/device-store";
 import { useManualPublish } from "../hooks/useManualPublish";
-import { motion, AnimatePresence } from "framer-motion";
+import { m as motion, AnimatePresence } from "framer-motion";
 import { Search, Lightbulb, Thermometer, ToggleLeft, Wind, Send } from "lucide-react";
 
 const TYPE_ICONS = { light: Lightbulb, sensor: Thermometer, switch: ToggleLeft, climate: Wind };

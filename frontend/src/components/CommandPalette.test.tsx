@@ -19,7 +19,7 @@ vi.mock("../lib/api-client", () => ({
 }));
 
 vi.mock("framer-motion", () => ({
-  motion: {
+  m: {
     div: ({ children, ...props }: Record<string, unknown>) => {
       const { initial: _i, animate: _a, exit: _e, transition: _t, ...rest } = props;
       return <div {...rest}>{children as React.ReactNode}</div>;

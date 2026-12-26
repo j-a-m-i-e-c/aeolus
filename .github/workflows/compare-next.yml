@@ -24,7 +24,7 @@ jobs:
           export GRYPE_CHECK_FOR_APP_UPDATE=false GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/db"
           ./grype db update
           export GRYPE_DB_AUTO_UPDATE=false
-          for pair in control:amd64 bookworm:amd64 noble:amd64 noble:arm64; do
+          for pair in control:amd64 noble:amd64 noble:arm64; do
             candidate=${pair%:*}
             arch=${pair#*:}
             tag="trial-$candidate-$arch"
@@ -101,41 +101,56 @@ jobs:
                   counts = collections.Counter(next((level for level in ["Critical","High","Medium","Low","Negligible","Unknown"] if level in levels[source]),"absent") for source in ids)
                   print("OVERLAP",path.stem,label,len(ids),dict(counts))
           PY
-          if ! curl -fsSL --max-time 180 --retry 1 --proto '=https' --proto-redir '=https' https://security-metadata.canonical.com/vex/vex-all.tar.xz -o vex.tar.xz; then
-            echo "UNAVAILABLE vendor database"
-            exit 0
-          fi
           python3 - <<'PY'
-          import collections, json, tarfile, urllib.parse
+          import collections, json, re, urllib.parse, urllib.request, time
           control = json.load(open("trial-control-amd64.json"))["matches"]
-          original = {m["vulnerability"]["id"] for m in control if m["vulnerability"]["severity"] in ("Critical","High")}
-          critical = {m["vulnerability"]["id"] for m in control if m["vulnerability"]["severity"] == "Critical"}
+          origin = collections.defaultdict(set)
+          for match in control:
+              if match["vulnerability"]["severity"] not in ("Critical","High"): continue
+              origin[match["vulnerability"]["id"]].add(match["artifact"]["name"])
           packages = {arch:dict(line.strip().split("\t") for line in open(f"trial-noble-{arch}.dpkg")) for arch in ("amd64","arm64")}
-          status = collections.defaultdict(set)
-          files = 0
-          with tarfile.open("vex.tar.xz","r|xz") as archive:
-              for entry in archive:
-                  if not entry.isfile() or entry.size>32_000_000 or not entry.name.endswith(".json"): continue
-                  if not any(v in entry.name for v in original): continue
-                  files += 1
-                  data = json.load(archive.extractfile(entry))
-                  for statement in data.get("statements",[]):
-                      ident = statement.get("vulnerability",{}).get("name")
-                      if ident not in original: continue
-                      for product in statement.get("products",[]):
-                          purl = product.get("@id","")
-                          name, _, attrs = purl.partition("?")
-                          if not name.startswith("pkg:deb/ubuntu/"): continue
-                          pkg, _, version = urllib.parse.unquote(name[15:]).partition("@")
-                          params = urllib.parse.parse_qs(attrs)
-                          if "noble" not in params.get("distro",[]): continue
-                          for arch, installed in packages.items():
-                              if params.get("arch",[arch])[0] not in (arch,"all"): continue
-                              if version and installed.get(pkg)==version:
-                                  status[arch,ident].add(statement.get("status"))
-          print("VENDOR records",files)
+          statuses = collections.defaultdict(set)
+          product_names = collections.defaultdict(set)
+          evidence = collections.defaultdict(set)
+          for identifier in sorted(origin):
+              assert re.fullmatch(r"CVE-[0-9]{4}-[0-9]{4,9}",identifier)
+              year = identifier.split("-")[1]
+              url = f"https://raw.githubusercontent.com/canonical/ubuntu-security-notices/main/vex/cve/{year}/{identifier}.json"
+              data = {}
+              for attempt in range(2):
+                  try:
+                      with urllib.request.urlopen(url,timeout=10) as response:
+                          data = json.load(response)
+                      break
+                  except (ValueError,OSError):
+                      time.sleep(1)
+              for statement in data.get("statements",[]):
+                  if statement.get("vulnerability",{}).get("name") != identifier: continue
+                  for product in statement.get("products",[]):
+                      purl = product.get("@id","")
+                      name, _, attrs = purl.partition("?")
+                      if not name.startswith("pkg:deb/ubuntu/"): continue
+                      pkg, _, version = urllib.parse.unquote(name[15:]).partition("@")
+                      params = urllib.parse.parse_qs(attrs)
+                      if "noble" not in params.get("distro",[]): continue
+                      for arch, installed in packages.items():
+                          if params.get("arch",[arch])[0] not in (arch,"all"): continue
+                          evidence[arch,identifier].add("version differs" if pkg in installed else "package absent")
+                          if version and installed.get(pkg)==version:
+                              statuses[arch,identifier].add(statement.get("status"))
+                              product_names[arch,identifier].add(pkg)
+              if not data:
+                  for arch in packages: evidence[arch,identifier].add("vendor unavailable")
+          def safe_names(packages):
+              return ",".join(sorted(n for n in packages if re.fullmatch(r"[a-z0-9][a-z0-9.+-]{0,55}",n))) or "none"
           for arch in packages:
-              for label, ids in [("all",original),("critical",critical)]:
-                  counts = collections.Counter(next((level for level in ["affected","under_investigation","fixed","not_affected"] if level in status[arch,ident]),"unknown") for ident in ids)
-                  print("VENDOR",arch,label,len(ids),dict(counts))
+              rows = collections.Counter()
+              ubuntu = json.load(open(f"trial-noble-{arch}.json"))["matches"]
+              for ident, names in origin.items():
+                  status = next((item for item in ["affected","under_investigation","fixed","not_affected"] if item in statuses[arch,ident]),"unknown")
+                  ubuntu_hits = {m["artifact"]["name"] for m in ubuntu if ident == m["vulnerability"]["id"] or any(v.get("id")==ident for v in m.get("relatedVulnerabilities",[]))}
+                  info = ",".join(sorted(evidence[arch,ident])) or "no noble product"
+                  rows[(status,safe_names(names),safe_names(product_names[arch,ident]),safe_names(ubuntu_hits),info if status=="unknown" else "-")] += 1
+              for key, count in sorted(rows.items()):
+                  print("GROUP",arch,count,*key)
           PY

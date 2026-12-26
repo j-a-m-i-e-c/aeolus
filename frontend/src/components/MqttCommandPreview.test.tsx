@@ -6,7 +6,7 @@ import { DeviceDetail } from "./DeviceDetail";
 
 // Isolate disclosure visibility from the modal's opacity animation.
 vi.mock("framer-motion", () => ({
-  motion: { div: ({ children }: { children: React.ReactNode }) => <div>{children}</div> },
+  m: { div: ({ children }: { children: React.ReactNode }) => <div>{children}</div> },
 }));
 vi.mock("../lib/auth-fetch", () => ({ authFetch: vi.fn() }));
 const get = vi.mocked(authFetch);

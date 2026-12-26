@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Key, Shield, Unlock } from "lucide-react";
-import { motion } from "framer-motion";
+import { m as motion } from "framer-motion";
 import {
   useMqttProvisioningStore,
   type SecurityLevel,

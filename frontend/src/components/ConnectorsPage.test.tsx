@@ -30,7 +30,7 @@ vi.mock("framer-motion", () => {
   const cache = new Map<string, React.FC<Record<string, unknown> & { children?: React.ReactNode }>>();
   return {
     AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-    motion: new Proxy(
+    m: new Proxy(
       {},
       {
         get: (_t, key: string) => {

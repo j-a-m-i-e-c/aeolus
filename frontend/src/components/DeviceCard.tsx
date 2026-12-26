@@ -1,7 +1,7 @@
 // frontend/src/components/DeviceCard.tsx — Individual device card
 
 import { RemoteReading } from "./RemoteReading";
-import { motion } from "framer-motion";
+import { m as motion } from "framer-motion";
 import { Lightbulb, Thermometer, ToggleLeft, Wind } from "lucide-react";
 import { useDeviceActions } from "../hooks/useDeviceActions";
 import type { Device } from "../store/device-store";
