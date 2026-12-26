@@ -61,6 +61,27 @@ describe("useSandboxedComponent module request (F2-D2)", () => {
     expect(mockAuthFetch.mock.calls[1][1].signal.aborted).toBe(true);
   });
 
+  it.each([
+    [new TypeError("Fetch failed"), "Connection error — could not reach the server"],
+    [new Error("Module unavailable"), "Module unavailable"],
+    [null, "Failed to load UI module"],
+  ] as const)("clears the failure for %s when the UI is removed", async (reason, message) => {
+    mockAuthFetch.mockRejectedValueOnce(reason);
+    const { result, rerender } = renderHook(
+      (hasUi) => useSandboxedComponent("automation", "r1", hasUi, PROPS),
+      { initialProps: false },
+    );
+    expect(result.current.status).toBe("idle");
+    expect(mockAuthFetch).not.toHaveBeenCalled();
+    rerender(true);
+    await waitFor(() => expect(result.current.status).toBe("error"));
+    expect(result.current.error).toBe(message);
+    rerender(false);
+    expect(result.current.status).toBe("idle");
+    expect(result.current.error).toBeNull();
+    expect(mockAuthFetch).toHaveBeenCalledOnce();
+  });
+
   it("reports a superseded UI as changed, not as a load failure", async () => {
     mockAuthFetch.mockResolvedValue(response(409));
     const { result } = renderHook(() => useSandboxedComponent("automation", "r1", true, PROPS, "untrusted", false, false, 3));
