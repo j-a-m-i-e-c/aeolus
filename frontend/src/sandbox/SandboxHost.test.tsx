@@ -20,12 +20,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function pane(reading: number, readOnly = false, enabled = true) {
+function pane(reading: number, readOnly = false, enabled = true, generation?: number) {
   const props: PropsPayload = {
     entityType: "automation", ruleId: "tank", ruleName: "Gauge",
     enabled, lastFired: null, devices: [], history: [], state: { reading },
   };
-  return <SandboxHost entityType="automation" entityId="tank" readOnly={readOnly} hasUiSource props={props} />;
+  return <SandboxHost entityType="automation" entityId="tank" readOnly={readOnly} hasUiSource props={props} generation={generation} />;
 }
 
 // Stand in for the iframe peer. The real host and broker communicate with this
@@ -45,6 +45,47 @@ function handshake(frame: HTMLIFrameElement) {
   port.onmessage = event => { received.push(event.data); };
   return { port, received };
 }
+
+it("keeps the current frame when a previous deployment finishes loading late", async () => {
+  // The first fetch is still waiting on headers. The second is reading its body.
+  // Neither transport honours cancellation, so both callbacks run after the switch.
+  let finishFetch!: (response: Response) => void;
+  let finishBody!: (source: string) => void;
+  const pending = new Promise<Response>(resolve => { finishFetch = resolve; });
+  const first = new Response("obsolete module");
+  const readObsolete = vi.spyOn(first, "text");
+  const second = new Response();
+  const text = vi.spyOn(second, "text").mockImplementation(() =>
+    new Promise(resolve => { finishBody = resolve; }));
+  vi.mocked(authFetch)
+    .mockReturnValueOnce(pending)
+    .mockResolvedValueOnce(second)
+    .mockResolvedValueOnce(new Response("current module"));
+
+  const view = render(pane(1, false, true, 1));
+  view.rerender(pane(2, false, true, 2));
+  await vi.waitFor(() => expect(text).toHaveBeenCalledOnce());
+  view.rerender(pane(3, false, true, 3));
+  const current = await screen.findByTitle<HTMLIFrameElement>("Custom UI sandbox");
+  const { received } = handshake(current);
+  await vi.waitFor(() => expect(received[0]).toMatchObject({
+    kind: "init", moduleSource: "current module", props: { state: { reading: 3 } },
+  }));
+
+  await act(async () => {
+    finishBody("outdated module");
+    finishFetch(first);
+  });
+  expect(readObsolete).not.toHaveBeenCalled();
+  expect(screen.getByTitle("Custom UI sandbox")).toBe(current);
+  view.rerender(pane(4, false, true, 3));
+  await vi.waitFor(() => expect(received.at(-1)).toMatchObject({
+    kind: "event", event: "props", data: { state: { reading: 4 } },
+  }));
+  view.unmount();
+  expect(sandboxBroker.size).toBe(0);
+  expect(sandboxPool.size).toBe(0);
+});
 
 it("forwards a zero reading without rebuilding the frame or duplicating an unchanged patch", async () => {
   const view = render(pane(20));
