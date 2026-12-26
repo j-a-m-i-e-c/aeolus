@@ -32,13 +32,26 @@ const PROJECT: AutomationProjectSource = {
   ],
 };
 
-function mountEditor(run = vi.fn()) {
+function editorModel(projectKey: string, path: string, content: string) {
+  return {
+    uri: automationProjectModelUri(projectKey, path),
+    getValue: () => content,
+    setValue: vi.fn((next: string) => { content = next; }),
+    dispose: vi.fn(),
+  };
+}
+
+function mountEditor(run = vi.fn(), models: ReturnType<typeof editorModel>[] = []) {
   const addCommand = vi.fn();
   const onMount = editorHarness.props!.onMount as (ed: unknown, monaco: unknown) => void;
   act(() => onMount({ addCommand, getAction: () => ({ run }) }, {
     KeyMod: { CtrlCmd: 1 }, KeyCode: { KeyS: 2 },
     Uri: { parse: (uri: string) => uri },
-    editor: { getModels: () => [], getModel: vi.fn(), createModel: vi.fn(), defineTheme: vi.fn(), setTheme: vi.fn() },
+    editor: {
+      getModels: () => models,
+      getModel: (uri: string) => models.find(model => model.uri === uri),
+      createModel: vi.fn(), defineTheme: vi.fn(), setTheme: vi.fn(),
+    },
     languages: { typescript: {
       ScriptTarget: {}, ModuleKind: {}, ModuleResolutionKind: {}, JsxEmit: {},
       typescriptDefaults: { setCompilerOptions: vi.fn(), setDiagnosticsOptions: vi.fn(), addExtraLib: () => ({ dispose: vi.fn() }) },
@@ -141,6 +154,33 @@ describe("project language checks", () => {
 });
 
 describe("AutomationProjectEditor Monaco model identity", () => {
+  it("restores changed source and retires the removed file only in the current project", () => {
+    const [logic, ui, helper] = PROJECT.files.map(file => editorModel("farm", file.path, file.content));
+    const other = editorModel("farm-east", "logic/policy.ts", "unsaved work");
+    const onChange = vi.fn();
+    const draw = (project: AutomationProjectSource) => createElement(AutomationProjectEditor, {
+      project, projectKey: "farm", onChange,
+    });
+    const { rerender } = render(draw(PROJECT));
+    mountEditor(undefined, [logic, ui, helper, other]);
+    fireEvent.click(screen.getByRole("button", { name: "Files" }));
+    fireEvent.click(screen.getByTitle("logic/policy.ts"));
+    expect(screen.getByTitle("logic/policy.ts")).toHaveAttribute("aria-current", "true");
+
+    // Put UI first to ensure that losing the selected helper returns to the logic entry.
+    const restored = "export default function run() { return 'restored'; }";
+    rerender(draw({ ...PROJECT, files: [PROJECT.files[1], { path: PROJECT.logicEntry, content: restored }] }));
+    expect(screen.getByTitle(PROJECT.logicEntry)).toHaveAttribute("aria-current", "true");
+    expect(logic.setValue).toHaveBeenCalledExactlyOnceWith(restored);
+    expect(ui.setValue).not.toHaveBeenCalled();
+    expect(helper.dispose).toHaveBeenCalledOnce();
+    expect(logic.dispose).not.toHaveBeenCalled();
+    expect(ui.dispose).not.toHaveBeenCalled();
+    expect(other.dispose).not.toHaveBeenCalled();
+    expect(other.getValue()).toBe("unsaved work");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("reports format rejection for the file being formatted and allows retry", async () => {
     render(createElement(AutomationProjectEditor, { project: PROJECT, onChange: vi.fn() }));
     const run = vi.fn().mockRejectedValueOnce(new Error("worker unavailable")).mockResolvedValue(undefined);
@@ -288,13 +328,51 @@ describe("AutomationProjectEditor Endpoints view", () => {
 describe("project file operations", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  function Workspace() {
-    const [project, setProject] = useState(PROJECT);
-    return createElement(AutomationProjectEditor, { project, projectKey: "files", onChange: setProject });
+  function Workspace({ initial = PROJECT, readOnly = false }: { initial?: AutomationProjectSource; readOnly?: boolean }) {
+    const [project, setProject] = useState(initial);
+    return createElement(AutomationProjectEditor, { project, projectKey: "files", readOnly, onChange: setProject });
   }
   function click(name: string) {
     fireEvent.click(screen.getByRole("button", { name }));
   }
+  function edit(content: string) {
+    const change = editorHarness.props!.onChange as (value: string) => void;
+    act(() => change(content));
+  }
+
+  const withoutUi = { ...PROJECT, uiEntry: null, files: PROJECT.files.filter(file => file.path !== PROJECT.uiEntry) };
+
+  it("keeps helper edits when creating a UI and never replaces the edited UI with its template", () => {
+    render(createElement(Workspace, { initial: withoutUi }));
+    click("Files");
+    click("logic/policy.ts");
+    edit("export const policy = false;");
+    click("UI");
+    expect(screen.getByRole("button", { name: "UI" })).toHaveAttribute("aria-pressed", "true");
+    expect(editorHarness.props?.defaultValue).toContain("export default function");
+    edit("export default function View() { return null; }");
+    click("Logic");
+    expect(editorHarness.props?.defaultValue).toBe(PROJECT.files[0].content);
+    click("UI");
+    expect(editorHarness.props?.defaultValue).toBe("export default function View() { return null; }");
+    click("Files");
+    click("logic/policy.ts");
+    expect(editorHarness.props?.defaultValue).toBe("export const policy = false;");
+  });
+
+  it("lets visitors try local helper edits without creating or deleting project files", () => {
+    render(createElement(Workspace, { initial: withoutUi, readOnly: true }));
+    expect(screen.getByRole("button", { name: "UI" })).toBeDisabled();
+    click("Files");
+    click("logic/policy.ts");
+    expect(screen.queryByRole("button", { name: "New" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+    edit("export const local = true;");
+    click("logic/index.ts");
+    expect(editorHarness.props?.defaultValue).toBe(PROJECT.files[0].content);
+    click("logic/policy.ts");
+    expect(editorHarness.props?.defaultValue).toBe("export const local = true;");
+  });
 
   it("keeps an existing helper intact and returns to logic after confirmed deletion", () => {
     vi.spyOn(window, "prompt").mockReturnValue(" logic/policy.ts ");
