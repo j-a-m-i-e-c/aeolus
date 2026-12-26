@@ -1,6 +1,6 @@
 // frontend/src/App.tsx — Main application component with client-side routing and auth guard
 
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Routes, Route, Navigate, useParams } from "react-router-dom";
 import { Layout } from "./components/Layout";
 import { DeviceDetail } from "./components/DeviceDetail";
@@ -11,7 +11,6 @@ import { DataStorePage } from "./pages/DataStorePage";
 import SecurityPage from "./pages/SecurityPage";
 import LibraryPage from "./pages/LibraryPage";
 import { SystemPage } from "./components/SystemPage";
-import { TabLayout } from "./components/TabLayout";
 import { LoginPage } from "./pages/LoginPage";
 import { SetupPage } from "./pages/SetupPage";
 import { AnimatePresence } from "framer-motion";
@@ -35,6 +34,25 @@ function DashboardPage() {
 // Custom tab page — resolves slug from URL to tab ID
 // ---------------------------------------------------------------------------
 
+// Only a custom tab needs the grid and pane registry. Keep navigation available
+// if a connection drops or a deployment replaces the requested asset.
+const DeferredTabLayout = lazy(async () => {
+  try {
+    const { TabLayout } = await import("./components/TabLayout");
+    return { default: TabLayout };
+  } catch {
+    return { default: TabUnavailable };
+  }
+});
+
+function TabUnavailable() {
+  return (
+    <p role="alert" className="text-sm text-amber-300">
+      Could not load this tab. Check your connection and reload the page when ready.
+    </p>
+  );
+}
+
 function CustomTabPage() {
   const { slug } = useParams<{ slug: string }>();
   const tabs = useDashboardStore((s) => s.tabs);
@@ -54,7 +72,11 @@ function CustomTabPage() {
     );
   }
 
-  return <TabLayout tabId={tab.id} />;
+  return (
+    <Suspense fallback={<p role="status" className="text-sm text-[#9AA6B2]">Loading tab…</p>}>
+      <DeferredTabLayout tabId={tab.id} />
+    </Suspense>
+  );
 }
 
 // ---------------------------------------------------------------------------

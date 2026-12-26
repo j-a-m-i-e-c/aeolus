@@ -25,8 +25,24 @@ test.describe("dashboard", () => {
     }));
     await page.goto("/dashboard");
     await expect(page.getByRole("heading", { name: "System", exact: true })).toBeVisible();
-    const search = page.getByRole("textbox", { name: "Search devices or publish to a topic" });
-    const stale = page.getByRole("button", { name: /Publish to old\/topic/ });
+    const search = page.getByRole("combobox", { name: "Search devices or publish to a topic" });
+    const stale = page.getByRole("option", { name: /Publish to old\/topic/ });
+    const opener = page.getByRole("link", { name: "System", exact: true });
+    await opener.focus();
+    const session = await page.context().newCDPSession(page);
+    await session.send("Accessibility.enable");
+    // Check the native accessibility tree relationship, not just visual highlighting.
+    const activeResult = async () => {
+      const { nodes } = await session.send("Accessibility.getFullAXTree");
+      const input = nodes.find(node => node.role?.value === "combobox"
+        && node.name?.value === "Search devices or publish to a topic");
+      const target = input?.properties?.find(prop => prop.name === "activedescendant")?.value.relatedNodes?.[0];
+      const option = target && nodes.find(node => node.backendDOMNodeId === target.backendDOMNodeId);
+      if (option?.role?.value !== "option" || !option.properties?.some(p => p.name === "selected" && p.value.value === true)) {
+        return undefined;
+      }
+      return option.name?.value;
+    };
     await page.keyboard.press("Control+k");
     await expect(search).toBeFocused();
     await page.keyboard.type("old/topic");
@@ -34,16 +50,67 @@ test.describe("dashboard", () => {
 
     // Reopen immediately, without waiting for the exit animation to unmount the input.
     await page.keyboard.press("Escape");
+    await expect(opener).toBeFocused();
     await page.keyboard.press("Control+k");
     await expect(search).toBeFocused();
     await expect(search).toHaveValue("");
     await expect(stale).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /Upper tank/ })).toBeVisible();
+    await expect.poll(activeResult).toBe("Lower tank, sensor · Lower");
     await page.keyboard.press("ArrowDown");
+    await expect.poll(activeResult).toBe("Upper tank, sensor · Upper");
+    await expect(search).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(page.getByRole("heading", { name: "Upper tank", exact: true })).toBeVisible();
     await expect(search).toHaveCount(0);
+    await expect(opener).not.toBeFocused();
   });
+
+  test("leaving the palette with Tab reveals the dashboard in either direction", async ({ page }) => {
+    await page.goto("/dashboard");
+    const opener = page.getByRole("link", { name: "System", exact: true });
+    const search = page.getByRole("combobox", { name: "Search devices or publish to a topic" });
+    for (const key of ["Tab", "Shift+Tab"]) {
+      await opener.focus();
+      await page.keyboard.press("Control+k");
+      await expect(search).toBeFocused();
+      await search.press(key);
+      await expect(search).toHaveCount(0);
+    }
+  });
+});
+
+test("a missing custom tab bundle leaves navigation usable until a manual reload", async ({ page }) => {
+  await page.route(`${API_URL}/api/layout`, route => route.fulfill({
+    json: {
+      revision: 1, panes: [],
+      tabs: [{ id: "shed", name: "Shed", icon: "home", order: 0, pinned: false, createdAt: Date.now() }],
+    },
+  }));
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let requested = false;
+  await page.route("**/assets/TabLayout-*.js", async route => {
+    requested = true;
+    await pending;
+    await route.abort("failed");
+  }, { times: 1 });
+
+  await page.goto("/dashboard");
+  const tab = page.getByRole("link", { name: "Shed", exact: true });
+  await expect(tab).toBeVisible();
+  expect(requested).toBe(false);
+  await tab.press("Enter");
+  const main = page.getByRole("main");
+  await expect(main.getByRole("status")).toHaveText("Loading tab…");
+  release();
+  await expect(main.getByRole("alert")).toContainText("Could not load this tab");
+  await expect(tab).toBeFocused();
+  await page.getByRole("link", { name: "System", exact: true }).press("Enter");
+  await expect(page.getByRole("heading", { name: "System", exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/tab\/shed$/);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Browse Panes" })).toBeVisible();
 });
 
 test("saved custom tab icons load from the production bundle, including older aliases", async ({ page }) => {

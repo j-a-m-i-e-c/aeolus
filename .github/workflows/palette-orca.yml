@@ -1,0 +1,135 @@
+name: Disposable Orca palette check
+on:
+  pull_request:
+    paths: [.github/workflows/palette-orca.yml]
+permissions:
+  contents: read
+jobs:
+  speech:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - name: Install the desktop screen reader on the isolated runner
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends orca speech-dispatcher speech-dispatcher-espeak-ng pulseaudio dbus-x11 at-spi2-core xdotool xvfb xauth openbox gsettings-desktop-schemas
+          npm ci --ignore-scripts --prefix frontend
+      - name: Render the real command palette with two in-memory devices
+        working-directory: frontend
+        run: |
+          set -eu
+          cat > check.html <<'HTML'
+          <html lang="en"><head><title>Palette check</title></head><body><div id="root"></div><script type="module" src="/check.tsx"></script></body></html>
+          HTML
+          cat > check.tsx <<'TSX'
+          import { createRoot } from "react-dom/client";
+          import { LazyMotion, domAnimation } from "framer-motion";
+          import { CommandPalette } from "./src/components/CommandPalette";
+          import { useDeviceStore } from "./src/store/device-store";
+          useDeviceStore.setState({devices: Object.fromEntries(["Lower tank","Upper tank"].map((name,i) => [String(i),{id:String(i),name,type:"sensor",state:{},capabilities:[]}]))});
+          const open = () => window.dispatchEvent(new KeyboardEvent("keydown", {ctrlKey:true,key:"k"}));
+          createRoot(document.getElementById("root")!).render(<LazyMotion features={domAnimation} strict>
+            <button autoFocus onClick={open}>Find a device</button>
+            <CommandPalette onSelectDevice={()=>{}}/>
+          </LazyMotion>);
+          setInterval(() => {
+            const selected = document.querySelector('[role="option"][aria-selected="true"]');
+            document.title = selected ? "Palette step " + (selected.textContent?.includes("Upper") ? "two" : "one") : "Palette ready";
+          }, 300);
+          TSX
+          cat > "$RUNNER_TEMP/desktop.sh" <<'DESKTOP'
+          set -euo pipefail
+          export NO_AT_BRIDGE=0 GTK_MODULES=gail:atk-bridge LANG=C.UTF-8
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/runtime"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          gsettings set org.gnome.desktop.interface toolkit-accessibility true
+          openbox >"$RUNNER_TEMP/wm.log" 2>&1 &
+          pulseaudio --start --exit-idle-time=-1
+          speech-dispatcher -d || true
+          node_modules/.bin/vite --host 127.0.0.1 --port 5173 --strictPort >"$RUNNER_TEMP/vite.log" 2>&1 &
+          sleep 3
+          log="$RUNNER_TEMP/orca.log"
+          orca --debug-file="$log" >"$RUNNER_TEMP/orca-start.log" 2>&1 &
+          orcapid=$!
+          sleep 5
+          kill -0 "$orcapid" || { echo 'Orca failed to start'; head -c 600 "$RUNNER_TEMP/orca-start.log"; exit 1; }
+          google-chrome --user-data-dir="$RUNNER_TEMP/profile" --no-first-run --no-default-browser-check --disable-background-networking --disable-sync --force-renderer-accessibility --app=http://127.0.0.1:5173/check.html >"$RUNNER_TEMP/chrome.log" 2>&1 &
+          window=$(timeout 25 xdotool search --sync --onlyvisible --name 'Palette ready' | head -1)
+          xdotool windowactivate --sync "$window"
+          sleep 3
+          xdotool key Return
+          sleep 3
+          xdotool getwindowname "$window" | grep 'Palette step one'
+          n=$(wc -c <"$log")
+          xdotool key Down
+          sleep 3
+          xdotool getwindowname "$window" | grep 'Palette step two'
+          m=$(wc -c <"$log")
+          xdotool key Up
+          sleep 3
+          xdotool getwindowname "$window" | grep 'Palette step one'
+          python3 - "$log" "$n" "$m" <<'PY'
+          import sys,pathlib
+          data=pathlib.Path(sys.argv[1]).read_bytes()
+          n,m=map(int,sys.argv[2:])
+          print('ORCA speech lines',data.lower().count(b'speech output:'))
+          ok=True
+          for label,part,name in [('Down',data[n:m],b'upper tank'),('Up',data[m:],b'lower tank')]:
+              lines=part.lower().splitlines()
+              spoken=any(b'speech output:' in line and name in line for line in lines)
+              print('ORCA',label,'speech matched',spoken,'event lines',sum(name in line for line in lines))
+              ok &= spoken
+          sys.exit(0 if ok else 1)
+          PY
+          DESKTOP
+          dbus-run-session -- xvfb-run -a bash "$RUNNER_TEMP/desktop.sh"
+  compare:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: before
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: after
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: after/.nvmrc
+      - name: Measure the compressed static import graph
+        run: |
+          set -eu
+          for dir in before/frontend after/frontend; do
+            (cd "$dir"
+            npm ci --ignore-scripts
+            npm run build -- --manifest > "$RUNNER_TEMP/build.log"
+            node --input-type=module <<'JS'
+          import {readFileSync} from 'node:fs';
+          import {gzipSync} from 'node:zlib';
+          const entries = JSON.parse(readFileSync("dist/.vite/manifest.json","utf8"));
+          const seen = new Set();
+          function visit(k) {
+            if (seen.has(k)) return 0;
+            seen.add(k);
+            const {file,imports=[]}=entries[k];
+            const size=file.endsWith(".js")?gzipSync(readFileSync("dist/"+file)).length:0;
+            console.log('JS asset',file,size);
+            return size+imports.reduce((s,x)=>s+visit(x),0);
+          }
+          console.log('JS initial',visit('index.html'));
+          const tab = Object.keys(entries).find(k=>k.endsWith('/TabLayout.tsx'));
+          console.log('JS extra on custom tab',tab?visit(tab):0);
+          JS
+            )
+          done
