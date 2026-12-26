@@ -26,15 +26,31 @@ RUN VERSION=$(node -p "require('./package.json').version") \
 RUN npm run build
 RUN npm pkg delete scripts.prepare && npm prune --omit=dev --ignore-scripts && npm cache clean --force
 
+# Generate Debian's public trust store without installing the OpenSSL CLI and
+# its dependencies in production. Keep this stage isolated from npm scripts.
+FROM debian:bookworm-slim AS trust
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
 # Use the same Debian release and Node binary that built the native modules.
 # Only the builder needs npm, Corepack, Yarn, headers and the compiler.
 FROM debian:bookworm-slim AS production
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends wget ca-certificates util-linux libstdc++6 libatomic1 \
+RUN apt-get update && apt-get install -y --no-install-recommends util-linux libstdc++6 libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
+# Preserve the CA bundle and the targets of the hashed certificate symlinks.
+COPY --from=trust /usr/share/ca-certificates/ /usr/share/ca-certificates/
+COPY --from=trust /etc/ssl/certs/ /etc/ssl/certs/
+RUN mkdir -p /usr/lib/ssl \
+    && ln -s /etc/ssl/certs /usr/lib/ssl/certs \
+    && ln -s /etc/ssl/certs/ca-certificates.crt /usr/lib/ssl/cert.pem
+
 COPY --from=builder /usr/local/bin/node /usr/local/bin/node
+# Docker runs its probe independently of the entrypoint. Keep it outside the app tree.
+COPY --chmod=0444 scripts/backend-health.mjs /usr/local/libexec/aeolus-health.mjs
+COPY --chmod=0444 scripts/backend-health.sh /usr/local/libexec/aeolus-health.sh
 
 # Non-root user
 RUN groupadd -r aeolus && useradd -r -g aeolus -d /app -s /sbin/nologin aeolus
@@ -57,7 +73,9 @@ RUN node -e "require('assert/strict').equal(require('./package.json').engines.no
     && node --no-node-snapshot -e "const isolate = new (require('isolated-vm').Isolate)(); \
         try { require('assert/strict').equal(isolate.createContextSync().evalSync('6 * 7'), 42); } \
         finally { isolate.dispose(); }" \
-    && for tool in npm npx yarn corepack; do if command -v "$tool"; then exit 1; fi; done
+    && node --check /usr/local/libexec/aeolus-health.mjs && test ! -w /usr/local/libexec/aeolus-health.mjs \
+    && sh -n /usr/local/libexec/aeolus-health.sh && test ! -w /usr/local/libexec/aeolus-health.sh \
+    && for tool in npm npx yarn corepack wget openssl; do if command -v "$tool"; then exit 1; fi; done
 USER root
 
 COPY scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
@@ -74,7 +92,7 @@ RUN --network=none --mount=type=tmpfs,target=/tmp \
 # via setpriv before exec'ing the app. The Node process never runs as root.
 EXPOSE 3001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget --no-verbose --tries=1 -O /dev/null http://localhost:3001/api/health || exit 1
+  CMD ["/bin/sh", "/usr/local/libexec/aeolus-health.sh"]
 ENTRYPOINT ["docker-entrypoint.sh"]
 # --no-node-snapshot is REQUIRED by isolated-vm on Node 20+ (its README marks this
 # as mandatory). Without it the automation sandbox runs an unsupported V8 startup

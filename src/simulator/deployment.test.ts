@@ -49,6 +49,7 @@ describe("simulator deployment guardrails", () => {
     const block = serviceBlock(demoCompose, "simulator");
     expect(block).toBeDefined();
     expect(block).toContain('AEOLUS_SIMULATOR_ENABLED: "true"');
+    expect(block).toMatch(/healthcheck:\s+disable: true/);
     // Scenarios are passed through as an override hook, empty by default.
     expect(block).toContain("AEOLUS_SIMULATOR_SCENARIOS: ${AEOLUS_SIMULATOR_SCENARIOS:-}");
   });
@@ -151,7 +152,8 @@ describe("hardened public demo stack (demo/compose/hosted-runtime.yml)", () => {
   });
 
   it("gates release health on both the API and frontend", () => {
-    expect(demoHealthScript).toContain("http://localhost:3001/api/health");
+    expect(demoHealthScript).toContain("demo_compose exec -T backend node --input-type=module -");
+    expect(demoHealthScript).toContain("$AEOLUS_REPO_ROOT/scripts/backend-health.mjs");
     expect(demoHealthScript).toContain("http://127.0.0.1:8080/");
   });
 

@@ -106,7 +106,7 @@ services:
     mem_limit: 768m
     cpus: 1.5
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "-O", "/dev/null", "http://localhost:3001/api/health"]
+      # Inherit the selected release image’s probe, including during rollback.
       interval: 30s
       timeout: 5s
       start_period: 15s

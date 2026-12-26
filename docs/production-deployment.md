@@ -424,7 +424,9 @@ In Prometheus, keep the token in a file only Prometheus can read and reference i
 
 ### Docker health checks
 
-The backend container declares a healthcheck (`wget --spider http://localhost:3001/api/health`, 30s interval, 3 retries). Docker reports an unhealthy status, but Compose does not restart a running container solely because its healthcheck fails. Use an external monitor, systemd policy or another narrowly scoped supervisor if automatic recovery is required.
+The backend image checks `GET /api/health` on localhost at the configured `PORT` (default 3001) every 30 seconds, with three retries. The probe drops root privileges, or keeps the configured non-root UID. It requires a complete 2xx response within four seconds. It checks API availability independently of the MQTT connection. Docker reports an unhealthy status, but Compose does not restart a running container solely because its healthcheck fails. Use an external monitor, systemd policy or another narrowly scoped supervisor if automatic recovery is required.
+
+Update the Compose configuration and hosted operations scripts before switching to the new image. Old backend health commands require `wget`, which the new image omits. The current Compose files inherit the image’s own probe, including on rollback. The hosted release gate passes `scripts/backend-health.mjs` to Node over stdin so it can also check older images.
 
 ```bash
 docker ps --format "table {{.Names}}\t{{.Status}}"
@@ -548,4 +550,4 @@ The default deployment removes several high-risk host-control paths, but it shou
 - **Sandboxed automations** — user scripts run in `isolated-vm` V8 isolates (32 MB cap, 5 s timeout, no filesystem, no module imports).
 - **LAN-only by default** — combine with the firewall rules (Section 4) and a TLS reverse proxy (Section 3) for a hardened deployment.
 
-> **Native build dependencies are confined to the builder stage.** `python3`, `make` and `g++` are needed to compile the native addons (`isolated-vm`, `better-sqlite3`, `bcrypt`), so the multi-stage `Dockerfile` installs them only in the builder and copies the compiled `node_modules` forward. The production stage requests `wget`, `ca-certificates`, `util-linux` (for `setpriv`), `libstdc++6` and `libatomic1`.
+> **Native build dependencies are confined to the builder stage.** `python3`, `make` and `g++` are needed to compile the native addons (`isolated-vm`, `better-sqlite3`, `bcrypt`), so the multi-stage `Dockerfile` installs them only in the builder and copies the compiled `node_modules` forward. The production stage requests `util-linux` (for `setpriv`), `libstdc++6` and `libatomic1`. A separate Debian stage generates the public CA bundle and hashed certificates. Rebuild the image to refresh them. The runtime omits the system OpenSSL command and `update-ca-certificates`. Node retains its own TLS implementation and the system trust store.
