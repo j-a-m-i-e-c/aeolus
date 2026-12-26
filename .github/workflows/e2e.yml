@@ -1,31 +1,14 @@
 name: E2E (full suite)
 
-# Run the full suite on runtime image or test infrastructure changes, on demand, and on
-# days with new commits on main. Each job creates its own disposable stack.
+# Every PR reports the browser checks required on main. A workflow-level path
+# filter can leave a required check pending forever. Retain the scheduled run
+# for days with new commits, and use a disposable stack for every run.
 on:
   schedule:
     - cron: "0 6 * * *"
   workflow_dispatch: {}
   pull_request:
     branches: [main]
-    paths:
-      - '.github/workflows/e2e.yml'
-      - 'e2e/**'
-      - 'scripts/e2e/**'
-      - 'playwright.config.ts'
-      - 'scripts/docker-entrypoint.sh'
-      - 'scripts/ci/test-backend-entrypoint.sh'
-      - '.dockerignore'
-      - 'frontend/.dockerignore'
-      - 'Dockerfile.dockerignore'
-      - 'frontend/Dockerfile.dockerignore'
-      - 'Dockerfile'
-      - 'frontend/Dockerfile'
-      - 'frontend/nginx.conf'
-      # Exercise both dashboard entries in the built app after bundler changes.
-      - 'frontend/vite.config.ts'
-      - 'frontend/package.json'
-      - 'frontend/package-lock.json'
 
 jobs:
   check-for-changes:
@@ -114,7 +97,7 @@ jobs:
 
       - name: Upload Playwright report
         if: failure() && github.event_name != 'pull_request' && steps.credential-scan.outcome == 'success'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-report
           path: playwright-report/
