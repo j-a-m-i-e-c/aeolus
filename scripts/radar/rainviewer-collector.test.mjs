@@ -110,3 +110,13 @@ test('dry run measures the prepared snapshot without contacting MQTT', async () 
   assert.equal(bytes, Buffer.byteLength(JSON.stringify({ product: 'RAINVIEWER', frames })));
   assert.equal(await run(), undefined);
 });
+
+test('rejects an oversized index from either the declared or actual length before decoding', async () => {
+  for (const response of [
+    new Response('{}', { headers: { 'content-length': '100001' } }),
+    new Response(' '.repeat(100001), { headers: { 'content-length': '2' } }),
+  ]) {
+    const run = createCollector({ fetch: () => response, publish: () => assert.fail('unexpected publish') });
+    await assert.rejects(run(), /Oversized radar response/);
+  }
+});
