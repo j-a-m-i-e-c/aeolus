@@ -58,14 +58,20 @@ export type SandboxExecutionResult =
  *                a memory/allocation/disposed signature
  *   3. runtime — any other thrown error (user throw, TypeError, etc.)
  *
- * The returned `error` is always the underlying `err.message` (Req 1.5).
+ * Preserve the underlying message (Req 1.5) when it is readable text.
  * Exported for property/unit testing without a live isolate.
  */
 export function classifySandboxError(
   err: Error,
   isolateWasDisposed: boolean,
 ): { reason: Exclude<SandboxFailureReason, "unavailable">; error: string } {
-  const message = err.message;
+  let message = "Sandbox error message unavailable";
+  try {
+    const diagnostic: unknown = err.message;
+    if (typeof diagnostic === "string") message = diagnostic;
+  } catch {
+    // Failure reporting must not reject the run or expose the getter's error.
+  }
   if (/timed out/i.test(message)) {
     return { reason: "timeout", error: message };
   }
