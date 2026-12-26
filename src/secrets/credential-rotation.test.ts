@@ -5,6 +5,7 @@ import fs from "node:fs";
 import jwt from "jsonwebtoken";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { startMachineAccess } from "../access/service.js";
 import { readBinding } from "./binding.js";
 import { rotateCredentials, type CredentialKind } from "./credential-rotation.js";
 import { SecretsUnavailableError } from "./errors.js";
@@ -150,6 +151,66 @@ describe("lost keyring", () => {
     expect(fs.existsSync(inst.keyringFile)).toBe(false);
   });
 
+  it("checks a previous copy restored between an interrupted recovery and its retry", () => {
+    const saved = path.join(inst.root, "saved.json");
+    fs.renameSync(inst.keyringFile, saved);
+    fs.rmSync(previous());
+    expect(() => recoverLostKeyring(db, inst.keyringFile, lookup, {
+      fault: crashAt<RecoveryPoint>("after-keyring-created"),
+    })).toThrow(Crash);
+    const pending = ring().installationId;
+    fs.copyFileSync(saved, previous());
+    const changes = db.prepare("SELECT total_changes()").pluck();
+    const before = changes.get();
+    expect(refused(() => recoverLostKeyring(db, inst.keyringFile, lookup))).toMatch(/keyring\.prev\.json .* still holds every key/);
+    expect(changes.get()).toBe(before);
+    expect(ring().installationId).toBe(pending);
+    expect(ring().boundAt).toBeUndefined();
+    expect(fs.readFileSync(previous()).equals(fs.readFileSync(saved))).toBe(true);
+
+    // Follow the non-destructive path and check the retained session and secrets.
+    fs.rmSync(inst.keyringFile);
+    fs.copyFileSync(previous(), inst.keyringFile);
+    expect(start().outcome).toBe("ready");
+    expect(sessions()).toBe(1);
+    expect(decryptAll(db, ring())).toEqual(inst.fixture.secrets);
+  });
+
+  it.each(["unreadable", "unrelated", "unknown binding"])("preserves a previous copy when its status is uncertain (%s)", kind => {
+    fs.rmSync(inst.keyringFile);
+    if (kind === "unreadable") fs.writeFileSync(previous(), "{ incomplete");
+    if (kind === "unrelated") {
+      fs.rmSync(previous());
+      createKeyringExclusive(previous(), generateKeyring());
+    }
+    if (kind === "unknown binding") db.prepare("DELETE FROM system_settings WHERE key = 'secrets_binding'").run();
+    const saved = fs.readFileSync(previous());
+    const changes = db.prepare("SELECT total_changes()").pluck();
+    const before = changes.get();
+    expect(refused(() => recoverLostKeyring(db, inst.keyringFile, lookup))).toMatch(/keyring\.prev\.json .*preserve/i);
+    expect(changes.get()).toBe(before);
+    expect(fs.existsSync(inst.keyringFile)).toBe(false);
+    expect(fs.readFileSync(previous()).equals(saved)).toBe(true);
+  });
+
+  it("rolls back if a previous copy is put back during recovery", () => {
+    const saved = path.join(inst.root, "saved.json");
+    fs.renameSync(inst.keyringFile, saved);
+    fs.rmSync(previous());
+    const binding = readBinding(db);
+    const error = refused(() => recoverLostKeyring(db, inst.keyringFile, lookup, {
+      fault(point) {
+        if (point === "in-transaction") fs.copyFileSync(saved, previous());
+      },
+    }));
+    expect(error).toMatch(/keyring\.prev\.json .* still holds every key/);
+    expect(fs.existsSync(inst.keyringFile)).toBe(false);
+    expect(fs.readFileSync(previous()).equals(fs.readFileSync(saved))).toBe(true);
+    expect(readBinding(db)).toEqual(binding);
+    expect(sessions()).toBe(1);
+    expect(decryptAll(db, loadKeyring(previous()))).toEqual(inst.fixture.secrets);
+  });
+
   it("recover refuses an unreadable keyring file and leaves it in place", () => {
     fs.writeFileSync(inst.keyringFile, "{ damaged", { mode: 0o600 });
     expect(refused(() => recoverLostKeyring(db, inst.keyringFile, lookup))).toMatch(/cannot be read.*move it aside/s);
@@ -179,6 +240,8 @@ describe("lost keyring", () => {
     const oldToken = jwt.sign({ userId: "u1" }, inst.fixture.secrets.get("setting:jwt_secret")!, { algorithm: "HS256", expiresIn: "15m" });
     const report = recoverLostKeyring(db, inst.keyringFile, lookup, { env: {} });
     expect(report.previousInstallationId).toBe(before);
+    expect(loadKeyring(previous()).boundAt).toEqual(expect.any(Number));
+    expect(loadKeyring(previous()).installationId).toBe(report.installationId);
     // Destroyed and replaced are separate lists; nothing is ever reported as recovered.
     expect([...report.destroyed].sort()).toEqual([...inst.fixture.secrets.keys()].sort());
     expect(report.replaced).toEqual(["jwt_secret", "mqtt_backend_password", "mqtt_shared_password"]);
@@ -267,6 +330,34 @@ describe("lost keyring", () => {
     const report = recoverLostKeyring(db, inst.keyringFile, lookup);
     expect(report).toMatchObject({ resumed: true, installationId: created.installationId });
     expect(start().outcome).toBe("ready");
+  });
+
+  it.each([false, true])("keeps a copy restored after commit through startup and machine access recovery (crash=%s)", crash => {
+    const access = () => startMachineAccess(db, {
+      keyring: ring(), keyringFile: inst.keyringFile, secretsDir: inst.secretsDir,
+    });
+    expect(access().suspended()).toBe(false);
+    const saved = path.join(inst.root, "saved.json");
+    fs.renameSync(inst.keyringFile, saved);
+    fs.rmSync(previous());
+    const run = () => recoverLostKeyring(db, inst.keyringFile, lookup, {
+      fault(point) {
+        if (point !== "after-commit") return;
+        fs.copyFileSync(saved, previous());
+        if (crash) throw new Crash(point);
+      },
+    });
+    if (crash) expect(run).toThrow(Crash);
+    else run();
+    expect(start().outcome).toBe("ready");
+    expect(ring().boundAt).toEqual(expect.any(Number));
+    expect(fs.readFileSync(previous()).equals(fs.readFileSync(saved))).toBe(true);
+    const service = access();
+    expect(service.status().reason).toBe("keyring-recovered");
+    service.recover({ discardUntrustedJournal: true });
+    expect(access().suspended()).toBe(false);
+    expect(ring().accessJournal).toBeDefined();
+    expect(fs.readFileSync(previous()).equals(fs.readFileSync(saved))).toBe(true);
   });
 
   it("crash after the database committed: the next startup finishes the binding", () => {

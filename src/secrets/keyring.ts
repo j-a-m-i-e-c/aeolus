@@ -240,13 +240,33 @@ export type KeyringReplacePoint = "temp-written" | "previous-copied";
  * A reader sees the old file or the new one, never a mixture.
  */
 export function replaceKeyringAtomic(file: string, ring: Keyring, fault?: (point: KeyringReplacePoint) => void): void {
+  writeReplacement(file, ring, "replace", fault);
+}
+
+/** Binding and journal markers change metadata only. Keep any existing
+ * fallback, including one restored after the database transaction committed. */
+export function writeKeyringMetadata(file: string, ring: Keyring): void {
+  writeReplacement(file, ring, "preserve");
+}
+
+function writeReplacement(file: string, ring: Keyring, previousCopy: "preserve" | "replace", fault?: (point: KeyringReplacePoint) => void): void {
   const dir = path.dirname(file);
   if (!fs.existsSync(file)) throw new KeyringError("missing", `Keyring ${file} does not exist; it cannot be replaced`);
   const temp = writeTemp(dir, serialise(ring));
   fault?.("temp-written");
   const previous = path.join(dir, "keyring.prev.json");
-  fs.copyFileSync(file, previous);
-  if (process.platform !== "win32") fs.chmodSync(previous, 0o600);
+  if (previousCopy === "replace") {
+    fs.copyFileSync(file, previous);
+    if (process.platform !== "win32") fs.chmodSync(previous, 0o600);
+  } else if (ring.boundAt !== undefined) {
+    // Access recovery can run before startup completes a binding. Only seed
+    // a fallback once it records that it belongs to this installation.
+    try {
+      fs.copyFileSync(temp, previous, fs.constants.COPYFILE_EXCL);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+  }
   fault?.("previous-copied");
   fs.renameSync(temp, file);
   fsyncDirectory(dir);

@@ -350,6 +350,85 @@ describe("aeolus-secrets", () => {
       expect(errors.join()).toMatch(/JWT_SECRET is set/);
     });
 
+    it("leaves the whole installation intact when one selected credential cannot be rotated", async () => {
+      const external = "fixture-external-jwt";
+      const output = io();
+      output.env.JWT_SECRET = external;
+      const files = [inst.dbPath, inst.keyringFile, path.join(inst.secretsDir, "keyring.prev.json")];
+      const before = files.map(sha);
+      expect(await runCli(["rotate-credentials", "--db", inst.dbPath, "--mqtt-backend", "--jwt"], output)).toBe(1);
+      expect(errors.join()).toMatch(/JWT_SECRET is set/);
+      expect(lines).toEqual([]);
+      expect(files.map(sha)).toEqual(before);
+      expect(everything()).not.toContain(external);
+      noSecretInOutput();
+    });
+
+    it("refuses destructive recovery after init when the previous keyring still opens this database", async () => {
+      const previous = path.join(inst.secretsDir, "keyring.prev.json");
+      const verifyPrevious = ["verify", "--db", inst.dbPath, "--keyring", previous];
+      fs.rmSync(inst.keyringFile);
+      expect(await runCli(["init", "--keyring", inst.keyringFile], io())).toBe(0);
+      expect(loadKeyring(inst.keyringFile).boundAt).toBeUndefined();
+      expect(await runCli(verifyPrevious, io())).toBe(0);
+      expect(lines).toContain(`decrypted: ${inst.fixture.secrets.size}, failed: 0`);
+
+      function snapshot() {
+        const db = new Database(inst.dbPath, { readonly: true });
+        try {
+          return {
+            database: sha(inst.dbPath),
+            current: sha(inst.keyringFile),
+            previous: sha(previous),
+            sessions: db.prepare("SELECT count(*) FROM refresh_tokens").pluck().get(),
+            enabled: db.prepare("SELECT count(*) FROM connectors WHERE enabled = 1").pluck().get(),
+            locked: dashboardLock(db) !== null,
+          };
+        } finally {
+          db.close();
+        }
+      }
+
+      const before = snapshot();
+      expect(before).toMatchObject({ sessions: 1, enabled: 4, locked: false });
+      lines = [];
+      const code = await runCli(["recover", "--db", inst.dbPath, "--discard-undecryptable"], io());
+      expect({ code, ...snapshot() }).toEqual({ code: 1, ...before });
+      expect(errors.at(-1)).toContain("keyring.prev.json");
+      expect(lines).toEqual([]);
+      expect(await runCli(verifyPrevious, io())).toBe(0);
+      expect(lines).toContain(`decrypted: ${inst.fixture.secrets.size}, failed: 0`);
+    });
+
+    it("requires confirmation before resuming recovery and binds the pending keyring only once", async () => {
+      fs.rmSync(inst.keyringFile);
+      fs.rmSync(path.join(inst.secretsDir, "keyring.prev.json"));
+      const output = io();
+      output.env.JWT_SECRET = "fixture-external-jwt";
+      expect(await runCli(["init", "--keyring", inst.keyringFile], output)).toBe(0);
+      const pending = loadKeyring(inst.keyringFile);
+      expect(pending.boundAt).toBeUndefined();
+      const before = [sha(inst.dbPath), sha(inst.keyringFile)];
+      const args = ["recover", "--db", inst.dbPath];
+      expect(await runCli(args, output)).toBe(2);
+      expect([sha(inst.dbPath), sha(inst.keyringFile)]).toEqual(before);
+
+      const confirmed = [...args, "--discard-undecryptable"];
+      expect(await runCli(confirmed, output)).toBe(0);
+      expect(lines.join("\n")).toMatch(/continuing an interrupted recovery/);
+      expect(lines.join("\n")).toMatch(/JWT_SECRET is set.*stay valid/);
+      expect(everything()).not.toContain(output.env.JWT_SECRET);
+      const bound = loadKeyring(inst.keyringFile);
+      expect(bound.installationId).toBe(pending.installationId);
+      expect(bound.boundAt).toEqual(expect.any(Number));
+      const after = [sha(inst.dbPath), sha(inst.keyringFile)];
+      expect(await runCli(confirmed, output)).toBe(1);
+      expect(errors.at(-1)).toMatch(/not lost/);
+      expect([sha(inst.dbPath), sha(inst.keyringFile)]).toEqual(after);
+      expect(await runCli(["verify", "--db", inst.dbPath, "--keyring", inst.keyringFile], output)).toBe(0);
+      noSecretInOutput();
+    });
+
     it("recover needs explicit acknowledgement, refuses a keyring that is not lost, and prints no credential", async () => {
       expect(await runCli(["recover", "--db", inst.dbPath], io())).toBe(2);
       expect(errors.join()).toMatch(/aeolus-secrets restore --in/);

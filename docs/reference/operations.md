@@ -438,7 +438,15 @@ The retired key stays in the keyring, so database backups made before the rotati
 
 ### A lost keyring
 
-If a keyring backup exists, restore it: `aeolus-secrets restore --in <keyring-backup>`. If `keyring.json` is missing, `keyring.prev.json` beside it may still hold the keys (`recover` checks, and refuses with instructions when it does); copy it back to `keyring.json`, keeping mode 600. Normal startup never replaces a missing keyring.
+Stop the backend and preserve all keyring files in a secure location separate from the database. Keep the secrets directory unchanged while a recovery command runs. Normal startup never replaces a missing keyring.
+
+Check for `keyring.prev.json` beside the configured keyring, even if `init` or a previous attempt created a new file. Destructive recovery refuses to overwrite any previous copy. Check it against the database with the read-only command below. Set `DB_PATH` and `AEOLUS_SECRETS_DIR` to the actual database and keyring directory first.
+
+```sh
+aeolus-secrets verify --db "$DB_PATH" --keyring "$AEOLUS_SECRETS_DIR/keyring.prev.json"
+```
+
+If verification succeeds, keep the originals safe, restore a copy to the configured keyring path with mode 600 and verify that file before starting the backend. If verification fails, check permissions and other backups. Move an uncertain copy to a separate secure location before attempting recovery. Binding and journal updates preserve an existing previous copy. Later rotation and pruning can replace it, so keep a separate backup. Use `aeolus-secrets restore --in <keyring-backup>` to restore an encrypted backup to an empty keyring path.
 
 If the keys are truly gone, the encrypted secrets cannot be recovered. `recover --db <path> --discard-undecryptable` does not pretend to recover them. It:
 
@@ -450,7 +458,7 @@ If the keys are truly gone, the encrypted secrets cannot be recovered. `recover 
 - **suspends Project API (machine) access**: the record of revoked access was protected by the lost keys, so a key or grant revoked earlier could work again. Project API callers get `503` until `access-recovery --discard-untrusted-journal` revokes every key and grant ([Machine access after a restore](#machine-access-after-a-restore)). `recover` says so, and never makes the old keys usable;
 - records in `system_settings.secrets_recovery` which values were **destroyed**, which were **replaced** with new values, and that **none was recovered**. The command prints the same three lists. No value appears in either.
 
-Before it commits, every encrypted value left in the database must open with the new keyring. If one would not, for example a nested connector field it cannot identify, it refuses and changes nothing. It also refuses when the keyring is not lost, when `keyring.prev.json` still holds the needed keys, and when another installation's bound keyring is in place. Each step can be resumed after a crash. Afterwards, back up the new keyring, re-issue Aeolus Remote keys on the publishing installations, add the listed connectors again, pair Hue again, and give devices the new shared password. Database backups made before the recovery cannot be opened with the new keyring.
+Before it commits, every encrypted value left in the database must open with the new keyring. If one would not, for example a nested connector field it cannot identify, it refuses and changes nothing. It also refuses when the keyring is not lost, when `keyring.prev.json` is present, and when another installation's bound keyring is in place. Each step can be resumed after a crash. Afterwards, back up the new keyring, re-issue Aeolus Remote keys on the publishing installations, add the listed connectors again, pair Hue again, and give devices the new shared password. Database backups made before the recovery cannot be opened with the new keyring.
 
 ## Project APIs in operation
 

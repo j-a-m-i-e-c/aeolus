@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { runCli } from "../cli/aeolus-secrets.js";
 import { readBinding } from "../secrets/binding.js";
 import { activeKey, loadKeyring } from "../secrets/keyring.js";
 import { readRotationMarker, type PrunePoint, type RotationPoint } from "../secrets/key-rotation.js";
@@ -161,6 +162,23 @@ describe("recovery killed at each boundary", () => {
     expect(() => restartAfterRecovery()).toThrow(/different installation/);
     completes("recover");
     expect(restartAfterRecovery().outcome).toBe("ready");
+  }, TIMEOUT);
+
+  it("never leaves an unbound fallback if access recovery precedes restart", async () => {
+    lose();
+    killAt("recover", "after-commit");
+    expect(loadKeyring(inst.keyringFile).boundAt).toBeUndefined();
+    const result = await runCli(["access-recovery", "--db", inst.dbPath, "--discard-untrusted-journal"], {
+      env: {}, out: () => {}, err: () => {},
+    });
+    expect(result).toBe(0);
+    expect(restartAfterRecovery().outcome).toBe("ready");
+    const current = loadKeyring(inst.keyringFile);
+    const previous = loadKeyring(path.join(inst.secretsDir, "keyring.prev.json"));
+    expect(current.accessJournal).toBeDefined();
+    expect(current.boundAt).toEqual(expect.any(Number));
+    expect(previous.boundAt).toBe(current.boundAt);
+    expect(previous.installationId).toBe(current.installationId);
   }, TIMEOUT);
 
   it("killed after the database committed: the next startup finishes the binding", () => {

@@ -16,7 +16,7 @@ import type { Database as DatabaseType } from "better-sqlite3";
 import path from "node:path";
 import { bindingFor, decideBootstrap, readBinding, scanEnvelopes, writeBinding, type BootstrapDecision } from "./binding.js";
 import { SecretsUnavailableError } from "./errors.js";
-import { cleanTemporaryFiles, createKeyringExclusive, generateKeyring, KEYRING_FILE_NAME, KeyringError, loadKeyring, replaceKeyringAtomic, type Keyring } from "./keyring.js";
+import { cleanTemporaryFiles, createKeyringExclusive, generateKeyring, KEYRING_FILE_NAME, KeyringError, loadKeyring, writeKeyringMetadata, type Keyring } from "./keyring.js";
 import type { SecretFieldLookup } from "./secret-store.js";
 
 export { SecretsUnavailableError };
@@ -74,7 +74,7 @@ function markBound(file: string, keyring: Keyring): Keyring {
   if (keyring.boundAt !== undefined) return keyring;
   const marked: Keyring = { ...keyring, boundAt: Date.now() };
   try {
-    replaceKeyringAtomic(file, marked);
+    writeKeyringMetadata(file, marked);
   } catch (error) {
     throw new SecretsUnavailableError(`The keyring ${file} could not be updated to record its binding (${error instanceof Error ? error.message : "error"}). The keyring must be writable by the backend.`);
   }

@@ -19,7 +19,7 @@
 
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Database as DatabaseType } from "better-sqlite3";
-import { activeKey, keyById, replaceKeyringAtomic, type Keyring } from "../secrets/keyring.js";
+import { activeKey, keyById, writeKeyringMetadata, type Keyring } from "../secrets/keyring.js";
 import type { RootKey } from "../secrets/envelope.js";
 import { writeAudit, type AuditContext } from "../project-api/audit.js";
 import { createSecretCodec } from "../secrets/secret-store.js";
@@ -222,7 +222,7 @@ export class MachineAccessService implements MachineAccess {
 
   private writeMarker(genesis: string): void {
     const ring: Keyring = { ...this.ring, accessJournal: { genesis, initialisedAt: this.now() } };
-    replaceKeyringAtomic(this.options.keyringFile, ring);
+    writeKeyringMetadata(this.options.keyringFile, ring);
     this.ring = ring;
   }
 
