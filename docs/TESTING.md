@@ -438,7 +438,14 @@ After lint, backend, frontend and integration pass, CI builds the three images
 on pushes to `main` and manual CI runs. PRs trigger these builds when they
 change package or npm configuration, the application or reloader Dockerfiles or their
 ignore files, the backend entrypoint, the dashboard Nginx configuration,
-CI scripts, the benchmark Dockerfile or CI and release workflows.
+CI scripts, the benchmark Dockerfile, root Compose file or CI and release workflows.
+
+PRs changing the reloader Dockerfile, its ignore file, the root Compose file
+or `scripts/ci/test-reloader.sh` also run the reloader test on Linux amd64
+and arm64. Manual CI runs include it too. The test runs the Compose watcher
+in a disposable container with a private PID namespace and no network. A
+stand-in for the broker records the startup signal and checks for another
+after an atomic file replacement. No live broker or site volume is used.
 
 Use **Actions → CI → Run workflow** to refresh the image report on a selected
 ref without pushing a new commit. The browser job runs independently.

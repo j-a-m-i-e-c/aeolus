@@ -12,6 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       images: ${{ steps.inputs.outputs.images }}
+      reloader: ${{ steps.inputs.outputs.reloader }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -25,11 +26,14 @@ jobs:
           changed=$(git diff --name-only HEAD^1 HEAD -- .npmrc frontend/.npmrc \
             package.json package-lock.json frontend/package.json frontend/package-lock.json \
             .dockerignore frontend/.dockerignore Dockerfile.dockerignore frontend/Dockerfile.dockerignore \
-            mosquitto/reloader.Dockerfile mosquitto/reloader.Dockerfile.dockerignore \
+            docker-compose.yml mosquitto/reloader.Dockerfile mosquitto/reloader.Dockerfile.dockerignore \
             scripts/docker-entrypoint.sh \
             Dockerfile frontend/Dockerfile frontend/nginx.conf scripts/bench/Dockerfile.project-api \
             scripts/ci/ .github/workflows/ci.yml .github/workflows/release-validation.yml)
           if [[ -n "$changed" ]]; then echo 'images=true' >> "$GITHUB_OUTPUT"; fi
+          if grep -Eq '^(docker-compose\.yml|mosquitto/reloader\.Dockerfile(\.dockerignore)?|scripts/ci/test-reloader\.sh)$' <<<"$changed"; then
+            echo 'reloader=true' >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -221,3 +225,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 21
         run: bash scripts/ci/report-images.sh
+      - name: Test the Compose reloader in private PID namespaces
+        if: needs.lint.outputs.reloader == 'true' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 5
+        run: bash scripts/ci/test-reloader.sh
