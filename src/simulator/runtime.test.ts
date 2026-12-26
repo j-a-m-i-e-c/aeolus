@@ -1,3 +1,7 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IClientPublishOptions } from "mqtt";
@@ -81,6 +85,33 @@ function setup(scenarios: string, env: NodeJS.ProcessEnv = {}) {
   }), createSimulatorLogger("silent"));
   return { runtime, connections };
 }
+
+it("runs the disabled check through a linked release directory and stays inert on import", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "aeolus-launch-"));
+  try {
+    const link = path.join(tmp, "linked release");
+    fs.symlinkSync(import.meta.dirname, link, "junction");
+    const entry = path.join(link, "index.ts");
+    const env: NodeJS.ProcessEnv = { ...process.env, AEOLUS_SIMULATOR_LOG_LEVEL: "info" };
+    delete env.AEOLUS_SIMULATOR_ENABLED;
+    const launch = (...args: string[]) => spawnSync(process.execPath, ["--import", "tsx", ...args], {
+      cwd: path.resolve(import.meta.dirname, "../.."),
+      env,
+      encoding: "utf8", timeout: 15_000,
+    });
+
+    const direct = launch(entry);
+    expect(direct.status).toBe(0);
+    expect(direct.stdout).toContain("Aeolus simulator is disabled");
+    const imported = launch("--input-type=module", "-e",
+      "import { pathToFileURL } from 'node:url'; await import(pathToFileURL(process.argv[1]).href)",
+      fs.realpathSync(entry));
+    expect(imported.status).toBe(0);
+    expect(imported.stdout).toBe("");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}, 40_000);
 
 describe("Simulator process", () => {
   // Never attach handlers to the test runner or signal the real process.
