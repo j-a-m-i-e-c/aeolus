@@ -44,6 +44,45 @@ function makeSandbox(results: string[] = [], collector?: CommandResultCollector)
 }
 
 describe("real isolated-vm automation boundary", () => {
+  realIt.each([
+    { secondId: null, failureKind: "invalid_params", error: "Invalid devices.actionAll() matched device list" },
+    { secondId: "light-3", failureKind: "unauthorized", error: "Device 'light-3' is outside this automation's scope" },
+  ])("refuses the entire bulk selection before dispatch for a $failureKind target", async ({ secondId, failureKind, error }) => {
+    const lights = ["light-1", "light-2", "light-3"].map(id => ({ ...devices[0]!, id }));
+    const execute = vi.fn<CommandService["execute"]>().mockResolvedValue({ success: true });
+    const collector = new CommandResultCollector();
+    const sandbox = new Sandbox({
+      commandService: { execute } as never,
+      deviceRegistry: { getAll: () => lights } as never,
+      scopeResolver: {
+        resolve: () => ({
+          kind: "scoped", tabId: "tab-1", deviceIds: new Set(["light-1", "light-2"]), collections: new Set(),
+        }),
+      },
+      collector,
+    });
+
+    const executionId = "bulk-selection";
+    collector.open(executionId);
+    const result = await collector.context.run(executionId, () => sandbox.execute(`
+      automation({ actions: [async () => {
+        const snapshot = devices.list();
+        if (snapshot.map(d => d.id).join(",") !== "light-1,light-2") throw new Error("incorrect inventory");
+        // Only the isolate's copy changes. The valid first target must stay untouched.
+        snapshot[1].id = ${JSON.stringify(secondId)};
+        const bulk = await devices.actionAll(() => true, "on");
+        if (bulk.error !== ${JSON.stringify(error)} || bulk.total !== 0 || bulk.results.length !== 0) {
+          throw new Error("expected a whole-call refusal");
+        }
+      }, () => { throw new Error("continued after a refused command"); }] });
+    `, { topic: "manual/test", deviceId: "", state: {}, timestamp: 1 }, "rule-bulk-scope"));
+
+    expect(result).toEqual({ success: true });
+    expect(execute).not.toHaveBeenCalled();
+    expect(lights.map(light => light.id)).toEqual(["light-1", "light-2", "light-3"]);
+    expect(collector.close(executionId)).toEqual([{ success: false, failureKind, error }]);
+  });
+
   realIt("hides Node globals and boots without optional db/events capabilities", async () => {
     const sandbox = makeSandbox();
     const result = await sandbox.execute(`
