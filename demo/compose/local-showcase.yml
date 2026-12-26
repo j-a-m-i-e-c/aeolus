@@ -87,6 +87,9 @@ services:
       MQTT_PASSWORD: ${MQTT_PASSWORD:-}
       AEOLUS_SIMULATOR_LOG_LEVEL: ${AEOLUS_SIMULATOR_LOG_LEVEL:-info}
     command: ["node", "dist/simulator/index.js"]
+    # This MQTT-only process must not report the host backend’s HTTP health.
+    healthcheck:
+      disable: true
     depends_on:
       - mosquitto
       - backend

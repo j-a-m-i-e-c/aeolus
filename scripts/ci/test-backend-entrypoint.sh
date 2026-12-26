@@ -10,6 +10,14 @@ check_startup() {
   "$@" node -e '
     const assert = require("node:assert/strict");
     const fs = require("node:fs");
+    // Exercise system trust as the final runtime user, including numeric UIDs.
+    const { X509Certificate } = require("node:crypto");
+    const bundle = fs.readFileSync("/etc/ssl/certs/ca-certificates.crt", "utf8");
+    const roots = bundle.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g);
+    assert.ok(roots && roots.length > 100, "missing Debian system roots");
+    const fingerprint = pem => new X509Certificate(pem).fingerprint256;
+    const system = new Set(require("node:tls").getCACertificates("system").map(fingerprint));
+    assert.ok(roots.every(pem => system.has(fingerprint(pem))), "incomplete Node system trust store");
     const [uid, gid] = process.argv.slice(1, 3).map(Number);
     assert.notEqual(uid, 0);
     assert.notEqual(gid, 0);
