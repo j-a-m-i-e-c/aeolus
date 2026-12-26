@@ -67,6 +67,8 @@ export class DeviceStateController<TState extends SimulatedState = SimulatedStat
       return;
     }
 
+    // The ACK may have been held until after the physical operation ended.
+    if (options?.isCurrent?.() === false) return;
     const shouldPublish = options?.publish !== false;
     const force = options?.forcePublish === true;
     const delayMs = this.clampDelay(options?.delayMs);
@@ -82,7 +84,7 @@ export class DeviceStateController<TState extends SimulatedState = SimulatedStat
       const timer = setTimeout(() => {
         this.timers.delete(timer);
         this.options.timerBudget?.release();
-        if (this.disposed) return;
+        if (this.disposed || options?.isCurrent?.() === false) return;
         this.applyAndMaybePublish(patch, shouldPublish, force);
       }, delayMs);
       (timer as { unref?: () => void }).unref?.();
@@ -215,7 +217,11 @@ export class DeviceStateController<TState extends SimulatedState = SimulatedStat
     const schedule = (): void => {
       // A zero-length step still yields to the event loop, so a transition never
       // blocks the runtime even when a scenario asks for no delay.
-      const timer = setTimeout(step, interval);
+      // Timers truncate fractional milliseconds. Round cumulative deadlines,
+      // so nine 466⅔ ms waits still deliver a 4200 ms pulse.
+      const elapsed = index * waitsPerStep + waitsElapsed;
+      const wait = Math.round((elapsed + 1) * interval) - Math.round(elapsed * interval);
+      const timer = setTimeout(step, wait);
       (timer as { unref?: () => void }).unref?.();
       running.timer = timer;
     };

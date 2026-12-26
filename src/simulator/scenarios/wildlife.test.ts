@@ -92,7 +92,7 @@ describe("wildlife simulator scenario", () => {
   });
 
   it("injects a predator that walks into frame as physical classifier telemetry", async () => {
-    const { fire, state, last } = setup();
+    const { fire, state, last } = setup(5000);
     await fire(WILDLIFE_STIMULUS.fox);
 
     // Detected at the edge of range, still closing. Asserted before any timer
@@ -104,7 +104,7 @@ describe("wildlife simulator scenario", () => {
     expect(Number(onEntry.distanceM)).toBeGreaterThan(20);
     expect(Number(onEntry.speedMps)).toBeGreaterThan(0);
 
-    vi.advanceTimersByTime(1500);
+    vi.advanceTimersByTime(2600);
 
     const settled = state(WILDLIFE_DEVICE_KEYS.detection);
     expect(settled.movement).toBe("browsing");
@@ -113,15 +113,17 @@ describe("wildlife simulator scenario", () => {
   });
 
   it("lets an undisturbed animal lose interest and wander off instead of vanishing", async () => {
-    const { fire, state } = setup();
+    const { fire, state } = setup(5000);
     await fire(WILDLIFE_STIMULUS.native);
-    vi.advanceTimersByTime(1500);
+    vi.advanceTimersByTime(2600);
     expect(state(WILDLIFE_DEVICE_KEYS.detection).movement).toBe("browsing");
     const browsingAt = Number(state(WILDLIFE_DEVICE_KEYS.detection).distanceM);
 
     // It leaves on its own after a pause, and the record of what it was stays
     // behind — nothing is deleted from the scene.
-    vi.advanceTimersByTime(4300);
+    vi.advanceTimersByTime(4199);
+    expect(state(WILDLIFE_DEVICE_KEYS.detection).movement).toBe("browsing");
+    vi.advanceTimersByTime(6201);
     const gone = state(WILDLIFE_DEVICE_KEYS.detection);
     expect(gone.movement).toBe("clear");
     expect(Number(gone.distanceM)).toBeGreaterThan(browsingAt);
@@ -130,7 +132,7 @@ describe("wildlife simulator scenario", () => {
   });
 
   it("acknowledges a deterrent command before the fan has reached speed", async () => {
-    const { state, sendDeterrent } = setup();
+    const { state, sendDeterrent } = setup(5000);
     const result = await sendDeterrent({ active: true, target: "Red Fox", pulseMs: 4200, rpm: 2400 });
 
     expect(result.accepted).toBe(true);
@@ -147,9 +149,9 @@ describe("wildlife simulator scenario", () => {
   });
 
   it("scares the predator off when the tachometer reaches speed, not when the command lands", async () => {
-    const { fire, state, sendDeterrent } = setup();
+    const { fire, state, sendDeterrent } = setup(5000);
     await fire(WILDLIFE_STIMULUS.fox);
-    vi.advanceTimersByTime(1500);
+    vi.advanceTimersByTime(2600);
     const browsingAt = Number(state(WILDLIFE_DEVICE_KEYS.detection).distanceM);
 
     await sendDeterrent({ active: true, target: "Red Fox", pulseMs: 4200, rpm: 2400 });
@@ -162,7 +164,10 @@ describe("wildlife simulator scenario", () => {
     const fled = state(WILDLIFE_DEVICE_KEYS.detection);
     expect(Number(state(WILDLIFE_DEVICE_KEYS.deterrent).measuredRpm)).toBeGreaterThanOrEqual(2000);
     expect(Number(fled.distanceM)).toBeGreaterThan(browsingAt);
-    expect(fled.movement).toBe("clear");
+    expect(fled.movement).toBe("fleeing");
+    // The earlier browsing timeout must not replace the faster escape.
+    vi.advanceTimersByTime(3800);
+    expect(state(WILDLIFE_DEVICE_KEYS.detection).movement).toBe("clear");
     expect(fled.species).toBe("red-fox");
   });
 
@@ -181,9 +186,9 @@ describe("wildlife simulator scenario", () => {
   });
 
   it("leaves a native animal alone when the deterrent fires", async () => {
-    const { fire, state, sendDeterrent } = setup();
+    const { fire, state, sendDeterrent } = setup(5000);
     await fire(WILDLIFE_STIMULUS.native);
-    vi.advanceTimersByTime(1500);
+    vi.advanceTimersByTime(2600);
     const browsingAt = Number(state(WILDLIFE_DEVICE_KEYS.detection).distanceM);
 
     await sendDeterrent({ active: true, target: "Red Fox", pulseMs: 4200, rpm: 2400 });
@@ -196,7 +201,7 @@ describe("wildlife simulator scenario", () => {
   });
 
   it("runs a bounded pulse and verifies the stop by the fan slowing down", async () => {
-    const { state, sendDeterrent } = setup();
+    const { state, sendDeterrent } = setup(5000);
     await sendDeterrent({ active: true, target: "Red Fox", pulseMs: 4200, rpm: 2400 });
     vi.advanceTimersByTime(1500);
     expect(state(WILDLIFE_DEVICE_KEYS.deterrent).measuredRpm).toBe(2400);
@@ -209,6 +214,26 @@ describe("wildlife simulator scenario", () => {
     expect(stopped.measuredRpm).toBe(0);
   });
 
+  it.each(["restart", "replace"])("keeps a new deterrent pulse running through the old deadline after %s", async (action) => {
+    const { sendDeterrent, state } = setup(5000);
+    const fan = () => state(WILDLIFE_DEVICE_KEYS.deterrent);
+    await sendDeterrent({ active: true, pulseMs: 4200 });
+    vi.advanceTimersByTime(1300);
+    if (action === "restart") {
+      await sendDeterrent({ active: false });
+      vi.advanceTimersByTime(1000);
+      expect(fan()).toMatchObject({ active: false, measuredRpm: 0 });
+    }
+    await sendDeterrent({ active: true, target: "feral-cat", pulseMs: 4200, rpm: 2300 });
+    vi.advanceTimersByTime(4199);
+    expect(fan()).toMatchObject({ active: true, target: "feral-cat", measuredRpm: 2300 });
+    vi.advanceTimersByTime(1);
+    expect(fan()).toMatchObject({ active: false, commandRpm: 0, measuredRpm: 2300 });
+    vi.advanceTimersByTime(900);
+    expect(fan().measuredRpm).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("rejects a deterrent command without a boolean active flag", async () => {
     const { state, sendDeterrent } = setup();
     const result = await sendDeterrent({ target: "Red Fox" });
@@ -217,9 +242,13 @@ describe("wildlife simulator scenario", () => {
   });
 
   it("cancels animal movement and fan spin-up on reset", async () => {
-    const { fire, state } = setup();
+    const { fire, state, sendDeterrent } = setup(5000);
     await fire(WILDLIFE_STIMULUS.fox);
+    await sendDeterrent({ active: true });
+    vi.advanceTimersByTime(300);
+    expect(state(WILDLIFE_DEVICE_KEYS.deterrent).measuredRpm).toBeGreaterThan(0);
     await fire(WILDLIFE_STIMULUS.reset);
+    expect(vi.getTimerCount()).toBe(0);
 
     const afterReset = state(WILDLIFE_DEVICE_KEYS.detection);
     expect(afterReset.movement).toBe("clear");
@@ -233,7 +262,7 @@ describe("wildlife simulator scenario", () => {
   });
 
   it("does not count a second sighting during the same nest visit or delay departure", async () => {
-    const { state, fire } = setup();
+    const { state, fire } = setup(1000);
     const nest = () => state(WILDLIFE_DEVICE_KEYS.nest);
     const visits = Number(nest().visitsToday);
     await fire(WILDLIFE_STIMULUS.nestVisit);
@@ -244,6 +273,36 @@ describe("wildlife simulator scenario", () => {
     vi.advanceTimersByTime(1200);
     expect(nest()).toMatchObject({ adultPresent: false, visitsToday: visits + 1 });
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cancels only the old nest departure on a partial reset", async () => {
+    const { fire, state, sendDeterrent } = setup(1000);
+    const nest = () => state(WILDLIFE_DEVICE_KEYS.nest);
+    await sendDeterrent({ active: true, pulseMs: 4200 });
+    await fire(WILDLIFE_STIMULUS.nestVisit);
+    vi.advanceTimersByTime(1000);
+    await fire(WILDLIFE_STIMULUS.nestReset);
+    expect(nest().adultPresent).toBe(false);
+    await fire(WILDLIFE_STIMULUS.nestVisit);
+    vi.advanceTimersByTime(1400);
+    expect(nest().adultPresent).toBe(true);
+    vi.advanceTimersByTime(1000);
+    expect(nest().adultPresent).toBe(false);
+    expect(state(WILDLIFE_DEVICE_KEYS.deterrent).active).toBe(true);
+    vi.advanceTimersByTime(800);
+    expect(state(WILDLIFE_DEVICE_KEYS.deterrent).active).toBe(false);
+  });
+
+  it("keeps a heat alert at its measured temperature when an adult visits", async () => {
+    const { fire, state } = setup(1000);
+    await fire(WILDLIFE_STIMULUS.heatWave);
+    vi.advanceTimersByTime(2600);
+    const before = state(WILDLIFE_DEVICE_KEYS.nest);
+    expect(before).toMatchObject({ temp: 38.4, thermalState: "high", heatLoad: true });
+    await fire(WILDLIFE_STIMULUS.nestVisit);
+    expect(state(WILDLIFE_DEVICE_KEYS.nest)).toMatchObject({
+      temp: before.temp, thermalState: "high", heatLoad: true, adultPresent: true,
+    });
   });
 
   it("keeps the den stable when a fan test is stopped before it moves air", async () => {

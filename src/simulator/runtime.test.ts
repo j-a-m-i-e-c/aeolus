@@ -6,12 +6,12 @@ import { loadSimulatorConfig } from "./config.js";
 import { main } from "./index.js";
 import { createSimulatorLogger } from "./logger.js";
 import { SimulatorRuntime } from "./runtime.js";
-import { AGRICULTURE_COMMAND_TOPICS as farm } from "./scenarios/agriculture.js";
+import { AGRICULTURE_COMMAND_TOPICS as farm, AGRICULTURE_STATE_TOPICS as farmState, AGRICULTURE_STIMULUS as farmEvents } from "./scenarios/agriculture.js";
 import { ESCAPE_ROOM_COMMAND_TOPICS as room, ESCAPE_ROOM_DEVICE_KEYS as roomKeys } from "./scenarios/escape-room.js";
 import { RESEARCH_VESSEL_COMMAND_TOPICS as vessel } from "./scenarios/research-vessel.js";
-import { STAGE_SHOW_COMMAND_TOPICS as stage, STAGE_SHOW_DEVICE_KEYS as stageKeys } from "./scenarios/stage-show.js";
+import { STAGE_SHOW_COMMAND_TOPICS as stage, STAGE_SHOW_DEVICE_KEYS as stageKeys, STAGE_SHOW_STIMULUS as stageEvents } from "./scenarios/stage-show.js";
 import { UNDERGROUND_MINING_COMMAND_TOPICS as mine } from "./scenarios/underground-mining.js";
-import { WILDLIFE_COMMAND_TOPICS as wildlife, WILDLIFE_DEVICE_KEYS as wildlifeKeys } from "./scenarios/wildlife.js";
+import { WILDLIFE_COMMAND_TOPICS as wildlife, WILDLIFE_DEVICE_KEYS as wildlifeKeys, WILDLIFE_STIMULUS as wildlifeEvents } from "./scenarios/wildlife.js";
 import { BUNKER_COMMAND_TOPICS as bunker, BUNKER_DEVICE_KEYS as bunkerKeys } from "./scenarios/off-grid-bunker.js";
 import { PUMP_COMMAND_TOPIC, STATE_TOPICS, STIMULUS } from "./scenarios/reference-water.js";
 
@@ -43,6 +43,13 @@ class BrokerConnection extends EventEmitter {
   async dispatch(topic: string, params: Record<string, unknown>) {
     this.emit("message", topic, Buffer.from(JSON.stringify(params)));
     await vi.advanceTimersByTimeAsync(0);
+  }
+
+  async stimulus(name: string) {
+    await this.dispatch(`aeolus/events/test/${name}`, {
+      schema: AUTOMATION_EVENT_SCHEMA, name, payload: {},
+      meta: { eventId: name, timestamp: 1, source: { kind: "automation" }, traceId: name, depth: 0 },
+    });
   }
 
   async pump(id: string) {
@@ -138,6 +145,116 @@ describe("SimulatorRuntime", () => {
       expect(connections[0].subscriptions).toEqual([]);
       expect(vi.getTimerCount()).toBe(0);
     } finally { await runtime.stop(); }
+  });
+
+  it("keeps an exhausted stage pulse off while a fade owns the last timer", async () => {
+    const { runtime, connections } = setup("stage-show", { AEOLUS_SIMULATOR_MAX_PENDING_TIMERS: "1" });
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      const dmx = runtime.getRegistry().getController(stageKeys.dmx)!;
+      const fx = runtime.getRegistry().getController(stageKeys.fx)!;
+      await wire.dispatch(stage.dmx, { scene: "gold", transitionMs: 1000 });
+      await wire.dispatch(stage.fx, { active: true, effect: "rain", pulseMs: 800 });
+      expect(fx.read()).toMatchObject({ active: false, effect: "none", lastEffect: "rain" });
+      expect(dmx.read().transitioning).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      await wire.dispatch(stage.fx, { active: true, effect: "rain", pulseMs: 800 });
+      expect(fx.read().active).toBe(true);
+      await vi.advanceTimersByTimeAsync(800);
+      expect(fx.read().active).toBe(false);
+    } finally { await runtime.stop(); }
+  });
+
+  it("does not restart a finished effect when its acknowledgement was delayed", async () => {
+    const { runtime, connections } = setup("stage-show");
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      const fx = runtime.getRegistry().getController(stageKeys.fx)!;
+      runtime.getFaults().arm(stageKeys.fx, { ackDelayMs: 1200 });
+      await wire.dispatch(stage.fx, {
+        active: true, effect: "strobe", pulseMs: 800, correlationId: "fx", responseTopic: "aeolus/acks/stage",
+      });
+      expect(fx.read().active).toBe(true);
+      await vi.advanceTimersByTimeAsync(800);
+      expect(fx.read().active).toBe(false);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(wire.messages.at(-1)).toMatchObject({ topic: "aeolus/acks/stage", body: { success: true } });
+      expect(fx.read().active).toBe(false);
+    } finally { await runtime.stop(); }
+  });
+
+  it.each([
+    ["stage-show", stage.fx, { active: true, effect: "strobe" }, stageEvents.trip, { active: true, effect: "rain" }],
+    ["stage-show", stage.fx, { active: false }, stageEvents.trip, { active: true, effect: "rain" }],
+    ["stage-show", stage.dmx, { scene: "gold" }, stageEvents.reset, { scene: "red" }],
+    ["wildlife", wildlife.deterrent, { active: true }, wildlifeEvents.reset, { active: true, target: "fox" }],
+  ] as const)("discards a delayed mismatch on %s %s for %j after %s", async (scenario, topic, params, reset, mismatch) => {
+    const { runtime, connections } = setup(scenario);
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      const device = runtime.getRegistry().getByCommandTopic(topic)!;
+      runtime.getFaults().arm(device.definition.key, { stateDelayMs: 600, mismatchNextState: mismatch });
+      await wire.dispatch(topic, params);
+      await vi.advanceTimersByTimeAsync(400);
+      await wire.stimulus(reset);
+      const restored = device.controller.read();
+      wire.messages.length = 0;
+      await vi.advanceTimersByTimeAsync(200);
+      expect(device.controller.read()).toEqual(restored);
+      expect(wire.messages.filter(m => m.topic === device.definition.stateTopic)).toEqual([]);
+    } finally { await runtime.stop(); }
+  });
+
+  it("keeps a safety trip in force when an earlier FX acknowledgement releases a mismatched report", async () => {
+    const { runtime, connections } = setup("stage-show");
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      const fx = runtime.getRegistry().getController(stageKeys.fx)!;
+      runtime.getFaults().arm(stageKeys.fx, { ackDelayMs: 1500, mismatchNextState: { active: true, effect: "rain" } });
+      await wire.dispatch(stage.fx, {
+        active: true, effect: "strobe", pulseMs: 6000, correlationId: "first", responseTopic: "aeolus/acks/stage",
+      });
+      await vi.advanceTimersByTimeAsync(400);
+      expect(fx.read().active).toBe(true);
+      await wire.stimulus(stageEvents.trip);
+      expect(fx.read().active).toBe(false);
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(wire.messages.at(-1)).toMatchObject({ topic: "aeolus/acks/stage", body: { success: true } });
+      expect(fx.read()).toMatchObject({ active: false, effect: "none" });
+    } finally { await runtime.stop(); }
+  });
+
+  it("isolates a replacement effect and duplicate delivery under a shared four-timer limit", async () => {
+    const { runtime, connections } = setup("stage-show,wildlife", {
+      AEOLUS_SIMULATOR_MAX_PENDING_TIMERS: "4", AEOLUS_SIMULATOR_MAX_DELAY_MS: "127",
+    });
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      const fx = runtime.getRegistry().getController(stageKeys.fx)!;
+      const fan = runtime.getRegistry().getController(wildlifeKeys.deterrent)!;
+      const first = {
+        active: true, effect: "rain", pulseMs: 1800, correlationId: "first", responseTopic: "aeolus/acks/stage",
+      };
+      await wire.dispatch(stage.fx, first);
+      await wire.dispatch(stage.dmx, { scene: "gold", transitionMs: 2401 });
+      await wire.dispatch(wildlife.deterrent, { active: true, pulseMs: 3200 });
+      await vi.advanceTimersByTimeAsync(400);
+      await wire.dispatch(stage.fx, { ...first, effect: "strobe", pulseMs: 2300, correlationId: "second" });
+      await wire.dispatch(stage.fx, first);
+      await vi.advanceTimersByTimeAsync(2299);
+      expect(fx.read()).toMatchObject({ active: true, effect: "strobe", hitsToday: 8 });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fx.read()).toMatchObject({ active: false, effect: "none" });
+      expect(fan.read().active).toBe(true);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(fan.read().active).toBe(false);
+    } finally { await runtime.stop(); }
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("rebuilds lost cue and effects readings on the next stage commands", async () => {
@@ -331,6 +448,230 @@ describe("SimulatorRuntime", () => {
       vi.advanceTimersByTime(50);
       expect(wire.messages.at(-1)).toMatchObject({ topic: STATE_TOPICS.flow, body: { litresPerMinute: 120 } });
       expect(vi.getTimerCount()).toBe(0);
+    } finally { await runtime.stop(); }
+  });
+
+  it.each([
+    ["ackDelayMs", "cutoff"],
+    ["stateDelayMs", "cutoff"],
+    ["ackDelayMs", farmEvents.boundaryBreach],
+    ["stateDelayMs", farmEvents.moveHerd],
+    ["ackDelayMs", farmEvents.livestockReset],
+  ] as const)("ignores a late recall report with %s after %s", async (delay, end) => {
+    const { runtime, connections } = setup("agriculture");
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      const recall = runtime.getRegistry().getByCommandTopic(farm.recall)!;
+      const delayMs = end === "cutoff" ? 4000 : 1000;
+      runtime.getFaults().arm(recall.definition.key, {
+        [delay]: delayMs,
+        ...(delay === "stateDelayMs" ? { mismatchNextState: { active: true, stale: true } } : {}),
+      });
+      wire.messages.length = 0;
+      await wire.dispatch(farm.recall, { active: true, correlationId: "r", responseTopic: "aeolus/acks/recall" });
+      await vi.advanceTimersByTimeAsync(500);
+      if (end !== "cutoff") await wire.stimulus(end);
+      await vi.advanceTimersByTimeAsync(delayMs - 500);
+      expect(wire.messages.filter(m => m.topic === "aeolus/acks/recall")).toMatchObject([
+        { body: { correlationId: "r", success: true } },
+      ]);
+      expect(recall.controller.read()).toEqual({ active: false });
+      for (const report of wire.messages.filter(m => m.topic === farmState.recall)) {
+        expect(report.body).toEqual({ active: false });
+      }
+    } finally { await runtime.stop(); }
+  });
+
+  it("reconnects with the actual water balance after two valve fills and a pump batch while offline", async () => {
+    const { runtime, connections } = setup("agriculture", { AEOLUS_SIMULATOR_BASE_RETRY_DELAY_MS: "3000" });
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      await wire.dispatch(farm.houseFill, { on: true });
+      await wire.dispatch(farm.shedFill, { on: true });
+      await wire.dispatch(farm.pump, { on: true, litres: 500 });
+      wire.emit("close");
+      wire.messages.length = 0;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(wire.messages).toEqual([]);
+      const readings = Object.fromEntries(connections[1].messages.map(m => [m.topic, m.body]));
+      expect(readings).toMatchObject({
+        [farmState.house]: { litres: 3000 },
+        [farmState.shed]: { litres: 6400 },
+        [farmState.dam]: { litres: 48700 },
+        [farmState.header]: { litres: 2670 },
+        [farmState.flow]: { totalLitres: 18920, batchActive: false },
+        [farmState.houseFill]: { on: false },
+        [farmState.shedFill]: { on: false },
+        [farmState.pump]: { on: false, running: false },
+      });
+    } finally { await runtime.stop(); }
+  });
+
+  it("does not leave the pump or its load running on a second start into a full header", async () => {
+    const { runtime, connections } = setup("agriculture");
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      const pump = runtime.getRegistry().getByCommandTopic(farm.pump)!.controller;
+      await wire.dispatch(farm.pump, { on: true, litres: 3000 });
+      await vi.advanceTimersByTimeAsync(3400);
+      expect(pump.read()).toMatchObject({ on: true, running: true });
+      await wire.dispatch(farm.pump, {
+        on: true, correlationId: "second", responseTopic: "aeolus/acks/farm",
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      const readings = Object.fromEntries(wire.messages.map(m => [m.topic, m.body]));
+      expect(readings).toMatchObject({
+        "aeolus/acks/farm": { success: true, correlationId: "second" },
+        [farmState.header]: { litres: 5000 },
+        [farmState.dam]: { litres: 47450 },
+        [farmState.flow]: { totalLitres: 20170, batchActive: false, litresPerMinute: 0 },
+        [farmState.pump]: { on: false, running: false },
+        [farmState.battery]: { pumpKw: 0, loadKw: 0.72 },
+      });
+    } finally { await runtime.stop(); }
+  });
+
+  it("keeps a stopped pump off on reconnect when the full-header response was suppressed", async () => {
+    const { runtime, connections } = setup("agriculture", { AEOLUS_SIMULATOR_BASE_RETRY_DELAY_MS: "1000" });
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      const pump = runtime.getRegistry().getByCommandTopic(farm.pump)!;
+      await wire.dispatch(farm.pump, { on: true, litres: 3000 });
+      // The last delivery has occurred but the automatic cutoff is still pending.
+      await vi.advanceTimersByTimeAsync(3400);
+      expect(pump.controller.read().running).toBe(true);
+      wire.messages.length = 0;
+      runtime.getFaults().arm(pump.definition.key, { suppressNextState: true });
+      await wire.dispatch(farm.pump, { on: true, correlationId: "again", responseTopic: "aeolus/acks/farm" });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(wire.messages.find(m => m.topic === "aeolus/acks/farm")?.body).toMatchObject({ success: true });
+      expect(wire.messages.some(m => m.topic === farmState.pump)).toBe(false);
+      wire.emit("close");
+      await vi.advanceTimersByTimeAsync(1000);
+      const readings = Object.fromEntries(connections[1].messages.map(m => [m.topic, m.body]));
+      expect(readings).toMatchObject({
+        [farmState.pump]: { on: false, running: false },
+        [farmState.flow]: { batchActive: false },
+        [farmState.battery]: { pumpKw: 0 },
+      });
+    } finally { await runtime.stop(); }
+  });
+
+  it.each(["ackDelayMs", "stateDelayMs"])("invalidates normal and mismatched reports after a water reset with %s", async (delay) => {
+    const { runtime, connections } = setup("agriculture,stage-show,wildlife");
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      const topics = [farm.houseFill, farm.shedFill, farm.pump];
+      for (const topic of topics) {
+        const device = runtime.getRegistry().getByCommandTopic(topic)!;
+        runtime.getFaults().arm(device.definition.key, {
+          [delay]: 600,
+          ...(topic === farm.pump ? { mismatchNextState: { on: true, running: false } } : {}),
+        });
+        await wire.dispatch(topic, { on: true, correlationId: topic, responseTopic: "aeolus/acks/farm" });
+      }
+      await wire.dispatch(stage.fx, { active: true, effect: "rain", pulseMs: 2600 });
+      await wire.dispatch(wildlife.deterrent, { active: true, pulseMs: 3200 });
+      await vi.advanceTimersByTimeAsync(400);
+      await wire.stimulus(farmEvents.waterReset);
+      // The old reports would arrive before the original cutoff for every device.
+      await vi.advanceTimersByTimeAsync(200);
+      for (const topic of topics) {
+        expect(runtime.getRegistry().getByCommandTopic(topic)!.controller.read().on).toBe(false);
+      }
+      expect(wire.messages.filter(m => m.topic === "aeolus/acks/farm")).toHaveLength(3);
+      expect(runtime.getRegistry().getController(stageKeys.fx)!.read().active).toBe(true);
+      expect(runtime.getRegistry().getController(wildlifeKeys.deterrent)!.read().active).toBe(true);
+    } finally { await runtime.stop(); }
+  });
+
+  it("publishes a current pump mismatch once and retains the delay for the next real report", async () => {
+    const { runtime, connections } = setup("agriculture");
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      const pump = runtime.getRegistry().getByCommandTopic(farm.pump)!;
+      const reports = () => wire.messages.filter(m => m.topic === farmState.pump).map(m => m.body);
+      wire.messages.length = 0;
+      runtime.getFaults().arm(pump.definition.key, { mismatchNextState: { on: true, running: false }, stateDelayMs: 100 });
+      await wire.dispatch(farm.pump, { on: true });
+      await vi.advanceTimersByTimeAsync(99);
+      expect(reports()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reports()).toEqual([{ on: true, running: false }]);
+      await wire.dispatch(farm.pump, { on: true });
+      await vi.advanceTimersByTimeAsync(99);
+      expect(reports()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reports()).toEqual([{ on: true, running: false }, { on: true, running: true }]);
+    } finally { await runtime.stop(); }
+  });
+
+  it("sends the valve ACK before the delayed ON and still closes at 1200 ms", async () => {
+    const { runtime, connections } = setup("agriculture");
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      wire.messages.length = 0;
+      const valve = runtime.getRegistry().getByCommandTopic(farm.houseFill)!;
+      runtime.getFaults().arm(valve.definition.key, { ackDelayMs: 200, stateDelayMs: 300 });
+      await wire.dispatch(farm.houseFill, { on: true, correlationId: "valve", responseTopic: "aeolus/acks/valve" });
+      expect(wire.messages).toEqual([]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(wire.messages).toMatchObject([{ topic: "aeolus/acks/valve", body: { success: true } }]);
+      await vi.advanceTimersByTimeAsync(299);
+      expect(valve.controller.read().on).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(wire.messages.at(-1)).toMatchObject({ topic: farmState.houseFill, body: { on: true } });
+      await vi.advanceTimersByTimeAsync(700);
+      expect(wire.messages.at(-1)).toMatchObject({ topic: farmState.houseFill, body: { on: false } });
+    } finally { await runtime.stop(); }
+  });
+
+  it("suppresses a valve ON report independently of the physical delivery", async () => {
+    const { runtime, connections } = setup("agriculture");
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      wire.messages.length = 0;
+      const valve = runtime.getRegistry().getByCommandTopic(farm.shedFill)!;
+      runtime.getFaults().arm(valve.definition.key, { suppressNextState: true });
+      await wire.dispatch(farm.shedFill, { on: true, correlationId: "valve", responseTopic: "aeolus/acks/valve" });
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(wire.messages[0]).toMatchObject({ topic: "aeolus/acks/valve", body: { success: true } });
+      expect(wire.messages.some(m => m.topic === farmState.shedFill)).toBe(false);
+      expect(wire.messages.find(m => m.topic === farmState.shed)).toMatchObject({ body: { litres: 6400 } });
+    } finally { await runtime.stop(); }
+  });
+
+  it.each(["ackDelayMs", "stateDelayMs"])("ignores stale ON reports after the physical cutoff with %s", async (delay) => {
+    const { runtime, connections } = setup("agriculture");
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      const pump = runtime.getRegistry().getByCommandTopic(farm.pump)!;
+      const valve = runtime.getRegistry().getByCommandTopic(farm.houseFill)!;
+      runtime.getFaults().arm(pump.definition.key, { [delay]: 3000 });
+      runtime.getFaults().arm(valve.definition.key, { [delay]: 3000 });
+      await wire.dispatch(farm.pump, { on: true, litres: 500, correlationId: "p", responseTopic: "aeolus/acks/p" });
+      await wire.dispatch(farm.houseFill, { on: true, correlationId: "v", responseTopic: "aeolus/acks/v" });
+      await vi.advanceTimersByTimeAsync(3000);
+      const readings = Object.fromEntries(wire.messages.map(m => [m.topic, m.body]));
+      expect(readings).toMatchObject({
+        "aeolus/acks/p": { success: true, correlationId: "p" },
+        "aeolus/acks/v": { success: true, correlationId: "v" },
+        [farmState.house]: { litres: 3000 },
+        [farmState.header]: { litres: 3310 },
+        [farmState.flow]: { totalLitres: 18920, batchActive: false, litresPerMinute: 0 },
+        [farmState.pump]: { on: false, running: false },
+        [farmState.houseFill]: { on: false },
+        [farmState.battery]: { pumpKw: 0, loadKw: 0.72 },
+      });
     } finally { await runtime.stop(); }
   });
 

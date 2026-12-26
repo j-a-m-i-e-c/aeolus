@@ -17,7 +17,7 @@ import type { SimulatorDeviceRegistry } from "./device-registry.js";
 import type { SimulatorPublishOptions } from "./mqtt-client.js";
 import type { FaultController, ConsumedFault } from "./fault-controller.js";
 import type { TimerBudget } from "./timer-budget.js";
-import type { SimulatedCommandOutcome, SimulatedInboundCommand } from "./types.js";
+import type { SimulatedCommandOutcome, SimulatedInboundCommand, SimulatedStateController } from "./types.js";
 
 /** Publish sink for acknowledgement messages (wired to the MQTT client). */
 export type AckPublishFn = (topic: string, payload: string, options: SimulatorPublishOptions) => void;
@@ -269,33 +269,31 @@ export class SimulatorCommandRouter {
   }
 
   private applyResultingState(
-    controller: { update: (patch: Record<string, unknown>, options?: { publish?: boolean; delayMs?: number }) => void },
+    controller: Pick<SimulatedStateController, "update">,
     outcome: Extract<SimulatedCommandOutcome, { accepted: true }>,
     fault: ConsumedFault,
   ): void {
-    // Suppress the resulting state so an observed-tier command times out.
+    const state = outcome.state;
     if (fault.suppressNextState) {
+      // A guarded operation has already changed the physical model (e.g. flow
+      // and power). Suppress the wire report but keep reconnects consistent.
+      if (state?.patch && state.isCurrent) {
+        controller.update(state.patch, { publish: false, isCurrent: state.isCurrent });
+      }
       this.deps.logger.debug("Resulting state suppressed by fault (drops to observation timeout)");
       return;
     }
 
-    // Publish a deliberately wrong state so an observed-tier command mismatches.
-    if (fault.mismatchNextState) {
-      controller.update(fault.mismatchNextState, {
-        ...(fault.stateDelayMs !== undefined ? { delayMs: fault.stateDelayMs } : {}),
-      });
-      return;
-    }
-
-    const state = outcome.state;
-    if (!state || !state.patch) return;
-    if (state.publish === false) {
-      controller.update(state.patch, { publish: false });
-      return;
-    }
-    const delayMs = fault.stateDelayMs ?? state.delayMs;
-    controller.update(state.patch, {
-      ...(delayMs !== undefined ? { delayMs } : {}),
+    // A mismatched report replaces the payload, but still belongs to the
+    // operation that produced it. A reset or cutoff invalidates both kinds.
+    const patch = fault.mismatchNextState ?? state?.patch;
+    if (!patch) return;
+    const silent = !fault.mismatchNextState && state?.publish === false;
+    const delayMs = fault.stateDelayMs ?? (fault.mismatchNextState ? undefined : state?.delayMs);
+    controller.update(patch, {
+      ...(silent ? { publish: false } : {}),
+      ...(!silent && delayMs !== undefined ? { delayMs } : {}),
+      ...(state?.isCurrent ? { isCurrent: state.isCurrent } : {}),
     });
   }
 

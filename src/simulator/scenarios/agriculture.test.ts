@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Logger } from "pino";
+import { SimulatorCommandRouter } from "../command-router.js";
 import { SimulatorDeviceRegistry } from "../device-registry.js";
 import { FaultController } from "../fault-controller.js";
 import type { ScenarioStimulusContext, SimulatedInboundCommand } from "../types.js";
@@ -16,12 +17,12 @@ function logger(): Logger {
   return { info: noop, warn: noop, error: noop, debug: noop } as unknown as Logger;
 }
 
-function setup() {
+function setup(maxDelayMs = 0) {
   const published: Array<{ topic: string; payload: string }> = [];
   const registry = new SimulatorDeviceRegistry({
     publish: (topic, payload) => published.push({ topic, payload }),
     logger: logger(),
-    maxDelayMs: 0,
+    maxDelayMs,
   });
   const faults = new FaultController({ maxDelayMs: 0, logger: logger() });
   const scenario = createAgricultureScenario();
@@ -54,7 +55,9 @@ function setup() {
     receivedAt: 1,
   });
 
-  return { registry, scenario, fire, last, command, published };
+  const router = new SimulatorCommandRouter({ registry, faults, logger: logger(), maxDelayMs, publish: () => undefined });
+  const dispatch = (topic: string, params: Record<string, unknown>) => router.handleCommand(topic, Buffer.from(JSON.stringify(params)));
+  return { registry, scenario, fire, last, command, dispatch, published };
 }
 
 describe("agriculture simulator scenario", () => {
@@ -147,8 +150,9 @@ describe("agriculture simulator scenario", () => {
     expect(last(AGRICULTURE_STATE_TOPICS.flow)).toMatchObject({
       batchActive: false, batchTargetLitres: 0, batchTransferredLitres: 0,
     });
-    await send(true);
+    expect(await send(true)).toMatchObject({ accepted: true, state: { patch: { on: false, running: false } } });
     vi.advanceTimersByTime(5000);
+    expect(registry.getController(keys.battery)!.read().pumpKw).toBe(0);
     expect(registry.getController(keys.header)!.read()).toEqual(initialHeader);
     expect(registry.getController(keys.flow)!.read()).toMatchObject({
       batchActive: false, litresPerMinute: 0, totalLitres: 18420, batchTransferredLitres: 0,
@@ -172,14 +176,93 @@ describe("agriculture simulator scenario", () => {
     });
   });
 
-  it("uses each zone's default fill level and cannot fill from an empty header", async () => {
+  it("keeps totalizer and measured tank volumes equal for uneven batch steps", async () => {
     const { registry, command, last } = setup();
+    const pump = registry.get(AGRICULTURE_DEVICE_KEYS.pump)!.model;
+    await pump.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.pump, { on: true, litres: 501 }));
+    for (const interval of [320, 420, 420, 420]) {
+      vi.advanceTimersByTime(interval);
+      const delivered = Number(last(AGRICULTURE_STATE_TOPICS.flow)!.batchTransferredLitres);
+      expect(last(AGRICULTURE_STATE_TOPICS.flow)).toMatchObject({ totalLitres: 18420 + delivered });
+      expect(last(AGRICULTURE_STATE_TOPICS.dam)).toMatchObject({ litres: 49200 - delivered });
+      expect(last(AGRICULTURE_STATE_TOPICS.header)).toMatchObject({ litres: 3250 + delivered });
+    }
+    expect(last(AGRICULTURE_STATE_TOPICS.flow)).toMatchObject({ batchTransferredLitres: 501 });
+  });
+
+  it("applies the shared reserve at delivery even if a valve opens before the header drops", async () => {
+    const { registry, command, fire } = setup(5000);
+    const keys = AGRICULTURE_DEVICE_KEYS;
+    const read = (key: string) => registry.getController(key)!.read();
+    await registry.get(keys.houseFill)!.model.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.houseFill, { on: true }));
+    await registry.get(keys.shedFill)!.model.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.shedFill, { on: true }));
+    vi.advanceTimersByTime(500);
+    await fire(AGRICULTURE_STIMULUS.headerLow);
+    vi.advanceTimersByTime(399);
+    expect(read(keys.header).litres).toBe(1250);
+    expect(read(keys.house).litres).toBe(2560);
+    vi.advanceTimersByTime(1);
+    expect(read(keys.header).litres).toBe(1000);
+    expect(read(keys.house).litres).toBe(2810);
+    expect(read(keys.shed).litres).toBe(5760);
+    vi.advanceTimersByTime(300);
+    expect(read(keys.houseFill).on).toBe(false);
+    expect(read(keys.shedFill).on).toBe(false);
+  });
+
+  it("supersedes a valve's previous delivery and close when its target changes", async () => {
+    const { registry, dispatch } = setup(5000);
+    const keys = AGRICULTURE_DEVICE_KEYS;
+    const valve = registry.get(keys.houseFill)!;
+    const fill = (targetPct: number) => dispatch(AGRICULTURE_COMMAND_TOPICS.houseFill, { on: true, targetPct });
+    const tank = registry.getController(keys.house)!;
+    await fill(100);
+    vi.advanceTimersByTime(500);
+    await fill(75);
+    vi.advanceTimersByTime(899);
+    expect(valve.controller.read().on).toBe(true);
+    expect(tank.read().litres).toBe(2560);
+    vi.advanceTimersByTime(1);
+    expect(tank.read().litres).toBe(3000);
+    vi.advanceTimersByTime(300);
+    expect(valve.controller.read().on).toBe(false);
+    expect(registry.getController(keys.header)!.read().litres).toBe(2810);
+  });
+
+  it("cancels both pending fills and the pump on water reset without closing the next valve early", async () => {
+    const { registry, dispatch, fire } = setup(5000);
+    const keys = AGRICULTURE_DEVICE_KEYS;
+    const read = (key: string) => registry.getController(key)!.read();
+    const fill = (targetPct: number) => dispatch(AGRICULTURE_COMMAND_TOPICS.houseFill, { on: true, targetPct });
+    await fill(95);
+    await dispatch(AGRICULTURE_COMMAND_TOPICS.shedFill, { on: true });
+    await dispatch(AGRICULTURE_COMMAND_TOPICS.pump, { on: true });
+    vi.advanceTimersByTime(500);
+    await fire(AGRICULTURE_STIMULUS.waterReset);
+    await fill(75);
+    vi.advanceTimersByTime(750);
+    expect(read(keys.houseFill).on).toBe(true);
+    expect(read(keys.house).litres).toBe(2560);
+    expect(read(keys.header).litres).toBe(3250);
+    vi.advanceTimersByTime(5000);
+    expect(read(keys.house).litres).toBe(3000);
+    expect(read(keys.shed).litres).toBe(5760);
+    expect(read(keys.header).litres).toBe(2810);
+    expect(read(keys.flow)).toMatchObject({ totalLitres: 18420, batchActive: false });
+    expect(read(keys.pump)).toMatchObject({ on: false, running: false });
+    expect(read(keys.houseFill).on).toBe(false);
+  });
+
+  it("uses each zone's default fill level and cannot fill from an empty header", async () => {
+    const { registry, command, last } = setup(5000);
     const keys = AGRICULTURE_DEVICE_KEYS;
     const fill = (zone: "houseFill" | "shedFill") => registry.get(keys[zone])!.model.onCommand!(
       command(AGRICULTURE_COMMAND_TOPICS[zone], { on: true }),
     );
     await fill("houseFill");
+    vi.advanceTimersByTime(1200);
     await fill("shedFill");
+    vi.advanceTimersByTime(1200);
     expect(last(AGRICULTURE_STATE_TOPICS.house)).toMatchObject({ value: 75, litres: 3000 });
     expect(last(AGRICULTURE_STATE_TOPICS.shed)).toMatchObject({ value: 80, litres: 6400 });
     expect(last(AGRICULTURE_STATE_TOPICS.header)).toMatchObject({ litres: 2170 });
@@ -187,37 +270,138 @@ describe("agriculture simulator scenario", () => {
     registry.getController(keys.header)!.update({ value: 0, litres: 0 });
     registry.getController(keys.house)!.update({ value: 0, litres: 0 });
     await fill("houseFill");
+    vi.advanceTimersByTime(1200);
     expect(registry.getController(keys.house)!.read()).toMatchObject({ value: 0, litres: 0 });
     expect(registry.getController(keys.header)!.read()).toMatchObject({ value: 0, litres: 0 });
   });
 
   it("retains the header reserve even if a downstream fill is requested again", async () => {
-    const { registry, command, last } = setup();
+    const { registry, command, last } = setup(5000);
     const fill = registry.get(AGRICULTURE_DEVICE_KEYS.shedFill)!.model;
     const fillToFull = () => fill.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.shedFill, { on: true, targetPct: 100 }));
     const house = registry.get(AGRICULTURE_DEVICE_KEYS.houseFill)!.model;
     await house.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.houseFill, { on: true, targetPct: 100 }));
+    vi.advanceTimersByTime(1200);
     await fillToFull();
+    vi.advanceTimersByTime(1200);
     await fillToFull();
+    vi.advanceTimersByTime(1200);
     expect(last(AGRICULTURE_STATE_TOPICS.header)).toMatchObject({ litres: 1000 });
     expect(last(AGRICULTURE_STATE_TOPICS.shed)).toMatchObject({ litres: 6570 });
   });
 
   it("makes house and shed tanks physically refill from header storage", async () => {
-    const { registry, command, fire, last } = setup();
+    const { registry, command, fire, last } = setup(5000);
     await fire(AGRICULTURE_STIMULUS.propertyDemand);
     expect(last(AGRICULTURE_STATE_TOPICS.house)).toMatchObject({ value: 50 });
     expect(last(AGRICULTURE_STATE_TOPICS.shed)).toMatchObject({ value: 60 });
 
     const houseFill = registry.get(AGRICULTURE_DEVICE_KEYS.houseFill)!;
     await houseFill.model.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.houseFill, { on: true, targetPct: 75 }));
+    vi.advanceTimersByTime(1200);
     expect(last(AGRICULTURE_STATE_TOPICS.house)).toMatchObject({ value: 75, litres: 3000 });
     expect(last(AGRICULTURE_STATE_TOPICS.header)).toMatchObject({ value: 45, litres: 2250 });
 
     const shedFill = registry.get(AGRICULTURE_DEVICE_KEYS.shedFill)!;
     await shedFill.model.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.shedFill, { on: true, targetPct: 75 }));
+    vi.advanceTimersByTime(1200);
     expect(last(AGRICULTURE_STATE_TOPICS.shed)).toMatchObject({ value: 75, litres: 6000 });
     expect(last(AGRICULTURE_STATE_TOPICS.header)).toMatchObject({ value: 21, litres: 1050 });
+  });
+
+  it.each([false, true])("keeps a new breach visible after an old rotation deadline (reset=%s)", async reset => {
+    const { fire, last, published } = setup(5000);
+    await fire(AGRICULTURE_STIMULUS.moveHerd);
+    vi.advanceTimersByTime(1000);
+    if (reset) await fire(AGRICULTURE_STIMULUS.livestockReset);
+    await fire(AGRICULTURE_STIMULUS.boundaryBreach);
+    const breach = last(AGRICULTURE_STATE_TOPICS.collars);
+    expect(breach).toMatchObject({
+      movement: "boundary-breach", strays: 2, paddock: reset ? "A" : "B", breachSector: reset ? "west" : "east",
+    });
+    const reports = published.length;
+    vi.advanceTimersByTime(2200);
+    expect(last(AGRICULTURE_STATE_TOPICS.collars)).toEqual(breach);
+    expect(published).toHaveLength(reports);
+  });
+
+  it("gives a replacement herd rotation its full duration", async () => {
+    const { fire, last } = setup(5000);
+    await fire(AGRICULTURE_STIMULUS.moveHerd);
+    vi.advanceTimersByTime(1000);
+    await fire(AGRICULTURE_STIMULUS.moveHerd);
+    vi.advanceTimersByTime(2199);
+    expect(last(AGRICULTURE_STATE_TOPICS.collars)).toMatchObject({ paddock: "A", movement: "rotating" });
+    vi.advanceTimersByTime(1);
+    expect(last(AGRICULTURE_STATE_TOPICS.collars)).toMatchObject({ paddock: "A", movement: "grazing" });
+  });
+
+  it.each(["reset", "dispose"])("cancels a pending rotation on %s", async action => {
+    const { scenario, fire } = setup(5000);
+    await fire(AGRICULTURE_STIMULUS.moveHerd);
+    expect(vi.getTimerCount()).toBe(1);
+    if (action === "reset") await fire(AGRICULTURE_STIMULUS.livestockReset);
+    else await scenario.dispose?.();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not interrupt a recall with a previous rotation's grazing report", async () => {
+    const { registry, command, fire, last } = setup(5000);
+    await fire(AGRICULTURE_STIMULUS.moveHerd);
+    const recall = registry.get(AGRICULTURE_DEVICE_KEYS.recall)!.model;
+    await recall.onCommand!(command(AGRICULTURE_COMMAND_TOPICS.recall, { active: true }));
+    vi.advanceTimersByTime(2200);
+    expect(last(AGRICULTURE_STATE_TOPICS.collars)).toMatchObject({ paddock: "B", movement: "returning" });
+    vi.advanceTimersByTime(3800);
+    expect(last(AGRICULTURE_STATE_TOPICS.collars)).toMatchObject({ paddock: "B", movement: "grazing" });
+  });
+
+  it.each([1650, 3499, 5999])("protects a new breach %i ms into a previous recall", async elapsed => {
+    const { fire, dispatch, last, published } = setup(5000);
+    await fire(AGRICULTURE_STIMULUS.boundaryBreach);
+    await dispatch(AGRICULTURE_COMMAND_TOPICS.recall, { active: true });
+    vi.advanceTimersByTime(elapsed);
+    await fire(AGRICULTURE_STIMULUS.boundaryBreach);
+    const breach = last(AGRICULTURE_STATE_TOPICS.collars);
+    expect(breach).toMatchObject({ movement: "boundary-breach", strays: 2, breachSector: "west" });
+    const afterBreach = published.length;
+    vi.advanceTimersByTime(5999 - elapsed);
+    expect(last(AGRICULTURE_STATE_TOPICS.dogs)).toMatchObject({ working: true });
+    vi.advanceTimersByTime(1);
+    expect(last(AGRICULTURE_STATE_TOPICS.dogs)).toMatchObject({ working: false });
+    expect(last(AGRICULTURE_STATE_TOPICS.collars)).toEqual(breach);
+    expect(published.slice(afterBreach).filter(p => p.topic === AGRICULTURE_STATE_TOPICS.collars)).toEqual([]);
+  });
+
+  it("keeps a later paddock rotation independent of the original recall", async () => {
+    const { fire, dispatch, last } = setup(5000);
+    await fire(AGRICULTURE_STIMULUS.boundaryBreach);
+    await dispatch(AGRICULTURE_COMMAND_TOPICS.recall, { active: true });
+    vi.advanceTimersByTime(1650);
+    await fire(AGRICULTURE_STIMULUS.moveHerd);
+    expect(last(AGRICULTURE_STATE_TOPICS.recall)).toMatchObject({ active: false });
+    vi.advanceTimersByTime(2199);
+    expect(last(AGRICULTURE_STATE_TOPICS.collars)).toMatchObject({ paddock: "B", movement: "rotating", strayPositions: [] });
+    vi.advanceTimersByTime(1);
+    expect(last(AGRICULTURE_STATE_TOPICS.collars)).toMatchObject({ paddock: "B", movement: "grazing" });
+  });
+
+  it("keeps the replacement recall asserted through its own containment and cutoff", async () => {
+    const { fire, dispatch, last, published } = setup(5000);
+    const recall = () => dispatch(AGRICULTURE_COMMAND_TOPICS.recall, { active: true });
+    const reports = () => published.filter(p => p.topic === AGRICULTURE_STATE_TOPICS.recall).map(p => JSON.parse(p.payload));
+    await fire(AGRICULTURE_STIMULUS.boundaryBreach);
+    await recall();
+    vi.advanceTimersByTime(2500);
+    await recall();
+    vi.advanceTimersByTime(3499);
+    expect(last(AGRICULTURE_STATE_TOPICS.collars)).toMatchObject({ movement: "returning", strays: 2 });
+    vi.advanceTimersByTime(1);
+    expect(last(AGRICULTURE_STATE_TOPICS.collars)).toMatchObject({ movement: "contained", strays: 0 });
+    vi.advanceTimersByTime(299);
+    expect(reports()).toEqual([{ active: true }]);
+    vi.advanceTimersByTime(1);
+    expect(reports()).toEqual([{ active: true }, { active: false }]);
   });
 
   it("rotates back to A and never invents strays on a precautionary recall", async () => {

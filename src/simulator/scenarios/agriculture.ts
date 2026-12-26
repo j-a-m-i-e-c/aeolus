@@ -90,8 +90,12 @@ const HEADER_CAPACITY_L = 5_000;
 const SHED_CAPACITY_L = 8_000;
 const HOUSE_CAPACITY_L = 4_000;
 const TROUGH_LOW_THRESHOLD = 45;
+const VALVE_CYCLE_GROUP = "valve-cycle";
+
 /** Transition group for a working-dog deployment. */
 const DOG_WORK_GROUP = "dog-work";
+const HERD_ROTATION_GROUP = "herd-rotation";
+const RECALL_INDICATOR_GROUP = "recall-indicator";
 
 /**
  * Shape of one recall, as fractions of the whole.
@@ -415,6 +419,8 @@ class AgricultureEnvironment {
   private readonly controllers = new Map<string, SimulatedStateController>();
   private pumpKw = 0;
   private chargerKw = 0;
+  private herdGeneration = 0;
+  private transferGeneration = 0;
   private transferTimer?: ReturnType<typeof setTimeout>;
   private transferFailsafeTimer?: ReturnType<typeof setTimeout>;
 
@@ -450,6 +456,8 @@ class AgricultureEnvironment {
   boundaryBreach(): void {
     const collars = this.controller(AGRICULTURE_DEVICE_KEYS.collars);
     if (!collars) return;
+    this.interruptRecall();
+    collars.cancelTransitions(HERD_ROTATION_GROUP);
     // Animals leave through the boundary they are standing next to, so which fence
     // line is the outside one depends on where the herd actually is: Paddock A is the
     // western half of the property and B the eastern. This was hard-coded east, which
@@ -470,10 +478,17 @@ class AgricultureEnvironment {
   moveHerd(): void {
     const collars = this.controller(AGRICULTURE_DEVICE_KEYS.collars);
     if (!collars) return;
+    this.interruptRecall();
     const current = collars.read();
     const next = current.paddock === "A" ? "B" : "A";
     collars.update({ paddock: next, strays: 0, breachSector: null, movement: "rotating", strayPositions: [] });
-    collars.update({ movement: "grazing" }, { delayMs: 2200 });
+    // Only the latest uninterrupted rotation can report the herd grazing.
+    collars.transition({
+      group: HERD_ROTATION_GROUP,
+      durationMs: 2200,
+      steps: 1,
+      frame: () => ({ movement: "grazing" }),
+    });
   }
 
   fenceFault(): void {
@@ -587,6 +602,7 @@ class AgricultureEnvironment {
 
   resetWater(): void {
     this.clearTransferTimers();
+    this.cancelValveCycles();
     this.pumpKw = 0;
     this.controller(AGRICULTURE_DEVICE_KEYS.dam)?.update({ ...INITIAL.dam }, { forcePublish: true });
     this.controller(AGRICULTURE_DEVICE_KEYS.header)?.update({ ...INITIAL.header }, { forcePublish: true });
@@ -600,16 +616,10 @@ class AgricultureEnvironment {
   }
 
   resetLivestock(): void {
-    // Cancel the recall first, so a reset mid-recall does not leave a transition writing
-    // over the state just restored. Cancelling the dog group is enough for both devices
-    // now that one transition drives the pack and the strays it is moving — which is
-    // also why the collar restore below has to come after this line, not before.
-    // Scoped to the group, so nothing else in the simulated property is disturbed.
-    const dogs = this.controller(AGRICULTURE_DEVICE_KEYS.dogs);
-    dogs?.cancelTransitions(DOG_WORK_GROUP);
+    this.clearLivestockTimers();
     this.controller(AGRICULTURE_DEVICE_KEYS.energiser)?.update({ ...INITIAL.energiser }, { forcePublish: true });
     this.controller(AGRICULTURE_DEVICE_KEYS.collars)?.update({ ...INITIAL.collars }, { forcePublish: true });
-    dogs?.update(kenneledPack(), { forcePublish: true });
+    this.controller(AGRICULTURE_DEVICE_KEYS.dogs)?.update(kenneledPack(), { forcePublish: true });
     this.controller(AGRICULTURE_DEVICE_KEYS.recall)?.update({ ...INITIAL.recall }, { forcePublish: true });
   }
 
@@ -649,21 +659,37 @@ class AgricultureEnvironment {
     });
   }
 
-  scheduleTransfer(litres: number): void {
+  setPump(on: boolean, litres: unknown): SimulatedCommandOutcome {
+    let running = false;
+    if (on) {
+      const requested = Number(litres);
+      running = this.scheduleTransfer(Number.isFinite(requested) ? Math.max(100, Math.min(3000, requested)) : 500);
+    } else {
+      this.stopFlow();
+    }
+    this.setPumpLoad(running);
+    const generation = this.transferGeneration;
+    return {
+      accepted: true,
+      state: { patch: { on: running, running }, isCurrent: () => this.transferGeneration === generation },
+    };
+  }
+
+  private scheduleTransfer(litres: number): boolean {
     const dam = this.controller(AGRICULTURE_DEVICE_KEYS.dam);
     const header = this.controller(AGRICULTURE_DEVICE_KEYS.header);
     const flow = this.controller(AGRICULTURE_DEVICE_KEYS.flow);
-    if (!dam || !header || !flow) return;
+    if (!dam || !header || !flow) return false;
 
     this.clearTransferTimers();
     const damLitres = Number(dam.read().litres) || 0;
     const headerLitres = Number(header.read().litres) || 0;
-    const actual = Math.max(0, Math.min(litres, damLitres, HEADER_CAPACITY_L - headerLitres));
+    const actual = Math.max(0, Math.min(Math.round(litres), damLitres, HEADER_CAPACITY_L - headerLitres));
     const initialFlow = flow.read() as FlowState;
     const startingTotal = Number(initialFlow.totalLitres || 0);
     if (actual <= 0) {
-      flow.update({ litresPerMinute: 0, batchActive: false, batchTargetLitres: 0, batchTransferredLitres: 0 });
-      return;
+      flow.update({ litresPerMinute: 0, batchActive: false, batchTargetLitres: 0, batchTransferredLitres: 0 }, { forcePublish: true });
+      return false;
     }
 
     const steps = Math.max(4, Math.min(8, Math.ceil(actual / 200)));
@@ -679,13 +705,14 @@ class AgricultureEnvironment {
 
     const tick = (): void => {
       step += 1;
-      const remaining = actual - delivered;
-      const stepLitres = step >= steps ? remaining : Math.min(remaining, actual / steps);
-      delivered += stepLitres;
+      // Tank readings are in whole litres. Round the cumulative target so an
+      // uneven batch cannot lose or invent a fraction on every step.
+      const stepLitres = Math.round(actual * step / steps) - delivered;
 
       const currentDam = Number(dam.read().litres) || 0;
       const currentHeader = Number(header.read().litres) || 0;
       const moved = Math.max(0, Math.min(stepLitres, currentDam, HEADER_CAPACITY_L - currentHeader));
+      delivered += moved;
       const nextDam = currentDam - moved;
       const nextHeader = currentHeader + moved;
       dam.update({ value: Math.round((nextDam / DAM_CAPACITY_L) * 1000) / 10, litres: Math.round(nextDam) });
@@ -708,6 +735,7 @@ class AgricultureEnvironment {
           const pump = this.controller(AGRICULTURE_DEVICE_KEYS.pump);
           const currentFlow = flow.read() as FlowState;
           if (currentFlow.batchActive) {
+            this.transferGeneration += 1;
             flow.update({ litresPerMinute: 0, batchActive: false }, { forcePublish: true });
             pump?.update({ on: false, running: false }, { forcePublish: true });
             this.setPumpLoad(false);
@@ -719,6 +747,7 @@ class AgricultureEnvironment {
     };
 
     this.transferTimer = setTimeout(tick, 320);
+    return true;
   }
 
   stopFlow(): void {
@@ -733,7 +762,29 @@ class AgricultureEnvironment {
     }, { forcePublish: true });
   }
 
-  refillDownstream(zone: "shed" | "house", targetPct: number): void {
+  openValve(valve: SimulatedStateController, zone: "shed" | "house", targetPct: number): SimulatedCommandOutcome {
+    // Keep both deadlines in the same cancellable cycle. Reading the tanks at
+    // delivery lets the other valve and the pump change the balance meanwhile.
+    const cycle = valve.transition({
+      group: VALVE_CYCLE_GROUP,
+      forcePublish: false,
+      durationMs: 1200,
+      steps: 4,
+      frame: (_progress, step) => {
+        if (step === 3) this.refillDownstream(zone, targetPct); // 900 ms
+        if (step === 4) return { on: false };
+        return undefined;
+      },
+    });
+    return { accepted: true, state: { patch: { on: true }, isCurrent: () => !cycle.settled } };
+  }
+
+  private cancelValveCycles(): void {
+    this.controller(AGRICULTURE_DEVICE_KEYS.shedFill)?.cancelTransitions(VALVE_CYCLE_GROUP);
+    this.controller(AGRICULTURE_DEVICE_KEYS.houseFill)?.cancelTransitions(VALVE_CYCLE_GROUP);
+  }
+
+  private refillDownstream(zone: "shed" | "house", targetPct: number): void {
     const header = this.controller(AGRICULTURE_DEVICE_KEYS.header);
     const tank = this.controller(zone === "shed" ? AGRICULTURE_DEVICE_KEYS.shed : AGRICULTURE_DEVICE_KEYS.house);
     if (!header || !tank) return;
@@ -742,7 +793,8 @@ class AgricultureEnvironment {
     const headerState = header.read();
     const tankCurrent = tank.read();
     const currentLitres = Number(tankCurrent.litres) || 0;
-    const requestedLitres = Math.max(0, (Math.max(0, Math.min(100, targetPct)) / 100) * capacity - currentLitres);
+    const targetLitres = Math.round((Math.max(0, Math.min(100, targetPct)) / 100) * capacity);
+    const requestedLitres = Math.max(0, targetLitres - currentLitres);
     const headerLitres = Number(headerState.litres) || 0;
     const minimumHeaderReserve = HEADER_CAPACITY_L * 0.2;
     const available = Math.max(0, headerLitres - minimumHeaderReserve);
@@ -754,15 +806,32 @@ class AgricultureEnvironment {
     tank.update({
       value: Math.round((nextTankLitres / capacity) * 1000) / 10,
       litres: Math.round(nextTankLitres),
-    }, { delayMs: 900 });
+    });
     header.update({
       value: Math.round((nextHeaderLitres / HEADER_CAPACITY_L) * 1000) / 10,
       litres: Math.round(nextHeaderLitres),
-    }, { delayMs: 900 });
+    });
   }
 
-  completeRecall(): void {
+  startRecall(indicator: SimulatedStateController): SimulatedCommandOutcome {
     this.runRecall();
+    // Each accepted recall owns its cutoff, just after containment at 3.5 s.
+    const cycle = indicator.transition({
+      group: RECALL_INDICATOR_GROUP,
+      durationMs: 3800,
+      steps: 1,
+      forcePublish: false,
+      frame: () => ({ active: false }),
+    });
+    return { accepted: true, state: { patch: { active: true }, isCurrent: () => !cycle.settled } };
+  }
+
+  private interruptRecall(): void {
+    // The pack can finish its route, but a new breach or rotation now owns
+    // the collars, even during the dogs' final return to the kennel.
+    this.herdGeneration += 1;
+    const indicator = this.controller(AGRICULTURE_DEVICE_KEYS.recall);
+    if (indicator?.cancelTransitions(RECALL_INDICATOR_GROUP)) indicator.update({ active: false });
   }
 
   /**
@@ -782,6 +851,12 @@ class AgricultureEnvironment {
     const dogsController = this.controller(AGRICULTURE_DEVICE_KEYS.dogs);
     const collars = this.controller(AGRICULTURE_DEVICE_KEYS.collars);
     if (!dogsController || !collars) return;
+    collars.cancelTransitions(HERD_ROTATION_GROUP);
+
+    const generation = this.herdGeneration;
+    const updateCollars = (patch: Partial<CollarState>) => {
+      if (generation === this.herdGeneration) collars.update(patch);
+    };
 
     // `paddock` is deliberately never written back during a recall. A breach does not
     // move the herd's paddock, so there is nothing to restore — naming it in a recall
@@ -833,7 +908,7 @@ class AgricultureEnvironment {
           point = between(breach, home, driven);
           if (!driveStarted) {
             driveStarted = true;
-            collars.update({ movement: "returning" });
+            updateCollars({ movement: "returning" });
           }
           // The animals are where the dogs have pushed them to — the same interpolation
           // that places the dogs, so the two cannot disagree about how far they have got.
@@ -845,7 +920,7 @@ class AgricultureEnvironment {
           // middle of the paddock as outside the boundary. They remain strays — the
           // collars still count them and still report their positions — until the
           // containment publish below.
-          collars.update({
+          updateCollars({
             strayPositions: strayPositionsAt(breach, home, driven, strayCount, driven <= 0),
           });
         } else if (progress < 1) {
@@ -857,7 +932,7 @@ class AgricultureEnvironment {
             // boundary because they have physically been driven there. This is the
             // publish that lets the recall command reach OBSERVED. Positions clear
             // because the animals have rejoined the herd and are no longer strays.
-            collars.update({
+            updateCollars({
               strays: 0,
               breachSector: null,
               movement: "contained",
@@ -867,7 +942,7 @@ class AgricultureEnvironment {
         } else {
           activity = "kenneled";
           point = DOG_KENNEL;
-          collars.update({ movement: "grazing" });
+          updateCollars({ movement: "grazing" });
         }
 
         const finished = progress >= 1;
@@ -951,11 +1026,20 @@ class AgricultureEnvironment {
   }
 
   dispose(): void {
+    this.clearLivestockTimers();
     this.clearTransferTimers();
+    this.cancelValveCycles();
     this.clearTroughTimers();
   }
 
+  private clearLivestockTimers(): void {
+    this.controller(AGRICULTURE_DEVICE_KEYS.dogs)?.cancelTransitions(DOG_WORK_GROUP);
+    this.controller(AGRICULTURE_DEVICE_KEYS.collars)?.cancelTransitions(HERD_ROTATION_GROUP);
+    this.controller(AGRICULTURE_DEVICE_KEYS.recall)?.cancelTransitions(RECALL_INDICATOR_GROUP);
+  }
+
   private clearTransferTimers(): void {
+    this.transferGeneration += 1;
     if (this.transferTimer) clearTimeout(this.transferTimer);
     if (this.transferFailsafeTimer) clearTimeout(this.transferFailsafeTimer);
     this.transferTimer = undefined;
@@ -1031,14 +1115,7 @@ export function createAgricultureScenario(): SimulatorScenario {
     (_ctx, command) => {
       const on = command.params.on;
       if (typeof on !== "boolean") return { accepted: false, error: "dam-pump requires boolean on" };
-      env.setPumpLoad(on);
-      if (on) {
-        const requested = Number(command.params.litres);
-        env.scheduleTransfer(Number.isFinite(requested) ? Math.max(100, Math.min(3000, requested)) : 500);
-      } else {
-        env.stopFlow();
-      }
-      return { accepted: true, state: { patch: { on, running: on } } };
+      return env.setPump(on, command.params.litres);
     },
   );
 
@@ -1052,9 +1129,7 @@ export function createAgricultureScenario(): SimulatorScenario {
     (ctx, command) => {
       if (command.params.on !== true) return { accepted: false, error: "shed-fill requires on=true" };
       const target = Number(command.params.targetPct);
-      env.refillDownstream("shed", Number.isFinite(target) ? target : 80);
-      ctx.state.update({ on: false }, { delayMs: 1200 });
-      return { accepted: true, state: { patch: { on: true } } };
+      return env.openValve(ctx.state, "shed", Number.isFinite(target) ? target : 80);
     },
   );
 
@@ -1068,9 +1143,7 @@ export function createAgricultureScenario(): SimulatorScenario {
     (ctx, command) => {
       if (command.params.on !== true) return { accepted: false, error: "house-fill requires on=true" };
       const target = Number(command.params.targetPct);
-      env.refillDownstream("house", Number.isFinite(target) ? target : 75);
-      ctx.state.update({ on: false }, { delayMs: 1200 });
-      return { accepted: true, state: { patch: { on: true } } };
+      return env.openValve(ctx.state, "house", Number.isFinite(target) ? target : 75);
     },
   );
 
@@ -1083,12 +1156,7 @@ export function createAgricultureScenario(): SimulatorScenario {
     env,
     (ctx, command) => {
       if (command.params.active !== true) return { accepted: false, error: "recall requires active=true" };
-      env.completeRecall();
-      // The recall stays asserted until the animals are actually back inside. It used
-      // to drop at 1.8s, which was before containment even under the old timings and
-      // is well before it now.
-      ctx.state.update({ active: false }, { delayMs: 3_800 });
-      return { accepted: true, state: { patch: { active: true } } };
+      return env.startRecall(ctx.state);
     },
   );
 
