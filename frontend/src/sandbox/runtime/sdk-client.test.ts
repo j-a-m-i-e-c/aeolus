@@ -127,6 +127,38 @@ describe("createSdkClient", () => {
     });
   });
 
+  it("correlates out-of-order replies while preserving event and device parameters", async () => {
+    const fire = sdk.fire("set-level", { value: 0 });
+    const control = sdk.control("light-1", "dim", { brightness: 0 });
+    const [[event], [command]] = port.postMessage.mock.calls;
+    expect(event).toMatchObject({ op: "fire", params: { eventName: "set-level", payload: { value: 0 } } });
+    expect(command).toMatchObject({
+      op: "control", params: { deviceId: "light-1", actionType: "dim", params: { brightness: 0 } },
+    });
+    expect(command.id).not.toBe(event.id);
+
+    const result = { success: false, commandId: "cmd-1", failureKind: "timeout" };
+    sendResponse(port, command.id, true, result);
+    sendResponse(port, event.id, false);
+    await expect(fire).rejects.toThrow("OP_FAILED: Operation failed");
+    await expect(control).resolves.toEqual(result);
+  });
+
+  it("ignores late and wrong-channel success reports while a later command is pending", async () => {
+    const first = sdk.control("light-1", "on");
+    vi.advanceTimersByTime(101);
+    await expect(first).rejects.toThrow("TIMEOUT");
+
+    const next = sdk.control("light-1", "off");
+    const [[expired], [current]] = port.postMessage.mock.calls;
+    sendResponse(port, expired.id, true, { success: true });
+    port.onmessage?.({ data: {
+      channel: "other", kind: "response", id: current.id, ok: true, result: { success: true },
+    } } as MessageEvent);
+    sendResponse(port, current.id, true, { success: false, error: "offline" });
+    await expect(next).resolves.toEqual({ success: false, error: "offline" });
+  });
+
   describe("timeout", () => {
     it("rejects with TIMEOUT when no response arrives within budget", async () => {
       const promise = sdk.control("light-1", "toggle");
@@ -193,6 +225,23 @@ describe("createSdkClient", () => {
       const snapshot = { ...event, data: { state: makeProps().state } };
       port.onmessage?.({ data: snapshot } as MessageEvent);
       expect(sdk.read("draft")).toBeUndefined();
+    });
+
+    it("reconciles optimistic changes even when the host repeats the original snapshot values", async () => {
+      const listener = vi.fn();
+      sdk.subscribeState(listener);
+      const writes = [sdk.save("temp", 40), sdk.save("draft", true)];
+      expect(sdk.read("temp")).toBe(40);
+      expect(sdk.read("draft")).toBe(true);
+      for (const [message] of port.postMessage.mock.calls) sendResponse(port, message.id, true);
+      await Promise.all(writes);
+
+      sendStateEvent(port, "temp", 22);
+      sendStateEvent(port, "draft", undefined);
+      expect(sdk.read("temp")).toBe(22);
+      expect(sdk.read("draft")).toBeUndefined();
+      expect(sdk.getProps().state).toEqual({ temp: 22, mode: "cool" });
+      expect(listener.mock.calls).toEqual([["temp", 22], ["draft", undefined]]);
     });
 
     it("unsubscribe stops delivery", () => {

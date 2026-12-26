@@ -189,8 +189,11 @@ describe("SdkBroker", () => {
       expect(response.id).toBe("r2");
     });
 
-    it("returns OP_FAILED when a dep throws", async () => {
-      (deps.control as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("Device offline"));
+    it.each([
+      { reason: new Error("Device offline"), message: "Device offline" },
+      { reason: { internal: "raw transport details" }, message: "Operation failed" },
+    ])("returns OP_FAILED with $message for rejected control", async ({ reason, message }) => {
+      (deps.control as ReturnType<typeof vi.fn>).mockRejectedValue(reason);
       const grant = makeGrant();
       broker.register(grant);
 
@@ -204,8 +207,7 @@ describe("SdkBroker", () => {
 
       const response = (grant.port.postMessage as ReturnType<typeof vi.fn>).mock.calls[0][0];
       expect(response.ok).toBe(false);
-      expect(response.error.code).toBe("OP_FAILED");
-      expect(response.error.message).toBe("Device offline");
+      expect(response.error).toEqual({ code: "OP_FAILED", message });
     });
 
     it("read returns the cached value from deps.readState", async () => {
