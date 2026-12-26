@@ -1,4 +1,4 @@
-FROM node:24.24.0-bookworm-slim AS builder
+FROM node:26.15.1-bookworm-slim AS builder
 WORKDIR /app
 
 # Build info passed as build args instead of copying .git
