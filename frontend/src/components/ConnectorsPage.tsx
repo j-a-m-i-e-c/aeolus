@@ -4,8 +4,8 @@ import { RemoteDestination, RemoteSetup } from "./RemoteSetup";
 import { useState, useEffect, useCallback, useId, useLayoutEffect, useRef } from "react";
 import { useConnectorSetup } from "./useConnectorSetup";
 import { motion, AnimatePresence } from "framer-motion";
-import * as icons from "lucide-react";
-import { RefreshCw, Power, PowerOff, RotateCcw, ChevronRight, X, Loader2 } from "lucide-react";
+import { DynamicIcon } from "./DynamicIcon";
+import { Code2, LockKeyhole, RefreshCw, Power, PowerOff, RotateCcw, ChevronRight, X, Loader2 } from "lucide-react";
 import {
   fetchAvailableConnectors,
   fetchEnabledConnectors,
@@ -101,18 +101,6 @@ function errorText(error: unknown, values: Record<string, unknown>, schema?: Con
     return "Could not confirm the change. Check your settings and refresh the connector list before trying again.";
   }
   return error instanceof Error && error.message ? error.message : "The request failed";
-}
-
-// ---------------------------------------------------------------------------
-// Dynamic Lucide icon helper (same pattern as Sidebar.tsx)
-// ---------------------------------------------------------------------------
-
-function DynamicIcon({ name, size, className }: { name: string; size?: number; className?: string }) {
-  const Icon = (icons as Record<string, unknown>)[
-    name.charAt(0).toUpperCase() + name.slice(1).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())
-  ] as React.ComponentType<{ size?: number; className?: string }> | undefined;
-  if (!Icon) return <icons.Layout size={size} className={className} />;
-  return <Icon size={size} className={className} />;
 }
 
 // ---------------------------------------------------------------------------
@@ -744,7 +732,7 @@ function ConnectorManagement({ readOnly }: { readOnly: boolean }) {
 
       {readOnly && (
         <div className="flex items-start gap-3 rounded-xl border border-[#31506A] bg-[#0D1822] px-4 py-3">
-          <icons.LockKeyhole size={17} className="mt-0.5 shrink-0 text-[#72B7E6]" />
+          <LockKeyhole size={17} className="mt-0.5 shrink-0 text-[#72B7E6]" />
           <div>
             <div className="text-xs font-semibold uppercase tracking-[0.12em] text-[#8CC9F0]">
               Public demo · read only
@@ -1043,7 +1031,7 @@ function ConnectorManagement({ readOnly }: { readOnly: boolean }) {
           <div className="bg-surface border border-dashed border-primary/30 rounded-xl p-5 space-y-4">
             <div className="flex items-start gap-3">
               <div className="p-2.5 rounded-lg bg-primary/10 shrink-0">
-                <icons.Code2 size={20} className="text-primary" />
+                <Code2 size={20} className="text-primary" />
               </div>
               <div className="space-y-1">
                 <div className="text-sm font-semibold text-[#E6EDF3]">Your hardware here</div>

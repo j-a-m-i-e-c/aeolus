@@ -8,23 +8,11 @@ import { useDataStoreStore } from "../store/data-store-store";
 import { useAuthStore } from "../store/auth-store";
 import { usePermissionsStore } from "../store/permissions-store";
 import { useNavigate, useLocation } from "react-router-dom";
-import * as icons from "lucide-react";
+import { DynamicIcon } from "./DynamicIcon";
 import { Plus, Trash2, GripVertical, LogOut, X } from "lucide-react";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { PUBLIC_DEMO } from "../lib/env";
 import { CAPTURE_MODE } from "../lib/capture-mode";
-
-// ---------------------------------------------------------------------------
-// Dynamic Lucide icon helper
-// ---------------------------------------------------------------------------
-
-function DynamicIcon({ name, size, className }: { name: string; size?: number; className?: string }) {
-  const Icon = (icons as Record<string, unknown>)[
-    name.charAt(0).toUpperCase() + name.slice(1).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())
-  ] as React.ComponentType<{ size?: number; className?: string }> | undefined;
-  if (!Icon) return <icons.Layout size={size} className={className} />;
-  return <Icon size={size} className={className} />;
-}
 
 // Showcase tabs driven by real public data rather than the simulator, badged so a
 // visitor can tell measured numbers from simulated ones before opening the tab.
