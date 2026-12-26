@@ -530,6 +530,24 @@ describe("AutomationPane — status mode", () => {
     expect(screen.getByDisplayValue("My Rule")).toBeInTheDocument();
   });
 
+  it("ignores a superseded reconnect body even when its headers arrived before the newer check", async () => {
+    await openEditor();
+    fireEvent.change(screen.getByDisplayValue("My Rule"), { target: { value: "Local changes" } });
+    let finish!: (value: { revision: number }) => void;
+    const delayed = jsonResponse({});
+    const readBody = vi.spyOn(delayed, "json").mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    mockAuthFetch.mockResolvedValueOnce(delayed).mockResolvedValueOnce(jsonResponse({}, 404));
+    const { noteReconcile } = useConfigurationInvalidationStore.getState();
+    await act(async () => noteReconcile());
+    expect(readBody).toHaveBeenCalledOnce();
+    act(() => noteReconcile());
+    await screen.findByText(/deleted or is no longer available/i);
+    await act(async () => finish({ revision: 2 }));
+    expect(screen.getByText(/deleted or is no longer available/i)).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Local changes")).toBeInTheDocument();
+    expect(lastCallWithMethod("PUT")).toBeUndefined();
+  });
+
   it.each([
     [409, { error: "Revision conflict" }, "Revision conflict"],
     [403, { error: "Write access required", details: [{ message: "Not a compile error" }] }, "Write access required"],
@@ -646,6 +664,76 @@ describe("AutomationPane — status mode", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/could not confirm/i);
     expect(screen.getByRole("button", { name: "Enabled" })).toBeEnabled();
     expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+  });
+
+  it("does not start a recovery read for an old toggle after the pane changes rules", async () => {
+    routeStatus();
+    const { rerender } = render(<AutomationPane config={{ ruleId: "r1" }} />);
+    const toggle = await screen.findByRole("button", { name: "Enabled" });
+    let finish!: (value: Response) => void;
+    mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+    fireEvent.click(toggle);
+    expect(lastCallWithMethod("PATCH")![0]).toContain("/r1/toggle");
+
+    routeStatus({ ...RULE, id: "r2", topic: "new/topic", hasUi: true });
+    rerender(<AutomationPane config={{ ruleId: "r2" }} />);
+    const host = await screen.findByTestId("sandbox-host");
+    expect(host).toHaveAttribute("data-entity-id", "r2");
+    const lists = () => mockAuthFetch.mock.calls.filter(([url]) => url.endsWith("/api/automations")).length;
+    const before = lists();
+    await act(async () => finish(jsonResponse({}, 503)));
+    expect(lists()).toBe(before);
+    expect(screen.getByTestId("sandbox-host")).toBe(host);
+    expect(screen.getByRole("button", { name: "Enabled" })).toBeEnabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("aborts an unfinished activation review on close and refreshes the pane without enabling", async () => {
+    routeStatus({ ...RULE, enabled: false, package: { installed: true } });
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
+    const toggle = await screen.findByRole("button", { name: "Disabled" });
+    let finish!: (value: Response) => void;
+    mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+    fireEvent.click(toggle);
+    const [url, init] = mockAuthFetch.mock.calls.find(([url]) => url.endsWith("/activation"))!;
+    expect(url).toContain("/r1/activation");
+    expect(init.signal.aborted).toBe(false);
+    routeStatus({ ...RULE, enabled: false, package: { installed: true }, topic: "new/topic" });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(init.signal.aborted).toBe(true);
+    await screen.findByText("MQTT · new/topic");
+    await act(async () => finish(jsonResponse({}, 503)));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Disabled" })).toBeEnabled();
+    expect(lastCallWithMethod("PATCH")).toBeUndefined();
+  });
+
+  it("enables only the reviewed package revision and loads the server's active UI generation", async () => {
+    const rule = { ...RULE, enabled: false, package: { installed: true }, hasUi: true, activeGeneration: 1 };
+    routeStatus(rule);
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
+    const toggle = await screen.findByRole("button", { name: "Disabled" });
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse({
+      automationId: "r1", name: RULE.name, enabled: false, revision: 4,
+      package: { id: "example.water", name: "Water", version: "1.0.0" },
+      installedFrom: { digest: "ab".repeat(32) }, trustNotice: "Review before running.",
+      bindings: [], activation: { ready: true, problems: [] },
+    }));
+    fireEvent.click(toggle);
+    const enable = await screen.findByRole("button", { name: "Enable project" });
+    expect(enable).toBeDisabled();
+    expect(lastCallWithMethod("PATCH")).toBeUndefined();
+    fireEvent.click(screen.getByRole("checkbox"));
+    routeStatus({ ...rule, revision: 4, enabled: true, activeGeneration: 3 });
+    fireEvent.click(enable);
+    expect(await screen.findByRole("button", { name: "Enabled" })).toBeEnabled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("sandbox-host")).toHaveAttribute("data-generation", "3");
+    const writes = mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PATCH");
+    expect(writes).toHaveLength(1);
+    expect(writes[0][0]).toContain("/r1/toggle");
+    expect(writes[0][1].headers["If-Match"]).toBe('"4"');
+    expect(JSON.parse(writes[0][1].body)).toEqual({ enabled: true });
   });
 
   it("keeps a lost toggle warning and retries only the status read after a malformed list", async () => {
@@ -938,6 +1026,28 @@ describe("AutomationPane — status mode", () => {
       const editor = await screen.findByTestId("project-editor");
       if (allowed) expect(editor).toHaveAttribute("data-bindings", "r1");
       else expect(editor).not.toHaveAttribute("data-bindings");
+    } finally {
+      cleanup();
+      env.PUBLIC_DEMO = false;
+      useAuthStore.setState({ user: previous });
+    }
+  });
+
+  it("returns a visitor to the shared demo UI without saving through the editor shortcut", async () => {
+    const previous = useAuthStore.getState().user;
+    env.PUBLIC_DEMO = true;
+    try {
+      useAuthStore.setState({ user: { id: "visitor", username: "visitor", role: "user", groupId: null } });
+      routeStatus({ ...RULE, hasUi: true });
+      render(<AutomationPane config={{ ruleId: "r1" }} paneId="p1" />);
+      fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+      fireEvent.click(await screen.findByText("project-save"));
+      expect(screen.getByText("Local edits only")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Save Automation" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(await screen.findByTestId("sandbox-host")).toHaveAttribute("data-entity-id", "r1");
+      expect(lastCallWithMethod("PUT")).toBeUndefined();
+      expect(updatePaneConfig).not.toHaveBeenCalled();
     } finally {
       cleanup();
       env.PUBLIC_DEMO = false;
