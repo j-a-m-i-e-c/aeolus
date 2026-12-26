@@ -10,7 +10,6 @@
 // The simulator is OFF by default: without the enablement flag the process logs
 // and exits cleanly (Req 1.9).
 
-import { pathToFileURL } from "node:url";
 import { loadSimulatorConfig, describeSimulatorConfig } from "./config.js";
 import { createSimulatorLogger } from "./logger.js";
 import { SimulatorRuntime } from "./runtime.js";
@@ -56,11 +55,8 @@ export async function main(): Promise<void> {
   await runtime.start();
 }
 
-// Only auto-run when invoked directly (not when imported by a test).
-const invokedDirectly =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
-
-if (invokedDirectly) {
+// A release directory may be a symlink. Let Node identify the entry module.
+if (import.meta.main) {
   main().catch((err: Error) => {
     // The logger may not exist yet if config parsing threw; use stderr as a last resort.
     console.error("Fatal simulator error:", err);
