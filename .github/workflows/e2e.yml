@@ -22,6 +22,10 @@ on:
       - 'Dockerfile'
       - 'frontend/Dockerfile'
       - 'frontend/nginx.conf'
+      # Exercise both dashboard entries in the built app after bundler changes.
+      - 'frontend/vite.config.ts'
+      - 'frontend/package.json'
+      - 'frontend/package-lock.json'
 
 jobs:
   check-for-changes:
