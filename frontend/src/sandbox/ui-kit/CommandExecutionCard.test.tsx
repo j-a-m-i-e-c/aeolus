@@ -138,6 +138,36 @@ describe("CommandExecutionCard", () => {
     expect(screen.getByText(/No physical observation configured/i)).toBeTruthy();
   });
 
+  it("distinguishes a requested lower tier from a device limit and names the separate sensor", () => {
+    const lower = effectCommand({
+      requestedTier: "acknowledged", capabilityCeiling: "observed",
+      observationConfigured: true, observedDeviceName: "Effect Sensor",
+      terminalAt: 3_000, transitions: [
+        transition("REQUESTED", 2_500), transition("DISPATCHED", 2_540), transition("ACKNOWLEDGED", 3_000),
+      ],
+    });
+    const limited = effectCommand({ requestedTier: "observed" });
+    const view = render(<CommandExecutionCard evidence={cue({ commands: [limited] })} />);
+    expect(screen.getByText(/Asked for observed; this device can prove at most acknowledged/)).toBeInTheDocument();
+
+    view.rerender(<CommandExecutionCard evidence={cue({ commands: [lightingCommand(), lower] })} />);
+    expect(screen.queryByText(/Asked for/)).toBeNull();
+    expect(screen.getByText("Observation not required for this command")).toBeInTheDocument();
+    expect(screen.getByText("2 commands · 2 s")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "View proof" }));
+    expect(screen.getByText("Observation").parentElement).toHaveTextContent("Effect Sensor");
+    expect(screen.getByText("Device ceiling").parentElement).toHaveTextContent("observed");
+  });
+
+  it("marks missing dispatch timing as unknown even if the request and acknowledgement are dated", () => {
+    const command = effectCommand({ transitions: [
+      transition("REQUESTED", 2_500), { toState: "DISPATCHED" }, transition("ACKNOWLEDGED", 3_100),
+    ] });
+    render(<CommandExecutionCard evidence={cue({ commands: [command] })} defaultExpanded />);
+    expect(screen.getByText("Dispatch record time unknown.")).toBeInTheDocument();
+    expect(screen.queryByText(/Dispatch recorded at/)).toBeNull();
+  });
+
   it("shows all four canonical stages for every command when expanded", () => {
     render(<CommandExecutionCard evidence={cue()} />);
     fireEvent.click(screen.getByRole("button", { name: "View proof" }));
