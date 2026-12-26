@@ -1,0 +1,76 @@
+name: Compare local runtime package sets
+on:
+  pull_request:
+    paths: [.github/workflows/compare-next.yml]
+permissions: {}
+jobs:
+  inspect:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Compare disposable runtime packages and Node with a single database
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          version=0.124.0
+          sha=eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe
+          curl --retry 2 -fsSL --proto '=https' --proto-redir '=https' "https://github.com/anchore/grype/releases/download/v$version/grype_${version}_linux_amd64.tar.gz" -o scanner.tgz
+          echo "$sha  scanner.tgz" | sha256sum -c -
+          tar -xzf scanner.tgz grype
+          export GRYPE_CHECK_FOR_APP_UPDATE=false GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/db"
+          ./grype db update
+          export GRYPE_DB_AUTO_UPDATE=false
+          for pair in control:amd64 no-atomic:amd64 no-atomic:arm64 noble:amd64 resolute:amd64 wolfi:amd64; do
+            candidate=${pair%:*}
+            arch=${pair#*:}
+            tag="trial-$candidate-$arch"
+            base="debian:bookworm-slim"
+            packages="libstdc++6 util-linux"
+            case "$candidate" in
+              control) packages="$packages libatomic1";;
+              noble) base=ubuntu:24.04;;
+              resolute) base=ubuntu:26.04;;
+              wolfi) base=cgr.dev/chainguard/wolfi-base;;
+            esac
+            install="apt-get update && apt-get install -y --no-install-recommends $packages && rm -rf /var/lib/apt/lists/*"
+            if [ "$candidate" = wolfi ]; then
+              install="apk add --no-cache libstdc++ libgcc setpriv coreutils findutils shadow ca-certificates-bundle"
+            fi
+            cat > probe <<BUILD
+          FROM node:24.24.0-bookworm-slim AS node
+          FROM $base
+          RUN $install
+          COPY --from=node /usr/local/bin/node /usr/local/bin/node
+          BUILD
+            if ! docker buildx build --platform "linux/$arch" --load -t "$tag" - <probe; then
+              echo "UNAVAILABLE $tag build"
+              continue
+            fi
+            echo "SIZE $tag $(docker image inspect --format '{{.Size}}' "$tag")"
+            if docker run --platform "linux/$arch" --rm --network=none --entrypoint /bin/sh "$tag" -ec '
+              set -e
+              command -v setpriv; command -v chown; command -v find; command -v tail
+              df -B1 / | tail -1
+              if command -v wget; then echo "unexpected wget"; fi
+              if command -v dpkg-query; then dpkg-query -W libatomic1 || :; fi
+              node --version
+              groupadd -r aeolus && useradd -r -g aeolus -d /app -s /sbin/nologin aeolus
+              id aeolus
+              setpriv --reuid=aeolus --regid=aeolus --init-groups -- node -p "process.getuid()"
+            '; then echo "NODE_OK $tag"; else echo "NODE_FAILED $tag"; fi
+            if ! ./grype "docker:$tag" --platform "linux/$arch" -o json > report.json 2>scanner.log; then
+              echo "UNAVAILABLE $tag scan"
+              continue
+            fi
+            jq -er --arg name "$tag" --arg arch "$arch" '
+              select(.source.target.architecture==$arch and .descriptor.db.status.valid and (.matches | type=="array")) |
+              "SCAN \($name) db=\(.descriptor.db.status.built) ignored=\(.ignoredMatches|length)",
+              ([.matches[] | select(.vulnerability.severity=="Critical" or .vulnerability.severity=="High")] |
+                "COUNTS \($name) matches=\(length) unique=\([.[].vulnerability.id]|unique|length) critical=\([.[]|select(.vulnerability.severity=="Critical")]|length) fixed=\([.[]|select(.vulnerability.fix.state=="fixed")]|length)",
+                (group_by(.artifact.name,.vulnerability.severity)[] | select(.[0].artifact.name|test("^[a-z0-9][a-z0-9.+-]+$")) |
+                  "PKG \($name) \(.[0].artifact.name) \(.[0].vulnerability.severity) \(length)"))' report.json
+          done
