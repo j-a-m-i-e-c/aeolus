@@ -4,7 +4,7 @@ import https from "node:https";
 import { once } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
 import { AeolusRemoteConnector } from "./connector.js";
-import { PEER_CERT, PEER_KEY, PRIVATE_CA_CERT } from "./private-ca.fixture.js";
+import { PEER_CERT, PEER_KEY, PRIVATE_CA_CERT } from "../../__test-helpers__/private-ca.fixture.js";
 
 vi.mock("../../logger.js", () => ({ default: { warn: vi.fn() } }));
 

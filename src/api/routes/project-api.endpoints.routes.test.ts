@@ -21,7 +21,7 @@ import https from "node:https";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolveTryTarget, type TryTarget } from "../../project-api/try-request.js";
-import { OTHER_CA_CERT, PEER_CERT, PEER_KEY, PRIVATE_CA_CERT } from "../../connectors/aeolus-remote/private-ca.fixture.js";
+import { OTHER_CA_CERT, PEER_CERT, PEER_KEY, PRIVATE_CA_CERT } from "../../__test-helpers__/private-ca.fixture.js";
 
 vi.mock("../../logger.js", () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 

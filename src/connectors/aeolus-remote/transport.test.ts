@@ -8,8 +8,8 @@ import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseRemoteConfig, type RemoteConfig } from "./config.js";
 import { CONNECT_ATTEMPT_MS, USER_AGENT, fetchRemote, policyLookup, requestOptions, type Resolver } from "./transport.js";
-import { SELF_SIGNED_CERT, SELF_SIGNED_KEY } from "./self-signed.fixture.js";
-import { EXPIRED_CERT, EXPIRED_KEY, OTHER_CA_CERT, PEER_CERT, PEER_KEY, PRIVATE_CA_CERT, WRONG_HOST_CERT, WRONG_HOST_KEY } from "./private-ca.fixture.js";
+import { SELF_SIGNED_CERT, SELF_SIGNED_KEY } from "../../__test-helpers__/self-signed.fixture.js";
+import { EXPIRED_CERT, EXPIRED_KEY, OTHER_CA_CERT, PEER_CERT, PEER_KEY, PRIVATE_CA_CERT, WRONG_HOST_CERT, WRONG_HOST_KEY } from "../../__test-helpers__/private-ca.fixture.js";
 
 const KEY = "aeo_0123456789abcdef_" + "K".repeat(43);
 const PATH = "/api/exposed/v1/site-a/conditions/summary";

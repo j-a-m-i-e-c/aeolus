@@ -1,4 +1,4 @@
-// src/connectors/aeolus-remote/self-signed.fixture.ts — a throwaway self-signed
+// src/__test-helpers__/self-signed.fixture.ts — a throwaway self-signed
 // certificate and key, copied from the Hue network test, used only to prove the
 // remote connector refuses an untrusted certificate. Not a secret; no runtime path
 // imports this file.

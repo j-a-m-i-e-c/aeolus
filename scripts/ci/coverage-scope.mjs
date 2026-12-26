@@ -10,7 +10,10 @@ const scopes = {
 };
 
 function measured(path) {
-  if (!/\.tsx?$/.test(path) || /\.(test\.tsx?|d\.ts)$/.test(path)) return false;
+  // Expect JS and alternative TS module extensions even when Vitest's current
+  // globs omit them. A new runtime module must be measured before it can land.
+  if (!/\.(?:[jt]sx?|[cm][jt]s)$/i.test(path)) return false;
+  if (/\.test\.[^.]+$|\.d\.[cm]?ts$/.test(path)) return false;
   return !path.startsWith("src/__test-helpers__/")
     && path !== "src/__integration__/simulator-harness.ts"
     && path !== "src/connectors/_template/connector.ts"

@@ -1,8 +1,8 @@
 // src/connectors/aeolus-remote/config.test.ts — what an admin may configure.
 import { describe, expect, it } from "vitest";
 import { MAX_TRUSTED_CERTIFICATES, parseRemoteConfig, parseTrustedCertificates } from "./config.js";
-import { EXPIRED_CERT, PEER_KEY, PRIVATE_CA_CERT } from "./private-ca.fixture.js";
-import { SELF_SIGNED_CERT } from "./self-signed.fixture.js";
+import { EXPIRED_CERT, PEER_KEY, PRIVATE_CA_CERT } from "../../__test-helpers__/private-ca.fixture.js";
+import { SELF_SIGNED_CERT } from "../../__test-helpers__/self-signed.fixture.js";
 import { classifyAddress, literalAllowed, normaliseAddress, resolvedAllowed } from "./address-policy.js";
 
 const KEY = "aeo_0123456789abcdef_" + "S".repeat(43);

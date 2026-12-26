@@ -174,8 +174,9 @@ The simulator must also meet all four minimums on its own. Core, MQTT, Data Stor
 and automations each have a 90% line minimum for the directory as a whole.
 Startup, the TypeScript sandbox host and every runnable simulator scenario
 count towards the global thresholds.
-Only tests, declarations, test helpers, the integration harness, connector
-scaffolding, dependencies and generated reports are outside that measurement.
+Within `src/`, the report excludes tests, declarations, test helpers (including
+the test certificates), the integration harness, connector scaffolding,
+dependencies and generated reports.
 
 The pre-push hook, `make test`, PR checks and release validation compare each
 coverage report with tracked source files. To repeat that comparison, run
@@ -183,7 +184,9 @@ coverage report with tracked source files. To repeat that comparison, run
 `node scripts/ci/coverage-scope.mjs frontend` from the repository root after the
 respective full coverage run. Missing modules and extra files fail validation even
 if global coverage is high. Zero-hit files count. The backend also reports the simulator
-separately so gaps in its scenarios stay visible.
+separately so gaps in its scenarios stay visible. The inventory expects runtime
+JavaScript, JSX, MJS, CJS, MTS and CTS under either source root. Adding such a
+file requires configuring Vitest to measure it.
 
 The same checks reject inline coverage exclusions in measured sources. The V8
 provider reads some range and line-count hints directly from the source text,
@@ -193,7 +196,10 @@ in this suite, explain why in review, identify its alternative test and record
 when to revisit the exclusion. Update the inventory and Vitest together for
 any agreed file-level change.
 
-Native `isolated-vm` internals are outside the TypeScript report. Linux CI exercises the real isolate, and local tests that need the native module can skip when it is unavailable.
+The TypeScript report measures the host code that builds sandbox scripts.
+It cannot measure branches inside the embedded JavaScript or native
+`isolated-vm` internals. Linux CI exercises the real isolate. Local tests
+that need the native module can skip when it is unavailable.
 
 Frontend thresholds from `frontend/vite.config.ts` are 90% for lines, statements,
 functions and branches. The aggregate includes Data Store management and charts,
@@ -207,6 +213,14 @@ test setup and declarations. This includes app startup, Monaco worker setup, the
 project editor and flow diagram, and the sandbox host and runtime. Host tests
 simulate the frame peer. Keep the Chromium checks for worker packaging, real
 cross-window message transfer and iframe isolation.
+
+The radar collector ships in the backend image but lives outside `src/`.
+`npm run test:radar` prints separate Node line, branch and function coverage
+locally, in PR checks and in release validation. It includes unloaded JavaScript
+files under `scripts/radar/` and excludes tests and the tile fixture. There is
+no radar threshold. Keep Node’s line counts separate from Vitest’s counts.
+Demo projects and operational scripts also fall outside the application
+percentages. Use the demo checks and recovery drills for those paths.
 
 ## Common commands
 

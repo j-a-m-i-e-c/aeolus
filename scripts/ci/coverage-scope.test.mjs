@@ -28,6 +28,19 @@ test("a high overall score cannot hide an omitted entry point, scenario or helpe
   }
 });
 
+test("runtime JavaScript and alternate TS extensions cannot silently bypass coverage", () => {
+  for (const [side, root] of [["backend", "src"], ["frontend", "frontend/src"]]) {
+    const main = root + "/main.ts";
+    const files = [main, root + "/a.test.js", root + "/a.test.mts", root + "/types.d.cts", root + "/asset.css"];
+    const report = entry(main, 10, 10);
+    assert.equal(checkScope(side, files, report)[0].files, 1);
+    for (const extension of ["js", "jsx", "mjs", "cjs", "mts", "cts"]) {
+      const path = root + "/runtime." + extension;
+      assert.throws(() => checkScope(side, [...files, path], report), error => error.message.includes(path));
+    }
+  }
+});
+
 test("dashboard defaults and iframe hosts must appear even when they have no hits", () => {
   const files = [
     "frontend/src/types/defaults.ts", "frontend/src/sandbox/Host.tsx",
