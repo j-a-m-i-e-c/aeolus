@@ -250,33 +250,23 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
     void fetchRule();
   }, [automationInvalidation, ruleId, mode, fetchRule]);
 
+  // An open editor keeps the local draft and only compares the server revision.
   useEffect(() => {
-    if (!reconcileSequence || !ruleId) return;
-
-    // Passive panes may have missed a rename/delete while the socket was down.
-    // Re-read them at every authenticated snapshot. Active editors keep their
-    // local source and only compare the server revision.
-    if (mode !== "editing") {
-      void fetchRule();
-      return;
-    }
-
+    if (mode !== "editing" || !ruleId || !reconcileSequence) return;
     return checkEditorAfterReconnect(
       signal => authFetch(`${API_URL}/api/automations/${ruleId}/project`, { signal }),
       serverRevisionAtOpen,
       message => setErrors([{ line: 0, column: 0, message }]),
     );
-  }, [reconcileSequence, ruleId, mode, fetchRule]);
+  }, [reconcileSequence, ruleId, mode]);
 
-  // The authenticated socket snapshot contains devices only. Recover rule
-  // updates missed before authentication or while the socket was down.
+  // Read both snapshots once on entry to status and on each reconnect.
+  // The authenticated socket snapshot contains devices only.
   useEffect(() => {
-    if (mode === "status" && ruleId) void refreshRuleState(ruleId);
-  }, [mode, ruleId, reconcileSequence]);
-
-  useEffect(() => {
-    if (mode === "status" && ruleId) void fetchRule();
-  }, [mode, ruleId, fetchRule]);
+    if (mode !== "status" || !ruleId) return;
+    void refreshRuleState(ruleId);
+    void fetchRule();
+  }, [mode, ruleId, reconcileSequence, fetchRule]);
 
   // A confirmed save can outlive the tab. Only update the original binding,
   // and merge into its current config so unrelated layout changes survive.
