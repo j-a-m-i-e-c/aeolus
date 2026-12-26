@@ -267,19 +267,20 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
     const isActive = isTabActive(tab);
     const isRenaming = renamingTabId === tab.id;
     const isDragOver = dragOverTabId === tab.id;
-    const showDisabledDot = tab.id === "default-data-store" && dataStoreConfig !== null && !dataStoreEnabled;
+    const historyHint = tab.id === "default-data-store" && dataStoreConfig !== null && !dataStoreEnabled
+      ? "Historical Collections are not enabled" : undefined;
 
     const icon = (
       <>
         {/* Drag handle for custom tabs — admin only */}
         {!isPinned && canEditTabs && (
-          <GripVertical size={12} className="text-[#6B7785] opacity-0 group-hover:opacity-100 transition-opacity shrink-0 cursor-grab" />
+          <GripVertical aria-hidden="true" size={12} className="text-[#6B7785] opacity-0 group-hover:opacity-100 transition-opacity shrink-0 cursor-grab" />
         )}
 
-        <span className="relative shrink-0">
+        <span aria-hidden="true" className="relative shrink-0">
           <DynamicIcon name={tab.icon} size={16} />
-          {showDisabledDot && (
-            <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[#F59E0B]" title="Historical Collections are not enabled" />
+          {historyHint && (
+            <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[#F59E0B]" title={historyHint} />
           )}
         </span>
       </>
@@ -323,6 +324,7 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
           <a
             href={getTabRoute(tab)}
             aria-current={isActive ? "page" : undefined}
+            aria-description={historyHint}
             draggable={false}
             className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
             onClick={(event) => {
@@ -353,7 +355,7 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
             aria-label={`Delete tab ${tab.name}`}
             title="Delete tab"
           >
-            <Trash2 size={14} />
+            <Trash2 aria-hidden="true" size={14} />
           </button>
         )}
       </div>

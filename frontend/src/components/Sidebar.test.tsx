@@ -397,7 +397,9 @@ describe("Sidebar", () => {
     dataStoreState.config = { enabled: false };
     dataStoreState.enabled = false;
     render(<Sidebar />);
-    expect(screen.getByTitle("Historical Collections are not enabled")).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Data Store" });
+    expect(link).toHaveAccessibleDescription("Historical Collections are not enabled");
+    expect(within(link).getByTitle("Historical Collections are not enabled")).toBeInTheDocument();
     expect(screen.queryByTitle(/Data Store is disabled/i)).not.toBeInTheDocument();
   });
 
