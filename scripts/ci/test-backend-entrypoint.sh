@@ -42,6 +42,7 @@ check_startup() {
 }
 
 test "$(id -u)" = 0
+test "$(id -u aeolus):$(id -g aeolus)" = "999:999"
 work=$(mktemp -d /tmp/entrypoint.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 export ENTRYPOINT_PROBE="value with spaces"
@@ -52,7 +53,7 @@ mkdir "$work/data" "$work/keys" "$work/broker"
 chmod 755 "$work" "$work/keys"
 touch "$DB_PATH" "$MQTT_CONFIG_FILE"
 chmod 600 "$DB_PATH" "$MQTT_CONFIG_FILE"
-check_startup "$(id -u aeolus)" "$(id -g aeolus)" docker-entrypoint.sh
+check_startup 999 999 docker-entrypoint.sh
 
 # An explicit numeric user brings its own writable storage and keeps its IDs.
 chown -R 1000:1001 "$work"

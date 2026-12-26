@@ -343,13 +343,15 @@ When updating a dependency, review the resolved source, integrity, lifecycle
 commands, secondary downloads and platform needs before updating its exact
 approval. Review changes to the project's own scripts separately. The
 package approval is not a sandbox. The build disables install hooks during
-the production prune. The backend copies the exact builder Node binary and
-pruned dependencies into a matching Debian Bookworm slim runtime. On both
+the production prune. The backend copies the exact Debian Bookworm builder
+Node binary and pruned dependencies into Ubuntu 24.04 LTS. On both
 architectures, the final image checks the Node pin, SQLite, bcrypt, isolate
 and esbuild as the application user. A network-isolated build step exercises
 the real entrypoint from root and from an explicit numeric user. It checks
 user and group IDs, arguments, environment, secrets permissions, SQLite WAL
-writes and Mosquitto configuration writes on temporary storage.
+writes and Mosquitto configuration writes on temporary storage. The recovery
+job also runs the built image as Docker user `1000:1000` with no capabilities
+and a read-only root filesystem before the disposable restore.
 Run npm commands in the builder or development checkout.
 The runtime excludes global package managers. Both
 application manifests remain available for inspection.
