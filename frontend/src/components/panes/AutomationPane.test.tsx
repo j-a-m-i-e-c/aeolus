@@ -435,6 +435,32 @@ describe("AutomationPane — status mode", () => {
     expect(useAutomationStateStore.getState().stateByRule.r1).toEqual({ value: "tank:18" });
   });
 
+  it("reads status once per entry and reconnect after the socket has already reconciled", async () => {
+    routeStatus();
+    const { noteReconcile } = useConfigurationInvalidationStore.getState();
+    const expectStatusReads = (count: number) => {
+      expect(mockAuthFetch.mock.calls.filter(([url]) => url.endsWith("/api/automations"))).toHaveLength(count);
+      expect(mockAuthFetch.mock.calls.filter(([url]) => url.endsWith("/r1/state"))).toHaveLength(count);
+    };
+    act(() => noteReconcile());
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await screen.findByTestId("project-editor");
+    expectStatusReads(1);
+
+    await act(async () => noteReconcile());
+    expectStatusReads(1);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await screen.findByText("MQTT · a/b");
+    expectStatusReads(2);
+
+    routeStatus({ ...RULE, topic: "renamed/topic" });
+    act(() => noteReconcile());
+    await screen.findByText("MQTT · renamed/topic");
+    expectStatusReads(3);
+    expect(lastCallWithMethod("PUT")).toBeUndefined();
+  });
+
   it("refetches a passive status pane at a reconnect reconciliation boundary", async () => {
     let currentRule = RULE;
     mockAuthFetch.mockImplementation((url: string) => {
