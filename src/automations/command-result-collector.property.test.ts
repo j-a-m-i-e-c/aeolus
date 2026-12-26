@@ -79,6 +79,22 @@ describe("Property 9: Command results are collected in issue order and fully inc
 });
 
 describe("receipt reservations", () => {
+  it("never attaches an out-of-context or closed reservation to a later run", () => {
+    const collector = new CommandResultCollector();
+    const unscoped = collector.reserve();
+    collector.open("one");
+    collector.close("one");
+    const stale = collector.context.run("one", () => collector.reserve());
+
+    collector.open("one");
+    collector.context.run("one", () => {
+      unscoped({ commandId: "unscoped", success: false });
+      stale({ commandId: "stale", success: false });
+      collector.reserve()({ commandId: "current", success: true });
+    });
+    expect(collector.close("one")).toEqual([{ commandId: "current", success: true }]);
+  });
+
   it("keeps issued order through interleaved executions, partial completion and late delivery", () => {
     const collector = new CommandResultCollector();
     collector.open("one");
