@@ -73,6 +73,27 @@ describe("Feature: custom-ui-sandboxing, Property 7: Sandbox lifecycle releases 
 });
 
 describe("SandboxPool — unit tests", () => {
+  it("keeps a replacement live when the evicted frame releases itself and throws", () => {
+    const pool = new SandboxPool(2);
+    const old = vi.fn(() => {
+      pool.release("old");
+      throw new Error("frame already detached");
+    });
+    const current = vi.fn();
+    const replacement = vi.fn();
+    pool.acquire("old", old);
+    pool.acquire("current", current);
+    pool.acquire("replacement", replacement);
+    pool.touch("old");
+    expect(pool.liveFrameIds()).toEqual(["current", "replacement"]);
+    expect(old).toHaveBeenCalledOnce();
+    expect(current).not.toHaveBeenCalled();
+    expect(replacement).not.toHaveBeenCalled();
+    pool.clear();
+    expect(current).toHaveBeenCalledOnce();
+    expect(replacement).toHaveBeenCalledOnce();
+    expect(old).toHaveBeenCalledOnce();
+  });
 
   it("default pool can keep a supervisory hero plus four owning automation panes live", () => {
     expect(SANDBOX_POOL_CAP).toBeGreaterThanOrEqual(5);
