@@ -131,3 +131,33 @@ test("custom UI sandbox has an opaque origin and no direct network/storage escap
     }
   }
 });
+
+test("nginx serves separate dashboard and sandbox policies and permits the frame module", async ({ request }) => {
+  // Request the deployed responses, including an SPA fallback path, without following redirects.
+  for (const path of ["/dashboard", "/sandbox.html"]) {
+    const response = await request.get(path, { maxRedirects: 0 });
+    expect(response.status()).toBe(200);
+    const headers = response.headers();
+    expect(headers["content-type"]).toContain("text/html");
+    expect(headers["cache-control"]).toContain("no-store");
+    expect(headers["x-content-type-options"]).toBe("nosniff");
+    expect(headers["x-frame-options"]).toBe("SAMEORIGIN");
+    const policy = headers["content-security-policy"].split(";").map(rule => rule.trim());
+    if (path === "/dashboard") {
+      expect(policy).toContain("script-src 'self'");
+      expect(policy).toContain("frame-src 'self'");
+      continue;
+    }
+    expect(policy).toContain("default-src 'none'");
+    expect(policy).toContain("connect-src 'none'");
+    expect(policy).toContain("script-src 'self' blob:");
+
+    const script = (await response.text()).match(/<script\b[^>]*\bsrc="(\/assets\/[\w.-]+\.js)"/);
+    expect(script).not.toBeNull();
+    const asset = await request.get(script![1], { headers: { Origin: "null" }, maxRedirects: 0 });
+    expect(asset.status()).toBe(200);
+    expect(asset.headers()["content-type"]).toContain("javascript");
+    expect(asset.headers()["access-control-allow-origin"]).toBe("*");
+    expect(asset.headers()["cache-control"]).toContain("immutable");
+  }
+});

@@ -24,7 +24,7 @@ jobs:
           export GRYPE_CHECK_FOR_APP_UPDATE=false GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/db"
           ./grype db update
           export GRYPE_DB_AUTO_UPDATE=false
-          for pair in control:amd64 no-atomic:amd64 no-atomic:arm64 noble:amd64 resolute:amd64 wolfi:amd64; do
+          for pair in control:amd64 bookworm:amd64 noble:amd64 noble:arm64; do
             candidate=${pair%:*}
             arch=${pair#*:}
             tag="trial-$candidate-$arch"
@@ -33,12 +33,14 @@ jobs:
             case "$candidate" in
               control) packages="$packages libatomic1";;
               noble) base=ubuntu:24.04;;
-              resolute) base=ubuntu:26.04;;
-              wolfi) base=cgr.dev/chainguard/wolfi-base;;
             esac
-            install="apt-get update && apt-get install -y --no-install-recommends $packages && rm -rf /var/lib/apt/lists/*"
-            if [ "$candidate" = wolfi ]; then
-              install="apk add --no-cache libstdc++ libgcc setpriv coreutils findutils shadow ca-certificates-bundle"
+            upgrade=
+            if [ "$candidate" != control ]; then
+              upgrade="apt-get upgrade -y --no-install-recommends &&"
+            fi
+            install="apt-get update && $upgrade apt-get install -y --no-install-recommends $packages && rm -rf /var/lib/apt/lists/*"
+            if [ "$candidate" = noble ]; then
+              install="$install && if getent passwd ubuntu >/dev/null; then userdel -r ubuntu; fi && if getent group ubuntu >/dev/null; then groupdel ubuntu; fi"
             fi
             cat > probe <<BUILD
           FROM node:24.24.0-bookworm-slim AS node
@@ -58,10 +60,15 @@ jobs:
               if command -v wget; then echo "unexpected wget"; fi
               if command -v dpkg-query; then dpkg-query -W libatomic1 || :; fi
               node --version
-              groupadd -r aeolus && useradd -r -g aeolus -d /app -s /sbin/nologin aeolus
+              groupadd -r -g 999 aeolus && useradd -r -u 999 -g aeolus -d /app -s /sbin/nologin aeolus
               id aeolus
+              if getent passwd 1000 || getent group 1000; then exit 1; fi
+              ls -ld /etc/ssl/certs /usr/lib/ssl /usr/lib/ssl/certs || :
+              if command -v openssl; then echo "unexpected openssl"; fi
               setpriv --reuid=aeolus --regid=aeolus --init-groups -- node -p "process.getuid()"
             '; then echo "NODE_OK $tag"; else echo "NODE_FAILED $tag"; fi
+            docker run --platform "linux/$arch" --user 1000:1000 --rm --network none --cap-drop ALL "$tag" node -p "process.getgroups()"
+            docker run --platform "linux/$arch" --rm --network none "$tag" dpkg-query -W -f='${Package}\t${Version}\n' >"$tag.dpkg"
             if ! ./grype "docker:$tag" --platform "linux/$arch" -o json > report.json 2>scanner.log; then
               echo "UNAVAILABLE $tag scan"
               continue
@@ -73,4 +80,62 @@ jobs:
                 "COUNTS \($name) matches=\(length) unique=\([.[].vulnerability.id]|unique|length) critical=\([.[]|select(.vulnerability.severity=="Critical")]|length) fixed=\([.[]|select(.vulnerability.fix.state=="fixed")]|length)",
                 (group_by(.artifact.name,.vulnerability.severity)[] | select(.[0].artifact.name|test("^[a-z0-9][a-z0-9.+-]+$")) |
                   "PKG \($name) \(.[0].artifact.name) \(.[0].vulnerability.severity) \(length)"))' report.json
+            mv report.json "$tag.json"
           done
+          python3 - <<'PY'
+          import collections, json, pathlib
+          root = pathlib.Path(".")
+          control = json.load(open("trial-control-amd64.json"))["matches"]
+          original = {m["vulnerability"]["id"] for m in control if m["vulnerability"]["severity"] in ("Critical","High")}
+          critical = {m["vulnerability"]["id"] for m in control if m["vulnerability"]["severity"] == "Critical"}
+          for path in root.glob("trial-*.json"):
+              data = json.load(path.open())
+              assert data.get("distro",{}).get("name")
+              levels = collections.defaultdict(set)
+              for m in data["matches"]:
+                  v = m["vulnerability"]
+                  identifiers = {v["id"], *(a.get("id") for a in m.get("relatedVulnerabilities",[]))}
+                  for source in original & identifiers:
+                      levels[source].add(v["severity"])
+              for label, ids in [("all",original),("critical",critical)]:
+                  counts = collections.Counter(next((level for level in ["Critical","High","Medium","Low","Negligible","Unknown"] if level in levels[source]),"absent") for source in ids)
+                  print("OVERLAP",path.stem,label,len(ids),dict(counts))
+          PY
+          if ! curl -fsSL --max-time 180 --retry 1 --proto '=https' --proto-redir '=https' https://security-metadata.canonical.com/vex/vex-all.tar.xz -o vex.tar.xz; then
+            echo "UNAVAILABLE vendor database"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import collections, json, tarfile, urllib.parse
+          control = json.load(open("trial-control-amd64.json"))["matches"]
+          original = {m["vulnerability"]["id"] for m in control if m["vulnerability"]["severity"] in ("Critical","High")}
+          critical = {m["vulnerability"]["id"] for m in control if m["vulnerability"]["severity"] == "Critical"}
+          packages = {arch:dict(line.strip().split("\t") for line in open(f"trial-noble-{arch}.dpkg")) for arch in ("amd64","arm64")}
+          status = collections.defaultdict(set)
+          files = 0
+          with tarfile.open("vex.tar.xz","r|xz") as archive:
+              for entry in archive:
+                  if not entry.isfile() or entry.size>32_000_000 or not entry.name.endswith(".json"): continue
+                  if not any(v in entry.name for v in original): continue
+                  files += 1
+                  data = json.load(archive.extractfile(entry))
+                  for statement in data.get("statements",[]):
+                      ident = statement.get("vulnerability",{}).get("name")
+                      if ident not in original: continue
+                      for product in statement.get("products",[]):
+                          purl = product.get("@id","")
+                          name, _, attrs = purl.partition("?")
+                          if not name.startswith("pkg:deb/ubuntu/"): continue
+                          pkg, _, version = urllib.parse.unquote(name[15:]).partition("@")
+                          params = urllib.parse.parse_qs(attrs)
+                          if "noble" not in params.get("distro",[]): continue
+                          for arch, installed in packages.items():
+                              if params.get("arch",[arch])[0] not in (arch,"all"): continue
+                              if version and installed.get(pkg)==version:
+                                  status[arch,ident].add(statement.get("status"))
+          print("VENDOR records",files)
+          for arch in packages:
+              for label, ids in [("all",original),("critical",critical)]:
+                  counts = collections.Counter(next((level for level in ["affected","under_investigation","fixed","not_affected"] if level in status[arch,ident]),"unknown") for ident in ids)
+                  print("VENDOR",arch,label,len(ids),dict(counts))
+          PY
