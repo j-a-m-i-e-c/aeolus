@@ -45,7 +45,6 @@ import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
 import type { Readable } from "node:stream";
-import { pathToFileURL } from "node:url";
 import { BUNDLED_CONNECTOR_MODULES, secretFieldLookup } from "../connectors/bundled.js";
 import { decideBootstrap, readBinding, scanEnvelopes } from "../secrets/binding.js";
 import { adoptDatabase, bootstrapSecrets, resolveSecretsPaths } from "../secrets/bootstrap.js";
@@ -581,7 +580,7 @@ export function terminalPrompt(
   });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (import.meta.main) {
   const io: CliIo = {
     out: (line) => process.stdout.write(`${line}\n`),
     err: (line) => process.stderr.write(`${line}\n`),
