@@ -164,6 +164,31 @@ describe("command and execution evidence across the real isolate boundary", () =
     expect(group.commands[0]!.transitions).toHaveLength(1);
   });
 
+  realIt("reads a previous execution's trigger without borrowing the current topic", async () => {
+    const projected: Record<string, unknown> = {};
+    const store = seededStore();
+    store.create(record({
+      commandId: "cmd-previous", ruleId: "rule-show", executionId: "X0",
+      triggerKind: "mqtt-device", triggerId: "sensor-3",
+    }));
+    const sandbox = makeSandbox(store, projected);
+    const result = await runInExecutionContext(
+      { executionId: "X1", automationId: "rule-show", triggerTopic: context.topic },
+      () => sandbox.execute(`
+        automation({ actions: async () => {
+          state.set("previous", devices.executionEvidence("X0"));
+        } });
+      `, context, "rule-show"),
+    );
+
+    expect(result).toEqual({ success: true });
+    expect(projected.previous).toMatchObject({
+      executionId: "X0", triggerKind: "mqtt-device", triggerId: "sensor-3",
+      commands: [{ commandId: "cmd-previous" }],
+    });
+    expect(projected.previous).not.toHaveProperty("triggerTopic");
+  });
+
   realIt("refuses another rule's execution even given the correct id", async () => {
     const projected: Record<string, unknown> = {};
     const sandbox = makeSandbox(seededStore(), projected);

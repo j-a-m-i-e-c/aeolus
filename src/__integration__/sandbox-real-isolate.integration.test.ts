@@ -3,8 +3,9 @@
 // instantiate isolated-vm, run the bootstrap, and cross a host callback.
 
 import { EventEmitter } from "node:events";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AutomationEngine } from "../automations/automation-engine.js";
+import type { CommandService } from "../automations/command-service.js";
 import { Sandbox } from "../automations/sandbox.js";
 import type { ActionResult, Device } from "../core/types.js";
 import { CommandResultCollector } from "../automations/command-result-collector.js";
@@ -80,6 +81,55 @@ describe("real isolated-vm automation boundary", () => {
     expect(calls).toEqual(["light-1:on", "light-1:off"]);
   });
 
+  realIt("keeps bulk command parameters separate from the sensor and condition used for confirmation", async () => {
+    const execute = vi.fn<CommandService["execute"]>().mockResolvedValue({ success: true });
+    const sandbox = new Sandbox({
+      commandService: { execute } as never,
+      deviceRegistry: { getAll: () => devices } as never,
+    });
+    const result = await sandbox.execute(`
+      automation({ actions: async () => {
+        await devices.actionAll(d => d.type === "light", "on", { brightness: 70 }, {
+          tier: "observed", deviceId: "sensor-1",
+          condition: { field: "value", op: "gte", value: 5 }
+        });
+      } });
+    `, { topic: "manual/test", deviceId: "", state: {}, timestamp: 1 }, "rule-observe");
+
+    expect(result).toEqual({ success: true });
+    expect(execute).toHaveBeenCalledExactlyOnceWith(
+      { type: "device_action", target: "light-1", params: { actionType: "on", brightness: 70 } },
+      "rule-observe",
+      { deviceId: "sensor-1", conditionSpec: { field: "value", op: "gte", value: 5 }, condition: expect.any(Function) },
+      "observed",
+    );
+    const confirm = execute.mock.calls[0]![2]!;
+    expect(confirm).not.toHaveProperty("timeoutMs");
+    expect(confirm.condition({ value: 4 })).toBe(false);
+    expect(confirm.condition({ value: 5 })).toBe(true);
+  });
+
+  realIt("rejects an invalid bulk tier before dispatch and records one failure for the whole selection", async () => {
+    const calls: string[] = [];
+    const collector = new CommandResultCollector();
+    const sandbox = makeSandbox(calls, collector);
+    const executionId = "exec-bulk-tier";
+    collector.open(executionId);
+    const result = await collector.context.run(executionId, () => sandbox.execute(`
+      automation({ actions: async () => {
+        const bulk = await devices.actionAll(() => true, "on", {}, { tier: "unknown" });
+        if (bulk.error !== "Invalid completion tier 'unknown'" || bulk.total !== 0 || bulk.results.length !== 0) {
+          throw new Error("unexpected tier rejection: " + JSON.stringify(bulk));
+        }
+      } });
+    `, { topic: "manual/test", deviceId: "", state: {}, timestamp: 1 }, "rule-bulk-tier"));
+
+    expect(result).toEqual({ success: true });
+    expect(calls).toEqual([]);
+    expect(collector.close(executionId)).toEqual([
+      { success: false, failureKind: "invalid_params", error: "Invalid completion tier 'unknown'" },
+    ]);
+  });
 
   realIt("records actionAll predicate failures as execution failures and fails fast", async () => {
     const calls: string[] = [];

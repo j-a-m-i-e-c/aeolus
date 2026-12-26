@@ -54,7 +54,7 @@ async function runBulk(
 describe.skipIf(!nativeAvailable)("Properties 12 and 13: devices.actionAll through the real isolate", () => {
   it("counts successes, refusals and rejected dispatches in issue order", async () => {
     await fc.assert(fc.asyncProperty(
-      fc.array(fc.constantFrom("ok", "refused", "rejected"), { maxLength: 20 }),
+      fc.array(fc.constantFrom("ok", "refused", "rejected", "non-error"), { maxLength: 20 }),
       async (outcomes) => {
         const devices = outcomes.map((_, i) => makeDevice(String(i)));
         const { calls, bulk } = await runBulk(devices, "() => true", async (id) => {
@@ -62,6 +62,7 @@ describe.skipIf(!nativeAvailable)("Properties 12 and 13: devices.actionAll throu
           if (id === "0") await new Promise<void>(resolve => setImmediate(resolve));
           switch (outcomes[Number(id)]) {
             case "rejected": throw new Error("offline");
+            case "non-error": return Promise.reject("offline");
             case "refused": return { success: false, error: "refused" };
             default: return { success: true };
           }
@@ -75,11 +76,12 @@ describe.skipIf(!nativeAvailable)("Properties 12 and 13: devices.actionAll throu
             const deviceId = String(i);
             if (outcome === "ok") return { deviceId, success: true };
             if (outcome === "refused") return { deviceId, success: false, error: "refused" };
-            return { deviceId, success: false, error: "offline", failureKind: "execution" };
+            const error = outcome === "rejected" ? "offline" : "Command execution failed";
+            return { deviceId, success: false, error, failureKind: "execution" };
           }),
         });
       },
-    ), { numRuns: 200, examples: [[["ok", "refused", "rejected"]]] });
+    ), { numRuns: 200, examples: [[["ok", "refused", "rejected", "non-error"]]] });
   });
 
   it("sends nothing for an empty selection", async () => {
