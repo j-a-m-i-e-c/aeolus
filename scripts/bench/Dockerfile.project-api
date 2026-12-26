@@ -4,7 +4,7 @@
 # Same Node image and native-module toolchain as the backend's builder stage, so
 # isolated-vm and better-sqlite3 are the builds the backend runs. Dev dependencies are
 # kept because the benchmark runs the TypeScript source through tsx.
-FROM node:24.24.0-slim
+FROM node:26.15.1-slim
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ \
     && rm -rf /var/lib/apt/lists/*
