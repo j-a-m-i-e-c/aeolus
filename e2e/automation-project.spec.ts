@@ -238,6 +238,47 @@ test.describe("Automation Project editor", () => {
     await expect(page.locator(".monaco-editor").first()).toContainText("edited-label");
   });
 
+  test("keeps similar and punctuated filenames distinct through editing, save and reload", async ({ page, request }) => {
+    test.slow();
+    const seeded = await seedBaseline(request);
+    await openProjectEditor(page);
+
+    // These are literal project paths. Monaco treats a model name as a URI.
+    const samples = [
+      ["logic/new file.ts", "spacedMarker"],
+      ["logic/new%20file.ts", "escapedMarker"],
+      ["logic/it's #1?.ts", "punctuationMarker"],
+      ["logic/温度 °C.ts", "temperatureMarker"],
+    ] as const;
+    const source = (marker: string) => `export const ${marker} = 1;`;
+    const editor = page.locator(".monaco-editor").first();
+    for (const [path, marker] of samples) {
+      page.once("dialog", dialog => dialog.accept(path));
+      await page.getByTitle("Add project file").click();
+      await expect(tree(page).getByTitle(path, { exact: true })).toHaveAttribute("aria-current", "true");
+      await expect(editor).toBeVisible();
+      await replaceActiveContent(page, source(marker));
+      await expect(editor).toContainText(marker);
+    }
+
+    const verifyFiles = async () => {
+      for (const [path, marker] of samples) {
+        await selectFile(page, path);
+        await expect(editor).toContainText(marker);
+      }
+    };
+    await verifyFiles();
+    await saveProject(page);
+    await expect(page.getByRole("button", { name: "Edit", exact: true })).toBeVisible({ timeout: 20_000 });
+    const stored = await readProject(request, seeded);
+    for (const [path, marker] of samples) {
+      expect(stored.files.find(file => file.path === path)?.content).toBe(source(marker));
+    }
+
+    await openProjectEditor(page);
+    await verifyFiles();
+  });
+
   for (const blocked of [false, true]) {
     const title = blocked
       ? "warns when local TypeScript checks fail and still rejects and repairs a broken build"
