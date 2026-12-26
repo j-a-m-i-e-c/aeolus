@@ -13,7 +13,7 @@
 // omitted so each device resolves to the strongest level it can actually prove.
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { motion } from "framer-motion";
+import { m as motion } from "framer-motion";
 import {
   Plus,
   Trash2,

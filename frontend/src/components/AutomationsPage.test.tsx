@@ -6,7 +6,8 @@
 // stubbed so the tests can invoke its save shortcut without Monaco.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, waitForElementToBeRemoved, act } from "@testing-library/react";
+import { render as mount, screen, fireEvent, waitFor, waitForElementToBeRemoved, act } from "@testing-library/react";
+import { LazyMotion, domAnimation } from "framer-motion";
 import { IDBFactory } from "fake-indexeddb";
 
 const { mockAuthFetch } = vi.hoisted(() => ({ mockAuthFetch: vi.fn() }));
@@ -42,6 +43,11 @@ import { useAuthStore } from "../store/auth-store";
 import { usePermissionsStore } from "../store/permissions-store";
 import { useDashboardStore } from "../store/dashboard-store";
 import { useConfigurationInvalidationStore } from "../store/configuration-invalidation-store";
+
+// Match the production provider so the panel animates from its initial opacity.
+function render(page: React.ReactElement) {
+  return mount(<LazyMotion features={domAnimation} strict>{page}</LazyMotion>);
+}
 
 // Framer Motion measures layout with scrollTo, which jsdom does not implement.
 beforeEach(() => { vi.stubGlobal("scrollTo", vi.fn()); });

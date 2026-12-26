@@ -3,7 +3,7 @@
 import { RemoteDestination, RemoteSetup } from "./RemoteSetup";
 import { useState, useEffect, useCallback, useId, useLayoutEffect, useRef } from "react";
 import { useConnectorSetup } from "./useConnectorSetup";
-import { motion, AnimatePresence } from "framer-motion";
+import { m as motion, AnimatePresence } from "framer-motion";
 import { DynamicIcon } from "./DynamicIcon";
 import { Code2, LockKeyhole, RefreshCw, Power, PowerOff, RotateCcw, ChevronRight, X, Loader2 } from "lucide-react";
 import {

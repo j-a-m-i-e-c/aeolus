@@ -13,7 +13,7 @@ vi.mock("../store/device-store", () => ({
 
 vi.mock("framer-motion", () => ({
   AnimatePresence: ({ children }: { children: React.ReactNode }) => children,
-  motion: new Proxy(
+  m: new Proxy(
     {},
     {
       get: () =>

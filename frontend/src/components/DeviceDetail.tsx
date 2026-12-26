@@ -2,7 +2,7 @@
 
 import { MqttCommandPreview } from "./MqttCommandPreview";
 import { RemoteReading } from "./RemoteReading";
-import { motion } from "framer-motion";
+import { m as motion } from "framer-motion";
 import { X, Lightbulb, Thermometer, ToggleLeft, Wind, Clock } from "lucide-react";
 import { useDeviceActions } from "../hooks/useDeviceActions";
 import { useDeviceStore } from "../store/device-store";

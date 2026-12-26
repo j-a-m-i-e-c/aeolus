@@ -2,9 +2,34 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "path";
+import * as lucide from "lucide-react";
+
+// Split the optional catalogue by initial. Build from public icon exports so
+// existing aliases use the same page as the canonical SVG and helpers stay out.
+const names = new Map(Object.entries(lucide.icons).map(([name, icon]) => [icon, name]));
+const groups = Object.groupBy(Object.keys(lucide.icons), name => name.charAt(0));
+const aliases = Object.fromEntries(Object.entries(lucide).flatMap(([alias, icon]) => {
+  const canonical = names.get(icon as lucide.LucideIcon);
+  return canonical && alias !== canonical ? [[alias, canonical]] : [];
+}));
 
 export default defineConfig({
   plugins: [react(), {
+    name: "optional-icon-pages",
+    resolveId(id) {
+      return id.startsWith("virtual:lucide-pages") ? "\0" + id : null;
+    },
+    load(id) {
+      if (id === "\0virtual:lucide-pages") {
+        const pages = Object.keys(groups).map(key => `${key}: () => import("virtual:lucide-pages/${key}")`);
+        return `export const aliases = ${JSON.stringify(aliases)}; export const pages = {${pages.join(",")}};`;
+      }
+      if (id.startsWith("\0virtual:lucide-pages/")) {
+        return `export { ${groups[id.slice(-1)]?.join(",")} } from "lucide-react";`;
+      }
+      return null;
+    },
+  }, {
     name: "verify-monaco-sanitizer",
     apply: "build",
     generateBundle(_options, bundle) {

@@ -31,7 +31,7 @@ export function DynamicIcon({ name, size, className }: IconProps) {
   }
   const props = { name: key, size, className };
   return (
-    <Suspense fallback={<Placeholder {...props} />}>
+    <Suspense key={key} fallback={<Placeholder {...props} />}>
       <OtherIcon {...props} />
     </Suspense>
   );
