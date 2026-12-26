@@ -1,6 +1,6 @@
 name: E2E (full suite)
 
-# Run the full suite on test infrastructure changes, on demand, and on
+# Run the full suite on runtime image or test infrastructure changes, on demand, and on
 # days with new commits on main. Each job creates its own disposable stack.
 on:
   schedule:
@@ -13,6 +13,9 @@ on:
       - 'e2e/**'
       - 'scripts/e2e/**'
       - 'playwright.config.ts'
+      - 'Dockerfile'
+      - 'frontend/Dockerfile'
+      - 'frontend/nginx.conf'
 
 jobs:
   check-for-changes:

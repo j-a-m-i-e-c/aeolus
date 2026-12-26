@@ -24,7 +24,7 @@ jobs:
         run: |
           changed=$(git diff --name-only HEAD^1 HEAD -- .npmrc frontend/.npmrc \
             package.json package-lock.json frontend/package.json frontend/package-lock.json \
-            Dockerfile frontend/Dockerfile scripts/bench/Dockerfile.project-api \
+            Dockerfile frontend/Dockerfile frontend/nginx.conf scripts/bench/Dockerfile.project-api \
             scripts/ci/ .github/workflows/ci.yml .github/workflows/release-validation.yml)
           if [[ -n "$changed" ]]; then echo 'images=true' >> "$GITHUB_OUTPUT"; fi
 

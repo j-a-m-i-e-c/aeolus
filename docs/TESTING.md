@@ -371,13 +371,14 @@ the real sandbox suite. Ordinary local runs can still skip unavailable services.
 
 After lint, backend, frontend and integration pass, CI builds both images
 on pushes to `main` and on PRs changing package or npm configuration,
-Dockerfiles, CI scripts, or CI and release workflows. The browser job runs
+Dockerfiles, the dashboard Nginx configuration, CI scripts, or CI and release workflows. The browser job runs
 independently. Tag validation runs both builds and the same advisory report.
 
 ### Full Docker E2E suite
 
-Changes to Playwright configuration, E2E tests, E2E scripts or the full-suite
-workflow trigger a separate run of every spec against a clean stack on a PR
+Changes to either runtime Dockerfile, the dashboard Nginx configuration,
+Playwright configuration, E2E tests, E2E scripts or the full-suite workflow
+trigger a separate run of every spec against a clean stack on a PR
 to `main`. This run has no retries and does not upload reports. It exercises
 test ordering and shared fixtures beyond the selected browser checks.
 The selected checks remain in normal CI and release validation.

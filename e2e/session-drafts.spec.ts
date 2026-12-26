@@ -312,24 +312,34 @@ test.describe("ADR-0025 — resilient sessions and local draft recovery", () => 
     await replaceActiveContent(page, editedLogic(LOCAL_MARKER));
     await expect(draftSaved(page)).toBeVisible({ timeout: 15_000 });
 
-    // ── The Pi becomes unreachable. Only the API is cut: the browser still has
-    //    the app, which is what a reboot or a Wi-Fi drop looks like from here. ──
-    await page.route("**/api/**", (route) => route.abort("connectionrefused"));
+    const url = `${API_URL}/api/automations/${seeded.ruleId}`;
+    let writes = 0;
+    page.on("request", req => {
+      if (req.method() === "PUT" && req.url() === url) writes++;
+    });
+    const keys = await draftKeys(page);
+    expect(keys).toHaveLength(1);
 
+    // Hold the outage until the failed write has settled. The editor and
+    // draft are also visible while a save is still pending.
+    await page.route("**/api/**", route => route.abort("connectionrefused"));
     await saveButton(page).click();
-
-    // Not signed out, not navigated away, and the authored work is still here.
-    await expect(page.locator(".monaco-editor").first()).toContainText(LOCAL_MARKER);
+    await expect(page.getByText(/Could not confirm the save/i)).toBeVisible();
     await expect(saveButton(page)).toBeVisible();
+    await expect(saveButton(page)).toBeEnabled();
+    expect(writes).toBe(1);
+    await expect(page.locator(".monaco-editor").first()).toContainText(LOCAL_MARKER);
     await expect(page.getByText("Sign in to your dashboard")).toBeHidden();
-    // The offline save changed nothing on the server.
-    await page.unroute("**/api/**");
+    expect(await draftKeys(page)).toEqual(keys);
+    // The independent request fixture can still inspect the server.
     expect(await readProjectSource(request, seeded)).toContain(SERVER_MARKER);
 
-    // ── Connectivity returns: the same editor can now save ──
+    await page.unroute("**/api/**");
     await saveButton(page).click();
     await expect(page.getByRole("button", { name: "Edit", exact: true })).toBeVisible({ timeout: 20_000 });
     expect(await readProjectSource(request, seeded)).toContain(LOCAL_MARKER);
+    await expect.poll(() => draftKeys(page), { timeout: 15_000 }).toEqual([]);
+    expect(writes).toBe(2);
   });
 
   test("issues a refresh cookie scoped to the administrator's chosen session length", async ({ request, playwright }) => {
