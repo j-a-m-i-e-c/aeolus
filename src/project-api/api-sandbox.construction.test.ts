@@ -23,6 +23,16 @@ const state = { get: () => undefined, getAll: () => ({}) };
 const request = { routeId: "r", params: {} };
 
 describe("an isolate that cannot be constructed", () => {
+  it("does not allocate an isolate for a caller that already disconnected", async () => {
+    const before = constructed.count;
+    const result = await invokeApiHandler("", "handle", request, state, DEFAULT_API_LIMITS, {
+      signal: AbortSignal.abort(),
+    });
+    expect(result).toEqual({ ok: false, reason: "aborted", detail: "The caller went away", durationMs: 0 });
+    expect(constructed.count).toBe(before);
+    expect(activeApiInvocations()).toBe(0);
+  });
+
   it("reports the sandbox unavailable and releases its slot", async () => {
     const result = await invokeApiHandler("", "handle", request, state, { ...DEFAULT_API_LIMITS, maxConcurrent: 1 });
     expect(result).toMatchObject({ ok: false, reason: "unavailable" });
