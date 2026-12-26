@@ -1,6 +1,6 @@
 // frontend/src/components/CommandPalette.tsx — Cmd+K quick search
 
-import { useState, useEffect, useRef, useMemo, useCallback } from "react";
+import { useState, useEffect, useId, useRef, useMemo, useCallback } from "react";
 import { useDeviceStore } from "../store/device-store";
 import { useManualPublish } from "../hooks/useManualPublish";
 import { m as motion, AnimatePresence } from "framer-motion";
@@ -19,14 +19,19 @@ export function CommandPalette({ onSelectDevice }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const listId = useId();
   const devices = useDeviceStore((s) => s.devices);
 
   const { publish, publishing, pending, edited, warning } = useManualPublish();
   const close = useCallback(() => {
+    if (!accepting.current) return;
     accepting.current = false;
     edited();
     setOpen(false);
     setQuery("");
+    if (document.activeElement === inputRef.current) opener.current?.focus();
+    opener.current = null;
   }, [edited]);
 
   // Cmd+K / Ctrl+K to toggle
@@ -34,9 +39,12 @@ export function CommandPalette({ onSelectDevice }: CommandPaletteProps) {
     const handler = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "k") {
         e.preventDefault();
+        if (accepting.current) return close();
+        const active = document.activeElement;
+        opener.current = active instanceof HTMLElement ? active : null;
         edited();
-        accepting.current = !accepting.current;
-        setOpen(accepting.current);
+        accepting.current = true;
+        setOpen(true);
         setQuery("");
         setSelectedIdx(0);
       }
@@ -81,9 +89,17 @@ export function CommandPalette({ onSelectDevice }: CommandPaletteProps) {
 
   useEffect(() => { setSelectedIdx(0); }, [query]);
 
+  const activeId = results[selectedIdx] ? `${listId}-${selectedIdx}` : undefined;
+  useEffect(() => {
+    // DOM focus stays on the input, so the browser won't scroll the option for us.
+    if (open && activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });
+  }, [open, activeId]);
+
   const handleSelect = (item: typeof results[0]) => {
     if (!accepting.current) return;
     if (item.type === "device") {
+      // Selection opens device details over the dashboard. Do not refocus a control behind it.
+      opener.current = null;
       close();
       onSelectDevice(item.id);
       return;
@@ -95,9 +111,12 @@ export function CommandPalette({ onSelectDevice }: CommandPaletteProps) {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "ArrowDown") {
+    if (e.key === "Tab") {
+      // Return to the opener and let normal Tab/Shift+Tab traversal continue.
+      close();
+    } else if (e.key === "ArrowDown") {
       e.preventDefault();
-      setSelectedIdx((i) => Math.min(i + 1, results.length - 1));
+      if (results.length) setSelectedIdx((i) => Math.min(i + 1, results.length - 1));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setSelectedIdx((i) => Math.max(i - 1, 0));
@@ -134,6 +153,11 @@ export function CommandPalette({ onSelectDevice }: CommandPaletteProps) {
                 placeholder="Search devices or type a topic to publish..."
                 value={query}
                 aria-label="Search devices or publish to a topic"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={results.length > 0}
+                aria-controls={results.length ? listId : undefined}
+                aria-activedescendant={activeId}
                 onChange={(e) => { edited(); setQuery(e.target.value); }}
                 onKeyDown={handleKeyDown}
                 className="flex-1 bg-transparent text-sm text-[#E6EDF3] placeholder-[#6B7785] outline-none"
@@ -143,20 +167,26 @@ export function CommandPalette({ onSelectDevice }: CommandPaletteProps) {
             {publishing && <p role="status" className="px-4 py-2 text-xs text-muted">Publishing…</p>}
             {warning && <p role="alert" className="px-4 py-2 text-sm text-amber-200">{warning}</p>}
             {results.length > 0 && (
-              <div className="max-h-64 overflow-y-auto py-1">
+              <div role="listbox" id={listId} aria-label="Search results" className="max-h-64 overflow-y-auto py-1">
                 {results.map((item, i) => {
                   const Icon = item.type === "publish" ? Send : TYPE_ICONS[item.deviceType as keyof typeof TYPE_ICONS] || ToggleLeft;
                   return (
                     <button
                       type="button"
                       key={`${item.type}:${item.id}`}
+                      id={`${listId}-${i}`}
+                      role="option"
+                      aria-selected={i === selectedIdx}
+                      aria-label={`${item.label}, ${item.detail}`}
+                      tabIndex={-1}
                       disabled={item.type === "publish" && publishing}
                       className={`w-full text-left disabled:opacity-50 flex items-center gap-3 px-4 py-2 cursor-pointer text-sm ${
                         i === selectedIdx ? "bg-primary/10 text-[#E6EDF3]" : "text-[#9AA6B2] hover:bg-elevated/50"
                       }`}
                       onClick={event => { if (event.detail <= 1) handleSelect(item); }}
                       onKeyDown={event => { if (event.repeat && event.key === "Enter") event.preventDefault(); }}
-                      onMouseEnter={() => setSelectedIdx(i)}
+                      onMouseDown={event => event.preventDefault()}
+                      onMouseMove={() => setSelectedIdx(i)}
                     >
                       <Icon size={14} className={i === selectedIdx ? "text-primary" : "text-[#6B7785]"} />
                       <span className="min-w-0 flex-1">
@@ -169,7 +199,7 @@ export function CommandPalette({ onSelectDevice }: CommandPaletteProps) {
               </div>
             )}
             {results.length === 0 && query && (
-              <div className="px-4 py-6 text-center text-[#6B7785] text-xs">No results</div>
+              <div role="status" className="px-4 py-6 text-center text-[#6B7785] text-xs">No results</div>
             )}
           </motion.div>
         </motion.div>
