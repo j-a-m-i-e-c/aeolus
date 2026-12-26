@@ -240,13 +240,30 @@ export type KeyringReplacePoint = "temp-written" | "previous-copied";
  * A reader sees the old file or the new one, never a mixture.
  */
 export function replaceKeyringAtomic(file: string, ring: Keyring, fault?: (point: KeyringReplacePoint) => void): void {
+  writeReplacement(file, ring, "replace", fault);
+}
+
+/** A binding only adds metadata. Preserve any previous copy restored since
+ * the database committed, including when startup finishes an interrupted bind. */
+export function recordKeyringBinding(file: string, ring: Keyring, now: number): Keyring {
+  if (ring.boundAt !== undefined) return ring;
+  const marked = { ...ring, boundAt: now };
+  writeReplacement(file, marked, "preserve");
+  return marked;
+}
+
+function writeReplacement(file: string, ring: Keyring, previousCopy: "preserve" | "replace", fault?: (point: KeyringReplacePoint) => void): void {
   const dir = path.dirname(file);
   if (!fs.existsSync(file)) throw new KeyringError("missing", `Keyring ${file} does not exist; it cannot be replaced`);
   const temp = writeTemp(dir, serialise(ring));
   fault?.("temp-written");
   const previous = path.join(dir, "keyring.prev.json");
-  fs.copyFileSync(file, previous);
-  if (process.platform !== "win32") fs.chmodSync(previous, 0o600);
+  try {
+    fs.copyFileSync(file, previous, previousCopy === "preserve" ? fs.constants.COPYFILE_EXCL : 0);
+    if (process.platform !== "win32") fs.chmodSync(previous, 0o600);
+  } catch (error) {
+    if (previousCopy !== "preserve" || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
   fault?.("previous-copied");
   fs.renameSync(temp, file);
   fsyncDirectory(dir);

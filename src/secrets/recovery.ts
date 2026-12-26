@@ -22,7 +22,7 @@
 // Normal startup never does any of this: it refuses a bound database whose keyring is
 // missing (binding.ts). Recovery runs only from `aeolus-secrets recover
 // --discard-undecryptable`, with the backend stopped. It refuses when the keyring is
-// not lost, and when keyring.prev.json still holds the keys the database needs.
+// not lost, and whenever keyring.prev.json is still present.
 //
 // Order, each point resumable:
 //   1. create the keyring exclusively, unbound (boundAt absent)
@@ -39,7 +39,7 @@ import path from "node:path";
 import { bindingFor, readBinding, writeBinding, type SecretsBinding } from "./binding.js";
 import { connectorContext, ENVELOPE_PREFIX, isEnvelope, openSecret, sealSecret, settingContext } from "./envelope.js";
 import { SecretsUnavailableError } from "./errors.js";
-import { createKeyringExclusive, generateKeyring, keyById, keyFingerprint, KeyringError, loadKeyring, parseKeyring, replaceKeyringAtomic, activeKey, type Keyring } from "./keyring.js";
+import { createKeyringExclusive, generateKeyring, keyById, keyFingerprint, KeyringError, loadKeyring, parseKeyring, recordKeyringBinding, activeKey, type Keyring } from "./keyring.js";
 import { ROTATION_SETTING } from "./key-rotation.js";
 import { BACKEND_MQTT_USERNAME } from "./credential-rotation.js";
 import { collectSecretValues, describeLocation, locationId, purposeOf } from "./locations.js";
@@ -121,6 +121,25 @@ function readIfPresent(file: string): Keyring | null | "unreadable" {
   }
 }
 
+// A prior copy may still make destructive recovery unnecessary.
+// Check on every attempt, including after init or an interrupted recovery.
+// A damaged file or a dangling link is still a directory entry to preserve.
+function requireNoPreviousCopy(keyringFile: string, binding: SecretsBinding | null): void {
+  const file = path.join(path.dirname(keyringFile), "keyring.prev.json");
+  let entry: fs.Stats | undefined;
+  try {
+    entry = fs.lstatSync(file, { throwIfNoEntry: false });
+  } catch {
+    throw new SecretsUnavailableError(`Cannot check for keyring.prev.json beside ${keyringFile}. Check directory permissions before recovery.`);
+  }
+  if (!entry) return;
+  const previous = entry.isFile() ? readIfPresent(file) : null;
+  if (previous && previous !== "unreadable" && binding && holdsBoundKeys(previous, binding)) {
+    throw new SecretsUnavailableError(`keyring.prev.json beside ${keyringFile} still holds every key this database needs. Verify that copy with aeolus-secrets verify --db <path> --keyring <path-to-previous-copy>. Preserve both files before restoring it.`);
+  }
+  throw new SecretsUnavailableError(`keyring.prev.json beside ${keyringFile} must be checked first. Preserve it in a separate secure location and check your backups before retrying recovery.`);
+}
+
 /**
  * Recover a database whose keyring is lost. The database must be opened exclusively.
  * Throws SecretsUnavailableError when recovery is not appropriate; then nothing changed.
@@ -157,15 +176,13 @@ export function recoverLostKeyring(
     if (existing.boundAt !== undefined) {
       throw new SecretsUnavailableError(`The keyring at ${keyringFile} (installation ${existing.installationId}) has been bound to a database but does not hold the keys this one needs. Recovery never replaces a keyring. Restore a keyring backup that holds them, or move this keyring aside (keep a copy) and run recover again.`);
     }
-    // An unbound keyring holds no secret anyone depends on: left by an interrupted
-    // recovery (or `init`). Use it.
+  }
+
+  requireNoPreviousCopy(keyringFile, binding);
+  if (existing) {
     ring = existing;
     resumed = true;
   } else {
-    const previous = readIfPresent(path.join(path.dirname(keyringFile), "keyring.prev.json"));
-    if (previous && previous !== "unreadable" && binding && holdsBoundKeys(previous, binding)) {
-      throw new SecretsUnavailableError(`keyring.prev.json beside ${keyringFile} still holds every key this database needs. Restore it instead of discarding secrets: copy it to ${path.basename(keyringFile)} (keeping mode 600), then start the backend.`);
-    }
     ring = generateKeyring(now);
     try {
       createKeyringExclusive(keyringFile, ring);
@@ -265,6 +282,7 @@ export function recoverLostKeyring(
     }));
     assertNothingUndecryptable(db, ring, lookup);
     options.fault?.("in-transaction");
+    requireNoPreviousCopy(keyringFile, binding);
   });
   try {
     transaction();
@@ -275,6 +293,6 @@ export function recoverLostKeyring(
     throw error;
   }
   options.fault?.("after-commit");
-  if (ring.boundAt === undefined) replaceKeyringAtomic(keyringFile, { ...ring, boundAt: now });
+  recordKeyringBinding(keyringFile, ring, now);
   return report;
 }
