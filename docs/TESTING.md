@@ -316,6 +316,14 @@ Do not interpret an absent or incomplete report as zero matches.
 
 The second table breaks critical and high matches down by package type and
 fix status. It includes only successful scans with matches in those severities.
+A Go module match counts once, even if the scanner lists several locations.
+Use the `app dependency` label to investigate installed application dependencies
+and `system binary` to inspect programs in standard binary directories. All
+locations must agree. Mixed, missing, malformed or unrecognised locations get
+`unknown location`. The labels describe where to look. Confirm ownership
+privately before choosing an update. Run `bash scripts/ci/test-image-fix-counts.sh`
+to check the summary offline with synthetic data.
+
 A reported version is a lead to investigate, with no guarantee of a compatible
 vendor update. Other or missing fix states, including `fixed` without a version,
 count as unknown. Check the original image privately before changing a base
