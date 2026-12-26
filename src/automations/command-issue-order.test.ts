@@ -13,7 +13,60 @@ const devices: Device[] = ["A", "B"].map(id => ({
   id, name: id, type: "light", capabilities: ["on/off"], state: {}, integration: "test", lastSeen: 1,
 }));
 
+function makeEngine(execute: CommandService["execute"]) {
+  const collector = new CommandResultCollector();
+  const sandbox = new Sandbox({
+    collector,
+    commandService: { execute } as CommandService,
+    deviceRegistry: { getAll: () => devices } as DeviceRegistry,
+  });
+  const executionLog = new ExecutionLog();
+  const engine = new AutomationEngine(new EventEmitter(), { sandbox, collector, executionLog });
+  return { engine, executionLog };
+}
+
 describe.skipIf(!nativeAvailable)("script command receipts through the real isolate", () => {
+  it.each([false, true])("records a rejected dispatch once and recovers on the next run (continueOnFailure=%s)", async continueOnFailure => {
+    const issued: string[] = [];
+    const execute: CommandService["execute"] = async ({ target }) => {
+      issued.push(target);
+      if (issued.length === 1) throw new Error("adapter offline");
+      return { success: true, commandId: target };
+    };
+    const { engine, executionLog } = makeEngine(execute);
+    const context = { topic: "", deviceId: "", state: {}, timestamp: 1 };
+    try {
+      engine.register({
+        id: "rule", topic: "", triggerType: "none", action: () => {},
+        compiled_js: `automation({ continueOnFailure: ${continueOnFailure}, actions: [
+          async () => { await devices.action("A", "on"); },
+          async () => { await devices.action("B", "on"); }
+        ] });`,
+      });
+      const failed = await engine.fire("rule", context);
+      const firstTargets = continueOnFailure ? ["A", "B"] : ["A"];
+      expect(issued).toEqual(firstTargets);
+      expect(failed.success).toBe(false);
+      expect(failed.failureReason).toContain("adapter offline");
+      expect(failed.commandResults).toEqual([
+        { success: false, failureKind: "execution", error: expect.stringContaining("adapter offline") },
+        ...(continueOnFailure ? [{ success: true, commandId: "B" }] : []),
+      ]);
+
+      const next = await engine.fire("rule", context);
+      expect(next.executionId).not.toBe(failed.executionId);
+      expect(issued).toEqual([...firstTargets, "A", "B"]);
+      expect(next.success).toBe(true);
+      expect(next.commandResults).toEqual([{ success: true, commandId: "A" }, { success: true, commandId: "B" }]);
+      expect(executionLog.list()).toMatchObject([
+        { success: true, actions: [{ success: true }, { success: true }] },
+        { success: false, failureReason: failed.failureReason },
+      ]);
+    } finally {
+      engine.dispose();
+    }
+  });
+
   it.each([
     ["parallel actions", 'Promise.all([devices.action("A", "on"), devices.action("B", "on")])'],
     ["actionAll", 'devices.actionAll(() => true, "on")'],
@@ -34,14 +87,7 @@ describe.skipIf(!nativeAvailable)("script command receipts through the real isol
       return second;
     };
 
-    const collector = new CommandResultCollector();
-    const sandbox = new Sandbox({
-      collector,
-      commandService: { execute } as CommandService,
-      deviceRegistry: { getAll: () => devices } as DeviceRegistry,
-    });
-    const executionLog = new ExecutionLog();
-    const engine = new AutomationEngine(new EventEmitter(), { sandbox, collector, executionLog });
+    const { engine, executionLog } = makeEngine(execute);
     try {
       engine.register({
         id: "rule", topic: "", triggerType: "none", action: () => {},

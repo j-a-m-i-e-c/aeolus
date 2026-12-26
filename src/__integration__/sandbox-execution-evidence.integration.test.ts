@@ -7,7 +7,7 @@
 // host resolves the execution id itself — authored Logic has no way to learn its own,
 // so if that resolution were wrong the call would simply always answer nothing.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import Database from "better-sqlite3";
 import { Sandbox } from "../automations/sandbox.js";
 import { CommandHistoryStore, type CommandRecord } from "../automations/command-history-store.js";
@@ -42,8 +42,9 @@ function record(overrides: Partial<CommandRecord> & { commandId: string }): Comm
 }
 
 /** A store already holding one execution's two commands, as a real cue would leave it. */
-function seededStore(): { store: CommandHistoryStore; close: () => void } {
+function seededStore(): CommandHistoryStore {
   const db = new Database(":memory:");
+  onTestFinished(() => { db.close(); });
   db.pragma("foreign_keys = ON");
   initSchema(db);
   const store = new CommandHistoryStore(db);
@@ -74,10 +75,10 @@ function seededStore(): { store: CommandHistoryStore; close: () => void } {
   // Another rule's execution, deliberately sharing nothing but the database.
   store.create(record({ commandId: "cmd-other", ruleId: "rule-bunker", executionId: "X2" }));
 
-  return { store, close: () => db.close() };
+  return store;
 }
 
-function makeSandbox(store: CommandHistoryStore, projected: Record<string, unknown>): Sandbox {
+function makeSandbox(store: CommandHistoryStore | undefined, projected: Record<string, unknown>): Sandbox {
   const commandService = {
     execute: async (): Promise<ActionResult> => ({
       success: true,
@@ -104,11 +105,39 @@ function makeSandbox(store: CommandHistoryStore, projected: Record<string, unkno
 
 const context = { topic: "ui/rule-show/run-cue", deviceId: "", state: {}, timestamp: 1 };
 
-describe("devices.executionEvidence across the real isolate boundary", () => {
-  realIt("returns the running execution's commands with no argument", async () => {
-    const { store, close } = seededStore();
+describe("command and execution evidence across the real isolate boundary", () => {
+  realIt("keeps missing command evidence distinct from a successful action and an earlier cue", async () => {
     const projected: Record<string, unknown> = {};
-    const sandbox = makeSandbox(store, projected);
+    const sandbox = makeSandbox(seededStore(), projected);
+
+    // The dispatcher returns a receipt for cmd-new but the history store has no row for it.
+    const result = await runInExecutionContext({ executionId: "X3", automationId: "rule-show" }, () =>
+      sandbox.execute(`
+        automation({ actions: async () => {
+          const receipt = await devices.action("dmx-1", "on");
+          state.set("receipt", receipt);
+          state.set("missing", devices.commandEvidence(receipt.commandId) === undefined);
+          state.set("otherRuleMissing", devices.commandEvidence("cmd-other") === undefined);
+          state.set("currentMissing", devices.executionEvidence() === undefined);
+          state.set("earlier", devices.commandEvidence("cmd-dmx"));
+        } });
+      `, context, "rule-show"),
+    );
+
+    expect(result).toEqual({ success: true });
+    expect(projected).toMatchObject({
+      receipt: { success: true, commandId: "cmd-new" },
+      missing: true, otherRuleMissing: true, currentMissing: true,
+      earlier: {
+        commandId: "cmd-dmx", executionId: "X1", targetDeviceName: "Lighting Desk",
+        transitions: [{ toState: "DISPATCHED", timestamp: 1_000 }],
+      },
+    });
+  });
+
+  realIt("returns the running execution's commands with no argument", async () => {
+    const projected: Record<string, unknown> = {};
+    const sandbox = makeSandbox(seededStore(), projected);
 
     // The no-argument call is the normal one, and the one that would break if
     // `undefined` were not transferable through applySync.
@@ -133,13 +162,11 @@ describe("devices.executionEvidence across the real isolate boundary", () => {
     // Oldest first, and with the transitions the proof model needs.
     expect(group.commands.map((entry) => entry.commandId)).toEqual(["cmd-dmx", "cmd-fx"]);
     expect(group.commands[0]!.transitions).toHaveLength(1);
-    close();
   });
 
   realIt("refuses another rule's execution even given the correct id", async () => {
-    const { store, close } = seededStore();
     const projected: Record<string, unknown> = {};
-    const sandbox = makeSandbox(store, projected);
+    const sandbox = makeSandbox(seededStore(), projected);
 
     // The scope boundary, exercised the way it would actually be crossed: an explicit
     // id is accepted from the isolate, so the rule predicate is the only thing
@@ -156,13 +183,11 @@ describe("devices.executionEvidence across the real isolate boundary", () => {
 
     expect(result).toEqual({ success: true });
     expect(projected.leaked).toBe("denied");
-    close();
   });
 
   realIt("answers undefined outside any execution", async () => {
-    const { store, close } = seededStore();
     const projected: Record<string, unknown> = {};
-    const sandbox = makeSandbox(store, projected);
+    const sandbox = makeSandbox(seededStore(), projected);
 
     const result = await sandbox.execute(
       `automation({ actions: [async function run() {
@@ -174,37 +199,22 @@ describe("devices.executionEvidence across the real isolate boundary", () => {
 
     expect(result).toEqual({ success: true });
     expect(projected.outside).toBe("none");
-    close();
   });
 
-  realIt("is not exposed when no history store is configured", async () => {
-    // Consistent with commandEvidence: the function is absent rather than present and
-    // permanently answering nothing.
+  realIt("returns undefined from both evidence methods without a history store", async () => {
     const projected: Record<string, unknown> = {};
-    const sandbox = new Sandbox({
-      commandService: { execute: async () => ({ success: true }) } as never,
-      deviceRegistry: { getAll: () => devices } as never,
-      stateStore: {
-        get: (_r: string, key: string) => projected[key],
-        set: (_r: string, key: string, value: unknown) => {
-          projected[key] = value;
-        },
-        getAll: () => projected,
-        delete: () => undefined,
-      } as never,
-    });
+    const sandbox = makeSandbox(undefined, projected);
 
     const result = await sandbox.execute(
       `automation({ actions: [async function run() {
-         state.set("shape", typeof devices.executionEvidence);
+         state.set("commandMissing", devices.commandEvidence("cmd-dmx") === undefined);
+         state.set("executionMissing", devices.executionEvidence("X1") === undefined);
        }] });`,
       context,
       "rule-show",
     );
 
     expect(result).toEqual({ success: true });
-    // The method exists on the surface but resolves to nothing without a store; what
-    // matters is that it does not throw and does not fabricate a group.
-    expect(projected.shape).toBe("function");
+    expect(projected).toEqual({ commandMissing: true, executionMissing: true });
   });
 });
