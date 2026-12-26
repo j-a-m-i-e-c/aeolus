@@ -279,6 +279,27 @@ test.describe("Automation Project editor", () => {
     await verifyFiles();
   });
 
+  test("shows and clears a TypeScript diagnostic before saving", async ({ page, request }) => {
+    test.slow();
+    await seedBaseline(request);
+    await openProjectEditor(page);
+    await selectFile(page, "logic/constants.ts");
+
+    // A worker can start without serving diagnostics. This assignment parses
+    // and bundles successfully, so only a semantic check can flag the mismatch.
+    const editor = page.locator(".monaco-editor").first();
+    const errors = editor.locator(".squiggly-error");
+    await replaceActiveContent(page, 'export const LABEL: number = "tank";');
+    await expect(errors.first()).toBeVisible({ timeout: 20_000 });
+    await editor.getByText("LABEL", { exact: true }).first().hover();
+    await expect(page.getByText(/Type 'string' is not assignable to type 'number'/).first()).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await replaceActiveContent(page, 'export const LABEL: string = "tank";');
+    await expect(editor).toContainText("LABEL: string");
+    await expect(errors).toHaveCount(0);
+  });
+
   for (const blocked of [false, true]) {
     const title = blocked
       ? "warns when local TypeScript checks fail and still rejects and repairs a broken build"

@@ -6,16 +6,18 @@
 // spied, so no network is touched and the host-side clamp is what is observed.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import logger from "../logger.js";
+import { requestPublicHttp } from "../security/outbound-http.js";
 
 const calls: Array<{ url: string; timeoutMs: unknown; method: unknown }> = [];
 vi.mock("../security/outbound-http.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../security/outbound-http.js")>();
   return {
     ...actual,
-    requestPublicHttp: async (url: string, options: { timeoutMs?: unknown; method?: unknown }) => {
+    requestPublicHttp: vi.fn(async (url: string, options: { timeoutMs?: unknown; method?: unknown }) => {
       calls.push({ url, timeoutMs: options.timeoutMs, method: options.method });
       return { status: 200, statusText: "OK", headers: new Headers(), body: "ok" };
-    },
+    }),
   };
 });
 
@@ -35,8 +37,31 @@ const makeSandbox = () => new Sandbox({
   deviceRegistry: { getAll: () => [] } as never,
 });
 
-describe("real isolated-vm http timeout", () => {
-  afterEach(() => { calls.length = 0; });
+describe("real isolated-vm HTTP requests", () => {
+  afterEach(() => {
+    calls.length = 0;
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+  });
+
+  realIt("returns a failed request to Logic without logging the query, headers or body", async () => {
+    const warning = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    vi.mocked(requestPublicHttp).mockRejectedValueOnce(new Error("Request timed out"));
+    const result = await makeSandbox().execute(`
+      automation({ actions: async () => {
+        const response = await http.post("https://example.com/pump?token=private-query", {
+          headers: { Authorization: "private-header" }, body: "private-body"
+        });
+        if (response.status !== 0 || response.body !== "Request timed out") throw Error("failure lost");
+      } });
+    `, context, "rule-http-failure");
+    expect(result).toEqual({ success: true });
+    expect(requestPublicHttp).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledExactlyOnceWith(
+      { ruleId: "rule-http-failure", method: "POST", url: "https://example.com/pump", error: "Request timed out" },
+      "[sandbox] outbound HTTP request refused or failed",
+    );
+  });
 
   realIt("passes a requested timeout through, defaults an absent one, and clamps an excessive one", async () => {
     const result = await makeSandbox().execute(`
