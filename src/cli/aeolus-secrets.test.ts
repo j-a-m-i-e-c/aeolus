@@ -2,6 +2,7 @@
 // restore and failed recovery. Output must never carry a key or a passphrase.
 import Database from "better-sqlite3";
 import bcrypt from "bcrypt";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -48,6 +49,31 @@ function everything(): string {
 }
 
 describe("aeolus-secrets", () => {
+  it("writes a restorable backup through a linked CLI directory and reports duplicate output", async () => {
+    expect(await runCli(["init"], io())).toBe(0);
+    const linked = path.join(root, "current release");
+    fs.symlinkSync(import.meta.dirname, linked, "junction");
+    const out = path.join(root, "backup.json");
+    const pass = passFile();
+    const backup = () => spawnSync(process.execPath, [
+      "--no-node-snapshot", "--import", "tsx", path.join(linked, "aeolus-secrets.ts"),
+      "backup", "--out", out, "--passphrase-file", pass, "--keyring", keyring(),
+    ], {
+      cwd: path.resolve(import.meta.dirname, "../.."),
+      encoding: "utf8", timeout: 15_000, env: { ...process.env, LOG_LEVEL: "silent" },
+    });
+
+    const first = backup();
+    expect(first.status).toBe(0);
+    expect(first.stdout.includes("Wrote keyring backup")).toBe(true);
+    const original = sha(out);
+    expect(backup().status).toBe(1);
+    expect(sha(out)).toBe(original);
+    const restored = path.join(root, "restored", "keyring.json");
+    expect(await runCli(["restore", "--in", out, "--passphrase-file", pass, "--keyring", restored], io())).toBe(0);
+    expect(sha(restored)).toBe(sha(keyring()));
+  }, 40_000);
+
   it("init creates a keyring once and never replaces it", async () => {
     expect(await runCli(["init"], io())).toBe(0);
     const ring = loadKeyring(keyring());
