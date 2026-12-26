@@ -7,7 +7,7 @@ import net, { type AddressInfo } from "node:net";
 import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { guardedLookup, guardedRequest, guardedRequestOptions, type AddressPolicy, type GuardedRequestOptions, type Resolver } from "./guarded-request.js";
-import { SELF_SIGNED_CERT, SELF_SIGNED_KEY } from "../connectors/aeolus-remote/self-signed.fixture.js";
+import { SELF_SIGNED_CERT, SELF_SIGNED_KEY } from "../__test-helpers__/self-signed.fixture.js";
 
 const servers: net.Server[] = [];
 const sockets = new Set<net.Socket>();

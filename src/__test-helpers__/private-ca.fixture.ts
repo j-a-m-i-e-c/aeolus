@@ -1,4 +1,4 @@
-// src/connectors/aeolus-remote/private-ca.fixture.ts — a throwaway private CA and server
+// src/__test-helpers__/private-ca.fixture.ts — a throwaway private CA and server
 // certificates (generated with openssl for the H4 tests): a peer valid for 127.0.0.1 and
 // peer.aeolus.test, one for another host name, and one that expired in 2021, all signed by
 // the CA, plus an unrelated CA. Not secrets; no runtime path imports this file.
