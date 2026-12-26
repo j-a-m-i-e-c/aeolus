@@ -25,20 +25,27 @@ test("keyboard inspection announces device readings and skips empty snapshots", 
   const chart = page.getByRole("slider", { name: "Device history readings" });
   await expect(chart).toBeVisible();
   const prior = page.getByRole("button", { name: "Clear All", exact: true });
+  // Start observing the accessibility tree before focus changes.
+  const session = await page.context().newCDPSession(page);
+  await session.send("Accessibility.enable");
   await prior.press("Tab");
   await expect(chart).toBeFocused();
 
   // Verify what Chromium exposes to assistive technology, including the zero.
-  const session = await page.context().newCDPSession(page);
   const reading = async () => {
     const { nodes } = await session.send("Accessibility.getFullAXTree");
     const slider = nodes.find(node => node.role?.value === "slider" && node.name?.value === "Device history readings");
     const property = (name: string) => slider?.properties?.find(prop => prop.name === name)?.value.value;
     return { position: slider?.value?.value, total: property("valuemax"), text: property("valuetext") };
   };
-  await expect.poll(reading).toEqual({ position: 2, total: 2, text: expect.stringMatching(/.+, humidity 56, wind 0$/) });
+  const latest = /.+, humidity 56, wind 0$/;
+  await expect(chart).toHaveAttribute("aria-valuetext", latest);
+  await expect.poll(reading).toEqual({ position: 2, total: 2, text: expect.stringMatching(latest) });
   await page.keyboard.press("ArrowLeft");
-  await expect.poll(reading).toEqual({ position: 1, total: 2, text: expect.stringMatching(/.+, temperature 2\.25$/) });
+  const earlier = /.+, temperature 2\.25$/;
+  await expect(chart).toHaveAttribute("aria-valuetext", earlier);
+  await expect.poll(reading).toEqual({ position: 1, total: 2, text: expect.stringMatching(earlier) });
+  await session.detach();
   const tooltip = page.getByText("temperature:", { exact: true });
   await expect(tooltip).toBeVisible();
   await page.keyboard.press("Escape");
