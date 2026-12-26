@@ -1,4 +1,4 @@
-FROM alpine:3.22
+FROM alpine:3.25
 
 # inotify-tools lives in Alpine's `main` repository. When the APKINDEX fetch
 # for one repository times out, apk warns and carries on with whatever indexes
