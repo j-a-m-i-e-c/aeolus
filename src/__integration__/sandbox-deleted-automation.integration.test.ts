@@ -78,6 +78,7 @@ describe("a deleted automation's execution in a real isolate (F2-T1, F2-T2)", ()
   let shared: SharedStateStore;
   let dataStore: DataStore;
   let stateStore: AutomationStateStore;
+  const onStateChange = vi.fn();
   let events: Array<{ name: string; payload: unknown }>;
   let reports: string[];
   let alive: boolean;
@@ -89,6 +90,7 @@ describe("a deleted automation's execution in a real isolate (F2-T1, F2-T2)", ()
     shared = new SharedStateStore(db, bus);
     dataStore = createTestDataStore(db, bus);
     stateStore = new AutomationStateStore(db);
+    onStateChange.mockClear();
     events = [];
     reports = [];
     outbound.length = 0;
@@ -121,6 +123,7 @@ describe("a deleted automation's execution in a real isolate (F2-T1, F2-T2)", ()
       sharedStateStore: shared,
       dataStore,
       stateStore,
+      onStateChange,
       automationEventService: {
         emit: (name: string, payload: unknown) => {
           events.push({ name, payload });
@@ -159,6 +162,29 @@ describe("a deleted automation's execution in a real isolate (F2-T1, F2-T2)", ()
     expect(stateStore.get(RULE, "kept")).toBeUndefined();
   });
 
+  realIt("reports only persisted changes in order, distinguishing null from deletion", async () => {
+    stateStore.set("other", "kept", 77);
+    const result = await sandbox().execute(`
+      state.set("level", null);
+      state.set("level", null);
+      state.delete("absent");
+      state.delete("kept");
+      state.delete("kept");
+      state.set("snapshot", state.getAll());
+    `, context, RULE);
+
+    expect(result).toEqual({ success: true });
+    expect(onStateChange.mock.calls).toStrictEqual([
+      [RULE, "level", null],
+      [RULE, "kept", undefined],
+      [RULE, "snapshot", { level: null }],
+    ]);
+    const reloaded = new AutomationStateStore(db);
+    reloaded.loadFromDb();
+    expect(reloaded.getAll(RULE)).toStrictEqual({ level: null, snapshot: { level: null } });
+    expect(reloaded.getAll("other")).toStrictEqual({ kept: 77 });
+  });
+
   realIt("refuses every write made after the automation is deleted mid-execution", async () => {
     const results = await run(true);
     expect(results).toMatchObject({
@@ -175,5 +201,6 @@ describe("a deleted automation's execution in a real isolate (F2-T1, F2-T2)", ()
     expect(outbound).toEqual([]);
     expect(stateStore.get(RULE, "level")).toBeUndefined();
     expect(stateStore.get(RULE, "kept")).toBe(1);
+    expect(onStateChange).not.toHaveBeenCalled();
   });
 });

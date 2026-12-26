@@ -5,6 +5,7 @@ import express from "express";
 import { createAutomationRoutes, loadUiRules } from "./automation.routes.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { MachineAccessError } from "../../access/service.js";
+import { AUTOMATION_STATE_CHANGE, eventBus } from "../../core/event-bus.js";
 import type { AutomationEngine } from "../../automations/automation-engine.js";
 import type { DeviceRegistry } from "../../core/device-registry.js";
 import type { CommandHistoryStore } from "../../automations/command-history-store.js";
@@ -218,8 +219,9 @@ function createMockStateStore() {
       store[ruleId][key] = value;
       return true;
     }),
-    delete: vi.fn((ruleId: string, key: string) => {
-      if (store[ruleId]) delete store[ruleId][key];
+    delete: vi.fn<AutomationStateStore["delete"]>((ruleId, key) => {
+      if (!store[ruleId] || !Object.hasOwn(store[ruleId], key)) return false;
+      return delete store[ruleId][key];
     }),
     deleteAll: vi.fn((ruleId: string) => {
       delete store[ruleId];
@@ -1078,11 +1080,24 @@ describe("automation.routes", () => {
   // ─── DELETE /api/automations/:id/state/:key ──────────────────────────────
 
   describe("DELETE /api/automations/:id/state/:key", () => {
-    it("should delete a state key and return success", async () => {
-      const res = await request(app, "DELETE", "/api/automations/rule-1/state/counter");
-      expect(res.status).toBe(200);
-      expect((res.body as any).success).toBe(true);
+    it("broadcasts one scoped deletion even if the request is repeated", async () => {
+      mockStateStore.set("rule-1", "counter", null);
+      mockStateStore.set("rule-2", "counter", 42);
+      vi.mocked(eventBus.emit).mockClear();
+      const path = "/api/automations/rule-1/state/counter";
+      for (let i = 0; i < 2; i++) {
+        const res = await request(app, "DELETE", path);
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({ success: true });
+        expect(vi.mocked(eventBus.emit).mock.calls).toStrictEqual([
+          [AUTOMATION_STATE_CHANGE, { ruleId: "rule-1", key: "counter", deleted: true }],
+        ]);
+      }
       expect(mockStateStore.delete).toHaveBeenCalledWith("rule-1", "counter");
+      expect(mockStateStore.getAll("rule-1")).toEqual({});
+      expect(mockStateStore.getAll("rule-2")).toEqual({ counter: 42 });
+      expect(mockEngine.fire).not.toHaveBeenCalled();
+      expect(mockCommandService.execute).not.toHaveBeenCalled();
     });
   });
 

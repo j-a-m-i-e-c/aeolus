@@ -45,16 +45,17 @@ test("custom UI sandbox has an opaque origin and no direct network/storage escap
   const created = await request.post(`${API_URL}/api/automations`, {
     headers: auth,
     data: {
-      name: tab, ruleType: "script", triggerType: "none",
+      name: tab, ruleType: "script", triggerType: "none", enabled: true,
       project: {
         logicEntry: "logic/index.ts", uiEntry: "ui/index.tsx",
         files: [
-          { path: "logic/index.ts", content: "export default async function run() {}" },
+          { path: "logic/index.ts", content: 'export default async function run() { state.delete("reading"); }' },
           { path: "ui/index.tsx", content: `
             export default function View(aeolus: CustomComponentProps) {
+              const reading = aeolus.read("reading");
               return <div>
                 <span>${tab}</span>
-                <span>Reading {String(aeolus.read("reading") ?? "pending")}</span>
+                <span>Reading {reading === undefined ? "pending" : String(reading)}</span>
                 <input aria-label="Local note" />
               </div>;
             }
@@ -96,14 +97,25 @@ test("custom UI sandbox has an opaque origin and no direct network/storage escap
     const sandbox = page.getByTitle("Custom UI sandbox", { exact: true }).contentFrame();
     const note = sandbox.getByRole("textbox", { name: "Local note" });
     await note.fill("Keep this draft");
-    for (const value of [20, 0]) {
-      const update = await request.put(`${API_URL}/api/automations/${rule.id}/state`, {
+    const ruleUrl = `${API_URL}/api/automations/${rule.id}`;
+    const putReading = async (value: number | null) => {
+      const update = await request.put(`${ruleUrl}/state`, {
         headers: auth, data: { key: "reading", value },
       });
       await expect(update).toBeOK();
       await expect(sandbox.getByText(`Reading ${value}`, { exact: true })).toBeVisible();
       await expect(note).toHaveValue("Keep this draft");
-    }
+    };
+    for (const value of [20, 0, null]) await putReading(value);
+    const missing = sandbox.getByText("Reading pending", { exact: true });
+    await expect(await request.delete(`${ruleUrl}/state/reading`, { headers: auth })).toBeOK();
+    await expect(missing).toBeVisible();
+    await expect(note).toHaveValue("Keep this draft");
+
+    await putReading(42);
+    await expect(await request.post(`${ruleUrl}/fire`, { headers: auth, data: {} })).toBeOK();
+    await expect(missing).toBeVisible();
+    await expect(note).toHaveValue("Keep this draft");
   } finally {
     // Use the revisions we wrote. A competing edit must never be overwritten.
     try {

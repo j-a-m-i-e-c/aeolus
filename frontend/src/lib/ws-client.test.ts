@@ -227,6 +227,31 @@ describe("ws-client", () => {
     expect(useAutomationStateStore.getState().stateByRule.r1).toEqual({ count: 3 });
   });
 
+  it("distinguishes explicit deletion from null and values containing a deleted field", () => {
+    connectWebSocket();
+    const send = (data: object) => latest().message({ type: "automation-state", data: { ruleId: "r1", ...data } });
+    send({ key: "pump", value: true });
+    send({ key: "metadata", value: { deleted: true } });
+    send({ key: "pump", deleted: true });
+    expect(useAutomationStateStore.getState().stateByRule.r1).toStrictEqual({ metadata: { deleted: true } });
+    send({ key: "pump", value: null });
+    expect(useAutomationStateStore.getState().stateByRule.r1).toStrictEqual({ metadata: { deleted: true }, pump: null });
+  });
+
+  it("ignores incomplete or contradictory state messages without changing the cache", () => {
+    connectWebSocket();
+    const target = { ruleId: "r1", key: "pump" };
+    latest().message({ type: "automation-state", data: { ...target, value: false } });
+    const before = useAutomationStateStore.getState();
+    for (const data of [
+      null, target, { ruleId: "r1", deleted: true }, { key: "pump", value: true },
+      { ...target, ruleId: " ", value: 1 }, { ...target, key: 42, value: true },
+      { ...target, deleted: true, value: null }, { ...target, deleted: "true", value: 1 },
+    ]) latest().message({ type: "automation-state", data });
+    expect(useAutomationStateStore.getState()).toBe(before);
+    expect(before.stateByRule.r1).toStrictEqual({ pump: false });
+  });
+
   it("dispatches data-store messages to the data-store store", () => {
     connectWebSocket();
     latest().message({ type: "data-store-write", data: { collection: "c", record: { id: 1 } } });

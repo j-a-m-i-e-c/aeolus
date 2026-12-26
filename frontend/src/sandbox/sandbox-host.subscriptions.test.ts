@@ -144,6 +144,20 @@ describe("sandbox-host — live subscriptions", () => {
       expect(eventsOf(port, "state")).toEqual([{ key: "temp", value: 25 }]);
     });
 
+    it("forwards removal as undefined, keeping the last change per key in a frame", () => {
+      const { port, notifyState } = registerFrame();
+      notifyState({ stateByRule: { "rule-1": { temp: 23 } } });
+      notifyState({ stateByRule: { "rule-1": {} } });
+      flush();
+      expect(eventsOf(port, "state")).toStrictEqual([{ key: "temp", value: undefined }]);
+
+      notifyState({ stateByRule: { "rule-1": { temp: 0 } } });
+      notifyState({ stateByRule: { "rule-1": {} } });
+      notifyState({ stateByRule: { "rule-1": { temp: null } } });
+      flush();
+      expect(eventsOf(port, "state").slice(1)).toStrictEqual([{ key: "temp", value: null }]);
+    });
+
     it("says nothing when a store notification leaves this entity's slice untouched", () => {
       const { port, notifyState } = registerFrame();
       const slice = h.stateStore.stateByRule["rule-1"]!;
@@ -166,9 +180,10 @@ describe("sandbox-host — live subscriptions", () => {
       expect(eventsOf(port, "state")).toEqual([]);
     });
 
-    it("treats a disappearing slice as no state rather than crashing", () => {
+    it("discards queued updates when the entire rule is cleared", () => {
       const { port, notifyState } = registerFrame();
 
+      notifyState({ stateByRule: { "rule-1": { temp: 31 } } });
       notifyState({ stateByRule: {} });
       flush();
 

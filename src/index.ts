@@ -433,7 +433,9 @@ async function main(): Promise<void> {
   // Deployment history (F2-D1, ADR-0028): every deployable save records its content.
   const deployments = createDeploymentStore(db);
   const sandbox = new Sandbox({ commandService, deviceRegistry: registry, stateStore, dataStore, sharedStateStore, collector, scopeResolver: automationScopeResolver, automationEventService, commandHistoryStore, roleBindings, onStateChange: (ruleId, key, value) => {
-    eventBus.emit(AUTOMATION_STATE_CHANGE, { ruleId, key, value });
+    eventBus.emit(AUTOMATION_STATE_CHANGE, value === undefined
+      ? { ruleId, key, deleted: true }
+      : { ruleId, key, value });
   } });
 
   const executionRecorder = new ExecutionRecorder({ eventBus, executionLog, logger });

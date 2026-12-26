@@ -2,6 +2,7 @@ import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { authFetch } from "../lib/auth-fetch";
 import { RPC_CHANNEL, type PropsPayload, type RpcMessage } from "./rpc-types";
+import { clearAutomationState, useAutomationStateStore } from "../store/automation-state-store";
 import { SandboxHost } from "./SandboxHost";
 import { sandboxPool } from "./sandbox-pool";
 import { sandboxBroker } from "./sandbox-host";
@@ -14,14 +15,15 @@ beforeEach(() => {
 });
 afterEach(() => {
   for (const port of ports.splice(0)) port.close();
+  clearAutomationState();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
-function pane(reading: number, readOnly = false) {
+function pane(reading: number, readOnly = false, enabled = true) {
   const props: PropsPayload = {
     entityType: "automation", ruleId: "tank", ruleName: "Gauge",
-    enabled: true, lastFired: null, devices: [], history: [], state: { reading },
+    enabled, lastFired: null, devices: [], history: [], state: { reading },
   };
   return <SandboxHost entityType="automation" entityId="tank" readOnly={readOnly} hasUiSource props={props} />;
 }
@@ -58,6 +60,31 @@ it("forwards a zero reading without rebuilding the frame or duplicating an uncha
     { kind: "event", event: "props", data: { state: { reading: 0 } } },
   ]));
   expect(screen.getByTitle("Custom UI sandbox")).toBe(frame);
+});
+
+it("reconciles missed writes on equal snapshots and uncached removals, scoped to the pane", async () => {
+  const store = useAutomationStateStore.getState();
+  store.initRuleState("tank", { reading: 0 });
+  const view = render(pane(0));
+  const frame = await screen.findByTitle<HTMLIFrameElement>("Custom UI sandbox");
+  const { received } = handshake(frame);
+  const patches = () => received.filter(m => m.kind === "event" && m.event === "props");
+  await vi.waitFor(() => expect(patches()).toHaveLength(1));
+  act(() => store.initRuleState("other", {}));
+  view.rerender(pane(0));
+  act(() => store.initRuleState("tank", { reading: 0 }));
+  await vi.waitFor(() => expect(patches()).toHaveLength(2));
+  act(() => store.deleteRuleState("tank", "missed"));
+  await vi.waitFor(() => expect(patches()).toHaveLength(3));
+  expect(patches()).toEqual(Array(3).fill(expect.objectContaining({
+    data: expect.objectContaining({ state: { reading: 0 } }),
+  })));
+  view.rerender(pane(0, false, false));
+  await vi.waitFor(() => expect(patches()).toHaveLength(4));
+  expect(patches().at(-1)).toMatchObject({ data: { enabled: false } });
+  expect(patches().at(-1)).not.toHaveProperty("data.state");
+  expect(screen.getByTitle("Custom UI sandbox")).toBe(frame);
+  view.unmount();
 });
 
 it("releases the old frame and denies device control on its read-only replacement", async () => {

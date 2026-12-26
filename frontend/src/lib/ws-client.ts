@@ -65,8 +65,12 @@ export function connectWebSocket(): void {
           useDeviceStore.getState().setDataWriteWarning(true);
         }
       } else if (msg.type === "automation-state") {
-        const { ruleId, key, value } = msg.data;
-        useAutomationStateStore.getState().setRuleState(ruleId, key, value);
+        const { ruleId, key, deleted, value } = msg.data ?? {};
+        if (typeof ruleId !== "string" || !ruleId.trim() || typeof key !== "string") return;
+        const store = useAutomationStateStore.getState();
+        const hasValue = Object.hasOwn(msg.data, "value");
+        if (deleted === true && !hasValue) store.deleteRuleState(ruleId, key);
+        else if (deleted === undefined && hasValue) store.setRuleState(ruleId, key, value);
       } else if (msg.type === "command-lifecycle") {
         // Each transition is broadcast only after its durable write commits, so the
         // live feed is the real lifecycle rather than a client-side guess at timing.

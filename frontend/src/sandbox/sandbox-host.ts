@@ -103,7 +103,8 @@ function fire(
 /** Read the latest cached state value for a key. */
 function readState(entityType: EntityType, entityId: string, key: string): unknown {
   if (entityType === "automation") {
-    return useAutomationStateStore.getState().stateByRule[entityId]?.[key];
+    const state = useAutomationStateStore.getState().stateByRule[entityId];
+    return state && Object.hasOwn(state, key) ? state[key] : undefined;
   }
   // No panel-state store in the repo yet; degrade to undefined until it lands.
   return undefined;
@@ -153,12 +154,22 @@ function subscribeState(
   };
 
   const unsubscribe = useAutomationStateStore.subscribe((state) => {
-    const next = state.stateByRule[entityId] ?? {};
+    const next = state.stateByRule[entityId];
+    // Clearing the store ends a session. An empty rule, by contrast, means
+    // the last saved key was removed and the pane still needs that change.
+    if (!next) {
+      pending.clear();
+      previous = {};
+      return;
+    }
     if (next === previous) return;
     for (const [key, value] of Object.entries(next)) {
       if (!Object.is(previous[key], value)) {
         pending.set(key, value);
       }
+    }
+    for (const key of Object.keys(previous)) {
+      if (!Object.hasOwn(next, key)) pending.set(key, undefined);
     }
     previous = next;
     if (pending.size > 0 && !flushScheduled) {

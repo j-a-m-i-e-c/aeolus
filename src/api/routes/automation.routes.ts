@@ -818,8 +818,8 @@ export function createAutomationRoutes(
   router.delete("/:id/state/:key", requireAutomation("interact"), asyncHandler((req, res) => {
     const id = req.params.id as string;
     const key = req.params.key as string;
-    if (stateStore) {
-      stateStore.delete(id, key);
+    if (stateStore?.delete(id, key)) {
+      eventBus.emit(AUTOMATION_STATE_CHANGE, { ruleId: id, key, deleted: true });
     }
     res.json({ success: true });
   }));
