@@ -24,6 +24,7 @@ import { BUNDLED_CONNECTOR_MODULES, secretFieldLookup } from "../connectors/bund
 import { startSecrets } from "../secrets/startup.js";
 import { recoverLostKeyring } from "../secrets/recovery.js";
 import { openDatabaseExclusive } from "../secrets/offline.js";
+import { dashboardLock } from "../auth/dashboard-lock.js";
 import express from "express";
 import { createExposedApiRouter } from "../project-api/exposed-router.js";
 import { createRequestLimiter } from "../project-api/request-limits.js";
@@ -747,6 +748,55 @@ describe("dashboard and MQTT reductions (H3b)", () => {
     site.db.prepare("INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)").run(id, userId, `h-${id}`, AT * 2, createdAt);
   const sessionIds = () => (site.db.prepare("SELECT id FROM refresh_tokens ORDER BY id").pluck().all() as string[]);
 
+  it("locks dashboard accounts if the journal goes missing during an existing restore suspension", () => {
+    start();
+    const backup = copyDatabase("before-delete");
+    deleteUser("u-pub", ADMIN.actor);
+    const restored = restoreDatabase(backup);
+    expect(restored.status()).toMatchObject({ suspended: true, reason: "restore-detected", reapplied: 1 });
+    expect(dashboardLock(site.db)).toBeNull();
+
+    // A verified restore lets administrators sign in while machine access is suspended.
+    session("after-restore", "u-admin");
+    expect(sessionIds()).toEqual(["after-restore"]);
+    fs.renameSync(dir(), path.join(site.root, "offline-journal"));
+    const missing = restart();
+    expect(missing.status()).toMatchObject({ suspended: true, reason: "journal-missing", recovery: "discard-untrusted-journal" });
+    expect({ lock: dashboardLock(site.db), sessions: sessionIds(), startup: missing.startupOutcome() }).toMatchObject({
+      lock: { reason: "journal-missing" },
+      sessions: [],
+      startup: { dashboardLocked: true, dashboardInvalidated: { sessions: 1 } },
+    });
+
+    // Continued absence must preserve the lock without rotating credentials on every start.
+    expect(restart().startupOutcome()).toMatchObject({ dashboardLocked: false, dashboardInvalidated: null });
+    expect(dashboardLock(site.db)).toMatchObject({ reason: "journal-missing" });
+  });
+
+  it("rolls back dashboard invalidation if persisting the suspension fails, then retries on restart", () => {
+    start();
+    session("current", "u-admin");
+    const settingKeys = () => site.db.prepare("SELECT key FROM system_settings ORDER BY key").pluck().all();
+    const before = settingKeys();
+    fs.renameSync(dir(), path.join(site.root, "offline-journal"));
+    site.db.exec(`CREATE TEMP TRIGGER fail_suspension BEFORE UPDATE OF suspended ON machine_access_state
+      BEGIN SELECT RAISE(ABORT, 'suspension write failed'); END`);
+    const failed = new MachineAccessService(site.db, {
+      secretsDir: site.secretsDir, keyringFile: site.keyringFile, keyring: loadKeyring(site.keyringFile),
+    });
+    expect(() => failed.start()).toThrow("suspension write failed");
+    expect(failed.startupOutcome()).toMatchObject({ dashboardInvalidated: null, dashboardLocked: false });
+    expect(state().suspended).toBe(0);
+    expect(settingKeys()).toEqual(before);
+    expect(sessionIds()).toEqual(["current"]);
+
+    // Reopening SQLite removes the failing connection's temporary trigger.
+    expect(restart().status()).toMatchObject({ suspended: true, reason: "journal-missing" });
+    expect(site.service!.startupOutcome()).toMatchObject({ dashboardInvalidated: { sessions: 1 }, dashboardLocked: true });
+    expect(dashboardLock(site.db)).toMatchObject({ reason: "journal-missing" });
+    expect(sessionIds()).toEqual([]);
+  });
+
   it("checks the targets of every new operation", () => {
     const cases: Array<[Parameters<typeof checkTargets>[0], Record<string, unknown>]> = [
       ["user.delete", { userId: "u", at: AT, revokedBy: "a", approvals: { userId: "other", reason: "publisher-deleted", apis: [], grantIds: [], at: AT, revokedBy: "a" } }],
@@ -1044,8 +1094,11 @@ describe("recovery", () => {
     expect(() => site.service!.recover({ discardUntrustedJournal: true, actor: ADMIN })).toThrow(SimulatedCrash);
     expect(credentialRevoked(seeded.credentialId)).toBe(true);
 
+    const recoveryId = state().recovery_id;
+    expect(recoveryId).toBeTypeOf("string");
     const service = restart();
-    expect(service.suspended()).toBe(true);
+    expect(service.status()).toMatchObject({ suspended: true, reason: "recovery-in-progress" });
+    expect(state().recovery_id).toBe(recoveryId);
     expect(canCall(seeded)).toBe("401");
     service.recover({ discardUntrustedJournal: true, actor: ADMIN });
     expect(service.suspended()).toBe(false);
