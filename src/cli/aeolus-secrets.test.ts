@@ -519,6 +519,32 @@ describe("aeolus-secrets", () => {
       expect(revoked()).toBe(true);
     });
 
+    it("replaces first-time trust guidance when an incomplete journal appears and honours offline dashboard recovery", async () => {
+      liveKey();
+      const status = ["access-status", "--db", inst.dbPath];
+      expect(await runCli(status, io())).toBe(0);
+      expect(text()).toContain("--trust-current-state");
+
+      const dir = path.join(inst.secretsDir, "access-journal");
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, "segment-000001.jsonl"), "");
+      lines = [];
+      expect(await runCli(status, io())).toBe(0);
+      expect(text()).toContain("SUSPENDED (journal-untrusted)");
+      expect(text()).toContain("--discard-untrusted-journal");
+      expect(text()).not.toContain("--trust-current-state");
+      expect(text()).toContain("Dashboard sign-in: LOCKED (journal-untrusted)");
+
+      // Dashboard recovery can precede machine recovery. Another status check
+      // must neither relock the dashboard nor silently revoke the old key.
+      expect(await runCli(["dashboard-recovery", "--db", inst.dbPath, "--admin", "admin"], io(["new-passphrase", "new-passphrase"]))).toBe(0);
+      lines = [];
+      expect(await runCli(status, io())).toBe(0);
+      expect(text()).toContain("SUSPENDED (journal-untrusted)");
+      expect(text()).not.toContain("Dashboard sign-in: LOCKED");
+      expect(revoked()).toBe(false);
+    });
+
     it("an unverifiable journal locks dashboard sign-in; only dashboard-recovery lifts it, and prints no password (H3b)", async () => {
       expect(await runCli(["access-status", "--db", inst.dbPath], io())).toBe(0);
       fs.appendFileSync(path.join(inst.secretsDir, "access-journal", "segment-000001.jsonl"), "garbage\n");

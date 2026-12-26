@@ -254,19 +254,23 @@ export class MachineAccessService implements MachineAccess {
     }
     const after = this.state();
     if (reason) {
-      // An earlier suspension keeps its own reason, unless it was only an unwritable journal.
-      if (!after.suspended || after.suspended_reason === "journal-unwritable") {
-        // A journal that cannot be trusted cannot show whether this database was
-        // restored either: dashboard authority is ended once, on entering the suspension.
-        // The accounts themselves cannot be vouched for either, so dashboard sign-in is
-        // locked until an offline dashboard recovery; machine-access recovery does not lift it.
-        if (UNVERIFIABLE.includes(reason)) {
-          this.db.transaction(() => {
-            this.invalidateDashboardAuthority();
-            lockDashboard(this.db, reason, this.now());
-          })();
-          this.startup.dashboardLocked = true;
-        }
+      // A verified restore or first-time trust decision suspends machine access
+      // but still allows dashboard sign-in. Losing journal trust supersedes either.
+      // Persist that transition with the lock so restarts honour a subsequent
+      // offline dashboard recovery. Keep an unfinished recovery's reason and ID.
+      const prior = after.suspended_reason;
+      const canReplaceReason = !after.suspended || prior === "journal-unwritable";
+      const dashboardWasTrusted = prior === "restore-detected" || prior === "initialisation-required";
+      if (UNVERIFIABLE.includes(reason) && (canReplaceReason || dashboardWasTrusted)) {
+        const invalidation = this.db.transaction(() => {
+          const result = this.invalidateDashboardAuthority();
+          lockDashboard(this.db, reason, this.now());
+          this.setSuspended(reason, detail);
+          return result;
+        })();
+        this.startup.dashboardLocked = true;
+        this.reportDashboardInvalidation(invalidation);
+      } else if (canReplaceReason) {
         this.setSuspended(reason, detail);
       }
       if (reason === "journal-unwritable") this.broken = true;
@@ -332,7 +336,7 @@ export class MachineAccessService implements MachineAccess {
 
   private replay(entries: JournalEntry[], epoch: number, detected: boolean, lockAccounts = false): ReductionEffect {
     const total = emptyEffect();
-    this.db.transaction(() => {
+    const invalidation = this.db.transaction(() => {
       for (const entry of entries) {
         const plan = checkTargets(entry.op, entry.targets);
         // The entry's own seq: event decisions name the durable record they come from.
@@ -343,17 +347,20 @@ export class MachineAccessService implements MachineAccess {
       this.options.fault?.("in-replay");
       this.setEpoch(epoch);
       if (detected) {
-        this.invalidateDashboardAuthority(total);
-        if (lockAccounts) {
-          lockDashboard(this.db, "older-than-recovery", this.now());
-          this.startup.dashboardLocked = true;
-        }
+        const result = this.invalidateDashboardAuthority(total);
+        if (lockAccounts) lockDashboard(this.db, "older-than-recovery", this.now());
         const current = this.state();
         // An unfinished recovery keeps its reason and id; the replay still applies.
         if (current.suspended !== 1 || current.suspended_reason === "journal-unwritable") this.setSuspended("restore-detected", { reapplied: entries.length, ...total });
         writeAudit(this.db, SYSTEM, "access.restore-detected", { metadata: { reapplied: entries.length, ...total } }, this.now());
+        return result;
       }
+      return null;
     })();
+    if (invalidation) {
+      this.startup.dashboardLocked = lockAccounts;
+      this.reportDashboardInvalidation(invalidation);
+    }
     return total;
   }
 
@@ -366,7 +373,7 @@ export class MachineAccessService implements MachineAccess {
    * replayed accounts. An externally supplied JWT_SECRET is not changed (and not claimed
    * to be); the not-before time ends its tokens instead. Call inside a transaction.
    */
-  private invalidateDashboardAuthority(total?: ReductionEffect): void {
+  private invalidateDashboardAuthority(total?: ReductionEffect) {
     const sessions = this.db.prepare("DELETE FROM refresh_tokens").run().changes;
     if (total) total.sessions += sessions;
     const external = Boolean(process.env.JWT_SECRET);
@@ -377,11 +384,16 @@ export class MachineAccessService implements MachineAccess {
     // To the millisecond: tokens carry their issue time in ms, so none issued earlier in this second survives.
     const notBefore = this.now();
     this.db.prepare("INSERT INTO system_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(TOKENS_NOT_BEFORE_SETTING, String(notBefore));
-    this.startup.dashboardInvalidated = { sessions, jwtSecretRotated: !external };
+    return { sessions, jwtSecretRotated: !external };
+  }
+
+  // Only announce the change once the enclosing transaction has committed.
+  private reportDashboardInvalidation(result: NonNullable<StartupOutcome["dashboardInvalidated"]>): void {
+    this.startup.dashboardInvalidated = result;
     invalidateTokenCache();
     logger.warn(
-      { sessions, jwtSecretRotated: !external },
-      external
+      result,
+      !result.jwtSecretRotated
         ? "Dashboard sessions ended and access tokens issued before now refused. JWT_SECRET is set outside Aeolus and was not changed: replace it to end its signing authority (docs/reference/operations.md, Machine access after a restore)"
         : "Dashboard sessions ended, the JWT signing secret replaced and earlier access tokens refused: everyone signs in again",
     );
