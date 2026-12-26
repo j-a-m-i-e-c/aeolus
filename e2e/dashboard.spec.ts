@@ -89,11 +89,13 @@ test("a missing custom tab bundle leaves navigation usable until a manual reload
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
   let requested = false;
-  await page.route("**/assets/TabLayout-*.js", async route => {
+  // Block the asset for the whole outage, including preloads and retries.
+  const bundle = "**/assets/TabLayout-*.js";
+  await page.route(bundle, async route => {
     requested = true;
     await pending;
     await route.abort("failed");
-  }, { times: 1 });
+  });
 
   await page.goto("/dashboard");
   const tab = page.getByRole("link", { name: "Shed", exact: true });
@@ -109,6 +111,7 @@ test("a missing custom tab bundle leaves navigation usable until a manual reload
   await expect(page.getByRole("heading", { name: "System", exact: true })).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(/\/tab\/shed$/);
+  await page.unroute(bundle);
   await page.reload();
   await expect(page.getByRole("button", { name: "Browse Panes" })).toBeVisible();
 });
