@@ -382,13 +382,19 @@ the real sandbox suite. Ordinary local runs can still skip unavailable services.
 ### Multi-platform builds
 
 After lint, backend, frontend and integration pass, CI builds both images
-on pushes to `main` and on PRs changing package or npm configuration,
-Dockerfiles, the dashboard Nginx configuration, CI scripts, or CI and release workflows. The browser job runs
-independently. Tag validation runs both builds and the same advisory report.
+on pushes to `main` and manual CI runs. PRs trigger both builds when they
+change package or npm configuration, the application Dockerfiles or their
+ignore files, the backend entrypoint, the dashboard Nginx configuration,
+CI scripts, the benchmark Dockerfile or CI and release workflows.
+
+Use **Actions → CI → Run workflow** to refresh the image report on a selected
+ref without pushing a new commit. The browser job runs independently.
+Tag validation runs both builds and the same advisory report.
 
 ### Full Docker E2E suite
 
-Changes to either runtime Dockerfile, the dashboard Nginx configuration,
+Changes to either runtime Dockerfile or its ignore files, the backend
+entrypoint or its build check, the dashboard Nginx configuration,
 Playwright configuration, E2E tests, E2E scripts or the full-suite workflow
 trigger a separate run of every spec against a clean stack on a PR
 to `main`. This run has no retries and does not upload reports. It exercises
