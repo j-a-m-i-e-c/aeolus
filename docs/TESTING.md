@@ -303,8 +303,12 @@ package approval is not a sandbox. The build disables install hooks during
 the production prune. The backend copies the exact builder Node binary and
 pruned dependencies into a matching Debian Bookworm slim runtime. On both
 architectures, the final image checks the Node pin, SQLite, bcrypt, isolate
-and esbuild as the application user. Run npm commands in the builder or
-development checkout. The runtime excludes global package managers. Both
+and esbuild as the application user. A network-isolated build step exercises
+the real entrypoint from root and from an explicit numeric user. It checks
+user and group IDs, arguments, environment, secrets permissions, SQLite WAL
+writes and Mosquitto configuration writes on temporary storage.
+Run npm commands in the builder or development checkout.
+The runtime excludes global package managers. Both
 application manifests remain available for inspection.
 
 The image job exports temporary OCI archives and runs a checksum-pinned

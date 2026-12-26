@@ -31,7 +31,7 @@ RUN npm pkg delete scripts.prepare && npm prune --omit=dev --ignore-scripts && n
 FROM debian:bookworm-slim AS production
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends wget ca-certificates gosu libstdc++6 libatomic1 \
+RUN apt-get update && apt-get install -y --no-install-recommends wget ca-certificates util-linux libstdc++6 libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /usr/local/bin/node /usr/local/bin/node
@@ -60,9 +60,15 @@ USER root
 COPY scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
+# Exercise both startup paths on each target architecture. The check and its
+# temporary volumes exist only for this build step.
+RUN --network=none --mount=type=tmpfs,target=/tmp \
+    --mount=type=bind,source=scripts/ci/test-backend-entrypoint.sh,target=/check-entrypoint.sh \
+    sh /check-entrypoint.sh
+
 # NOTE: the container starts as root so the entrypoint can repair the data
 # volume's ownership, then immediately drops to the unprivileged "aeolus" user
-# via gosu before exec'ing the app. The Node process never runs as root.
+# via setpriv before exec'ing the app. The Node process never runs as root.
 EXPOSE 3001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget --no-verbose --tries=1 -O /dev/null http://localhost:3001/api/health || exit 1
