@@ -25,6 +25,7 @@ jobs:
           changed=$(git diff --name-only HEAD^1 HEAD -- .npmrc frontend/.npmrc \
             package.json package-lock.json frontend/package.json frontend/package-lock.json \
             .dockerignore frontend/.dockerignore Dockerfile.dockerignore frontend/Dockerfile.dockerignore \
+            mosquitto/reloader.Dockerfile mosquitto/reloader.Dockerfile.dockerignore \
             scripts/docker-entrypoint.sh \
             Dockerfile frontend/Dockerfile frontend/nginx.conf scripts/bench/Dockerfile.project-api \
             scripts/ci/ .github/workflows/ci.yml .github/workflows/release-validation.yml)
@@ -208,7 +209,15 @@ jobs:
 
       - name: Validate frontend image on amd64 and arm64
         run: docker buildx build --platform linux/amd64,linux/arm64 --output="type=oci,dest=$RUNNER_TEMP/frontend.tar" ./frontend
+      - name: Build the Mosquitto reloader for the advisory report
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --file mosquitto/reloader.Dockerfile \
+            --output="type=oci,dest=$RUNNER_TEMP/reloader.partial" .
+          mv "$RUNNER_TEMP/reloader.partial" "$RUNNER_TEMP/reloader.tar"
       - name: Report finished image advisory matches
         continue-on-error: true
-        timeout-minutes: 12
+        timeout-minutes: 21
         run: bash scripts/ci/report-images.sh

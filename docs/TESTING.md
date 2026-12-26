@@ -335,11 +335,19 @@ The runtime excludes global package managers. Both
 application manifests remain available for inspection.
 
 The image job exports temporary OCI archives and runs a checksum-pinned
-Grype scanner on the finished backend and frontend for Linux amd64 and
-arm64. No image is pushed. Read the job summary for package and advisory
+Grype scanner on the finished backend, frontend and Mosquitto reloader for
+Linux amd64 and arm64. The reloader is built only for reporting. A failed
+reloader build leaves its rows unavailable and the other scans still run.
+The upstream Mosquitto broker and deployed images are outside this check.
+No image is pushed. Read the job summary for package and advisory
 match counts. Matches are advisory. Missing scanner or database evidence
 and failed scans are reported separately and do not block release validation.
 Do not interpret an absent or incomplete report as zero matches.
+
+Both tables use one validated Grype JSON document per image and platform.
+Empty, malformed, multiple or wrong-platform results appear as unavailable.
+The Ignored column counts matches Grype excluded from the severity totals
+and the detail table. A missing or null ignored list counts as zero.
 
 The second table breaks critical and high matches down by package type and
 fix status. It includes only successful scans with matches in those severities.
@@ -359,9 +367,9 @@ Keep architecture totals separate because they can include the same packages.
 
 To check a disposable build on a Docker host with
 [Grype](https://oss.anchore.com/docs/reference/grype/cli/) installed, build
-both images from the intended commit. Inspect them locally by ID. Record
+the images from the intended commit. Inspect them locally by ID. Record
 the commit, image IDs, platform, scanner and database versions with results.
-The following example uses the local E2E image tags without starting services.
+This example checks the two local E2E images without starting services.
 
 ```bash
 set -euo pipefail
@@ -404,15 +412,15 @@ the real sandbox suite. Ordinary local runs can still skip unavailable services.
 
 ### Multi-platform builds
 
-After lint, backend, frontend and integration pass, CI builds both images
-on pushes to `main` and manual CI runs. PRs trigger both builds when they
-change package or npm configuration, the application Dockerfiles or their
+After lint, backend, frontend and integration pass, CI builds the three images
+on pushes to `main` and manual CI runs. PRs trigger these builds when they
+change package or npm configuration, the application or reloader Dockerfiles or their
 ignore files, the backend entrypoint, the dashboard Nginx configuration,
 CI scripts, the benchmark Dockerfile or CI and release workflows.
 
 Use **Actions → CI → Run workflow** to refresh the image report on a selected
 ref without pushing a new commit. The browser job runs independently.
-Tag validation runs both builds and the same advisory report.
+Tag validation runs the same builds and advisory report.
 
 ### Full Docker E2E suite
 

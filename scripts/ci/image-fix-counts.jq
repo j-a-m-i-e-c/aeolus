@@ -25,12 +25,33 @@ def disposition:
   elif $fix.state == "wont-fix" then "wont-fix"
   else "unknown" end;
 
-[.matches[] | (.vulnerability.severity | ascii_downcase) as $severity |
-  select($severity == "high" or $severity == "critical") |
-  {severity: $severity, type: ecosystem, fix: disposition}]
-| group_by(.severity, .type)[]
-| . as $group
-| ["reported", "not-fixed", "wont-fix", "unknown"]
-| map(. as $state | [$group[] | select(.fix == $state)] | length)
-| [$component, ("linux/" + $arch), $group[0].severity, $group[0].type] + .
-| "| " + join(" | ") + " |"
+def row:
+  [$component, ("linux/" + $arch)] + . | "| " + join(" | ") + " |";
+
+def totals:
+  [.matches[].vulnerability.severity | ascii_downcase] as $levels |
+  (.ignoredMatches | length) as $ignored |
+  ["critical", "high", "medium", "low"] |
+  map(. as $level | [$levels[] | select(. == $level)] | length) |
+  . + [(($levels | length) - add), $ignored] | row;
+
+def details:
+  [.matches[] | (.vulnerability.severity | ascii_downcase) as $severity |
+    select($severity == "high" or $severity == "critical") |
+    {severity: $severity, type: ecosystem, fix: disposition}]
+  | group_by(.severity, .type)[]
+  | . as $group
+  | ["reported", "not-fixed", "wont-fix", "unknown"]
+  | map(. as $state | [$group[] | select(.fix == $state)] | length)
+  | [$group[0].severity, $group[0].type] + . | row;
+
+# Run with jq --slurp --exit-status. Validate the entire input before producing
+# either table. An absent or null ignoredMatches has length zero.
+select(length == 1) | .[0] |
+select(.descriptor.name == "grype" and .source.type == "image" and
+       .source.target.os == "linux" and .source.target.architecture == $arch and
+       (.matches | type == "array") and
+       all(.matches[]; .vulnerability.severity | type == "string" and test("\\S")) and
+       (.ignoredMatches == null or
+        ((.ignoredMatches | type == "array") and all(.ignoredMatches[]; type == "object")))) |
+[totals, details][]

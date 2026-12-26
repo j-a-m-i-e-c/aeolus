@@ -87,7 +87,15 @@ jobs:
             --build-arg BUILD_DATE=$(git log -1 --format=%cI HEAD) \
             --output="type=oci,dest=$RUNNER_TEMP/backend.tar" .
           docker buildx build --platform linux/amd64,linux/arm64 --output="type=oci,dest=$RUNNER_TEMP/frontend.tar" ./frontend
+      - name: Build the Mosquitto reloader for the advisory report
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --file mosquitto/reloader.Dockerfile \
+            --output="type=oci,dest=$RUNNER_TEMP/reloader.partial" .
+          mv "$RUNNER_TEMP/reloader.partial" "$RUNNER_TEMP/reloader.tar"
       - name: Report finished image advisory matches
         continue-on-error: true
-        timeout-minutes: 12
+        timeout-minutes: 21
         run: bash scripts/ci/report-images.sh
