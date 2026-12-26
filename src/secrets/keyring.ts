@@ -255,14 +255,17 @@ function writeReplacement(file: string, ring: Keyring, previousCopy: "preserve" 
   const temp = writeTemp(dir, serialise(ring));
   fault?.("temp-written");
   const previous = path.join(dir, "keyring.prev.json");
-  try {
-    // Seed a missing fallback with the recorded binding, never an unbound
-    // copy. Rotation and pruning still save the pre-change file.
-    if (previousCopy === "preserve") fs.copyFileSync(temp, previous, fs.constants.COPYFILE_EXCL);
-    else fs.copyFileSync(file, previous);
+  if (previousCopy === "replace") {
+    fs.copyFileSync(file, previous);
     if (process.platform !== "win32") fs.chmodSync(previous, 0o600);
-  } catch (error) {
-    if (previousCopy !== "preserve" || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  } else if (ring.boundAt !== undefined) {
+    // Access recovery can run before startup completes a binding. Only seed
+    // a fallback once it records that it belongs to this installation.
+    try {
+      fs.copyFileSync(temp, previous, fs.constants.COPYFILE_EXCL);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
   }
   fault?.("previous-copied");
   fs.renameSync(temp, file);
