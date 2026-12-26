@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import type { TypeScriptWorker } from "monaco-editor/esm/vs/language/typescript/ts.worker.js";
+import type { TypeScriptWorker } from "monaco-editor/languages/features/typescript/ts.worker.js";
 
 // Capture the factory at Monaco's transport boundary. Its worker base, bundled
 // TypeScript service and the project's snapshot/version adapters all run here.
@@ -9,8 +9,8 @@ type Worker = TypeScriptWorker & {
 };
 type Factory = (context: unknown, options: unknown) => Worker;
 let make: Factory;
-vi.mock("monaco-editor/esm/vs/language/typescript/ts.worker.js", async importOriginal => ({
-  ...await importOriginal<typeof import("monaco-editor/esm/vs/language/typescript/ts.worker.js")>(),
+vi.mock("monaco-editor/languages/features/typescript/ts.worker.js", async importOriginal => ({
+  ...await importOriginal<typeof import("monaco-editor/languages/features/typescript/ts.worker.js")>(),
   initialize: (factory: Factory) => { make = factory; },
 }));
 

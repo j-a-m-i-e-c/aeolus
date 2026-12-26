@@ -1,7 +1,7 @@
 // Use Monaco's bundled TS worker. Its public addExtraLib registry is shared by
 // all panes, so declarations must stay module-local. Extend only the worker's
 // snapshot, after the source, preserving offsets and the actual saved files.
-import { initialize, ts, TypeScriptWorker } from "monaco-editor/esm/vs/language/typescript/ts.worker.js";
+import { initialize, ts, TypeScriptWorker } from "monaco-editor/languages/features/typescript/ts.worker.js";
 import { eventLibFor, projectSnapshot } from "./event-types";
 
 class ProjectWorker extends TypeScriptWorker {

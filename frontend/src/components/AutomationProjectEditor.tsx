@@ -29,6 +29,7 @@ import { revealReportedPosition } from "../lib/monaco-reveal";
 // Configure the self-hosted loader and workers before the first editor mounts.
 // Keep this import here so dashboard and status views never load Monaco.
 import "../lib/monaco-setup";
+import type { ProjectMonaco as Monaco } from "../lib/monaco-setup";
 import { useProjectWorkerFailed } from "../lib/project-worker";
 import type { TranspileError } from "./automation-authoring";
 import { SnippetPicker } from "./SnippetPicker";
@@ -69,7 +70,6 @@ interface Props {
 }
 
 const CODE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".json"];
-type Monaco = Parameters<OnMount>[1];
 type ToolPanel = "insert" | "api" | "files" | null;
 type AuthoringSurface = "logic" | "ui";
 
@@ -164,29 +164,29 @@ function syncProjectModels(monaco: Monaco, projectKey: string, project: Automati
   }
 }
 
-async function loadAeolusTypes(monaco: Parameters<OnMount>[1]) {
+async function loadAeolusTypes(monaco: Monaco) {
   try {
     const [logicResponse, uiResponse] = await Promise.all([
       authFetch(`${API_URL}/api/automations/types`),
       authFetch(`${API_URL}/api/automations/ui-types`),
     ]);
     if (logicResponse.ok) {
-      monaco.languages.typescript.typescriptDefaults.addExtraLib(
+      monaco.typescript.typescriptDefaults.addExtraLib(
         await logicResponse.text() + runtimeAliases,
         "file:///aeolus-project/aeolus-runtime.d.ts",
       );
     }
     if (uiResponse.ok) {
-      monaco.languages.typescript.typescriptDefaults.addExtraLib(
+      monaco.typescript.typescriptDefaults.addExtraLib(
         await uiResponse.text(),
         "file:///aeolus-project/aeolus-ui.d.ts",
       );
     }
-    monaco.languages.typescript.typescriptDefaults.addExtraLib(
+    monaco.typescript.typescriptDefaults.addExtraLib(
       `export function useState<T>(initial: T | (() => T)): [T, (value: T | ((previous: T) => T)) => void];\nexport function useEffect(effect: () => void | (() => void), deps?: any[]): void;\nexport function useMemo<T>(factory: () => T, deps: any[]): T;\nexport function useCallback<T extends (...args: any[]) => any>(fn: T, deps: any[]): T;\nexport function useRef<T>(initial: T): { current: T };\ndeclare const React: any;\nexport default React;`,
       "file:///node_modules/react/index.d.ts",
     );
-    monaco.languages.typescript.typescriptDefaults.addExtraLib(
+    monaco.typescript.typescriptDefaults.addExtraLib(
       `export function jsx(type: any, props: any, key?: any): any;\nexport function jsxs(type: any, props: any, key?: any): any;\nexport const Fragment: any;`,
       "file:///node_modules/react/jsx-runtime/index.d.ts",
     );
@@ -410,7 +410,7 @@ export function AutomationProjectEditor({
     const uri = eventLibFor(model("logic/index.ts"));
     if (!uri) return;
     const ui = project.uiEntry ? model(project.uiEntry) : "";
-    const lib = engine.languages.typescript.typescriptDefaults.addExtraLib("// " + ui + "\n" + declarations, uri);
+    const lib = engine.typescript.typescriptDefaults.addExtraLib("// " + ui + "\n" + declarations, uri);
     return () => lib.dispose();
   }, [engine, projectKey, project.uiEntry, declarations]);
 
@@ -462,7 +462,7 @@ export function AutomationProjectEditor({
   const mountSource = useRef({ projectKey, project });
   useLayoutEffect(() => { mountSource.current = { projectKey, project }; }, [projectKey, project]);
 
-  const handleMount: OnMount = useCallback((ed, monaco) => {
+  const handleMount: OnMount = useCallback((ed, monaco: Monaco) => {
     editorRef.current = ed;
     monacoRef.current = monaco;
     setEngine(monaco);
@@ -485,17 +485,17 @@ export function AutomationProjectEditor({
       },
     });
     monaco.editor.setTheme("aeolus-project-dark");
-    monaco.languages.typescript.typescriptDefaults.setCompilerOptions({
-      target: monaco.languages.typescript.ScriptTarget.ESNext,
-      module: monaco.languages.typescript.ModuleKind.ESNext,
-      moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs,
-      jsx: monaco.languages.typescript.JsxEmit.ReactJSX,
+    monaco.typescript.typescriptDefaults.setCompilerOptions({
+      target: monaco.typescript.ScriptTarget.ESNext,
+      module: monaco.typescript.ModuleKind.ESNext,
+      moduleResolution: monaco.typescript.ModuleResolutionKind.NodeJs,
+      jsx: monaco.typescript.JsxEmit.ReactJSX,
       allowNonTsExtensions: true,
       allowJs: true,
       noEmit: true,
       strict: false,
     });
-    monaco.languages.typescript.typescriptDefaults.setDiagnosticsOptions({
+    monaco.typescript.typescriptDefaults.setDiagnosticsOptions({
       noSemanticValidation: false,
       noSyntaxValidation: false,
     });

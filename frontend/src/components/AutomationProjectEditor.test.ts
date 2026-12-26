@@ -25,7 +25,7 @@ vi.mock("./endpoints/EndpointsPanel", () => ({
 import { AutomationProjectEditor, type AutomationProjectSource } from "./AutomationProjectEditor";
 
 // Use Monaco's URI normalization without loading the editor or its workers.
-const { URI } = createRequire(import.meta.url)("monaco-editor/esm/vs/base/common/uri.js") as { URI: typeof Uri };
+const { URI } = createRequire(import.meta.url)("monaco-editor/base/common/uri.js") as { URI: typeof Uri };
 
 const PROJECT: AutomationProjectSource = {
   logicEntry: "logic/index.ts",
@@ -57,10 +57,10 @@ function mountEditor(run = vi.fn(), models: ReturnType<typeof editorModel>[] = [
       getModel: (uri: Uri) => models.find(model => model.uri === uri.toString()),
       createModel: vi.fn(), defineTheme: vi.fn(), setTheme: vi.fn(),
     },
-    languages: { typescript: {
+    typescript: {
       ScriptTarget: {}, ModuleKind: {}, ModuleResolutionKind: {}, JsxEmit: {},
       typescriptDefaults: { setCompilerOptions: vi.fn(), setDiagnosticsOptions: vi.fn(), addExtraLib: () => ({ dispose: vi.fn() }) },
-    } },
+    },
   }));
   return addCommand;
 }

@@ -4,10 +4,23 @@ import react from "@vitejs/plugin-react";
 import path from "path";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), {
+    name: "verify-monaco-sanitizer",
+    apply: "build",
+    generateBundle(_options, bundle) {
+      const modules = Object.values(bundle).flatMap(output => output.type === "chunk" ? output.moduleIds : []);
+      if (!modules.some(id => id.endsWith("/dompurify/dist/purify.es.mjs"))
+          || modules.some(id => id.includes("/monaco-editor/") && id.includes("/dompurify/"))) {
+        this.error("Expected the installed DOMPurify package and no bundled Monaco copy.");
+      }
+    },
+  }],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
+      // Monaco 0.58 also ships a separate copy of DOMPurify inside its ESM tree.
+      // Route the editor's relative import to the same version as the npm override.
+      "./dompurify/dompurify.js": path.resolve(__dirname, "node_modules/dompurify/dist/purify.es.mjs"),
     },
   },
   server: {
