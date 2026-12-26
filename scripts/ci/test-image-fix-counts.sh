@@ -13,9 +13,33 @@ reject() {
   fi
 }
 empty='{"descriptor":{"name":"grype"},"source":{"type":"image","target":{"os":"linux","architecture":"arm64"}},"matches":[]}'
-zero='| backend | linux/arm64 | 0 | 0 | 0 | 0 | 0 | 0 |'
+totals='| backend | linux/arm64 | 0 | 0 | 0 | 0 | 0 | 0 |'
+zero="$totals
+| backend | linux/arm64 | unavailable | unavailable |"
 for input in "$empty" "$(jq '.ignoredMatches = null' <<<"$empty")" "$(jq '.ignoredMatches = []' <<<"$empty")"; do
   [[ "$(summary <<<"$input")" == "$zero" ]]
+done
+
+digest="sha256:$(printf 'ab%.0s' {1..32})"
+for built in 2026-12-26T03:04:05Z 2024-02-29T13:14:15+11:00; do
+  sample=$(jq --arg digest "$digest" --arg built "$built" '
+    .source.target.manifestDigest = $digest |
+    .source.target.imageID = "private-config" |
+    .descriptor.db.status = {built:$built, valid:true, path:"private-path"}
+  ' <<<"$empty")
+  [[ "$(summary <<<"$sample")" == "$totals
+| backend | linux/arm64 | $digest | $built |" ]]
+done
+for invalid in '.descriptor.db.status.valid = false' '.descriptor.db = "private"' \
+    '.descriptor.db.status.built = "2026-02-29T12:34:56Z"' '.descriptor.db.status.built += "\nprivate"' \
+    '.descriptor.db.status.built = "2026-02-28T04:03:00+26:00"'; do
+  [[ "$(jq "$invalid" <<<"$sample" | summary)" == "$totals
+| backend | linux/arm64 | $digest | unavailable |" ]]
+done
+for invalid in '.source.target.manifestDigest += "\n"' '.source.target.manifestDigest = {}' \
+    '.source.target.manifestDigest = "sha256:private"' '.source.target.manifestDigest += "a"'; do
+  [[ "$(jq "$invalid" <<<"$sample" | summary)" == "$totals
+| backend | linux/arm64 | unavailable | $built |" ]]
 done
 reject ""
 reject "$empty$empty"
@@ -68,6 +92,7 @@ actual=$(jq '
     matchrow("npm"; "Unknown"; "fixed"; ["example"])
   ]' <<<"$empty" | summary)
 expected='| backend | linux/arm64 | 5 | 18 | 1 | 1 | 1 | 2 |
+| backend | linux/arm64 | unavailable | unavailable |
 | backend | linux/arm64 | critical | deb | 1 | 1 | 1 | 1 |
 | backend | linux/arm64 | critical | go-module (app dependency) | 0 | 0 | 0 | 1 |
 | backend | linux/arm64 | high | apk | 1 | 0 | 0 | 1 |
