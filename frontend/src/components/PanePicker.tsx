@@ -1,22 +1,10 @@
 // frontend/src/components/PanePicker.tsx — Modal overlay listing available pane types
 
 import { useEffect, useRef } from "react";
-import * as icons from "lucide-react";
+import { DynamicIcon } from "./DynamicIcon";
 import { X } from "lucide-react";
 import { PANE_METADATA, type PaneMetadata } from "../lib/pane-metadata";
 import { useDashboardStore } from "../store/dashboard-store";
-
-// ---------------------------------------------------------------------------
-// Dynamic Lucide icon helper (same pattern as Sidebar.tsx)
-// ---------------------------------------------------------------------------
-
-function DynamicIcon({ name, size, className }: { name: string; size?: number; className?: string }) {
-  const Icon = (icons as Record<string, unknown>)[
-    name.charAt(0).toUpperCase() + name.slice(1).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase())
-  ] as React.ComponentType<{ size?: number; className?: string }> | undefined;
-  if (!Icon) return <icons.Layout size={size} className={className} />;
-  return <Icon size={size} className={className} />;
-}
 
 // ---------------------------------------------------------------------------
 // PanePicker
