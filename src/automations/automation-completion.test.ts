@@ -13,6 +13,7 @@ import { AutomationEngine } from "./automation-engine.js";
 import { CommandResultCollector } from "./command-result-collector.js";
 import type { CommandService } from "./command-service.js";
 import { ExecutionLog } from "./execution-log.js";
+import logger from "../logger.js";
 import { ACTION_DRAIN_BUDGET_MS, Sandbox } from "./sandbox.js";
 
 const nativeAvailable = await import("isolated-vm").then(() => true, () => false);
@@ -133,6 +134,46 @@ describe.skipIf(!nativeAvailable)("automation completion deadline", () => {
       f.release(held);
       f.engine.dispose();
       db.close();
+    }
+  });
+
+  it.each(["before", "after"])("keeps a top-level error when the receipt arrives %s the deadline", async when => {
+    const logError = vi.spyOn(logger, "error").mockImplementation(() => {});
+    const f = start(`
+      devices.action("held", "on");
+      log.error("unexpected device state");
+      throw new Error("stopped after issue");
+    `);
+    const receipt = { success: true, commandId: "held" };
+    try {
+      // The synchronous log crosses the host boundary while the command is still pending.
+      await vi.waitFor(() => {
+        expect(logError).toHaveBeenCalledWith({ ruleId: "r" }, "[script] unexpected device state");
+        expect(f.execute).toHaveBeenCalledOnce();
+        expect(f.completed.mock.calls.length + vi.getTimerCount()).toBeGreaterThan(0);
+      }, { interval: 0 }); // Poll the real isolate without moving the fake host clock.
+      await vi.advanceTimersByTimeAsync(ACTION_DRAIN_BUDGET_MS - 1);
+      expect(f.completed).not.toHaveBeenCalled();
+      if (when === "before") f.release(receipt);
+      else await vi.advanceTimersByTimeAsync(1);
+      const result = await f.run;
+      expect(result.success).toBe(false);
+      expect(result.failureReason).toContain("stopped after issue");
+      expect(result.commandResults).toEqual(when === "before" ? [receipt] : []);
+      if (when === "after") {
+        expect(result.failureReason).toMatch(/completion timed out/i);
+        f.release(receipt);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(result.commandResults).toEqual([]);
+      } else expect(result.failureReason).not.toMatch(/completion timed out/i);
+      expect(f.executionLog.list()).toMatchObject([{ success: false, failureReason: result.failureReason }]);
+      expect(f.execute).toHaveBeenCalledOnce();
+      expect(f.completed).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      logError.mockRestore();
+      f.release(receipt);
+      f.engine.dispose();
     }
   });
 
