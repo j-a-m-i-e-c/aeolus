@@ -24,6 +24,8 @@ jobs:
         run: |
           changed=$(git diff --name-only HEAD^1 HEAD -- .npmrc frontend/.npmrc \
             package.json package-lock.json frontend/package.json frontend/package-lock.json \
+            .dockerignore frontend/.dockerignore Dockerfile.dockerignore frontend/Dockerfile.dockerignore \
+            scripts/docker-entrypoint.sh \
             Dockerfile frontend/Dockerfile frontend/nginx.conf scripts/bench/Dockerfile.project-api \
             scripts/ci/ .github/workflows/ci.yml .github/workflows/release-validation.yml)
           if [[ -n "$changed" ]]; then echo 'images=true' >> "$GITHUB_OUTPUT"; fi
@@ -184,7 +186,7 @@ jobs:
 
 
   build-images:
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || needs.lint.outputs.images == 'true'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || needs.lint.outputs.images == 'true'
     needs: [lint, backend, frontend, integration]
     runs-on: ubuntu-latest
     steps:
