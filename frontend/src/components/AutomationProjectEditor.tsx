@@ -142,13 +142,12 @@ function formatStateValue(value: unknown): string {
 }
 
 function syncProjectModels(monaco: Monaco, projectKey: string, project: AutomationProjectSource) {
-  const namespace = `file:///aeolus-project/${encodeURIComponent(projectKey || "project")}/`;
+  const namespace = monaco.Uri.parse(automationProjectModelUri(projectKey, "")).toString();
   const wanted = new Set<string>();
 
   for (const file of project.files) {
-    const uriString = automationProjectModelUri(projectKey, file.path);
-    wanted.add(uriString);
-    const uri = monaco.Uri.parse(uriString);
+    const uri = monaco.Uri.parse(automationProjectModelUri(projectKey, file.path));
+    wanted.add(uri.toString());
     const existing = monaco.editor.getModel(uri);
     if (!existing) {
       monaco.editor.createModel(file.content, languageFor(file.path), uri);
@@ -458,11 +457,16 @@ export function AutomationProjectEditor({
     return () => { saveRef.current = undefined; };
   }, [onSave]);
 
+  // Monaco retains its initial onMount callback. A draft can be restored or
+  // a file added before that callback runs, so use the latest committed source.
+  const mountSource = useRef({ projectKey, project });
+  useLayoutEffect(() => { mountSource.current = { projectKey, project }; }, [projectKey, project]);
+
   const handleMount: OnMount = useCallback((ed, monaco) => {
     editorRef.current = ed;
     monacoRef.current = monaco;
     setEngine(monaco);
-    syncProjectModels(monaco, projectKey, project);
+    syncProjectModels(monaco, mountSource.current.projectKey, mountSource.current.project);
     monaco.editor.defineTheme("aeolus-project-dark", {
       base: "vs-dark",
       inherit: true,
@@ -497,7 +501,7 @@ export function AutomationProjectEditor({
     });
     void loadAeolusTypes(monaco);
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => saveRef.current?.());
-  }, [project, projectKey]);
+  }, []);
 
   if (!activeFile) return null;
 
