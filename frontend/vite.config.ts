@@ -21,7 +21,9 @@ export default defineConfig({
     },
   },
   build: {
-    rollupOptions: {
+    // Retain Vite 6's browser targets when switching to the Vite 8 bundler.
+    target: ["es2020", "edge88", "firefox78", "chrome87", "safari14"],
+    rolldownOptions: {
       // Two HTML entries: the main dashboard app and the sandbox frame document.
       // Vite transforms both: dev serves them with HMR, build bundles + hashes
       // the JS. The sandbox entry is emitted at a stable path (/sandbox.html)
