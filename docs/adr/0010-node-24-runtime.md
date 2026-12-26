@@ -4,13 +4,21 @@
 - **Date:** 2026-08-30
 - **Supersedes:** [ADR-0009](0009-pinned-node-22-runtime.md)
 
-## Runtime update, 24 December 2026
+## Native dependencies, 26 December 2026
 
-The current pin and supported floor are **24.24.0**. The original decision and measurements below refer to 24.20.0.
+Node stays pinned to **24.24.0**. The original decision and measurements below refer to 24.20.0.
+
+[The SQLite driver upgrade](https://github.com/j-a-m-i-e-c/aeolus/pull/356) moved to the bundled binaries in `better-sqlite3@13.2.0`. The root manifest explicitly denies npm's implicit native build for this version. The source builds described below were part of the 12.10.0 investigation.
+
+For a future pin change, start with a clean checkout and follow the [installer and image checks](../TESTING.md#dependency-install-scripts-and-finished-images). Verify database startup and WAL writes in both Linux images, then rehearse recovery and restart with disposable storage. A native ARM64 run on the Pi remains a separate check.
+
+If a binary is missing for a target, review the dependency and installer policy before enabling a source build. Where both installation paths are supported, test each in a separate clean checkout. Verify that the source build actually compiled, use fresh database and secrets directories for each boot, and check readiness and clean shutdown.
+
+## Runtime update, 24 December 2026
 
 After a container failed before readiness, we reproduced the same native assertion on Linux x64 with the production bundle, empty databases and a source build of the locked `better-sqlite3` 12.10.0. Node 24.20.0 aborted in `RemoveEnvironmentCleanupHook` during SQLite statement destruction on 32 of 40 starts. The prebuilt addon passed 12 starts on that runtime. A passing install with one binary can therefore miss a problem with the other.
 
-On 24.24.0 the same source binary, a fresh build against matching headers and the prebuilt addon all passed repeated startup checks. Keep the SQLite version, journal settings and isolate flags unchanged. When moving the pin, test both install paths in separate clean checkouts. Build the native variant with `npm_config_build_from_source=true npm rebuild better-sqlite3 --foreground-scripts`, verify that compilation ran, and use a fresh disposable database and secrets directory per boot. Check readiness and clean shutdown. The pin consistency tests guard against drift between images and local tools. A native ARM64 run remains a separate check.
+On 24.24.0 the same source binary, a fresh build against matching headers and the prebuilt addon all passed repeated startup checks. The pin change kept the SQLite version, journal settings and isolate flags unchanged.
 
 ## Context
 
