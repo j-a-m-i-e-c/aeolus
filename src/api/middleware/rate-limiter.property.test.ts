@@ -2,7 +2,7 @@ import { describe, expect, vi } from "vitest";
 import { test, fc } from "@fast-check/vitest";
 import express, { type Request, type Response } from "express";
 import request from "supertest";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 
 // Mock the logger
 vi.mock("../../logger.js", () => ({
