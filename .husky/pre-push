@@ -7,7 +7,7 @@ echo "→ pre-push: running tests with coverage (same command as CI's backend jo
 # Deliberately the no-broker variant, matching CI's backend job: the Docker-gated
 # suites belong to the serial integration job and are flaky under a parallel coverage
 # run. Run them explicitly with `make test-integration` when you need them.
-node --test scripts/ci/coverage-scope.test.mjs || exit 1
+node --test scripts/ci/coverage-scope.test.mjs scripts/ci/list-install-scripts.test.mjs || exit 1
 npm run test:coverage:no-broker || exit 1
 node scripts/ci/coverage-scope.mjs backend || exit 1
 

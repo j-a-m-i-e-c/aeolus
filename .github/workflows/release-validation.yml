@@ -38,7 +38,7 @@ jobs:
         run: npm run typecheck
       - name: Run backend coverage and operational tests
         run: |
-          node --test scripts/ci/coverage-scope.test.mjs
+          node --test scripts/ci/coverage-scope.test.mjs scripts/ci/list-install-scripts.test.mjs
           bash scripts/ci/test-image-fix-counts.sh
           npm run test:coverage:no-broker
           node scripts/ci/coverage-scope.mjs backend
