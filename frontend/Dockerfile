@@ -22,7 +22,7 @@ ARG VITE_WS_URL=
 ENV VITE_WS_URL=$VITE_WS_URL
 RUN npm run build
 
-FROM nginx/nginx-unprivileged:1.30.9-alpine-slim
+FROM nginx/nginx-unprivileged:1.31.11-alpine-slim
 # Refresh signed packages on the image's own Alpine branch. Keep the upstream
 # Nginx version and restore the runtime user before copying application files.
 USER root
