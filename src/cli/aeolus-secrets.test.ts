@@ -503,6 +503,60 @@ describe("aeolus-secrets", () => {
       expect(await runCli(["access-status"], io())).toBe(2);
     });
 
+    it("restores a snapshot and protected keyring after both volumes are lost and requires separate access recovery", async () => {
+      const status = ["access-status", "--db", inst.dbPath];
+      expect(await runCli(status, io())).toBe(0); // Start journalling before taking either backup.
+      const snapshot = path.join(root, "snapshot.db");
+      const backup = path.join(root, "protected.json");
+      const ring = ["--keyring", inst.keyringFile];
+      const writer = new Database(inst.dbPath);
+      try {
+        writer.pragma("journal_mode = WAL");
+        liveKey(); // Commit on another connection while the WAL is open.
+        await writer.backup(snapshot);
+      } finally {
+        writer.close();
+      }
+      expect(await runCli(["backup", "--out", backup, ...ring], io([PASS, PASS]))).toBe(0);
+
+      // The only surviving inputs are the snapshot and protected keyring, not the journal.
+      removeInstallation(inst);
+      fs.mkdirSync(path.dirname(inst.dbPath), { recursive: true });
+      fs.copyFileSync(snapshot, inst.dbPath, fs.constants.COPYFILE_EXCL);
+      expect(await runCli(["restore", "--in", backup, ...ring], io([PASS]))).toBe(0);
+      expect(await runCli(["verify", "--db", inst.dbPath, ...ring], io())).toBe(0);
+      expect(text()).toMatch(/decrypted: [1-9]\d*, failed: 0/);
+      expect(everything().includes(PASS)).toBe(false);
+
+      lines = [];
+      expect(await runCli(status, io())).toBe(0);
+      expect(text()).toContain("SUSPENDED (journal-missing)");
+      expect(text()).toContain("Dashboard sign-in: LOCKED (journal-missing)");
+      expect(text()).not.toContain("--trust-current-state");
+      expect(revoked()).toBe(false);
+      expect(await runCli(["access-recovery", "--db", inst.dbPath, "--discard-untrusted-journal"], io())).toBe(0);
+      expect(revoked()).toBe(true);
+
+      lines = [];
+      expect(await runCli(status, io())).toBe(0);
+      expect(text()).toContain("Machine access: working. 0 Project API key");
+      expect(text()).toContain("Dashboard sign-in: LOCKED");
+      const reset = "new-dashboard-passphrase";
+      expect(await runCli(["dashboard-recovery", "--db", inst.dbPath, "--admin", "admin"], io([reset, reset]))).toBe(0);
+      expect(everything().includes(reset)).toBe(false);
+      lines = [];
+      expect(await runCli(status, io())).toBe(0);
+      expect(text()).not.toContain("Dashboard sign-in: LOCKED");
+      expect(text()).toContain("Machine access: working. 0 Project API key");
+      const restored = new Database(inst.dbPath, { readonly: true });
+      try {
+        expect(restored.pragma("integrity_check", { simple: true })).toBe("ok");
+        expect(restored.prepare("SELECT COUNT(*) FROM refresh_tokens").pluck().get()).toBe(0);
+      } finally {
+        restored.close();
+      }
+    });
+
     it("does not trust keys from before the journal without an explicit decision", async () => {
       liveKey();
       expect(await runCli(["access-status", "--db", inst.dbPath], io())).toBe(0);
