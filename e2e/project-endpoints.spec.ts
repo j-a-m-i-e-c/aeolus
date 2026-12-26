@@ -159,7 +159,7 @@ test.describe("Project API endpoints through the UI", () => {
     // The existing API reference panel is still there.
     await page.getByRole("button", { name: "API", exact: true }).click();
     await expect(page.getByText("Logic API")).toBeVisible();
-    await page.getByRole("button", { name: /Endpoints/ }).click();
+    await page.getByRole("button", { name: "Endpoints", exact: true }).click();
     const publication = page.getByRole("region", { name: "Publication" });
     await expect(publication).toBeVisible({ timeout: 20_000 });
     const routes = page.getByRole("region", { name: "Declared routes" });

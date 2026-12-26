@@ -141,6 +141,28 @@ describe("Sidebar", () => {
     expect(screen.getByText("WebSocket Offline")).toBeInTheDocument();
   });
 
+  it("exposes page links, the current location and a separate delete action", () => {
+    useDashboardStore.setState({ tabs: [...PINNED, makeTab()] });
+    mockLocation.pathname = "/tab/living-room";
+    render(<Sidebar />);
+    const pages = screen.getByRole("navigation", { name: "System pages" });
+    const custom = screen.getByRole("navigation", { name: "Custom tabs" });
+    expect(within(pages).getByRole("link", { name: "Dashboard" })).toHaveAttribute("href", "/dashboard");
+    expect(screen.getAllByRole("link", { current: "page" })).toHaveLength(1);
+    const room = within(custom).getByRole("link", { name: "Living Room", current: "page" });
+    expect(room).toHaveAttribute("href", "/tab/living-room");
+    expect(room).not.toContainElement(within(custom).getByRole("button", { name: "Delete tab Living Room" }));
+  });
+
+  it("leaves modified clicks to the browser", () => {
+    const onClose = vi.fn();
+    render(<Sidebar onClose={onClose} />);
+    const link = screen.getByRole("link", { name: "Connectors" });
+    expect(fireEvent.click(link, { ctrlKey: true })).toBe(true);
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("navigates to the pinned route when a pinned tab is clicked", () => {
     render(<Sidebar />);
     fireEvent.click(screen.getByText("Connectors"));
@@ -375,7 +397,9 @@ describe("Sidebar", () => {
     dataStoreState.config = { enabled: false };
     dataStoreState.enabled = false;
     render(<Sidebar />);
-    expect(screen.getByTitle("Historical Collections are not enabled")).toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Data Store" });
+    expect(link).toHaveAccessibleDescription("Historical Collections are not enabled");
+    expect(within(link).getByTitle("Historical Collections are not enabled")).toBeInTheDocument();
     expect(screen.queryByTitle(/Data Store is disabled/i)).not.toBeInTheDocument();
   });
 

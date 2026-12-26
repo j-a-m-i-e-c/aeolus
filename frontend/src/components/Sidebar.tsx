@@ -249,27 +249,37 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
     }
   };
 
-  // ---- Tab button helper ----
+  // ---- Sidebar destinations ----
 
   const tabButton = (tab: { id: string; name: string; icon: string; pinned: boolean }, isPinned: boolean) => {
     const isActive = isTabActive(tab);
     const isRenaming = renamingTabId === tab.id;
     const isDragOver = dragOverTabId === tab.id;
-    const showDisabledDot = tab.id === "default-data-store" && dataStoreConfig !== null && !dataStoreEnabled;
+    const historyHint = tab.id === "default-data-store" && dataStoreConfig !== null && !dataStoreEnabled
+      ? "Historical Collections are not enabled" : undefined;
+
+    const icon = (
+      <>
+        {/* Drag handle for custom tabs — admin only */}
+        {!isPinned && canEditTabs && (
+          <GripVertical aria-hidden="true" size={12} className="text-[#6B7785] opacity-0 group-hover:opacity-100 transition-opacity shrink-0 cursor-grab" />
+        )}
+
+        <span aria-hidden="true" className="relative shrink-0">
+          <DynamicIcon name={tab.icon} size={16} />
+          {historyHint && (
+            <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[#F59E0B]" title={historyHint} />
+          )}
+        </span>
+      </>
+    );
 
     return (
       <div
         key={tab.id}
-        className={`group flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-          isActive ? "bg-elevated text-[#E6EDF3]" : "text-[#6B7785] hover:text-[#9AA6B2] hover:bg-elevated/50"
+        className={`group flex items-center rounded-lg text-sm font-medium transition-colors ${
+          isActive ? "bg-elevated text-[#E6EDF3]" : "text-[#9AA6B2] hover:text-[#E6EDF3] hover:bg-elevated/50"
         } ${isDragOver ? "border border-primary/50" : ""} ${dragTabId === tab.id ? "opacity-50" : ""}`}
-        onClick={(event) => {
-          // A double-click sends two clicks before rename. Pushing the old
-          // slug again would leave a dead history entry after the rename.
-          if (event.detail > 1) return;
-          if (!isActive) navigate(getTabRoute(tab));
-          onClose?.();
-        }}
         onDoubleClick={!isPinned && canEditTabs ? () => startRename(tab.id, tab.name) : undefined}
         draggable={!isPinned && canEditTabs}
         onDragStart={!isPinned && canEditTabs ? (e) => handleDragStart(e, tab.id) : undefined}
@@ -277,43 +287,49 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
         onDrop={!isPinned && canEditTabs ? (e) => handleDrop(e, tab.id) : undefined}
         onDragEnd={!isPinned && canEditTabs ? handleDragEnd : undefined}
       >
-        {/* Drag handle for custom tabs — admin only */}
-        {!isPinned && canEditTabs && (
-          <GripVertical size={12} className="text-[#6B7785] opacity-0 group-hover:opacity-100 transition-opacity shrink-0 cursor-grab" />
-        )}
-
-        <span className="relative shrink-0">
-          <DynamicIcon name={tab.icon} size={16} />
-          {showDisabledDot && (
-            <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[#F59E0B]" title="Historical Collections are not enabled" />
-          )}
-        </span>
-
         {isRenaming ? (
-          <div className="flex-1 min-w-0">
-            <input
-              ref={renameRef}
-              type="text"
-              aria-label="Rename tab"
-              aria-invalid={!canRename}
-              aria-describedby={canRename ? undefined : "rename-tab-error"}
-              value={renameValue}
-              onChange={(e) => setRenameValue(e.target.value)}
-              onKeyDown={handleRenameKeyDown}
-              onBlur={confirmRename}
-              className="w-full bg-transparent border-b border-primary text-[#E6EDF3] text-sm outline-none"
-              onClick={(e) => e.stopPropagation()}
-              onDoubleClick={(e) => e.stopPropagation()}
-            />
-            {!canRename && <p id="rename-tab-error" className="text-xs text-[#EF7777]">{tabNameError(renameValue)}</p>}
+          <div className="flex min-w-0 flex-1 items-start gap-2 px-3 py-2">
+            {icon}
+            <div className="flex-1 min-w-0">
+              <input
+                ref={renameRef}
+                type="text"
+                aria-label="Rename tab"
+                aria-invalid={!canRename}
+                aria-describedby={canRename ? undefined : "rename-tab-error"}
+                value={renameValue}
+                onChange={(e) => setRenameValue(e.target.value)}
+                onKeyDown={handleRenameKeyDown}
+                onBlur={confirmRename}
+                className="w-full bg-transparent border-b border-primary text-[#E6EDF3] text-sm outline-none"
+                onClick={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+              />
+              {!canRename && <p id="rename-tab-error" className="text-xs text-[#EF7777]">{tabNameError(renameValue)}</p>}
+            </div>
           </div>
         ) : (
-          <>
+          <a
+            href={getTabRoute(tab)}
+            aria-current={isActive ? "page" : undefined}
+            aria-description={historyHint}
+            draggable={false}
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-3 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+            onClick={(event) => {
+              if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              event.preventDefault();
+              // A double-click before rename must not push the old slug twice.
+              if (event.detail > 1) return;
+              if (!isActive) navigate(getTabRoute(tab));
+              onClose?.();
+            }}
+          >
+            {icon}
             <span className="flex-1 truncate">{tab.name}</span>
             {REAL_DATA_TABS.has(tab.id) && (
               <span className="text-[8px] font-semibold uppercase tracking-wide rounded-full border border-[#4A7A66] bg-[#153328] px-1.5 py-0.5 text-[#88D9AD]">real data</span>
             )}
-          </>
+          </a>
         )}
 
         {/* Delete button for custom tabs — admin only */}
@@ -323,10 +339,11 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
               e.stopPropagation();
               handleDelete(tab.id, tab.name);
             }}
-            className="opacity-0 group-hover:opacity-100 transition-opacity text-[#6B7785] hover:text-[#EF4444] shrink-0"
+            className="self-stretch pl-1 pr-3 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity text-[#9AA6B2] hover:text-[#EF4444] shrink-0"
+            aria-label={`Delete tab ${tab.name}`}
             title="Delete tab"
           >
-            <Trash2 size={14} />
+            <Trash2 aria-hidden="true" size={14} />
           </button>
         )}
       </div>
@@ -343,7 +360,7 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
       </div>
 
       {/* Pinned system tabs */}
-      <nav className="flex flex-col gap-1 shrink-0">
+      <nav aria-label="System pages" className="flex flex-col gap-1 shrink-0">
         {pinnedTabs.map((tab) => tabButton(tab, true))}
       </nav>
 
@@ -351,7 +368,7 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
       <div className="border-t border-[#2A3441] shrink-0" />
 
       {/* Custom tabs — scrollable */}
-      <nav className="flex flex-col gap-1 flex-1 overflow-y-auto min-h-0">
+      <nav aria-label="Custom tabs" className="flex flex-col gap-1 flex-1 overflow-y-auto min-h-0">
         {customTabs.map((tab) => tabButton(tab, false))}
 
         {/* Add Tab button / inline form — admin only */}
