@@ -89,7 +89,7 @@ services:
       - e2e_data:/app/data
       - e2e_secrets:/app/secrets
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3001/api/health"]
+      # Exercise the image probe with a shorter interval.
       interval: 5s
       timeout: 5s
       start_period: 10s
@@ -134,7 +134,7 @@ services:
       - e2e_peer_data:/app/data
       - e2e_peer_secrets:/app/secrets
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3001/api/health"]
+      # Exercise the image probe with a shorter interval.
       interval: 5s
       timeout: 5s
       start_period: 10s

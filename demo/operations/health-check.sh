@@ -25,8 +25,9 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
   backend_ok=0
   frontend_ok=0
 
-  if demo_compose exec -T backend \
-      wget --no-verbose --tries=1 -O /dev/null http://localhost:3001/api/health >/dev/null 2>&1; then
+  # Older release images have Node but do not contain the probe file.
+  if demo_compose exec -T backend node --input-type=module - \
+      < "$AEOLUS_REPO_ROOT/scripts/backend-health.mjs" >/dev/null 2>&1; then
     backend_ok=1
   fi
 
