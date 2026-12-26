@@ -9,14 +9,14 @@
 import { loader } from "@monaco-editor/react";
 // Keep the standalone editor commands, but register only language modes the
 // project editor selects. The package entry point registers every language.
-import "monaco-editor/esm/vs/editor/edcore.main.js";
-import * as monaco from "monaco-editor/esm/vs/editor/editor.api.js";
-import "monaco-editor/esm/vs/basic-languages/typescript/typescript.contribution.js";
-import "monaco-editor/esm/vs/basic-languages/javascript/javascript.contribution.js";
-import "monaco-editor/esm/vs/language/typescript/monaco.contribution.js";
-import "monaco-editor/esm/vs/language/json/monaco.contribution.js";
-import editorWorker from "monaco-editor/esm/vs/editor/editor.worker?worker";
-import jsonWorker from "monaco-editor/esm/vs/language/json/json.worker?worker";
+import "monaco-editor/features/register.all";
+import * as monaco from "monaco-editor/editor";
+import "monaco-editor/languages/definitions/typescript/register";
+import "monaco-editor/languages/definitions/javascript/register";
+import * as typescript from "monaco-editor/languages/features/typescript/register";
+import "monaco-editor/languages/features/json/register";
+import editorWorker from "monaco-editor/editor/editor.worker.js?worker";
+import jsonWorker from "monaco-editor/languages/features/json/json.worker.js?worker";
 import tsWorker from "./project-ts.worker?worker";
 import { startProjectWorker } from "./project-worker";
 
@@ -38,4 +38,6 @@ self.MonacoEnvironment = {
 };
 
 // Use the bundled monaco-editor instead of the default CDN download.
-loader.config({ monaco });
+const projectMonaco = { ...monaco, typescript };
+export type ProjectMonaco = typeof projectMonaco;
+loader.config({ monaco: projectMonaco });
