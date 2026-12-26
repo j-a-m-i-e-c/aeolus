@@ -53,7 +53,10 @@ RUN mkdir -p /app/data /app/secrets && chown -R aeolus:aeolus /app && chmod 0700
 # Exercise the final filesystem, with the same permissions as the application.
 USER aeolus
 RUN node -e "require('assert/strict').equal(require('./package.json').engines.node, '>=' + process.versions.node + ' <25')" \
-    && node --no-node-snapshot -e "require('bcrypt'); new (require('better-sqlite3'))(':memory:').close(); new (require('isolated-vm').Isolate)().dispose(); require('esbuild').transformSync('1 + 1')" \
+    && node --no-node-snapshot -e "require('bcrypt'); new (require('better-sqlite3'))(':memory:').close(); require('esbuild').transformSync('1 + 1')" \
+    && node --no-node-snapshot -e "const isolate = new (require('isolated-vm').Isolate)(); \
+        try { require('node:assert/strict').equal(isolate.createContextSync().evalSync('6 * 7'), 42); } \
+        finally { isolate.dispose(); }" \
     && for tool in npm npx yarn corepack; do if command -v "$tool"; then exit 1; fi; done
 USER root
 
