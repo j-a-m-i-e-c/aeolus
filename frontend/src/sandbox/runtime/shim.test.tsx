@@ -1,10 +1,10 @@
 // frontend/src/sandbox/runtime/shim.test.tsx — Unit tests for ShimHost + buildPanelProps
 
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, act } from "@testing-library/react";
-import { ShimHost, buildPanelProps } from "./shim";
-import type { AeolusUiSdk } from "./sdk-client";
-import type { PropsPayload } from "../rpc-types";
+import { render, screen, act, fireEvent } from "@testing-library/react";
+import { ShimHost, buildAutomationProps, buildPanelProps, type CustomPanelProps } from "./shim";
+import { createSdkClient, type AeolusUiSdk } from "./sdk-client";
+import { RPC_CHANNEL, type PropsPayload, type RpcRequest } from "../rpc-types";
 
 function makeMockSdk(overrides?: Partial<PropsPayload>): AeolusUiSdk {
   const props: PropsPayload = {
@@ -48,7 +48,61 @@ function makeMockSdk(overrides?: Partial<PropsPayload>): AeolusUiSdk {
   };
 }
 
+it("keeps save and saveAndFire distinct and returns a failed device receipt across the frame port", async () => {
+  const { port1, port2 } = new MessageChannel();
+  const sdk = createSdkClient(port2, makeMockSdk().getProps());
+  const requests: RpcRequest[] = [];
+  const receipt = { success: false, commandId: "cmd-1", failureKind: "timeout" };
+  port1.onmessage = ({ data }: MessageEvent<RpcRequest>) => {
+    if (data.channel !== RPC_CHANNEL || data.kind !== "request") return;
+    requests.push(data);
+    port1.postMessage({
+      channel: RPC_CHANNEL, kind: "response", id: data.id, ok: true,
+      result: data.op === "control" ? receipt : undefined,
+    });
+  };
+  try {
+    const props = buildAutomationProps(sdk);
+    props.save("target", 15);
+    expect(props.read("target")).toBe(15);
+    props.saveAndFire("target", 0);
+    expect(props.read("target")).toBe(0);
+    props.fire("mode", { automatic: false });
+    props.publish("site/pump", "off");
+    // The control reply comes after every earlier request on this port.
+    await expect(props.control("pump", "off", { delay: 0 })).resolves.toEqual(receipt);
+    expect(requests.map(({ op, params }) => ({ op, params }))).toEqual([
+      { op: "save", params: { key: "target", value: 15 } },
+      { op: "saveAndFire", params: { key: "target", value: 0 } },
+      { op: "fire", params: { eventName: "mode", payload: { automatic: false } } },
+      { op: "publish", params: { topic: "site/pump", payload: "off" } },
+      { op: "control", params: { deviceId: "pump", actionType: "off", params: { delay: 0 } } },
+    ]);
+  } finally {
+    sdk.dispose();
+    port1.close();
+    port2.close();
+  }
+});
+
 describe("ShimHost", () => {
+  it("keeps panel map changes local and writes only through the SDK", () => {
+    const sdk = makeMockSdk({ entityType: "panel", state: { level: 4 } });
+    function Panel({ state, stateSet }: Partial<CustomPanelProps>) {
+      return <>
+        <button onClick={() => state!.set("level", 90)}>Preview</button>
+        <button onClick={() => stateSet!("level", 0)}>Reset</button>
+      </>;
+    }
+    render(<ShimHost sdk={sdk} entityType="panel" Component={Panel} />);
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(sdk.read("level")).toBe(4);
+    expect(sdk.save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    expect(sdk.save).toHaveBeenCalledExactlyOnceWith("level", 0);
+    expect(sdk.saveAndFire).not.toHaveBeenCalled();
+  });
+
   it("renders the wrapped component with reconstructed props", () => {
     const sdk = makeMockSdk();
     const TestComponent = (props: Record<string, unknown>) => (

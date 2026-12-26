@@ -8,7 +8,7 @@ vi.mock("./module-loader", async (original) => ({
   loadModule: vi.fn(),
 }));
 
-async function openFrame() {
+async function openFrame(beforeAck?: () => void) {
   // Each import represents a new iframe with a one-time handshake.
   vi.resetModules();
   const root = document.createElement("div");
@@ -29,6 +29,7 @@ async function openFrame() {
 
   await import("./entry");
   expect(host).toHaveBeenCalledExactlyOnceWith({ channel: RPC_CHANNEL, kind: "handshake" }, "*");
+  beforeAck?.();
   window.dispatchEvent(new MessageEvent("message", {
     data: { channel: RPC_CHANNEL, kind: "ack" }, ports: [port2],
   }));
@@ -41,6 +42,27 @@ async function openFrame() {
   };
   return { root, port1, port2, host, init };
 }
+
+it("waits for the SDK port and ignores unrelated messages before init", async () => {
+  const unrelated = new MessageChannel();
+  onTestFinished(() => { unrelated.port1.close(); unrelated.port2.close(); });
+  const { port1, init, host } = await openFrame(() => {
+    window.dispatchEvent(new MessageEvent("message", { data: { channel: RPC_CHANNEL, kind: "ack" } }));
+    for (const data of [null, { channel: "other", kind: "ack" }, { channel: RPC_CHANNEL, kind: "event" }]) {
+      window.dispatchEvent(new MessageEvent("message", { data, ports: [unrelated.port2] }));
+    }
+  });
+  expect(unrelated.port2.onmessage).toBeNull();
+  vi.mocked(loadModule).mockRejectedValueOnce(new Error("Expected module"));
+  port1.postMessage(null);
+  port1.postMessage({ ...init, channel: "other", moduleSource: "wrong channel" });
+  port1.postMessage({ ...init, kind: "event", moduleSource: "wrong kind" });
+  port1.postMessage(init);
+  await vi.waitFor(() => expect(host).toHaveBeenLastCalledWith({
+    channel: RPC_CHANNEL, kind: "fatal", message: "Expected module",
+  }, "*"));
+  expect(loadModule).toHaveBeenCalledExactlyOnceWith(init.moduleSource);
+});
 
 it("renders the update received while the authored module is loading", async () => {
   type View = Awaited<ReturnType<typeof loadModule>>;
