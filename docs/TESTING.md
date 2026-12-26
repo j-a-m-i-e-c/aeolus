@@ -273,6 +273,17 @@ make e2e-down
 
 ### Dependency audits
 
+Dependabot checks npm versions weekly in the root and dashboard projects.
+It checks GitHub Actions monthly and looks for Dockerfile updates monthly
+in the root, `frontend`, `mosquitto` and `scripts/bench` directories.
+A new Dockerfile outside these directories needs a corresponding entry
+in `.github/dependabot.yml`. Review Node updates against the runtime pins
+before merging.
+
+Version update PRs and security alerts are separate. Check the repository’s
+private Dependabot alerts for the current queue. The version schedule
+does not tell you whether alerts or security updates are enabled.
+
 Run `bash scripts/ci/audit-dependencies.sh` with registry access. The lint job
 and tag release validation run this separately from installation. The script
 reports both lockfiles, including build and test tools. High or critical

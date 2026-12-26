@@ -13,7 +13,11 @@ updates:
     open-pull-requests-limit: 10
 
   - package-ecosystem: docker
-    directory: "/"
+    directories:
+      - "/"
+      - "/frontend"
+      - "/mosquitto"
+      - "/scripts/bench"
     schedule:
       interval: monthly
 
