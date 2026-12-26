@@ -953,7 +953,10 @@ export class Sandbox {
       }
     } catch (err) {
       const wasDisposed = isolate?.isDisposed ?? false;
-      const { reason, error } = classifySandboxError(err as Error, wasDisposed);
+      // Logic can throw any value, including null. Don't stringify arbitrary
+      // payloads into logs or history, or lose the failure during classification.
+      const cause = err instanceof Error ? err : new Error("Script threw a non-Error value");
+      const { reason, error } = classifySandboxError(cause, wasDisposed);
       logger.error(
         { ruleId, reason, error },
         `Sandbox execution error for rule ${ruleId}`,

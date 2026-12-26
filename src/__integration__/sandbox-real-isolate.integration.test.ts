@@ -159,7 +159,23 @@ describe("real isolated-vm automation boundary", () => {
     ]);
   });
 
-  realIt("fails the run when Logic throws after a delayed successful command, preserving the receipt", async () => {
+  realIt.each(["null", "undefined", "42", '"private payload"'])(
+    "resolves a failed run with a safe diagnostic for throw %s",
+    async (literal) => {
+      const result = await makeSandbox().execute(
+        `throw ${literal};`, { topic: "manual", deviceId: "", state: {}, timestamp: 1 }, "rule-throw",
+      );
+      expect(result).toEqual({
+        success: false, reason: "runtime", error: "Script threw a non-Error value",
+      });
+    },
+  );
+
+  realIt.each([
+    ['new Error("post-dispatch failure")', "post-dispatch failure"],
+    ["null", "automation() body rejected"],
+    ['"rejected after dispatch"', "rejected after dispatch"],
+  ])("preserves the sole command receipt when delayed Logic throws %s", async (literal, message) => {
     const collector = new CommandResultCollector();
     const receipt = { success: true, lifecycleState: "DISPATCHED", commandId: "cmd-delay" };
     let dispatches = 0;
@@ -181,13 +197,13 @@ describe("real isolated-vm automation boundary", () => {
       id: "late-error", topic: context.topic, action: () => {},
       compiled_js: `automation({ actions: [async function run() {
         await devices.action("light-1", "on");
-        throw new Error("post-dispatch failure");
+        throw ${literal};
       }] });`,
     });
 
     const result = await engine.fire("late-error", context);
     expect(result.success).toBe(false);
-    expect(result.failureReason).toContain("post-dispatch failure");
+    expect(result.failureReason).toContain(message);
     expect(result.commandResults).toEqual([receipt]);
     expect(dispatches).toBe(1);
     engine.dispose();
@@ -200,7 +216,7 @@ describe("real isolated-vm automation boundary", () => {
       { topic: "manual/test", deviceId: "", state: {}, timestamp: Date.now() },
       "rule-isolate-runtime",
     );
-    expect(runtime).toMatchObject({ success: false, reason: "runtime" });
+    expect(runtime).toMatchObject({ success: false, reason: "runtime", error: "real isolate boom" });
 
     const timeout = await sandbox.execute(
       `while (true) {}`,
