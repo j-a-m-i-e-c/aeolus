@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+import type { Uri } from "monaco-editor";
 import { createElement, useState } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +24,9 @@ vi.mock("./endpoints/EndpointsPanel", () => ({
 }));
 import { AutomationProjectEditor, type AutomationProjectSource } from "./AutomationProjectEditor";
 
+// Use Monaco's URI normalization without loading the editor or its workers.
+const { URI } = createRequire(import.meta.url)("monaco-editor/esm/vs/base/common/uri.js") as { URI: typeof Uri };
+
 const PROJECT: AutomationProjectSource = {
   logicEntry: "logic/index.ts",
   uiEntry: "ui/index.tsx",
@@ -34,22 +39,22 @@ const PROJECT: AutomationProjectSource = {
 
 function editorModel(projectKey: string, path: string, content: string) {
   return {
-    uri: automationProjectModelUri(projectKey, path),
+    uri: URI.parse(automationProjectModelUri(projectKey, path)).toString(),
     getValue: () => content,
     setValue: vi.fn((next: string) => { content = next; }),
     dispose: vi.fn(),
   };
 }
 
-function mountEditor(run = vi.fn(), models: ReturnType<typeof editorModel>[] = []) {
+function mountEditor(run = vi.fn(), models: ReturnType<typeof editorModel>[] = [], props = editorHarness.props!) {
   const addCommand = vi.fn();
-  const onMount = editorHarness.props!.onMount as (ed: unknown, monaco: unknown) => void;
+  const onMount = props.onMount as (ed: unknown, monaco: unknown) => void;
   act(() => onMount({ addCommand, getAction: () => ({ run }) }, {
     KeyMod: { CtrlCmd: 1 }, KeyCode: { KeyS: 2 },
-    Uri: { parse: (uri: string) => uri },
+    Uri: URI,
     editor: {
       getModels: () => models,
-      getModel: (uri: string) => models.find(model => model.uri === uri),
+      getModel: (uri: Uri) => models.find(model => model.uri === uri.toString()),
       createModel: vi.fn(), defineTheme: vi.fn(), setTheme: vi.fn(),
     },
     languages: { typescript: {
@@ -154,15 +159,52 @@ describe("project language checks", () => {
 });
 
 describe("AutomationProjectEditor Monaco model identity", () => {
+  it("opens the latest restored draft when Monaco finishes loading after the restore", () => {
+    const onChange = vi.fn();
+    const draw = (project: AutomationProjectSource) => createElement(AutomationProjectEditor, {
+      project, projectKey: "farm", onChange,
+    });
+    const { rerender } = render(draw({ ...PROJECT, files: [PROJECT.files[0]], uiEntry: null }));
+    // @monaco-editor/react retains its first onMount callback while the loader runs.
+    const loading = editorHarness.props!;
+    const logic = editorModel("farm", PROJECT.logicEntry, PROJECT.files[0].content);
+    const restored = { path: PROJECT.logicEntry, content: "export default function run() { return 75; }" };
+    rerender(draw({ ...PROJECT, files: [restored, PROJECT.files[1]] }));
+    fireEvent.click(screen.getByRole("button", { name: "UI" }));
+    const ui = editorModel("farm", PROJECT.files[1].path, PROJECT.files[1].content);
+    mountEditor(undefined, [logic, ui], loading);
+
+    expect(logic.getValue()).toBe(restored.content);
+    expect(ui.dispose).not.toHaveBeenCalled();
+    expect(editorHarness.props?.path).toBe(ui.uri);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("keeps distinct models for spaces, literal percent escapes and filename punctuation", () => {
+    const paths = ["logic/new file.ts", "logic/new%20file.ts", "logic/it's #1?.ts"];
+    const files = paths.map((path, index) => ({ path, content: `export const id = ${index};` }));
+    const models = files.map(file => editorModel("farm", file.path, file.content));
+    render(createElement(AutomationProjectEditor, {
+      project: { logicEntry: paths[0], uiEntry: null, files }, projectKey: "farm", onChange: vi.fn(),
+    }));
+    mountEditor(undefined, models);
+    expect(models.map(model => URI.parse(model.uri).path)).toEqual(paths.map(path => `/aeolus-project/farm/${path}`));
+    for (const model of models) {
+      expect(model.dispose).not.toHaveBeenCalled();
+      expect(model.setValue).not.toHaveBeenCalled();
+    }
+  });
+
   it("restores changed source and retires the removed file only in the current project", () => {
     const [logic, ui, helper] = PROJECT.files.map(file => editorModel("farm", file.path, file.content));
     const other = editorModel("farm-east", "logic/policy.ts", "unsaved work");
+    const sibling = editorModel("farm/east", "logic/policy.ts", "another draft");
     const onChange = vi.fn();
     const draw = (project: AutomationProjectSource) => createElement(AutomationProjectEditor, {
       project, projectKey: "farm", onChange,
     });
     const { rerender } = render(draw(PROJECT));
-    mountEditor(undefined, [logic, ui, helper, other]);
+    mountEditor(undefined, [logic, ui, helper, other, sibling]);
     fireEvent.click(screen.getByRole("button", { name: "Files" }));
     fireEvent.click(screen.getByTitle("logic/policy.ts"));
     expect(screen.getByTitle("logic/policy.ts")).toHaveAttribute("aria-current", "true");
@@ -178,6 +220,7 @@ describe("AutomationProjectEditor Monaco model identity", () => {
     expect(ui.dispose).not.toHaveBeenCalled();
     expect(other.dispose).not.toHaveBeenCalled();
     expect(other.getValue()).toBe("unsaved work");
+    expect(sibling.dispose).not.toHaveBeenCalled();
     expect(onChange).not.toHaveBeenCalled();
   });
 
