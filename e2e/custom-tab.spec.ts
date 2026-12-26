@@ -46,4 +46,22 @@ test("admin can create a custom tab and it renders", async ({ page }) => {
   await expect(page).toHaveURL(/\/tab\/e2e-room-\d+-renamed$/);
   await page.goBack();
   await expect(page).toHaveURL(/\/dashboard$/);
+
+  const pages = page.getByRole("navigation", { name: "System pages" });
+  const system = pages.getByRole("link", { name: "System", exact: true });
+  await expect(system).toHaveAttribute("aria-current", "page");
+  await system.focus();
+  await page.keyboard.press("Tab");
+  await expect(pages.getByRole("link", { name: "Connectors" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/connectors$/);
+
+  const renamed = page.getByRole("link", { name: `${tabName} Renamed` });
+  await renamed.press("Enter");
+  await expect(renamed).toHaveAttribute("aria-current", "page");
+  await expect(renamed).toBeFocused();
+  await page.keyboard.press("Tab");
+  const remove = page.getByRole("button", { name: `Delete tab ${tabName} Renamed` });
+  await expect(remove).toBeFocused();
+  await expect(remove).toHaveCSS("opacity", "1");
 });
