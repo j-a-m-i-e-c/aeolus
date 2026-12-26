@@ -1,0 +1,85 @@
+name: Queue reviewed Dependabot type patches
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  candidate:
+    if: >-
+      github.repository == 'j-a-m-i-e-c/aeolus' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'dependabot/npm_and_yarn/') &&
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.id == 49699333 &&
+      !github.event.pull_request.draft && !github.event.pull_request.auto_merge &&
+      github.event.pull_request.commits == 1 &&
+      github.event.pull_request.changed_files <= 2
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      eligible: ${{ steps.scope.outputs.eligible }}
+    steps:
+      # Verify the bot and its commit signature. Never check out or run PR code.
+      - id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      - id: scope
+        if: >-
+          steps.metadata.outputs.dependency-group == '' &&
+          steps.metadata.outputs.dependency-type == 'direct:development' &&
+          steps.metadata.outputs.update-type == 'version-update:semver-patch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.metadata.outputs.dependency-names }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Only a single type-definition package. Exclude comma-separated updates.
+          [[ "$NAME" =~ ^@types/[a-z0-9-]+$ ]] || exit 0
+          files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files")
+          jq -e 'all(.[]; .status == "modified") and
+            (map(.filename) | sort | . == ["package-lock.json","package.json"] or
+            . == ["frontend/package-lock.json","frontend/package.json"] or
+            . == ["package-lock.json"] or . == ["frontend/package-lock.json"])' <<<"$files" >/dev/null || exit 0
+          echo 'eligible=true' >> "$GITHUB_OUTPUT"
+
+  queue:
+    needs: candidate
+    if: needs.candidate.outputs.eligible == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # Only GitHub may merge. Never approve, bypass a rule, or fall back to direct merge.
+      - name: Require the review and CI rules before requesting native auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_ID: ${{ github.event.pull_request.node_id }}
+          HEAD_OID: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" |
+            jq -e '
+              any(.[]; .type == "pull_request" and
+                (.parameters | .require_code_owner_review and .dismiss_stale_reviews_on_push
+                  and .required_approving_review_count >= 1)) and
+              any(.[]; .type == "required_status_checks" and
+                (.parameters | .strict_required_status_checks_policy and
+                  (.required_status_checks |
+                    any(.[]; .context == "CodeQL" and .integration_id == 57789) and
+                    (["lint","backend","frontend","integration","sandbox-browser-boundary",
+                      "build-images","check-for-changes","e2e","Analyze (actions)",
+                      "Analyze (javascript-typescript)"] -
+                      [.[] | select(.integration_id == 15368) | .context] == []))))' >/dev/null
+          gh api graphql -f id="$PR_ID" -f head="$HEAD_OID" -f query='
+            mutation($id: ID!, $head: GitObjectID!) {
+              enablePullRequestAutoMerge(input: {
+                pullRequestId: $id, expectedHeadOid: $head, mergeMethod: SQUASH
+              }) { pullRequest { number } }
+            }'
