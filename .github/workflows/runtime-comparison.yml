@@ -1,0 +1,53 @@
+name: Compare Debian runtime packages
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/runtime-comparison.yml
+
+permissions: {}
+jobs:
+  compare:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Compare runtime packages before adding the application
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          version=0.124.0
+          sha=eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe
+          curl --retry 2 -fsSL --proto '=https' --proto-redir '=https' "https://github.com/anchore/grype/releases/download/v$version/grype_${version}_linux_amd64.tar.gz" -o scanner.tgz
+          echo "$sha  scanner.tgz" | sha256sum -c -
+          tar -xzf scanner.tgz grype
+          export GRYPE_CHECK_FOR_APP_UPDATE=false GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/db"
+          ./grype db update
+          export GRYPE_DB_AUTO_UPDATE=false
+          for release in bookworm trixie; do
+            docker pull "debian:$release-slim"
+            for variant in original without-wget; do
+              image="runtime-$release-$variant"
+              packages='ca-certificates util-linux libstdc++6 libatomic1'
+              if [[ $variant == original ]]; then packages="$packages wget"; fi
+              docker build --quiet -t "$image" - <<EOF
+          FROM debian:$release-slim
+          RUN apt-get update && apt-get install -y --no-install-recommends $packages && rm -rf /var/lib/apt/lists/*
+          EOF
+              docker run --network=none --rm "$image" dpkg-query -W -f='${Package}\n' | sort -u > "$image.list"
+              docker run --network=none --rm "$image" sh -ec 'command -v setpriv; command -v useradd; command -v df'
+              echo "MEASURE $image bytes=$(docker image inspect --format '{{.Size}}' "$image") packages=$(wc -l < "$image.list")"
+              ./grype "docker:$image" -o json > scan.json
+              jq -er --arg image "$image" '
+                select(.source.target.architecture == "amd64" and (.matches | type) == "array") |
+                "SCAN \($image) database=\(.descriptor.db.status.built) ignored=\(.ignoredMatches|length)",
+                ([.matches[] | select(.vulnerability.severity == "Critical" or .vulnerability.severity == "High")] |
+                  "HIGH_OR_CRITICAL \($image) \(length)",
+                  (group_by(.artifact.name, .vulnerability.severity)[] |
+                    select(.[0].artifact.type=="deb" and (.[0].artifact.name|test("\\A[a-z0-9][a-z0-9.+-]+\\z"))) |
+                    "GROUP \($image) \(.[0].artifact.name) \(.[0].vulnerability.severity) \(length)"))' scan.json
+            done
+            comm -23 "runtime-$release-original.list" "runtime-$release-without-wget.list" | sed "s/^/REMOVED $release /"
+          done
+          docker buildx imagetools inspect node:24.24.0-trixie-slim | grep -E 'linux/(amd64|arm64)'
