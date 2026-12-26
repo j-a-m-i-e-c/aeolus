@@ -148,7 +148,7 @@ vi.mock("../../auth/permission-service.js", () => ({
 
 // Mock rate limiter to pass through
 vi.mock("express-rate-limit", () => ({
-  default: () => (_req: any, _res: any, next: any) => next(),
+  rateLimit: () => (_req: any, _res: any, next: any) => next(),
 }));
 
 // ─── Test Helpers ────────────────────────────────────────────────────────────

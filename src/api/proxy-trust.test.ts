@@ -7,7 +7,7 @@
 import express, { type Express } from "express";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const warnings = vi.hoisted(() => [] as unknown[][]);

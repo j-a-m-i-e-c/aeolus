@@ -1,7 +1,7 @@
 // src/api/routes/auth.routes.ts — Authentication, user, group, and MQTT credential endpoints
 
 import { Router } from "express";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import { validate } from "../middleware/validate.js";
 import { asyncHandler } from "../middleware/async-handler.js";
 import {
