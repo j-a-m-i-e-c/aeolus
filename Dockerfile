@@ -32,13 +32,21 @@ FROM debian:bookworm-slim AS trust
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Use the same Debian release and Node binary that built the native modules.
-# Only the builder needs npm, Corepack, Yarn, headers and the compiler.
-FROM debian:bookworm-slim AS production
+# Keep the builder's exact Node binary. Check its native modules against
+# the Ubuntu LTS runtime on each target architecture below.
+FROM ubuntu:24.04 AS production
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends util-linux libstdc++6 libatomic1 \
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends util-linux libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
+
+# UID 1000 belongs to the operator in numeric-user deployments. Do not
+# inherit the base image's home or supplementary groups for that UID.
+RUN set -e; \
+    if getent passwd ubuntu >/dev/null; then userdel -r ubuntu; fi; \
+    if getent group ubuntu >/dev/null; then groupdel ubuntu; fi; \
+    if getent passwd 1000 || getent group 1000; then exit 1; fi
 
 # Preserve the CA bundle and the targets of the hashed certificate symlinks.
 COPY --from=trust /usr/share/ca-certificates/ /usr/share/ca-certificates/
@@ -52,9 +60,9 @@ COPY --from=builder /usr/local/bin/node /usr/local/bin/node
 COPY scripts/backend-health.mjs /usr/local/libexec/aeolus-health.mjs
 COPY scripts/backend-health.sh /usr/local/libexec/aeolus-health.sh
 
-# Non-root user
+# Keep the existing numeric owner of data, keyring and broker volumes.
 RUN chmod 0755 /usr/local/libexec && chmod 0444 /usr/local/libexec/aeolus-health.* \
-    && groupadd -r aeolus && useradd -r -g aeolus -d /app -s /sbin/nologin aeolus
+    && groupadd -r -g 999 aeolus && useradd -r -u 999 -g aeolus -d /app -s /sbin/nologin aeolus
 
 COPY package.json package-lock.json ./
 COPY --from=builder /app/node_modules ./node_modules/
