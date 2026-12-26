@@ -6,7 +6,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 vi.mock("framer-motion", () => {
   const cache = new Map<string, React.FC<Record<string, unknown> & { children?: React.ReactNode }>>();
   return {
-    motion: new Proxy({}, {
+    m: new Proxy({}, {
       get: (_t, key: string) => {
         if (!cache.has(key)) {
           cache.set(key, ({ children, ...rest }) => {

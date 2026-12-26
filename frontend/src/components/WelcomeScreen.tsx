@@ -1,7 +1,7 @@
 // frontend/src/components/WelcomeScreen.tsx — Onboarding screen for empty dashboard
 
 import { useNavigate } from "react-router-dom";
-import { motion } from "framer-motion";
+import { m as motion } from "framer-motion";
 import { Radio, Plug, Code } from "lucide-react";
 import { AeolusLogo } from "./AeolusLogo";
 

@@ -1,7 +1,7 @@
 // frontend/src/components/panes/HueControlPane.tsx — Hue light control pane (capability-driven)
 
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { m as motion, AnimatePresence } from "framer-motion";
 import { Lightbulb, Sun, Palette, Pencil, Trash2, Check, X } from "lucide-react";
 import type { PaneConfig } from "../../types/dashboard";
 import { useDeviceStore } from "../../store/device-store";

@@ -21,7 +21,7 @@ const api = vi.hoisted(() => ({
 vi.mock("../lib/api-client", () => api);
 vi.mock("../hooks/useReadOnlyDemo", () => ({ useReadOnlyDemo: () => false }));
 vi.mock("framer-motion", () => ({
-  motion: { div: ({ children }: React.PropsWithChildren) => <div>{children}</div> },
+  m: { div: ({ children }: React.PropsWithChildren) => <div>{children}</div> },
   AnimatePresence: ({ children }: React.PropsWithChildren) => <>{children}</>,
 }));
 
