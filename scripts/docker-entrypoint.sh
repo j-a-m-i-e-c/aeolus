@@ -12,7 +12,7 @@
 # image ownership to an existing volume, so we fix it here on every boot.
 #
 # If the container is started as root (the default), we ensure the data dir
-# exists, chown it to the app user, then drop privileges via gosu. If it is
+# exists, chown it to the app user, then drop privileges via setpriv. If it is
 # already started as a non-root user (e.g. `docker run --user 1000`), we assume
 # the operator has arranged writable storage and simply exec the command.
 set -e
@@ -49,7 +49,7 @@ if [ "$(id -u)" = "0" ]; then
     chown -R "$APP_USER:$APP_USER" "$MQTT_CONFIG_DIR"
   fi
 
-  exec gosu "$APP_USER" "$@"
+  exec setpriv --reuid="$APP_USER" --regid="$APP_USER" --init-groups -- "$@"
 fi
 
 exec "$@"

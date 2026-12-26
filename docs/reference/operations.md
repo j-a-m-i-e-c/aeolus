@@ -52,8 +52,11 @@ Use `.env.example` and `docker-compose.yml` as deployment starting points. `src/
 The backend image ships an entrypoint (`scripts/docker-entrypoint.sh`) that repairs the
 data directory before the application starts. The container begins as root, so
 the entrypoint can `chown` the data directory (`DB_PATH`'s parent, default
-`/app/data`) to the unprivileged `aeolus` user, then drops privileges with
-`gosu` and execs Node. The Node process itself never runs as root.
+`/app/data`) to the unprivileged `aeolus` user. It also repairs ownership of
+the secrets directory and any mounted Mosquitto configuration directory, and
+sets the secrets directory mode to `0700`. It then uses `setpriv` from
+`util-linux` to run Node with the `aeolus` user and group IDs and that
+account's supplementary groups. The Node process itself never runs as root.
 
 The backend must be launched with `--no-node-snapshot`, which `isolated-vm`
 requires on Node 20 and later. The image `CMD` already carries it, so normal
