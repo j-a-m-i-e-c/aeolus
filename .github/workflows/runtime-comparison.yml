@@ -27,16 +27,16 @@ jobs:
           export GRYPE_DB_AUTO_UPDATE=false
           for release in bookworm trixie; do
             docker pull "debian:$release-slim"
-            for variant in original without-wget; do
+            for variant in libs-only without-ca; do
               image="runtime-$release-$variant"
-              packages='ca-certificates util-linux libstdc++6 libatomic1'
-              if [[ $variant == original ]]; then packages="$packages wget"; fi
+              packages='util-linux libstdc++6 libatomic1'
+              if [[ $variant == libs-only ]]; then packages='libstdc++6 libatomic1'; fi
               docker build --quiet -t "$image" - <<EOF
           FROM debian:$release-slim
           RUN apt-get update && apt-get install -y --no-install-recommends $packages && rm -rf /var/lib/apt/lists/*
           EOF
               docker run --network=none --rm "$image" dpkg-query -W -f='${Package}\n' | sort -u > "$image.list"
-              docker run --network=none --rm "$image" sh -ec 'command -v setpriv; command -v useradd; command -v df'
+              docker run --network=none --rm "$image" sh -c 'for name in setpriv useradd df openssl; do command -v "$name" || echo "missing $name"; done'
               echo "MEASURE $image bytes=$(docker image inspect --format '{{.Size}}' "$image") packages=$(wc -l < "$image.list")"
               ./grype "docker:$image" -o json > scan.json
               jq -er --arg image "$image" '
@@ -48,6 +48,6 @@ jobs:
                     select(.[0].artifact.type=="deb" and (.[0].artifact.name|test("\\A[a-z0-9][a-z0-9.+-]+\\z"))) |
                     "GROUP \($image) \(.[0].artifact.name) \(.[0].vulnerability.severity) \(length)"))' scan.json
             done
-            comm -23 "runtime-$release-original.list" "runtime-$release-without-wget.list" | sed "s/^/REMOVED $release /"
+            comm -23 "runtime-$release-without-ca.list" "runtime-$release-libs-only.list" | sed "s/^/REMOVED $release /"
           done
-          docker buildx imagetools inspect node:24.24.0-trixie-slim | grep -E 'linux/(amd64|arm64)'
+          docker run --rm node:24.24.0-bookworm-slim sh -c 'ldd /usr/local/bin/node'
