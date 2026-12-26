@@ -129,3 +129,42 @@ it("reports a missing handshake and removes the stalled frame at the deadline", 
   expect(sandboxPool.size).toBe(0);
   expect(sandboxBroker.size).toBe(0);
 });
+
+it("removes a failed module and releases its broker registration after handshake", async () => {
+  render(pane(7));
+  const frame = await screen.findByTitle<HTMLIFrameElement>("Custom UI sandbox");
+  handshake(frame);
+  expect(sandboxPool.size).toBe(1);
+  expect(sandboxBroker.size).toBe(1);
+  act(() => {
+    window.dispatchEvent(new MessageEvent("message", {
+      source: frame.contentWindow, data: { channel: RPC_CHANNEL, kind: "fatal", message: "Import failed" },
+    }));
+  });
+  expect(screen.getByText("Import failed")).toBeVisible();
+  expect(frame.isConnected).toBe(false);
+  expect(sandboxPool.size).toBe(0);
+  expect(sandboxBroker.size).toBe(0);
+});
+
+it.each(["resolves", "rejects"])("keeps the replacement when a superseded module body %s late", async (outcome) => {
+  const response = new Response();
+  let finish!: () => void;
+  const read = vi.spyOn(response, "text").mockImplementation(() => new Promise<string>((resolve, reject) => {
+    finish = () => outcome === "resolves" ? resolve("old module") : reject(new Error("obsolete error"));
+  }));
+  vi.mocked(authFetch).mockResolvedValueOnce(response);
+  const view = render(pane(7));
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+
+  view.rerender(pane(8, true));
+  const current = await screen.findByTitle<HTMLIFrameElement>("Custom UI sandbox");
+  const { received } = handshake(current);
+  await act(async () => finish());
+  expect(screen.getByTitle("Custom UI sandbox")).toBe(current);
+  expect(screen.queryByText("obsolete error")).toBeNull();
+  await vi.waitFor(() => expect(received[0]).toMatchObject({
+    kind: "init", moduleSource: "compiled module", props: { state: { reading: 8 } },
+  }));
+  expect(sandboxBroker.size).toBe(1);
+});

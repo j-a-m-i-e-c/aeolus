@@ -10,6 +10,7 @@ import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import { EventEmitter } from "node:events";
 import type { Database as DatabaseType } from "better-sqlite3";
 import { Sandbox } from "../automations/sandbox.js";
+import { runInExecutionContext } from "../automations/execution-context.js";
 import { SharedStateStore } from "../shared-state/shared-state-store.js";
 import { MAX_SHARED_STATE_VALUE_BYTES } from "../shared-state/shared-state-limits.js";
 import { SHARED_STATE_CHANGE } from "../core/event-bus.js";
@@ -82,6 +83,20 @@ describe("real isolated-vm Shared State boundary", () => {
 
       expect(result).toEqual({ success: true });
       expect(sharedStateStore.get("bunker-summary", "power")).toEqual({ battery: 74 });
+    });
+
+    realIt("keeps Shared State independent when the optional private store is absent", async () => {
+      sharedStateStore.set("site", "level", 74);
+      const result = await makeSandbox().execute(`
+        state.set("level", 75);
+        if (state.get("level") !== undefined || Object.keys(state.getAll()).length) {
+          throw Error("unexpected private state");
+        }
+        state.delete("level");
+        if (shared.get("site", "level") !== 74) throw Error("shared value changed");
+      `, context, "rule-1");
+      expect(result).toEqual({ success: true });
+      expect(changes).toHaveLength(1);
     });
 
     realIt("omits `shared` entirely when no Shared State store is wired", async () => {
@@ -172,6 +187,22 @@ describe("real isolated-vm Shared State boundary", () => {
       expect(changes[0]!.source).toMatchObject({ kind: "automation", id: "rule-power-control" });
     });
 
+    realIt("carries the trigger trace and execution identity across both write callbacks", async () => {
+      const result = await runInExecutionContext({
+        automationId: "rule-1", executionId: "run-2",
+        triggerMeta: { eventId: "event-1", timestamp: 1, source: { kind: "automation" }, traceId: "trace-1", depth: 2 },
+      }, () => makeSandbox().execute(`
+        shared.set("site", "level", 74);
+        shared.delete("site", "level");
+      `, context, "rule-1"));
+      expect(result).toEqual({ success: true });
+      const cause = {
+        source: { kind: "automation", id: "rule-1", executionId: "run-2" },
+        traceId: "trace-1", causationId: "run-2", depth: 3,
+      };
+      expect(changes).toMatchObject([{ ...cause, deleted: false }, { ...cause, deleted: true }]);
+    });
+
     realIt("stamps a causal depth so a shared-state chain can be bounded", async () => {
       await makeSandbox().execute(`
         shared.set("bunker-summary", "power", 74);
@@ -245,6 +276,19 @@ describe("real isolated-vm Shared State boundary", () => {
       expect(result).toEqual({ success: true });
     });
 
+    realIt("keeps legacy bucket aliases unavailable to scoped Logic even with history enabled", async () => {
+      const dataStore = new DataStore(db, bus, { enabled: true }, sharedStateStore);
+      sharedStateStore.set("site", "level", 74);
+      const result = await makeSandbox({ dataStore, scope: scoped }).execute(`
+        if (db.get("site", "level") !== undefined) throw Error("unexpected read");
+        if (db.set("site", "level", 75) !== false) throw Error("unexpected change");
+        if (db.delete("site", "level") !== false) throw Error("unexpected deletion");
+      `, context, "rule-scoped");
+      expect(result).toEqual({ success: true });
+      expect(sharedStateStore.get("site", "level")).toBe(74);
+      expect(changes).toHaveLength(1);
+    });
+
     realIt("allows an unrestricted automation", async () => {
       const result = await makeSandbox({ scope: { kind: "unrestricted" } }).execute(`
         if (shared.set("bunker-summary", "power", 74) !== true) throw new Error("expected write");
@@ -273,6 +317,36 @@ describe("real isolated-vm Shared State boundary", () => {
 
       expect(result).toEqual({ success: true });
       expect(sharedStateStore.get("computed", "dailyAvgKwh")).toBe(12.5);
+    });
+
+    realIt("distinguish a stored null from a deleted value and emit just one removal", async () => {
+      const dataStore = new DataStore(db, bus, { enabled: true }, sharedStateStore);
+      sharedStateStore.set("site", "level", null);
+      const result = await makeSandbox({ dataStore }).execute(`
+        if (db.get("site", "level") !== null) throw Error("missing null");
+        if (db.delete("site", "level") !== true) throw Error("expected removal");
+        if (db.get("site", "level") !== undefined) throw Error("value still present");
+        if (db.delete("site", "level") !== false) throw Error("expected no-op");
+      `, context, "rule-1");
+      expect(result).toEqual({ success: true });
+      expect(sharedStateStore.get("site", "level")).toBeUndefined();
+      expect(changes).toHaveLength(2);
+      expect(changes[1]).toMatchObject({ bucket: "site", key: "level", deleted: true });
+    });
+
+    realIt("agree with shared on failed reads and writes when SQLite is unavailable", async () => {
+      const dataStore = new DataStore(db, bus, { enabled: true }, sharedStateStore);
+      sharedStateStore.set("site", "level", 74);
+      db.close();
+      const result = await makeSandbox({ dataStore }).execute(`
+        for (const store of [shared, db]) {
+          if (store.get("site", "level") !== undefined) throw Error("unexpected read");
+          if (store.set("site", "level", 75) !== false) throw Error("reported a change");
+          if (store.delete("site", "level") !== false) throw Error("reported a deletion");
+        }
+      `, context, "rule-1");
+      expect(result).toEqual({ success: true });
+      expect(changes).toHaveLength(1);
     });
 
     realIt("inherit the idempotency of the underlying store", async () => {
