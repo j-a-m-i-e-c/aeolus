@@ -1234,7 +1234,8 @@ describe("AutomationPane — status mode", () => {
     await waitFor(() => expect(screen.getByTestId("sandbox-host")).toHaveAttribute("data-generation", "4"));
     // Every mount presented the generation that was active when it was made.
     expect(sandboxMounts[0]).toBe(3);
-    expect(sandboxMounts.at(-1)).toBe(4);
+    // The mock records the mount in a passive effect, after the DOM commit.
+    await waitFor(() => expect(sandboxMounts.at(-1)).toBe(4));
 
     // An older server without deployment history sends no generation.
     currentRule = { ...RULE, hasUi: true };

@@ -7,6 +7,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Loader2 } from "lucide-react";
+import { useAutomationStateStore } from "../store/automation-state-store";
 import { CustomComponentBoundary } from "../components/CustomComponentBoundary";
 import { useSandboxedComponent, type SandboxMode } from "./useSandboxedComponent";
 import type { EntityType, PropsPayload } from "./rpc-types";
@@ -55,7 +56,9 @@ export function SandboxHost({
 
   // Forward live props changes into the frame once it is ready. The pane recomputes
   // devices/history/lastFired/enabled/state; push them as a patch (Req 5.3).
-  const lastSentRef = useRef<string>("");
+  const version = useAutomationStateStore(s =>
+    entityType === "automation" ? s.snapshotVersion[entityId] : undefined);
+  const lastSentRef = useRef<{ props: string; state: string; version?: number } | null>(null);
   useEffect(() => {
     if (status !== "ready") return;
     const patch: Partial<PropsPayload> = {
@@ -63,14 +66,17 @@ export function SandboxHost({
       history: props.history,
       lastFired: props.lastFired,
       enabled: props.enabled,
-      state: props.state,
     };
-    // Avoid redundant postMessage churn: only send when the payload changed.
+    const last = lastSentRef.current;
     const serialized = JSON.stringify(patch);
-    if (serialized === lastSentRef.current) return;
-    lastSentRef.current = serialized;
+    const state = JSON.stringify(props.state);
+    // A successful refresh can clear an optimistic key even if the host
+    // sees identical values. Unrelated device/history updates must not.
+    if (state !== last?.state || version !== last.version) patch.state = props.state;
+    else if (serialized === last.props) return;
+    lastSentRef.current = { props: serialized, state, version };
     sendPropsPatch(patch);
-  }, [status, props.devices, props.history, props.lastFired, props.enabled, props.state, sendPropsPatch]);
+  }, [status, props.devices, props.history, props.lastFired, props.enabled, props.state, version, sendPropsPatch]);
 
   if (hostFallback) {
     return null;

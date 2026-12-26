@@ -155,6 +155,46 @@ describe("createSdkClient", () => {
       expect(sdk.read("temp")).toBe(30);
     });
 
+    it("removes a saved key without confusing deletion with a null value", () => {
+      const listener = vi.fn();
+      sdk.subscribeState(listener);
+      sendStateEvent(port, "temp", null);
+      expect(sdk.read("temp")).toBeNull();
+      sendStateEvent(port, "temp", undefined);
+      expect(sdk.read("temp")).toBeUndefined();
+      expect(sdk.getProps().state).toEqual({ mode: "cool" });
+      expect(Object.hasOwn(sdk.getProps().state, "temp")).toBe(false);
+      expect(listener.mock.calls).toEqual([["temp", null], ["temp", undefined]]);
+    });
+
+    it("removes omitted keys on reconnect but preserves live values across unrelated props", () => {
+      const patch = (data: Partial<PropsPayload>) => {
+        const event: RpcEvent = { channel: RPC_CHANNEL, kind: "event", event: "props", data };
+        port.onmessage?.({ data: event } as MessageEvent);
+      };
+      sendStateEvent(port, "count", 3);
+      patch({ enabled: false });
+      expect(sdk.read("count")).toBe(3);
+      patch({ state: { temp: 0 } });
+      expect(sdk.read("count")).toBeUndefined();
+      expect(sdk.read("mode")).toBeUndefined();
+      expect(sdk.read("temp")).toBe(0);
+      patch({ state: {} });
+      expect(sdk.read("temp")).toBeUndefined();
+    });
+
+    it("reconciles a save when its first live echo was missed", async () => {
+      const saved = sdk.save("draft", 1);
+      const event: RpcEvent = { channel: RPC_CHANNEL, kind: "event", event: "props", data: { enabled: false } };
+      port.onmessage?.({ data: event } as MessageEvent);
+      expect(sdk.read("draft")).toBe(1);
+      sendResponse(port, port.postMessage.mock.calls[0][0].id, true);
+      await saved;
+      const snapshot = { ...event, data: { state: makeProps().state } };
+      port.onmessage?.({ data: snapshot } as MessageEvent);
+      expect(sdk.read("draft")).toBeUndefined();
+    });
+
     it("unsubscribe stops delivery", () => {
       const listener = vi.fn();
       const unsub = sdk.subscribeState(listener);

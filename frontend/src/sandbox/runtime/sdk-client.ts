@@ -111,17 +111,32 @@ export function createSdkClient(
     if (message.kind === "event") {
       if (message.event === "state") {
         const { key, value } = message.data as { key: string; value: unknown };
-        stateMirror.set(key, value);
+        const { state } = propsSnapshot;
+        if (value === undefined) {
+          stateMirror.delete(key);
+          if (Object.hasOwn(state, key)) {
+            const remaining = { ...state };
+            delete remaining[key];
+            propsSnapshot = { ...propsSnapshot, state: remaining };
+          }
+        } else {
+          stateMirror.set(key, value);
+          if (!Object.is(state[key], value)) {
+            propsSnapshot = { ...propsSnapshot, state: { ...state, [key]: value } };
+          }
+        }
         for (const listener of stateListeners) listener(key, value);
       } else if (message.event === "props") {
         const patch = message.data as Partial<PropsPayload>;
-        propsSnapshot = { ...propsSnapshot, ...patch };
-        // Keep the state mirror in sync if a full state snapshot arrives.
         if (patch.state) {
+          // A full snapshot also supersedes optimistic writes whose first
+          // WebSocket echo was missed. Incidental props omit state.
+          stateMirror.clear();
           for (const [key, value] of Object.entries(patch.state)) {
             stateMirror.set(key, value);
           }
         }
+        propsSnapshot = { ...propsSnapshot, ...patch };
         for (const listener of propsListeners) listener(patch);
       } else if (message.event === "commands") {
         const { commands } = message.data as { commands?: unknown };

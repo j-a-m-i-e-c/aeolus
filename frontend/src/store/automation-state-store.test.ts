@@ -7,6 +7,8 @@ vi.mock("../lib/auth-fetch", () => ({ authFetch: vi.fn() }));
 vi.mock("../lib/env", () => ({ API_URL: "http://test.local:3001" }));
 
 import {
+  clearAutomationState,
+  refreshRuleState,
   useAutomationStateStore,
   sendStateUpdate,
   sendStateUpdateAndFire,
@@ -18,7 +20,8 @@ const s = () => useAutomationStateStore.getState();
 
 describe("automation-state-store reducers", () => {
   beforeEach(() => {
-    useAutomationStateStore.setState({ stateByRule: {} });
+    mockAuthFetch.mockReset();
+    clearAutomationState();
   });
 
   it("setRuleState merges a key into the rule's state", () => {
@@ -31,6 +34,75 @@ describe("automation-state-store reducers", () => {
     s().setRuleState("r1", "count", 1);
     s().initRuleState("r1", { fresh: true });
     expect(s().stateByRule.r1).toEqual({ fresh: true });
+  });
+
+  it("removes only the requested key, keeping an empty rule live without duplicating value changes", () => {
+    s().initRuleState("r1", { pump: null });
+    s().initRuleState("r2", { pump: true });
+    const before = s().stateByRule;
+    const notify = vi.fn();
+    const unsubscribe = useAutomationStateStore.subscribe((next, prev) => {
+      if (next.stateByRule !== prev.stateByRule) notify();
+    });
+    try {
+      s().deleteRuleState("unknown", "pump");
+      s().deleteRuleState("r1", "missing");
+      s().setRuleState("r1", "pump", null);
+      expect(notify).not.toHaveBeenCalled();
+      s().deleteRuleState("r1", "pump");
+      s().deleteRuleState("r1", "pump");
+      expect(notify).toHaveBeenCalledOnce();
+      expect(before.r1).toEqual({ pump: null });
+      expect(s().stateByRule.r1).toStrictEqual({});
+      expect(s().stateByRule.r2).toBe(before.r2);
+      expect(s().stateByRule.unknown).toBeUndefined();
+    } finally { unsubscribe(); }
+  });
+
+  it("keeps a live deletion over a stale snapshot even before the first value was cached", async () => {
+    mockAuthFetch.mockResolvedValueOnce(Response.json({ level: 80, pump: true }))
+      .mockResolvedValueOnce(Response.json({ pump: false }));
+    const reads = [refreshRuleState("r1"), refreshRuleState("r2")];
+    s().deleteRuleState("r1", "pump");
+    await Promise.all(reads);
+    expect(s().stateByRule).toStrictEqual({ r1: { level: 80 }, r2: { pump: false } });
+  });
+
+  it("treats object property names as ordinary rule and state keys", () => {
+    const before = s();
+    s().deleteRuleState("constructor", "name");
+    expect(s().stateByRule).toBe(before.stateByRule);
+    s().setRuleState("constructor", "length", 1);
+    s().setRuleState("constructor", "toString", null);
+    s().deleteRuleState("constructor", "toString");
+    expect(Object.entries(s().stateByRule)).toStrictEqual([["constructor", { length: 1 }]]);
+  });
+
+  it("applies the last operation per key, including a null write after deletion", async () => {
+    s().initRuleState("r1", { pump: true, level: 55 });
+    mockAuthFetch.mockResolvedValueOnce(Response.json({ pump: false, level: 12, alarm: true }));
+    const read = refreshRuleState("r1");
+    s().deleteRuleState("r1", "pump");
+    s().setRuleState("r1", "pump", null);
+    s().setRuleState("r1", "level", 55);
+    s().setRuleState("r1", "alarm", false);
+    s().deleteRuleState("r1", "alarm");
+    const live = s();
+    expect(live.stateByRule.r1).toStrictEqual({ pump: null, level: 55 });
+    await read;
+    expect(s().stateByRule).toBe(live.stateByRule);
+  });
+
+  it("keeps the last live state on a malformed snapshot and accepts a later fresh value", async () => {
+    mockAuthFetch.mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(Response.json({ pump: false }));
+    s().initRuleState("r1", { pump: true, level: 55 });
+    const read = refreshRuleState("r1");
+    s().deleteRuleState("r1", "pump");
+    await read;
+    expect(s().stateByRule.r1).toStrictEqual({ level: 55 });
+    await refreshRuleState("r1");
+    expect(s().stateByRule.r1).toStrictEqual({ pump: false });
   });
 
   it("clearRuleState removes only the targeted rule", () => {

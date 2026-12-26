@@ -362,6 +362,7 @@ export interface SandboxDeps {
    */
   sharedStateStore?: SharedStateStoreContract;
   collector?: CommandResultCollector;
+  /** A persisted state change. Undefined signals deletion and null is a stored value. */
   onStateChange?: (ruleId: string, key: string, value: unknown) => void;
   /**
    * Safe automation-to-automation event emitter (phase-1 Req 6). Backs the
@@ -1510,7 +1511,9 @@ export class Sandbox {
       new ivm.Reference(function (key: string) {
         if (!stateStore) return;
         if (!alive()) return;
-        stateStore.delete(ruleId, key);
+        if (stateStore.delete(ruleId, key)) {
+          onStateChange?.(ruleId, key, undefined);
+        }
       }),
     );
   }
