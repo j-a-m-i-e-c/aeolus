@@ -37,7 +37,7 @@ import type { CommandHistoryStore } from "../../automations/command-history-stor
 import type { CommandService } from "../../automations/command-service.js";
 import type { ExecutionLog } from "../../automations/execution-log.js";
 import type { AutomationStateStore } from "../../automations/automation-state-store.js";
-import type { ConditionRegistry } from "../../automations/condition-registry.js";
+import { createBuiltinConditionRegistry } from "../../automations/condition-registry.js";
 import type { ConnectorRegistry } from "../../connectors/connector-registry.js";
 import type Database from "better-sqlite3";
 
@@ -307,7 +307,7 @@ describe("automation.routes — decision paths", () => {
         options.withStateStore === false
           ? undefined
           : (stateStore as unknown as AutomationStateStore),
-        { buildCondition: vi.fn(() => undefined) } as unknown as ConditionRegistry,
+        createBuiltinConditionRegistry(),
         options.withCommandHistory === false ? undefined : commandHistoryStore,
       ),
     );
@@ -445,7 +445,7 @@ describe("automation.routes — decision paths", () => {
       expect(res.status).toBe(200);
       expect(saveAutomationProject).toHaveBeenCalled();
       expect(engine.unregister).toHaveBeenCalledWith("rule-script");
-      expect(engine.register).toHaveBeenCalled();
+      expect(engine.register).toHaveBeenCalledWith(expect.objectContaining({ condition: expect.any(Function) }));
     });
 
     it("leaves a disabled rule unregistered after replacing its project", async () => {
@@ -905,9 +905,10 @@ describe("automation.routes — decision paths", () => {
         db as unknown as Database.Database,
         {} as unknown as DeviceRegistry,
         {} as unknown as CommandService,
+        createBuiltinConditionRegistry(),
       );
       expect(engine.register).toHaveBeenCalledWith(
-        expect.objectContaining({ id: "rule-form", triggerType: "mqtt", cronExpression: undefined }),
+        expect.objectContaining({ id: "rule-form", triggerType: "mqtt", cronExpression: undefined, condition: expect.any(Function) }),
       );
     });
 
@@ -918,8 +919,9 @@ describe("automation.routes — decision paths", () => {
         db as unknown as Database.Database,
         {} as unknown as DeviceRegistry,
         {} as unknown as CommandService,
+        createBuiltinConditionRegistry(),
       );
-      expect(engine.register).toHaveBeenCalledWith(expect.objectContaining({ topic: "", triggerType: "none" }));
+      expect(engine.register).toHaveBeenCalledWith(expect.objectContaining({ topic: "", triggerType: "none", condition: expect.any(Function) }));
     });
   });
 });

@@ -131,6 +131,22 @@ describe("AutomationsPage", () => {
     expect(mockAuthFetch).toHaveBeenCalledWith("http://test.local:3001/api/automations");
   });
 
+  it.each([RULES[0], RULES[1]])("shows the runtime warning for an enabled $ruleType rule until a healthy refresh", async rule => {
+    const generation = rule.ruleType === "script" ? 1 : null;
+    const enabled = { ...rule, enabled: true, hasCondition: true };
+    const message = "Active source not running: it could not be registered. The saved condition is unavailable.";
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse([{
+      ...enabled, runtime: { state: "not-running", generation, reason: "registration-failed", since: 1, message },
+    }])).mockResolvedValueOnce(jsonResponse([{
+      ...enabled, runtime: { state: "running", generation, since: 2 },
+    }]));
+    render(<AutomationsPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(screen.getByTitle("Disable")).toBeEnabled();
+    act(() => useConfigurationInvalidationStore.getState().noteReconcile());
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(screen.getByTitle("Disable")).toBeEnabled();
+  });
 
   it("refetches the passive automation list at a reconnect reconciliation boundary", async () => {
     let currentRules = RULES;
@@ -391,7 +407,10 @@ describe("AutomationsPage", () => {
       .toEqual(["GET", "PATCH", "GET", "GET"]);
   });
 
-  it.each([null, {}, { ...RULES[1], revision: null }, { ...RULES[1], topic: {} }])(
+  it.each([
+    null, {}, { ...RULES[1], revision: null }, { ...RULES[1], topic: {} },
+    { ...RULES[1], runtime: { state: "not-running", message: {} } },
+  ])(
     "keeps the previous row locked after an unusable recovery list (%#)", async invalid => {
       mockAuthFetch.mockResolvedValueOnce(jsonResponse([RULES[1]]))
         .mockResolvedValueOnce(jsonResponse({ success: true }))
