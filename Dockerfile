@@ -43,17 +43,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends util-linux libs
 # Preserve the CA bundle and the targets of the hashed certificate symlinks.
 COPY --from=trust /usr/share/ca-certificates/ /usr/share/ca-certificates/
 COPY --from=trust /etc/ssl/certs/ /etc/ssl/certs/
-RUN mkdir -p /usr/lib/ssl \
+RUN mkdir -p /usr/lib/ssl /usr/local/libexec \
     && ln -s /etc/ssl/certs /usr/lib/ssl/certs \
     && ln -s /etc/ssl/certs/ca-certificates.crt /usr/lib/ssl/cert.pem
 
 COPY --from=builder /usr/local/bin/node /usr/local/bin/node
 # Docker runs its probe independently of the entrypoint. Keep it outside the app tree.
-COPY --chmod=0444 scripts/backend-health.mjs /usr/local/libexec/aeolus-health.mjs
-COPY --chmod=0444 scripts/backend-health.sh /usr/local/libexec/aeolus-health.sh
+COPY scripts/backend-health.mjs /usr/local/libexec/aeolus-health.mjs
+COPY scripts/backend-health.sh /usr/local/libexec/aeolus-health.sh
 
 # Non-root user
-RUN groupadd -r aeolus && useradd -r -g aeolus -d /app -s /sbin/nologin aeolus
+RUN chmod 0755 /usr/local/libexec && chmod 0444 /usr/local/libexec/aeolus-health.* \
+    && groupadd -r aeolus && useradd -r -g aeolus -d /app -s /sbin/nologin aeolus
 
 COPY package.json package-lock.json ./
 COPY --from=builder /app/node_modules ./node_modules/
