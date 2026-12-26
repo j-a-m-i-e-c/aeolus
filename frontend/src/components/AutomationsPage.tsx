@@ -43,6 +43,7 @@ import {
   requireSaveRefusal,
   type TranspileError,
 } from "./automation-authoring";
+import { automationChangeNotice, checkEditorAfterReconnect } from "./automation-editor-conflicts";
 import { reserveDraftKey, useAutomationDraft } from "../hooks/useAutomationDraft";
 import { isAutomationSaveReceipt } from "../lib/automation-save";
 import type { RuntimeStatus } from "../lib/deployment-api";
@@ -270,12 +271,9 @@ export function AutomationsPage() {
         refetchList = true;
         continue;
       }
-      if (change.deleted) {
-        editorNotice = "This automation was deleted in another browser. Your local draft is retained.";
-        continue;
-      }
-      if (change.revision != null && serverRevisionAtOpen.current != null && change.revision > serverRevisionAtOpen.current) {
-        editorNotice = "This automation changed in another browser. Your local draft is retained; reload and reconcile before saving.";
+      const notice = automationChangeNotice(change, serverRevisionAtOpen.current);
+      if (notice) {
+        editorNotice = notice;
         continue;
       }
       refetchList = true;
@@ -294,24 +292,11 @@ export function AutomationsPage() {
     void fetchRules();
 
     if (!editingRuleId || !showForm) return;
-    let current = true;
-    void (async () => {
-      try {
-        const response = await authFetch(`${API_URL}/api/automations/${editingRuleId}/project`);
-        if (!current) return;
-        if (response.status === 404) {
-          setProjectLoadError("This automation was deleted or is no longer available. Your local draft is retained.");
-          return;
-        }
-        if (!response.ok) return;
-        const latest = await response.json() as { revision?: number };
-        if (!current) return;
-        if (Number.isInteger(latest.revision) && serverRevisionAtOpen.current != null && latest.revision! > serverRevisionAtOpen.current) {
-          setProjectLoadError("This automation changed while this browser was disconnected. Your local draft is retained; reload and reconcile before saving.");
-        }
-      } catch {}
-    })();
-    return () => { current = false; };
+    return checkEditorAfterReconnect(
+      () => authFetch(`${API_URL}/api/automations/${editingRuleId}/project`),
+      serverRevisionAtOpen,
+      setProjectLoadError,
+    );
   }, [reconcileSequence, editingRuleId, showForm, fetchRules]);
 
   const resetAuthoring = () => {
