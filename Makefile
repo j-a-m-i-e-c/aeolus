@@ -228,7 +228,7 @@ reset: ## Wipe database and restart fresh, BASE stack (deletes all data!)
 
 test: ## Run backend + frontend suites WITH coverage (mirrors CI's coverage thresholds)
 # Docker suites run separately in `test-integration`.
-	node --test scripts/ci/coverage-scope.test.mjs
+	node --test scripts/ci/coverage-scope.test.mjs scripts/ci/list-install-scripts.test.mjs
 	npm run test:coverage:no-broker
 	node scripts/ci/coverage-scope.mjs backend
 	npm run test:radar

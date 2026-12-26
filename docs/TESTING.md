@@ -333,6 +333,12 @@ Nested and optional packages count even on other platforms. Stale and broad
 approvals fail. Use the npm supplied with the pinned Node version. Both
 projects set `strict-allow-scripts=true`. Docker builds pass the flag explicitly.
 
+The root project also explicitly denies the implicit native build for
+`better-sqlite3@13.2.0`. Its lockfile has no installer flag, but npm can infer
+a build from the extracted `binding.gyp`. Use the bundled binaries and keep
+the exact denial in sync with the inventory check. Test database startup and
+WAL writes on both architectures before changing this version.
+
 When updating a dependency, review the resolved source, integrity, lifecycle
 commands, secondary downloads and platform needs before updating its exact
 approval. Review changes to the project's own scripts separately. The

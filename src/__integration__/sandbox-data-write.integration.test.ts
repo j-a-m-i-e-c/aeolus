@@ -17,7 +17,7 @@ const requiredFailure = {
   success: false, reason: "runtime", error: "Required Data Store write failed", dataWriteFailed: true,
 };
 
-describe.skipIf(!available)("Logic collection write outcomes", () => {
+describe.skipIf(!available)("Logic collection outcomes", () => {
   let db: InstanceType<typeof Database>;
   let dataStore: DataStore;
   let sandbox: Sandbox;
@@ -109,6 +109,48 @@ describe.skipIf(!available)("Logic collection write outcomes", () => {
     expect(results).toEqual([{ success: true, dataWriteFailed: true }, { success: true }, requiredFailure]);
     expect(notified).toHaveBeenCalledTimes(1);
     expect(dataStore.listCollections().map(c => c.name)).toEqual(["tank"]);
+  });
+
+  it("shows only assigned collections and queries their matching records in scoped Logic", async () => {
+    dataStore.updateConfig({ maxCollections: 2 });
+    dataStore.write("tank", { litres: 420 }, { tags: { site: "east" }, timestamp: 1 });
+    dataStore.write("tank", { litres: 580 }, { tags: { site: "west" }, timestamp: 2 });
+    dataStore.write("pump", { on: true });
+    const box = createSandbox({ scopeResolver: {
+      resolve: () => ({ kind: "scoped", tabId: "t", collections: new Set(["tank"]), deviceIds: new Set() }),
+    } });
+    const result = await box.execute(`
+      const visible = db.collections();
+      if (visible.length !== 1 || visible[0].name !== "tank" || visible[0].recordCount !== 2) {
+        throw Error("wrong collection metadata");
+      }
+      const east = db.query("tank", { tags: { site: "east" } });
+      if (east.total !== 1 || east.records.length !== 1 || east.records[0].payload.litres !== 420) {
+        throw Error("wrong filtered reading");
+      }
+      const hidden = db.query("pump");
+      if (hidden.total !== 0 || hidden.records.length !== 0) throw Error("unexpected reading");
+    `, context, "scoped");
+    expect(result).toEqual({ success: true });
+
+    expect(await sandbox.execute(`
+      if (db.collections().length !== 2 || !db.query("pump").records[0].payload.on) {
+        throw Error("unrestricted reading missing");
+      }
+    `, context, "unrestricted")).toEqual({ success: true });
+  });
+
+  it("returns empty results when history becomes unavailable during a run", async () => {
+    notified.mockImplementationOnce(() => db.close());
+    const result = await sandbox.execute(`
+      db.write("tank", { litres: 420 }, { required: true });
+      const page = db.query("tank");
+      if (page.total !== 0 || page.records.length !== 0) throw Error("unavailable query returned data");
+      if (db.collections().length !== 0) throw Error("unavailable list returned metadata");
+    `, context, "r");
+    expect(result).toEqual({ success: true });
+    expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ ruleId: "r" }), "[sandbox] db.query failed");
+    expect(logger.error).toHaveBeenCalledWith(expect.objectContaining({ ruleId: "r" }), "[sandbox] db.collections failed");
   });
 
   it("marks a serialization refusal without sending a partial payload", async () => {

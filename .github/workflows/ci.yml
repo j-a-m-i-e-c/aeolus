@@ -54,7 +54,7 @@ jobs:
 
       - name: Check coverage inventory and offline image summary
         run: |
-          node --test scripts/ci/coverage-scope.test.mjs
+          node --test scripts/ci/coverage-scope.test.mjs scripts/ci/list-install-scripts.test.mjs
           bash scripts/ci/test-image-fix-counts.sh
 
       - name: Lint (repo-wide — backend TS + frontend TSX)
