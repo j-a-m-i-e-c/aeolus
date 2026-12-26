@@ -136,6 +136,44 @@ describe.skipIf(!nativeAvailable)("automation completion deadline", () => {
     }
   });
 
+  it.each(["before", "after"])("keeps a top-level error when the receipt arrives %s the deadline", async when => {
+    const f = start(`
+      devices.action("held", "on");
+      db.collections();
+      throw new Error("stopped after issue");
+    `);
+    const receipt = { success: true, commandId: "held" };
+    try {
+      // The synchronous host read confirms execution reached the throw with a command pending.
+      await vi.waitFor(() => {
+        expect(f.listCollections).toHaveBeenCalledOnce();
+        expect(f.execute).toHaveBeenCalledOnce();
+        expect(f.completed.mock.calls.length + vi.getTimerCount()).toBeGreaterThan(0);
+      });
+      await vi.advanceTimersByTimeAsync(ACTION_DRAIN_BUDGET_MS - 1);
+      expect(f.completed).not.toHaveBeenCalled();
+      if (when === "before") f.release(receipt);
+      else await vi.advanceTimersByTimeAsync(1);
+      const result = await f.run;
+      expect(result.success).toBe(false);
+      expect(result.failureReason).toContain("stopped after issue");
+      expect(result.commandResults).toEqual(when === "before" ? [receipt] : []);
+      if (when === "after") {
+        expect(result.failureReason).toMatch(/completion timed out/i);
+        f.release(receipt);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(result.commandResults).toEqual([]);
+      } else expect(result.failureReason).not.toMatch(/completion timed out/i);
+      expect(f.executionLog.list()).toMatchObject([{ success: false, failureReason: result.failureReason }]);
+      expect(f.execute).toHaveBeenCalledOnce();
+      expect(f.completed).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      f.release(receipt);
+      f.engine.dispose();
+    }
+  });
+
   it("keeps a top-level required write failure if an issued command never settles", async () => {
     const f = start('devices.action("held","on"); db.write("level", {}, { required: true });');
     try {
