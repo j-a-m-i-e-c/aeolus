@@ -156,9 +156,20 @@ export function activeApiInvocations(): number {
 
 const truncate = (text: string) => (text.length > 300 ? text.slice(0, 300) + "…" : text);
 
-function classify(error: unknown, timedOut: boolean, disposed: boolean): ApiFailureReason {
+// Read once so a broken diagnostic cannot reject the invocation, expose a
+// non-text value or produce different details for classification and reporting.
+function diagnostic(error: unknown): string {
+  try {
+    const message: unknown = error instanceof Error ? error.message : String(error);
+    if (typeof message === "string") return message;
+  } catch {
+    // A native error can itself throw when inspected.
+  }
+  return "Sandbox error message unavailable";
+}
+
+function classify(message: string, timedOut: boolean, disposed: boolean): ApiFailureReason {
   if (timedOut) return "timeout";
-  const message = error instanceof Error ? error.message : String(error);
   if (/timed out/i.test(message)) return "timeout";
   if (disposed || /memory|allocation/i.test(message)) return "memory";
   return "runtime";
@@ -260,12 +271,15 @@ export async function invokeApiHandler(
       }
       if (Buffer.byteLength(JSON.stringify(body), "utf8") > limits.maxResponseBytes) return tooLarge();
       return { ok: true, status: status as HandlerStatus, body, durationMs: elapsed() };
-    })().catch((error: unknown): ApiInvocationResult => ({
-      ok: false,
-      reason: classify(error, timedOut, live.isDisposed),
-      detail: truncate(error instanceof Error ? error.message : String(error)),
-      durationMs: elapsed(),
-    }));
+    })().catch((error: unknown): ApiInvocationResult => {
+      const message = diagnostic(error);
+      return {
+        ok: false,
+        reason: classify(message, timedOut, live.isDisposed),
+        detail: truncate(message),
+        durationMs: elapsed(),
+      };
+    });
 
     return await Promise.race([work, deadline, abandoned]);
   } catch (error: unknown) {
@@ -273,7 +287,7 @@ export async function invokeApiHandler(
     return {
       ok: false,
       reason: "unavailable",
-      detail: truncate(`Could not create the API sandbox: ${error instanceof Error ? error.message : String(error)}`),
+      detail: truncate(`Could not create the API sandbox: ${diagnostic(error)}`),
       durationMs: elapsed(),
     };
   } finally {

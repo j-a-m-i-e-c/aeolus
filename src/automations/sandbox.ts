@@ -58,14 +58,20 @@ export type SandboxExecutionResult =
  *                a memory/allocation/disposed signature
  *   3. runtime — any other thrown error (user throw, TypeError, etc.)
  *
- * The returned `error` is always the underlying `err.message` (Req 1.5).
+ * Preserve the underlying message (Req 1.5) when it is readable text.
  * Exported for property/unit testing without a live isolate.
  */
 export function classifySandboxError(
   err: Error,
   isolateWasDisposed: boolean,
 ): { reason: Exclude<SandboxFailureReason, "unavailable">; error: string } {
-  const message = err.message;
+  let message = "Sandbox error message unavailable";
+  try {
+    const diagnostic: unknown = err.message;
+    if (typeof diagnostic === "string") message = diagnostic;
+  } catch {
+    // Failure reporting must not reject the run or expose the getter's error.
+  }
   if (/timed out/i.test(message)) {
     return { reason: "timeout", error: message };
   }
@@ -999,12 +1005,13 @@ export class Sandbox {
       }
     }
 
-    // A required write can stop top-level Logic before the normal wait.
-    // The isolate is already disposed. Only previously issued commands remain.
-    if (warning.dataWriteFailed && completionDeadline === undefined && inFlight.size > 0) {
+    // Top-level Logic can throw before reaching the normal wait. The isolate is
+    // already disposed, so only issued commands can settle. Never start a second
+    // budget if the normal completion wait already started.
+    if (!outcome.success && completionDeadline === undefined && inFlight.size > 0) {
       const deadline = performance.now() + ACTION_DRAIN_BUDGET_MS;
       if (!await completedBeforeDeadline(Promise.resolve(), inFlight, deadline)) {
-        outcome = completionTimeout(outcome.success ? undefined : outcome.error);
+        outcome = completionTimeout(outcome.error);
       }
     }
     return { ...outcome, ...warning };
