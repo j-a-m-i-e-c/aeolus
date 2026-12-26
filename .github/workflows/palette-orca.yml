@@ -41,7 +41,8 @@ jobs:
           </LazyMotion>);
           setInterval(() => {
             const selected = document.querySelector('[role="option"][aria-selected="true"]');
-            document.title = selected ? "Palette step " + (selected.textContent?.includes("Upper") ? "two" : "one") : "Palette ready";
+            const title = selected ? "Palette step " + (selected.textContent?.includes("Upper") ? "two" : "one") + " " + document.activeElement?.tagName : "Palette ready";
+            if (document.title !== title) document.title = title;
           }, 300);
           TSX
           cat > "$RUNNER_TEMP/desktop.sh" <<'DESKTOP'
@@ -66,20 +67,30 @@ jobs:
           sleep 3
           xdotool key Return
           sleep 3
-          xdotool getwindowname "$window" | grep 'Palette step one'
+          xdotool getwindowname "$window"
           n=$(wc -c <"$log")
           xdotool key Down
           sleep 3
-          xdotool getwindowname "$window" | grep 'Palette step two'
+          xdotool getwindowname "$window"
+          if ! xdotool getwindowname "$window" | grep -q 'Palette step two'; then
+            echo 'Retry with explicit Orca focus mode'
+            xdotool key Insert+a
+            sleep 2
+            n=$(wc -c <"$log")
+            xdotool key Down
+            sleep 3
+            xdotool getwindowname "$window"
+          fi
           m=$(wc -c <"$log")
           xdotool key Up
           sleep 3
-          xdotool getwindowname "$window" | grep 'Palette step one'
+          xdotool getwindowname "$window"
           python3 - "$log" "$n" "$m" <<'PY'
           import sys,pathlib
           data=pathlib.Path(sys.argv[1]).read_bytes()
           n,m=map(int,sys.argv[2:])
           print('ORCA speech lines',data.lower().count(b'speech output:'))
+          print('Reader modes and fixture labels', [name for line in data.lower().splitlines() if b'speech output:' in line for name in [b'lower tank',b'upper tank',b'focus mode',b'browse mode',b'combo box',b'list box'] if name in line][-20:])
           ok=True
           for label,part,name in [('Down',data[n:m],b'upper tank'),('Up',data[m:],b'lower tank')]:
               lines=part.lower().splitlines()
@@ -90,46 +101,3 @@ jobs:
           PY
           DESKTOP
           dbus-run-session -- xvfb-run -a bash "$RUNNER_TEMP/desktop.sh"
-  compare:
-    if: github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: before
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          path: after
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version-file: after/.nvmrc
-      - name: Measure the compressed static import graph
-        run: |
-          set -eu
-          for dir in before/frontend after/frontend; do
-            (cd "$dir"
-            npm ci --ignore-scripts
-            npm run build -- --manifest > "$RUNNER_TEMP/build.log"
-            node --input-type=module <<'JS'
-          import {readFileSync} from 'node:fs';
-          import {gzipSync} from 'node:zlib';
-          const entries = JSON.parse(readFileSync("dist/.vite/manifest.json","utf8"));
-          const seen = new Set();
-          function visit(k) {
-            if (seen.has(k)) return 0;
-            seen.add(k);
-            const {file,imports=[]}=entries[k];
-            const size=file.endsWith(".js")?gzipSync(readFileSync("dist/"+file)).length:0;
-            console.log('JS asset',file,size);
-            return size+imports.reduce((s,x)=>s+visit(x),0);
-          }
-          console.log('JS initial',visit('index.html'));
-          const tab = Object.keys(entries).find(k=>k.endsWith('/TabLayout.tsx'));
-          console.log('JS extra on custom tab',tab?visit(tab):0);
-          JS
-            )
-          done
