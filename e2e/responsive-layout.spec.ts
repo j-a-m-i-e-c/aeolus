@@ -76,6 +76,34 @@ test("viewing a narrow dashboard keeps the shared layout until an explicit resiz
   expect(await storedPane()).toMatchObject({ x: 1, w: 4, h: 4 });
 });
 
+test("keyboard resize saves once and keeps the desktop width after reload", async ({ page, request }) => {
+  const pane = { id: "Wide", x: 0, y: 0, w: 12, h: 3 };
+  const { grid, initial, read } = await openGrid(page, request, [pane]);
+  const grip = grid.getByRole("slider", { name: "Resize southeast" });
+  await expect(grip).toHaveAttribute("aria-valuetext", "6 by 3");
+  await expect(grip).toHaveAttribute("tabindex", "0");
+
+  let writes = 0;
+  page.on("request", req => {
+    if (req.url() === url && req.method() === "PUT") writes++;
+  });
+  const saved = page.waitForResponse(res => res.url() === url && res.request().method() === "PUT");
+  await grip.press("ArrowDown");
+  await expect(grip).toHaveAttribute("aria-valuetext", "6 by 4");
+  await page.clock.fastForward(3_000);
+  expect((await saved).ok()).toBeTruthy();
+
+  // Cross back to twelve columns and allow any duplicate save to fire.
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(grip).toHaveAttribute("aria-valuetext", "12 by 4");
+  await page.clock.fastForward(3_000);
+  await page.reload();
+  await expect(grip).toHaveAttribute("aria-valuetext", "12 by 4");
+  await page.clock.fastForward(3_000);
+  expect(await read()).toMatchObject({ revision: initial + 1, panes: [{ ...pane, h: 4 }] });
+  expect(writes).toBe(1);
+});
+
 test("reordering stacked panes keeps the preview order after saving and reloading", async ({ page, request }) => {
   const panes = ["One", "Two", "Three"].map((id, i) => ({ id, x: i * 4, y: 0, w: 4, h: 3 }));
   const { grid, read } = await openGrid(page, request, panes);
