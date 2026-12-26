@@ -6,10 +6,11 @@
 // when the historical Data Store is disabled. A structural assertion on the
 // bootstrap source cannot answer any of those.
 
-import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import type { Database as DatabaseType } from "better-sqlite3";
 import { Sandbox } from "../automations/sandbox.js";
+import { AutomationStateStore } from "../automations/automation-state-store.js";
 import { runInExecutionContext } from "../automations/execution-context.js";
 import { SharedStateStore } from "../shared-state/shared-state-store.js";
 import { MAX_SHARED_STATE_VALUE_BYTES } from "../shared-state/shared-state-limits.js";
@@ -66,6 +67,27 @@ describe("real isolated-vm Shared State boundary", () => {
         : {}),
     });
   }
+
+  realIt("keeps the last private value when shared.get returns a missing key", async () => {
+    const stateStore = new AutomationStateStore(db);
+    const onStateChange = vi.fn();
+    stateStore.set("rule-1", "lastLevel", 74);
+    const sandbox = new Sandbox({
+      commandService: { execute: vi.fn() } as never,
+      deviceRegistry: { getAll: () => devices } as never,
+      stateStore, sharedStateStore, onStateChange,
+    });
+    const result = await sandbox.execute(`
+      state.set("lastLevel", shared.get("site", "missing"));
+      if (state.get("lastLevel") !== 74) throw Error("lost last reading");
+      state.set("checked", true);
+    `, context, "rule-1");
+    expect(result).toEqual({ success: true });
+    expect(onStateChange).toHaveBeenCalledExactlyOnceWith("rule-1", "checked", true);
+    const reloaded = new AutomationStateStore(db);
+    reloaded.loadFromDb();
+    expect(reloaded.getAll("rule-1")).toEqual({ lastLevel: 74, checked: true });
+  });
 
   describe("availability", () => {
     realIt("exposes `shared` while the historical Data Store is disabled", async () => {
