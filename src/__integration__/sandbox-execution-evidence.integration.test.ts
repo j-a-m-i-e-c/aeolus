@@ -226,6 +226,27 @@ describe("command and execution evidence across the real isolate boundary", () =
     expect(projected.outside).toBe("none");
   });
 
+  realIt("reads an explicit execution from state without inventing a trigger or an active run", async () => {
+    const store = seededStore();
+    store.create(record({ commandId: "manual", ruleId: "rule-show", executionId: "X0" }));
+    const projected: Record<string, unknown> = { savedId: "X0" };
+    const sandbox = makeSandbox(store, projected);
+    const result = await sandbox.execute(`
+      automation({ actions: () => {
+        state.set("previous", devices.executionEvidence(state.get("savedId")));
+        state.delete("savedId");
+        state.set("missing", state.get("savedId") === undefined);
+        state.set("currentMissing", devices.executionEvidence() === undefined);
+      } });
+    `, context, "rule-show");
+
+    expect(result).toEqual({ success: true });
+    expect(projected).toEqual({
+      previous: { executionId: "X0", commands: [expect.objectContaining({ commandId: "manual" })] },
+      missing: true, currentMissing: true,
+    });
+  });
+
   realIt("returns undefined from both evidence methods without a history store", async () => {
     const projected: Record<string, unknown> = {};
     const sandbox = makeSandbox(undefined, projected);
