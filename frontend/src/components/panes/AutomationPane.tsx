@@ -31,6 +31,7 @@ import {
   matchingAutomationProject, parseSaveRefusal, requireSaveRefusal,
   triggerIsConfigured, type AutomationTriggerType, type TranspileError,
 } from "../automation-authoring";
+import { automationChangeNotice, checkEditorAfterReconnect } from "../automation-editor-conflicts";
 import { SandboxHost } from "../../sandbox/SandboxHost";
 import type { PropsPayload } from "../../sandbox/rpc-types";
 import { useAutomationHistory } from "./useAutomationHistory";
@@ -242,11 +243,8 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
     handledInvalidationSequence.current = change.sequence;
     if (change.mutationId && localMutationIds.current.delete(change.mutationId)) return;
     if (mode === "editing") {
-      if (change.deleted) {
-        setErrors([{ line: 0, column: 0, message: "This automation was deleted in another browser. Your local draft is retained." }]);
-      } else if (change.revision != null && serverRevisionAtOpen.current != null && change.revision > serverRevisionAtOpen.current) {
-        setErrors([{ line: 0, column: 0, message: "This automation changed in another browser. Your local draft is retained; reload and reconcile before saving." }]);
-      }
+      const message = automationChangeNotice(change, serverRevisionAtOpen.current);
+      if (message) setErrors([{ line: 0, column: 0, message }]);
       return;
     }
     void fetchRule();
@@ -263,24 +261,11 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
       return;
     }
 
-    const request = new AbortController();
-    void (async () => {
-      try {
-        const response = await authFetch(`${API_URL}/api/automations/${ruleId}/project`, { signal: request.signal });
-        if (request.signal.aborted) return;
-        if (response.status === 404) {
-          setErrors([{ line: 0, column: 0, message: "This automation was deleted or is no longer available. Your local draft is retained." }]);
-          return;
-        }
-        if (!response.ok) return;
-        const latest = await response.json() as { revision?: number };
-        if (request.signal.aborted) return;
-        if (Number.isInteger(latest.revision) && serverRevisionAtOpen.current != null && latest.revision! > serverRevisionAtOpen.current) {
-          setErrors([{ line: 0, column: 0, message: "This automation changed while this browser was disconnected. Your local draft is retained; reload and reconcile before saving." }]);
-        }
-      } catch {}
-    })();
-    return () => request.abort();
+    return checkEditorAfterReconnect(
+      signal => authFetch(`${API_URL}/api/automations/${ruleId}/project`, { signal }),
+      serverRevisionAtOpen,
+      message => setErrors([{ line: 0, column: 0, message }]),
+    );
   }, [reconcileSequence, ruleId, mode, fetchRule]);
 
   // The authenticated socket snapshot contains devices only. Recover rule

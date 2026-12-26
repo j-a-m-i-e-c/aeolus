@@ -187,8 +187,11 @@ describe("AutomationsPage", () => {
   it.each([
     [200, 1, false],
     [200, 2, true],
+    [200, "2", false],
+    [200, 2.5, false],
+    [200, null, false],
     [503, 2, false],
-  ] as const)("reconciles an open draft on reconnect (HTTP %i, revision %i)", async (status, revision, changed) => {
+  ] as const)("reconciles an open draft on reconnect (HTTP %i, revision %j)", async (status, revision, changed) => {
     render(<AutomationsPage />);
     fireEvent.click(await screen.findByTitle("Edit automation"));
     const name = await screen.findByLabelText("Name");
@@ -204,6 +207,32 @@ describe("AutomationsPage", () => {
     expect(Boolean(screen.queryByText(/changed while this browser was disconnected/i))).toBe(changed);
     expect(name).toHaveValue("Local changes");
     expect(lastCallWithMethod("PUT")).toBeUndefined();
+  });
+
+  it("compares a delayed reconnect body against the revision acknowledged during the read", async () => {
+    render(<AutomationsPage />);
+    fireEvent.click(await screen.findByText("Script Rule"));
+    const name = await screen.findByLabelText("Name");
+    fireEvent.change(name, { target: { value: "Submitted" } });
+
+    let finishRead!: (body: { revision: number }) => void;
+    const delayed = jsonResponse({});
+    const readBody = vi.spyOn(delayed, "json").mockReturnValue(new Promise(resolve => { finishRead = resolve; }));
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse(RULES)).mockResolvedValueOnce(delayed);
+    await act(async () => useConfigurationInvalidationStore.getState().noteReconcile());
+    expect(readBody).toHaveBeenCalledOnce();
+
+    let finishSave!: (response: Response) => void;
+    mockAuthFetch.mockReturnValueOnce(new Promise<Response>(resolve => { finishSave = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Update Automation" }));
+    fireEvent.change(name, { target: { value: "Still editing" } });
+    await act(async () => finishSave(jsonResponse({ success: true, id: "r2", revision: 2 })));
+    await act(async () => finishRead({ revision: 2 }));
+
+    expect(screen.queryByText(/changed while this browser was disconnected/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/newer edits are still open/i)).toBeInTheDocument();
+    expect(name).toHaveValue("Still editing");
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
   });
 
   it("preserves unsaved work through a same-revision refresh and a remote deletion", async () => {
