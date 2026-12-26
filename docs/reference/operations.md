@@ -446,7 +446,7 @@ Check for `keyring.prev.json` beside the configured keyring, even if `init` or a
 aeolus-secrets verify --db "$DB_PATH" --keyring "$AEOLUS_SECRETS_DIR/keyring.prev.json"
 ```
 
-If verification succeeds, keep the originals safe, restore a copy to the configured keyring path with mode 600 and verify that file before starting the backend. If verification fails, check permissions and other backups. Preserve an uncertain copy outside the working directory before attempting recovery. Use `aeolus-secrets restore --in <keyring-backup>` to restore an encrypted backup to an empty keyring path.
+If verification succeeds, keep the originals safe, restore a copy to the configured keyring path with mode 600 and verify that file before starting the backend. If verification fails, check permissions and other backups. Move an uncertain copy to a separate secure location before attempting recovery. Binding and journal updates preserve an existing previous copy. Later rotation and pruning can replace it, so keep a separate backup. Use `aeolus-secrets restore --in <keyring-backup>` to restore an encrypted backup to an empty keyring path.
 
 If the keys are truly gone, the encrypted secrets cannot be recovered. `recover --db <path> --discard-undecryptable` does not pretend to recover them. It:
 

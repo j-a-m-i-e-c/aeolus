@@ -39,7 +39,7 @@ import path from "node:path";
 import { bindingFor, readBinding, writeBinding, type SecretsBinding } from "./binding.js";
 import { connectorContext, ENVELOPE_PREFIX, isEnvelope, openSecret, sealSecret, settingContext } from "./envelope.js";
 import { SecretsUnavailableError } from "./errors.js";
-import { createKeyringExclusive, generateKeyring, keyById, keyFingerprint, KeyringError, loadKeyring, parseKeyring, recordKeyringBinding, activeKey, type Keyring } from "./keyring.js";
+import { createKeyringExclusive, generateKeyring, keyById, keyFingerprint, KeyringError, loadKeyring, parseKeyring, writeKeyringMetadata, activeKey, type Keyring } from "./keyring.js";
 import { ROTATION_SETTING } from "./key-rotation.js";
 import { BACKEND_MQTT_USERNAME } from "./credential-rotation.js";
 import { collectSecretValues, describeLocation, locationId, purposeOf } from "./locations.js";
@@ -293,6 +293,6 @@ export function recoverLostKeyring(
     throw error;
   }
   options.fault?.("after-commit");
-  recordKeyringBinding(keyringFile, ring, now);
+  writeKeyringMetadata(keyringFile, { ...ring, boundAt: now });
   return report;
 }

@@ -243,13 +243,10 @@ export function replaceKeyringAtomic(file: string, ring: Keyring, fault?: (point
   writeReplacement(file, ring, "replace", fault);
 }
 
-/** A binding only adds metadata. Preserve any previous copy restored since
- * the database committed, including when startup finishes an interrupted bind. */
-export function recordKeyringBinding(file: string, ring: Keyring, now: number): Keyring {
-  if (ring.boundAt !== undefined) return ring;
-  const marked = { ...ring, boundAt: now };
-  writeReplacement(file, marked, "preserve");
-  return marked;
+/** Binding and journal markers change metadata only. Keep any existing
+ * fallback, including one restored after the database transaction committed. */
+export function writeKeyringMetadata(file: string, ring: Keyring): void {
+  writeReplacement(file, ring, "preserve");
 }
 
 function writeReplacement(file: string, ring: Keyring, previousCopy: "preserve" | "replace", fault?: (point: KeyringReplacePoint) => void): void {
@@ -259,7 +256,10 @@ function writeReplacement(file: string, ring: Keyring, previousCopy: "preserve" 
   fault?.("temp-written");
   const previous = path.join(dir, "keyring.prev.json");
   try {
-    fs.copyFileSync(file, previous, previousCopy === "preserve" ? fs.constants.COPYFILE_EXCL : 0);
+    // Seed a missing fallback with the recorded binding, never an unbound
+    // copy. Rotation and pruning still save the pre-change file.
+    if (previousCopy === "preserve") fs.copyFileSync(temp, previous, fs.constants.COPYFILE_EXCL);
+    else fs.copyFileSync(file, previous);
     if (process.platform !== "win32") fs.chmodSync(previous, 0o600);
   } catch (error) {
     if (previousCopy !== "preserve" || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;

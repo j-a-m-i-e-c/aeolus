@@ -5,6 +5,7 @@ import fs from "node:fs";
 import jwt from "jsonwebtoken";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { startMachineAccess } from "../access/service.js";
 import { readBinding } from "./binding.js";
 import { rotateCredentials, type CredentialKind } from "./credential-rotation.js";
 import { SecretsUnavailableError } from "./errors.js";
@@ -239,6 +240,8 @@ describe("lost keyring", () => {
     const oldToken = jwt.sign({ userId: "u1" }, inst.fixture.secrets.get("setting:jwt_secret")!, { algorithm: "HS256", expiresIn: "15m" });
     const report = recoverLostKeyring(db, inst.keyringFile, lookup, { env: {} });
     expect(report.previousInstallationId).toBe(before);
+    expect(loadKeyring(previous()).boundAt).toEqual(expect.any(Number));
+    expect(loadKeyring(previous()).installationId).toBe(report.installationId);
     // Destroyed and replaced are separate lists; nothing is ever reported as recovered.
     expect([...report.destroyed].sort()).toEqual([...inst.fixture.secrets.keys()].sort());
     expect(report.replaced).toEqual(["jwt_secret", "mqtt_backend_password", "mqtt_shared_password"]);
@@ -329,7 +332,11 @@ describe("lost keyring", () => {
     expect(start().outcome).toBe("ready");
   });
 
-  it.each([false, true])("keeps a copy restored after commit when marking the new keyring bound (crash=%s)", crash => {
+  it.each([false, true])("keeps a copy restored after commit through startup and machine access recovery (crash=%s)", crash => {
+    const access = () => startMachineAccess(db, {
+      keyring: ring(), keyringFile: inst.keyringFile, secretsDir: inst.secretsDir,
+    });
+    expect(access().suspended()).toBe(false);
     const saved = path.join(inst.root, "saved.json");
     fs.renameSync(inst.keyringFile, saved);
     fs.rmSync(previous());
@@ -344,6 +351,12 @@ describe("lost keyring", () => {
     else run();
     expect(start().outcome).toBe("ready");
     expect(ring().boundAt).toEqual(expect.any(Number));
+    expect(fs.readFileSync(previous()).equals(fs.readFileSync(saved))).toBe(true);
+    const service = access();
+    expect(service.status().reason).toBe("keyring-recovered");
+    service.recover({ discardUntrustedJournal: true });
+    expect(access().suspended()).toBe(false);
+    expect(ring().accessJournal).toBeDefined();
     expect(fs.readFileSync(previous()).equals(fs.readFileSync(saved))).toBe(true);
   });
 
