@@ -26,6 +26,43 @@ function makeEngine(execute: CommandService["execute"]) {
 }
 
 describe.skipIf(!nativeAvailable)("script command receipts through the real isolate", () => {
+  const unreadable = Object.defineProperty(new Error(), "message", {
+    get() { throw new Error("private diagnostic"); },
+  });
+  it.each([
+    ["null", null, 'devices.action("A", "on")'],
+    ["undefined", undefined, 'devices.action("A", "on")'],
+    ["an unreadable message", unreadable, 'devices.action("A", "on")'],
+    ["an unreadable bulk error", unreadable, 'devices.actionAll(d => d.id === "A", "on")'],
+  ] as const)("keeps a failure receipt when Logic catches a command rejection with %s", async (_, reason, command) => {
+    const issued: string[] = [];
+    const { engine, executionLog } = makeEngine(async ({ target }) => {
+      issued.push(target);
+      throw reason;
+    });
+    try {
+      engine.register({
+        id: "rule", topic: "", triggerType: "none", action: () => {},
+        compiled_js: `automation({ actions: async () => {
+          try { await ${command}; }
+          catch { return; }
+          await devices.action("B", "on");
+        } });`,
+      });
+      const result = await engine.fire("rule", { topic: "", deviceId: "", state: {}, timestamp: 1 });
+      expect(issued).toEqual(["A"]);
+      expect(result.success).toBe(false);
+      expect(result.commandResults).toEqual([
+        { success: false, failureKind: "execution", error: "Command execution failed" },
+      ]);
+      expect(executionLog.list()[0]).toMatchObject({
+        success: false, actions: [{ success: false, error: "Command execution failed" }],
+      });
+    } finally {
+      engine.dispose();
+    }
+  });
+
   it.each([false, true])("records a rejected dispatch once and recovers on the next run (continueOnFailure=%s)", async continueOnFailure => {
     const issued: string[] = [];
     const execute: CommandService["execute"] = async ({ target }) => {

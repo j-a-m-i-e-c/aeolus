@@ -447,6 +447,33 @@ function registerInFlight(inFlight: Set<Promise<unknown>>, promise: Promise<unkn
   void promise.then(remove, remove);
 }
 
+// A broken CommandService can reject even while its diagnostic is unreadable.
+// Keep those calls rejected in Logic. Resolving them as ordinary ActionResults
+// could let code after the await issue a second command.
+function rejectedDispatch(
+  reason: unknown,
+  kind: "single" | "bulk",
+  record: ((result: ActionResult) => void) | undefined,
+): ActionResult {
+  const fallback = "Command execution failed";
+  const reject = (): never => {
+    record?.({ success: false, failureKind: "execution", error: fallback });
+    throw new Error(fallback);
+  };
+  if (kind === "single" && reason == null) return reject();
+
+  try {
+    // Preserve the two existing result formats, including actionAll's
+    // ordinary failed result for a rejection without an Error.
+    const error = kind === "single"
+      ? `Unexpected error in devices.action(): ${(reason as Error).message}`
+      : reason instanceof Error ? reason.message : fallback;
+    return { success: false, failureKind: "execution", error };
+  } catch {
+    return reject();
+  }
+}
+
 /**
  * Bootstrap script that runs inside the isolate to wire up the sandbox API
  * from the raw references and data injected on the global scope.
@@ -1101,11 +1128,7 @@ export class Sandbox {
           } catch (err) {
             // CommandService is specified never to throw, but preserve execution
             // truth even if an unexpected host error violates that contract.
-            const failure: ActionResult = {
-              success: false,
-              error: `Unexpected error in devices.action(): ${(err as Error).message}`,
-              failureKind: "execution",
-            };
+            const failure = rejectedDispatch(err, "single", record);
             record?.(failure);
             return copyOut(failure);
           }
@@ -1193,11 +1216,7 @@ export class Sandbox {
                 ));
               } catch (err) {
                 // A rejected dispatch must keep its position alongside successes.
-                result = {
-                  success: false,
-                  error: err instanceof Error ? err.message : "Command execution failed",
-                  failureKind: "execution",
-                };
+                result = rejectedDispatch(err, "bulk", record);
               }
               record?.(result);
               return { deviceId: device.id, ...result };
