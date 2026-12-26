@@ -1,4 +1,4 @@
-# Emit only fixed labels and counts, never package names, versions, paths or advisory IDs.
+# Emit only fixed labels, counts, a validated manifest digest and a database timestamp.
 def go_location:
   (.path? // null) |
   if type != "string" or test("[[:cntrl:]]|//|/$|/\\.\\.?(/|$)") then "unknown location"
@@ -35,6 +35,20 @@ def totals:
   map(. as $level | [$levels[] | select(. == $level)] | length) |
   . + [(($levels | length) - add), $ignored] | row;
 
+# The image ID identifies the config, not the selected platform's manifest.
+# Optional metadata must never suppress an otherwise valid match count.
+def manifest:
+  (.source.target.manifestDigest | select(type == "string") |
+    select(test("\\Asha256:[0-9a-f]{64}\\z"))) // "unavailable";
+
+def database_built:
+  (try (.descriptor.db.status | select(.valid == true) | .built |
+    select(type == "string") |
+    select(test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])\\z")) |
+    # Round-trip the local date and time to reject impossible calendar dates.
+    (.[0:19] + "Z") as $clock |
+    select(($clock | fromdateiso8601 | todateiso8601) == $clock))) // "unavailable";
+
 def details:
   [.matches[] | (.vulnerability.severity | ascii_downcase) as $severity |
     select($severity == "high" or $severity == "critical") |
@@ -46,7 +60,7 @@ def details:
   | [$group[0].severity, $group[0].type] + . | row;
 
 # Run with jq --slurp --exit-status. Validate the entire input before producing
-# either table. An absent or null ignoredMatches has length zero.
+# any table. An absent or null ignoredMatches has length zero.
 select(length == 1) | .[0] |
 select(.descriptor.name == "grype" and .source.type == "image" and
        .source.target.os == "linux" and .source.target.architecture == $arch and
@@ -54,4 +68,4 @@ select(.descriptor.name == "grype" and .source.type == "image" and
        all(.matches[]; .vulnerability.severity | type == "string" and test("\\S")) and
        (.ignoredMatches == null or
         ((.ignoredMatches | type == "array") and all(.ignoredMatches[]; type == "object")))) |
-[totals, details][]
+[totals, ([manifest, database_built] | row), details][]

@@ -40,6 +40,7 @@ say "| Image | Platform | Critical | High | Medium | Low | Other | Ignored |"
 say "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"
 failed=0
 : >fixes.md
+: >inputs.md
 for component in backend frontend reloader; do
   source="oci-archive:${RUNNER_TEMP:?}/$component.tar"
   for arch in amd64 arm64; do
@@ -47,8 +48,11 @@ for component in backend frontend reloader; do
       timeout -k 5 120 ./grype "$source" --platform "linux/$arch" -o json >matches.json 2>scan.log &&
       jq -ser --arg component "$component" --arg arch "$arch" \
         -f "$script_dir/image-fix-counts.jq" matches.json >rows.md 2>summary.log; then
+      # The first two rows identify the totals and scan inputs. Detail rows
+      # follow only when a critical or high match exists.
       head -n 1 rows.md | tee -a "$summary"
-      tail -n +2 rows.md >>fixes.md
+      sed -n '2p' rows.md >>inputs.md
+      tail -n +3 rows.md >>fixes.md
     else
       failed=1
       say "| $component | linux/$arch | unavailable | — | — | — | — | — |"
@@ -64,6 +68,14 @@ if [[ -s fixes.md ]]; then
   say "| Image | Platform | Severity | Package type | Reported | Not fixed | Won’t fix | Unknown |"
   say "| --- | --- | --- | --- | ---: | ---: | ---: | ---: |"
   tee -a "$summary" <fixes.md
+fi
+if [[ -s inputs.md ]]; then
+  say ""
+  say "#### Scanned images and advisory database"
+  say ""
+  say "| Image | Platform | Manifest digest | Database built |"
+  say "| --- | --- | --- | --- |"
+  tee -a "$summary" <inputs.md
 fi
 if [[ $failed = 1 ]]; then
   warn "One or more image reports are unavailable. See the job summary."

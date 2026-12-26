@@ -344,7 +344,7 @@ match counts. Matches are advisory. Missing scanner or database evidence
 and failed scans are reported separately and do not block release validation.
 Do not interpret an absent or incomplete report as zero matches.
 
-Both tables use one validated Grype JSON document per image and platform.
+All tables use one validated Grype JSON document per image and platform.
 Empty, malformed, multiple or wrong-platform results appear as unavailable.
 The Ignored column counts matches Grype excluded from the severity totals
 and the detail table. A missing or null ignored list counts as zero.
@@ -364,6 +364,14 @@ vendor update. Other or missing fix states, including `fixed` without a version,
 count as unknown. Check the original image privately before changing a base
 image or dependency. A match is not proof that the code can be reached.
 Keep architecture totals separate because they can include the same packages.
+
+For each successful scan, the last table records the selected platform's
+manifest digest and the advisory database build time reported by Grype.
+Compare the digest when checking whether two scans used the same image.
+An unchanged image can have different findings after a database update.
+Missing or malformed metadata appears as unavailable without hiding valid
+counts. The digest identifies the local scan input. A separate deployment
+build can produce a different image from the same commit.
 
 To check a disposable build on a Docker host with
 [Grype](https://oss.anchore.com/docs/reference/grype/cli/) installed, build
