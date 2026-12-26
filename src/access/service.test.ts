@@ -12,7 +12,7 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { runMigrations } from "../db/migration-runner.js";
 import { migrations } from "../db/migrations/index.js";
 import { activeKey, createKeyringExclusive, generateKeyring, keyById, loadKeyring, newKeyId, replaceKeyringAtomic, type Keyring } from "../secrets/keyring.js";
@@ -58,6 +58,19 @@ interface Site {
 }
 let site: Site;
 
+// Only the empty schema is shared. Each test opens its own file in WAL mode
+// before inserting any site data or starting the access journal.
+let migratedSchema: Buffer;
+beforeAll(() => {
+  const db = new Database(":memory:");
+  try {
+    runMigrations(db, migrations, { skipCheckpoint: true });
+    migratedSchema = db.serialize();
+  } finally {
+    db.close();
+  }
+});
+
 function openDb(file: string): DatabaseType {
   const db = new Database(file);
   db.pragma("journal_mode = WAL");
@@ -73,8 +86,8 @@ function createSite(): Site {
   fs.mkdirSync(secretsDir, { recursive: true });
   const keyringFile = path.join(secretsDir, "keyring.json");
   createKeyringExclusive(keyringFile, generateKeyring());
+  fs.writeFileSync(dbPath, migratedSchema, { flag: "wx" });
   const db = openDb(dbPath);
-  runMigrations(db, migrations, { skipCheckpoint: true });
   for (const [id, role] of [["u-admin", "admin"], ["u-pub", "admin"]]) {
     db.prepare("INSERT INTO users (id, username, password_hash, role, created_at) VALUES (?, ?, 'x', ?, 1)").run(id, id, role);
   }
