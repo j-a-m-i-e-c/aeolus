@@ -1005,12 +1005,13 @@ export class Sandbox {
       }
     }
 
-    // A required write can stop top-level Logic before the normal wait.
-    // The isolate is already disposed. Only previously issued commands remain.
-    if (warning.dataWriteFailed && completionDeadline === undefined && inFlight.size > 0) {
+    // Top-level Logic can throw before reaching the normal wait. The isolate is
+    // already disposed, so only issued commands can settle. Never start a second
+    // budget if the normal completion wait already started.
+    if (!outcome.success && completionDeadline === undefined && inFlight.size > 0) {
       const deadline = performance.now() + ACTION_DRAIN_BUDGET_MS;
       if (!await completedBeforeDeadline(Promise.resolve(), inFlight, deadline)) {
-        outcome = completionTimeout(outcome.success ? undefined : outcome.error);
+        outcome = completionTimeout(outcome.error);
       }
     }
     return { ...outcome, ...warning };
