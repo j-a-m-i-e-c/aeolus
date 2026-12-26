@@ -271,6 +271,18 @@ make e2e-down
 
 ## CI
 
+### Code scanning
+
+[CodeQL](../.github/workflows/codeql.yml) analyses JavaScript and TypeScript
+together and GitHub Actions separately. It runs for PRs targeting `main`,
+pushes to `main` and every Wednesday at 03:17 UTC. Neither job needs
+an application build or an npm install.
+
+Check both jobs in Actions for scan and upload errors. Review alerts in
+**Security → Code scanning**. A successful workflow means the analysis
+completed. It can still report findings. This workflow does not configure
+branch protection or a required check.
+
 ### Dependency audits
 
 Run `bash scripts/ci/audit-dependencies.sh` with registry access. The lint job
