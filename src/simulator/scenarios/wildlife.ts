@@ -88,6 +88,7 @@ class WildlifeEnvironment {
   private controllers = new Map<string, SimulatedStateController>();
   private seq = 10;
   private nativeIndex = 0;
+  private denFanGeneration = 0;
 
   register(key: string, controller: SimulatedStateController): void { this.controllers.set(key, controller); }
   controller(key: string): SimulatedStateController | undefined { return this.controllers.get(key); }
@@ -100,7 +101,7 @@ class WildlifeEnvironment {
     this.controller(WILDLIFE_DEVICE_KEYS.deterrent)?.cancelTransitions(DETERRENT_RPM_GROUP);
     this.controller(WILDLIFE_DEVICE_KEYS.nest)?.cancelTransitions(DEN_TEMP_GROUP);
     this.controller(WILDLIFE_DEVICE_KEYS.nest)?.cancelTransitions(NEST_VISIT_GROUP);
-    this.controller(WILDLIFE_DEVICE_KEYS.denFan)?.cancelTransitions(DEN_FAN_RPM_GROUP);
+    this.cancelDenFan();
     this.controller(WILDLIFE_DEVICE_KEYS.camera)?.update({ ...INITIAL.camera }, { forcePublish: true });
     this.controller(WILDLIFE_DEVICE_KEYS.detection)?.update({ ...INITIAL.detection, ts: Date.now() - 16000 }, { forcePublish: true });
     this.controller(WILDLIFE_DEVICE_KEYS.deterrent)?.update({ ...INITIAL.deterrent }, { forcePublish: true });
@@ -335,7 +336,20 @@ class WildlifeEnvironment {
     });
   }
 
-  setDenFan(controller: SimulatedStateController, active: boolean, commandRpm: number): void {
+  private cancelDenFan(): void {
+    this.denFanGeneration += 1;
+    this.controller(WILDLIFE_DEVICE_KEYS.denFan)?.cancelTransitions(DEN_FAN_RPM_GROUP);
+  }
+
+  setDenFan(controller: SimulatedStateController, active: boolean, commandRpm: number): SimulatedCommandOutcome {
+    // The command remains current after its RPM ramp finishes. Only a reset
+    // or a newer accepted command should invalidate a delayed fault report.
+    const generation = ++this.denFanGeneration;
+    this.driveDenFan(controller, active, commandRpm);
+    return { accepted: true, state: { isCurrent: () => this.denFanGeneration === generation } };
+  }
+
+  private driveDenFan(controller: SimulatedStateController, active: boolean, commandRpm: number): void {
     if (!active) {
       const from = Number(controller.read().measuredRpm ?? 0);
       controller.update({ active: false, commandRpm: 0 }, { forcePublish: true });
@@ -380,12 +394,13 @@ class WildlifeEnvironment {
   nestReset(): void {
     this.controller(WILDLIFE_DEVICE_KEYS.nest)?.cancelTransitions(DEN_TEMP_GROUP);
     this.controller(WILDLIFE_DEVICE_KEYS.nest)?.cancelTransitions(NEST_VISIT_GROUP);
-    this.controller(WILDLIFE_DEVICE_KEYS.denFan)?.cancelTransitions(DEN_FAN_RPM_GROUP);
+    this.cancelDenFan();
     this.controller(WILDLIFE_DEVICE_KEYS.nest)?.update({ ...INITIAL.nest }, { forcePublish: true });
     this.controller(WILDLIFE_DEVICE_KEYS.denFan)?.update({ ...INITIAL.denFan }, { forcePublish: true });
   }
 
   dispose(): void {
+    this.cancelDenFan();
     this.controller(WILDLIFE_DEVICE_KEYS.nest)?.cancelTransitions(NEST_VISIT_GROUP);
     this.controller(WILDLIFE_DEVICE_KEYS.deterrent)?.cancelTransitions(DETERRENT_PULSE_GROUP);
   }
@@ -436,8 +451,7 @@ export function createWildlifeScenario(): SimulatorScenario {
       if (active && commandRpm > DEN_FAN_TARGET_RPM) {
         return { accepted: false, error: `den fan cannot exceed ${DEN_FAN_TARGET_RPM} rpm` };
       }
-      env.setDenFan(ctx.state, active, commandRpm);
-      return { accepted: true };
+      return env.setDenFan(ctx.state, active, commandRpm);
     },
   );
 

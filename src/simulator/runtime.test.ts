@@ -190,6 +190,8 @@ describe("SimulatorRuntime", () => {
     ["stage-show", stage.fx, { active: false }, stageEvents.trip, { active: true, effect: "rain" }],
     ["stage-show", stage.dmx, { scene: "gold" }, stageEvents.reset, { scene: "red" }],
     ["wildlife", wildlife.deterrent, { active: true }, wildlifeEvents.reset, { active: true, target: "fox" }],
+    ["wildlife", wildlife.denFan, { active: true }, wildlifeEvents.nestReset, { active: true, commandRpm: 1111 }],
+    ["wildlife", wildlife.denFan, { active: false }, wildlifeEvents.reset, { active: true, commandRpm: 1111 }],
   ] as const)("discards a delayed mismatch on %s %s for %j after %s", async (scenario, topic, params, reset, mismatch) => {
     const { runtime, connections } = setup(scenario);
     try {
@@ -205,6 +207,59 @@ describe("SimulatorRuntime", () => {
       await vi.advanceTimersByTimeAsync(200);
       expect(device.controller.read()).toEqual(restored);
       expect(wire.messages.filter(m => m.topic === device.definition.stateTopic)).toEqual([]);
+    } finally { await runtime.stop(); }
+  });
+
+  it("acknowledges the den fan command after a nest reset without restoring its mismatched reading", async () => {
+    const { runtime, connections } = setup("wildlife");
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      const fan = runtime.getRegistry().getController(wildlifeKeys.denFan)!;
+      const initial = fan.read();
+      runtime.getFaults().arm(wildlifeKeys.denFan, { ackDelayMs: 700, mismatchNextState: { active: true, commandRpm: 1111 } });
+      await wire.dispatch(wildlife.denFan, { active: true, correlationId: "fan", responseTopic: "aeolus/acks/fan" });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(fan.read().active).toBe(true);
+      await wire.stimulus(wildlifeEvents.nestReset);
+      wire.messages.length = 0;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(wire.messages).toMatchObject([{ topic: "aeolus/acks/fan", body: { success: true, correlationId: "fan" } }]);
+      expect(fan.read()).toEqual(initial);
+    } finally { await runtime.stop(); }
+  });
+
+  it.each([true, false])("retires a delayed den fan mismatch on replacement with active=%s", async active => {
+    const { runtime, connections } = setup("wildlife");
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      const fan = runtime.getRegistry().getController(wildlifeKeys.denFan)!;
+      runtime.getFaults().arm(wildlifeKeys.denFan, {
+        stateDelayMs: 1600, mismatchNextState: { active: !active, commandRpm: 1111 },
+      });
+      await wire.dispatch(wildlife.denFan, { active: !active });
+      await vi.advanceTimersByTimeAsync(200);
+      await wire.dispatch(wildlife.denFan, { active, rpm: 1600 });
+      await vi.advanceTimersByTimeAsync(1400);
+      const rpm = active ? 1600 : 0;
+      expect(fan.read()).toMatchObject({ active, commandRpm: rpm, measuredRpm: rpm });
+    } finally { await runtime.stop(); }
+  });
+
+  it("keeps the current den fan mismatch after spin-up and a rejected replacement", async () => {
+    const { runtime, connections } = setup("wildlife");
+    try {
+      await runtime.start();
+      const wire = connections[0];
+      const fan = runtime.getRegistry().getController(wildlifeKeys.denFan)!;
+      runtime.getFaults().arm(wildlifeKeys.denFan, { stateDelayMs: 1600, mismatchNextState: { measuredRpm: 1111 } });
+      await wire.dispatch(wildlife.denFan, { active: true });
+      await wire.dispatch(wildlife.denFan, { active: true, rpm: 4000 });
+      await vi.advanceTimersByTimeAsync(1599);
+      expect(fan.read().measuredRpm).toBe(1800);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fan.read()).toMatchObject({ active: true, commandRpm: 1800, measuredRpm: 1111 });
     } finally { await runtime.stop(); }
   });
 
