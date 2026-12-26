@@ -1203,25 +1203,29 @@ export class Sandbox {
           if (matched.length === 0) return copyOut({ total: 0, succeeded: 0, failed: 0, results: [] });
 
           const confirm = buildConfirmOptions(conditionSpec, confirmDeviceId, confirmTimeoutMs);
-          const results = await Promise.all(
-            matched.map(async (device) => {
-              const record = reserve();
-              let result: ActionResult;
-              try {
-                result = await inContext(() => commandService.execute(
-                  { type: "device_action", target: device.id, params: { actionType, ...(params ?? {}) } },
-                  ruleId,
-                  confirm,
-                  tier.chosen,
-                ));
-              } catch (err) {
-                // A rejected dispatch must keep its position alongside successes.
-                result = rejectedDispatch(err, "bulk", record);
-              }
-              record?.(result);
-              return { deviceId: device.id, ...result };
-            }),
-          );
+          const dispatches = matched.map(async (device) => {
+            const record = reserve();
+            let result: ActionResult;
+            try {
+              result = await inContext(() => commandService.execute(
+                { type: "device_action", target: device.id, params: { actionType, ...(params ?? {}) } },
+                ruleId,
+                confirm,
+                tier.chosen,
+              ));
+            } catch (err) {
+              // A rejected dispatch must keep its position alongside successes.
+              result = rejectedDispatch(err, "bulk", record);
+            }
+            record?.(result);
+            return { deviceId: device.id, ...result };
+          });
+          const results = await Promise.all(dispatches).catch((err: unknown) => {
+            // Reject to Logic immediately, but keep the other issued commands
+            // in the run's existing completion wait so their receipts can arrive.
+            registerInFlight(inFlight, Promise.allSettled(dispatches));
+            throw err;
+          });
           const succeeded = results.filter((result) => result.success).length;
           const failed = results.length - succeeded;
           return copyOut({ total: results.length, succeeded, failed, results });

@@ -27,8 +27,12 @@ function start(compiled_js: string, executionLog = new ExecutionLog()) {
   const collector = new CommandResultCollector();
   let release!: (receipt: ActionResult) => void;
   const held = new Promise<ActionResult>(resolve => { release = resolve; });
+  const listCollections = vi.fn(() => []);
   const execute = vi.fn<CommandService["execute"]>(async ({ target }) => {
     if (target === "held") return held;
+    if (target === "broken") throw Object.defineProperty(new Error(), "message", {
+      get() { throw new Error("private diagnostic"); },
+    });
     if (target === "bad") return { success: false, commandId: target, error: "refused" };
     return { success: true, commandId: target };
   });
@@ -36,15 +40,16 @@ function start(compiled_js: string, executionLog = new ExecutionLog()) {
     collector,
     dataStore: {
       isEnabled: () => true,
+      listCollections,
       write: () => { throw new Error("store full"); },
     } as unknown as DataStore,
     commandService: { execute } as unknown as CommandService,
-    deviceRegistry: { getAll: () => [] } as unknown as DeviceRegistry,
+    deviceRegistry: { getAll: () => [{ id: "held" }, { id: "broken" }] } as unknown as DeviceRegistry,
   });
   const engine = new AutomationEngine(bus, { sandbox, collector, executionLog });
   engine.register({ id: "r", topic: "", triggerType: "none", compiled_js, action: () => {} });
   const run = engine.fire("r", context);
-  return { engine, collector, executionLog, run, release, execute, completed, metrics };
+  return { engine, collector, executionLog, run, release, execute, completed, metrics, listCollections };
 }
 
 describe.skipIf(!nativeAvailable)("automation completion deadline", () => {
@@ -81,6 +86,53 @@ describe.skipIf(!nativeAvailable)("automation completion deadline", () => {
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       f.engine.dispose();
+    }
+  });
+
+  it.each(["before", "after"])("keeps bulk rejection immediate when the other receipt arrives %s the deadline", async when => {
+    const db = new Database(":memory:");
+    runMigrations(db, migrations, { skipCheckpoint: true });
+    const f = start(`automation({actions: async () => {
+      try { await devices.actionAll(() => true, "on"); }
+      catch { db.collections(); return; }
+      await devices.action("unexpected", "on");
+    }});`, new ExecutionLog(20, db));
+    const held = { success: true, commandId: "held" };
+    const failed = { success: false, failureKind: "execution", error: "Command execution failed" };
+    try {
+      // A read from the catch block proves Logic continued while the first device was pending.
+      await vi.waitFor(() => {
+        expect(f.listCollections).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+      });
+      await vi.advanceTimersByTimeAsync(ACTION_DRAIN_BUDGET_MS / 2);
+      expect(f.completed).not.toHaveBeenCalled();
+      expect(f.executionLog.list()).toHaveLength(0);
+      if (when === "before") f.release(held);
+      else await vi.advanceTimersByTimeAsync(ACTION_DRAIN_BUDGET_MS / 2);
+
+      const result = await f.run;
+      expect(result.success).toBe(false);
+      expect(result.commandResults).toEqual(when === "before" ? [held, failed] : [failed]);
+      if (when === "before") expect(result.failureReason).toBe("Command 1 failed: Command execution failed");
+      else expect(result.failureReason).toMatch(/completion timed out/i);
+      const persisted = new ExecutionLog(20, db).list();
+      const refusal = { success: false, error: failed.error };
+      expect(persisted).toMatchObject([{
+        success: false, actions: when === "before" ? [{ success: true }, refusal] : [refusal],
+      }]);
+      if (when === "after") {
+        f.release(held);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(new ExecutionLog(20, db).list()).toEqual(persisted);
+      }
+      expect(vi.getTimerCount()).toBe(0);
+      expect(f.completed).toHaveBeenCalledOnce();
+      expect(f.execute.mock.calls.map(([action]) => action.target)).toEqual(["held", "broken"]);
+    } finally {
+      f.release(held);
+      f.engine.dispose();
+      db.close();
     }
   });
 
