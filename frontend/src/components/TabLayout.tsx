@@ -11,7 +11,7 @@ import { getPaneEntry } from "../lib/pane-registry";
 import { Settings, X, Plus, Zap } from "lucide-react";
 import { PanePicker } from "./PanePicker";
 import { PaneConfigPanel } from "./PaneConfigPanel";
-import { motion } from "framer-motion";
+import { m as motion } from "framer-motion";
 import { useTabPermission } from "../hooks/useTabPermission";
 import { PUBLIC_DEMO } from "../lib/env";
 import { CAPTURE_MODE } from "../lib/capture-mode";

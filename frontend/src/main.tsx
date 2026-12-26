@@ -3,6 +3,7 @@ import * as ReactDOM from "react-dom";
 import { createRoot } from "react-dom/client";
 import * as jsxRuntime from "react/jsx-runtime";
 import { BrowserRouter, type NavigateOptions, type To } from "react-router-dom";
+import { LazyMotion, domAnimation } from "framer-motion";
 import App from "./App";
 import { bindDashboardSession } from "./lib/dashboard-session";
 // Self-hosted fonts (no Google Fonts CDN) — keeps the app fully local/offline.
@@ -46,7 +47,10 @@ if (import.meta.hot) import.meta.hot.dispose(unbindSession);
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <BrowserRouter>
-      <App />
+      {/* The grid owns dragging and layout. Motion only needs animation and gestures. */}
+      <LazyMotion features={domAnimation} strict>
+        <App />
+      </LazyMotion>
     </BrowserRouter>
   </React.StrictMode>,
 );

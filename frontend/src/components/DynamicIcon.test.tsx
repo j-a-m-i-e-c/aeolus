@@ -1,5 +1,5 @@
 import { render, waitFor } from "@testing-library/react";
-import { HeartHandshake, Layout } from "lucide-react";
+import { CircleAlert, HeartHandshake, Layout } from "lucide-react";
 import { expect, it } from "vitest";
 import { PANE_METADATA } from "../lib/pane-metadata";
 import { DEFAULT_TABS } from "../types/dashboard";
@@ -25,4 +25,15 @@ it("loads custom icons and falls back for unknown names and non-icon exports", a
     rerender(<DynamicIcon name={name} size={14} />);
     expect(container.innerHTML).toBe(fallback);
   }
+});
+
+it("resolves saved aliases, prefixes and suffixes while changing icon groups", async () => {
+  const alert = render(<CircleAlert size={20} />).container.innerHTML;
+  const heart = render(<HeartHandshake size={20} />).container.innerHTML;
+  const { container, rerender } = render(<DynamicIcon name="alert-circle" size={20} />);
+  await waitFor(() => expect(container.innerHTML).toBe(alert));
+  rerender(<DynamicIcon name="LucideHeartHandshake" size={20} />);
+  await waitFor(() => expect(container.innerHTML).toBe(heart));
+  rerender(<DynamicIcon name="CircleAlertIcon" size={20} />);
+  await waitFor(() => expect(container.innerHTML).toBe(alert));
 });

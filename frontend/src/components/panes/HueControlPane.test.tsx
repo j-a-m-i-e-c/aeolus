@@ -52,7 +52,7 @@ vi.mock("./hue/FirmwareUpdateBanner", () => ({
 
 vi.mock("framer-motion", () => ({
   AnimatePresence: ({ children }: { children: React.ReactNode }) => children,
-  motion: new Proxy(
+  m: new Proxy(
     {},
     {
       get: () =>

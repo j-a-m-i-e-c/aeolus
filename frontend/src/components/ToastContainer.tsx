@@ -3,7 +3,7 @@
 import { HISTORY_INCOMPLETE } from "../lib/history-warning";
 import { useEffect, useRef, useState } from "react";
 import { useDeviceStore } from "../store/device-store";
-import { motion, AnimatePresence } from "framer-motion";
+import { m as motion, AnimatePresence } from "framer-motion";
 import { TriangleAlert, Zap, Radio, X } from "lucide-react";
 import { create } from "zustand";
 
