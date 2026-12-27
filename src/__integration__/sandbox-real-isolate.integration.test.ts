@@ -5,7 +5,9 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { AutomationEngine } from "../automations/automation-engine.js";
-import type { CommandService } from "../automations/command-service.js";
+import { CommandService, handleDeviceAction } from "../automations/command-service.js";
+import { ActionRouter } from "../connectors/action-router.js";
+import { ExecutionLog } from "../automations/execution-log.js";
 import { Sandbox } from "../automations/sandbox.js";
 import type { ActionResult, Device } from "../core/types.js";
 import { CommandResultCollector } from "../automations/command-result-collector.js";
@@ -120,6 +122,108 @@ describe("real isolated-vm automation boundary", () => {
     expect(calls).toEqual(["light-1:on", "light-1:off"]);
   });
 
+  realIt.each([
+    ["single", false], ["bulk", false], ["single", true], ["bulk", true],
+  ] as const)("preserves a failed %s receipt with non-JSON connector data (continueOnFailure=%s)", async (kind, allowNext) => {
+    const data: Record<string, unknown> = {};
+    if (kind === "single") data.value = 42n;
+    else data.self = data;
+    const failed: ActionResult = {
+      success: false, commandId: "first", error: "not observed", lifecycleState: "TIMED_OUT", data,
+      failureKind: "execution", correlationId: "request-1", commandHistoryRecorded: false,
+    };
+    const sibling = { success: true, commandId: "second", data: { level: 12 } };
+    const execute = vi.fn<CommandService["execute"]>().mockResolvedValueOnce(failed).mockResolvedValue(sibling);
+    const collector = new CommandResultCollector();
+    const sandbox = new Sandbox({
+      commandService: { execute } as never,
+      deviceRegistry: { getAll: () => devices } as never,
+      collector,
+    });
+    collector.open("transfer");
+    const result = await collector.context.run("transfer", () => sandbox.execute(`
+      automation({ continueOnFailure: ${allowNext}, actions: [async () => {
+        const bulk = ${kind === "bulk"};
+        const result = bulk ? await devices.actionAll(() => true, "on") : await devices.action("light-1", "on");
+        // The default path relies solely on automation() to stop the next action.
+        // With continueOnFailure enabled, inspect the copy that Logic receives too.
+        if (!${allowNext}) return;
+        const first = bulk ? result.results[0] : result;
+        if (first.success !== false || first.commandId !== "first" || first.error !== "not observed"
+            || first.failureKind !== "execution" || first.correlationId !== "request-1"
+            || first.commandHistoryRecorded !== false || first.lifecycleState !== "TIMED_OUT" || "data" in first) throw new Error("lost receipt");
+        if (bulk && (result.failed !== 1 || result.succeeded !== 1 || first.deviceId !== "light-1"
+            || result.results[1].data.level !== 12)) throw new Error("lost sibling result");
+      }, () => devices.action("light-1", "off")] });
+    `, { topic: "manual", deviceId: "", state: {}, timestamp: 1 }, "rule"));
+    const receipts = collector.close("transfer");
+    expect(result).toEqual({ success: true });
+    expect(receipts[0]).toBe(failed);
+    expect(receipts[0]?.data).toBe(data);
+    expect(execute.mock.calls.map(([action]) => action.params.actionType)).toEqual([
+      "on", ...(kind === "bulk" ? ["on"] : []), ...(allowNext ? ["off"] : []),
+    ]);
+    expect(receipts).toHaveLength(execute.mock.calls.length);
+  });
+
+  realIt.each(["BigInt", "cycle"])("stops the next action when a connector throws a %s message", async (kind) => {
+    const cycle: Record<string, unknown> = {};
+    cycle.self = cycle;
+    const execute = vi.fn().mockRejectedValue({ message: kind === "cycle" ? cycle : 42n });
+    const registry = {
+      getAll: () => devices,
+      getById: (id: string) => devices.find(device => device.id === id),
+      getRegistration: () => 1,
+    };
+    const owner = { record: { connectorType: "test" }, connector: { execute } };
+    const router = new ActionRouter(
+      new Map([["test", owner as never]]), registry as never, { getModule: () => undefined } as never, () => {},
+    );
+    const commandService = new CommandService({
+      connectorManager: router as never, mqttService: {} as never, logger: { error: vi.fn() } as never,
+    });
+    commandService.registerHandler("device_action", handleDeviceAction);
+    const collector = new CommandResultCollector();
+    const sandbox = new Sandbox({ commandService, deviceRegistry: registry as never, collector });
+    collector.open("connector");
+    const result = await collector.context.run("connector", () => sandbox.execute(`
+      automation({ actions: [
+        () => devices.action("light-1", "on"),
+        () => devices.action("light-1", "off")
+      ] });
+    `, { topic: "manual", deviceId: "", state: {}, timestamp: 1 }, "rule"));
+    expect(result).toEqual({ success: true });
+    expect(execute.mock.calls.map(([action]) => action.type)).toEqual(["on"]);
+    expect(collector.close("connector")).toEqual([{
+      success: false, commandId: expect.any(String), error: "Command execution failed",
+      lifecycleState: "FAILED", failureKind: "execution",
+    }]);
+  });
+
+  realIt("preserves successful bulk receipts and serializes each connector payload once", async () => {
+    const valid = vi.fn(() => null);
+    const unreadable = vi.fn(() => { throw new Error("private connector data"); });
+    const execute = vi.fn<CommandService["execute"]>()
+      .mockResolvedValueOnce({ success: true, data: { toJSON: valid } })
+      .mockResolvedValueOnce({ success: true, data: { toJSON: unreadable } });
+    const sandbox = new Sandbox({
+      commandService: { execute } as never,
+      deviceRegistry: { getAll: () => devices } as never,
+    });
+    const result = await sandbox.execute(`
+      automation({ actions: async () => {
+        const bulk = await devices.actionAll(() => true, "on");
+        const [first, second] = bulk.results;
+        if (bulk.succeeded !== 2 || bulk.failed !== 0 || !first.success || !second.success
+            || first.data !== null || "data" in second) throw new Error("bad transfer");
+      } });
+    `, { topic: "manual", deviceId: "", state: {}, timestamp: 1 }, "rule");
+    expect(result).toEqual({ success: true });
+    expect(valid).toHaveBeenCalledExactlyOnceWith("data");
+    expect(unreadable).toHaveBeenCalledExactlyOnceWith("data");
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
   realIt("keeps bulk command parameters separate from the sensor and condition used for confirmation", async () => {
     const execute = vi.fn<CommandService["execute"]>().mockResolvedValue({ success: true });
     const sandbox = new Sandbox({
@@ -196,6 +300,73 @@ describe("real isolated-vm automation boundary", () => {
     expect(collector.close(executionId)).toEqual([
       expect.objectContaining({ success: false, failureKind: "execution", error: "predicate exploded" }),
     ]);
+  });
+
+  realIt.each([
+    ["empty diagnostic", 'throw ""', false],
+    ["empty Error message", 'throw new Error("")', false],
+    ["empty message and throwing conversion", 'throw { message: "", toString() { throw new Error("unreadable"); } }', true],
+    ["unreadable string conversion", 'throw { toString() { throw new Error("unreadable"); } }', true],
+    ["unreadable diagnostic", 'throw { get message() { throw new Error("unreadable"); } }', true],
+  ] as const)("records one failure and preserves caller control flow for a predicate with an %s", async (_, source, throws) => {
+    const calls: string[] = [];
+    const collector = new CommandResultCollector();
+    const sandbox = makeSandbox(calls, collector);
+    collector.open("predicate");
+    const result = await collector.context.run("predicate", () => sandbox.execute(`
+      automation({ actions: async () => {
+        let pending;
+        try { pending = devices.actionAll(() => { ${source}; }, "on"); }
+        catch (err) {
+          if (!${throws} || err.message !== "unreadable") throw err;
+          return;
+        }
+        if (${throws}) throw new Error("expected a synchronous throw");
+        const bulk = await pending;
+        if (bulk.error !== "Bulk command preparation failed" || bulk.total !== 0 || bulk.results.length !== 0)
+          throw new Error("missing preparation failure");
+      } });
+    `, { topic: "manual", deviceId: "", state: {}, timestamp: 1 }, "rule"));
+    expect(calls).toEqual([]);
+    expect(collector.close("predicate")).toEqual([
+      { success: false, failureKind: "execution", error: "Bulk command preparation failed" },
+    ]);
+    expect(result).toEqual({ success: true });
+  });
+
+  realIt("records a failed run when Logic catches an unreadable bulk filter error", async () => {
+    const calls: string[] = [];
+    const collector = new CommandResultCollector();
+    const executionLog = new ExecutionLog();
+    const sandbox = makeSandbox(calls, collector);
+    const engine = new AutomationEngine(new EventEmitter(), { sandbox, collector, executionLog });
+    const context = { topic: "manual", deviceId: "", state: {}, timestamp: 1 };
+    try {
+      engine.register({
+        id: "bulk", topic: context.topic, action: () => {},
+        compiled_js: `automation({ actions: () => {
+          const reason = {};
+          try {
+            devices.actionAll(device => {
+              if (device.id === "light-1") return true;
+              throw { get message() { throw reason; } };
+            }, "on", {}, { get tier() { throw new Error("unexpected option read"); } });
+          } catch (err) {
+            if (err === reason) return;
+          }
+          throw new Error("expected original error");
+        } });`,
+      });
+      const result = await engine.fire("bulk", context);
+      const error = "Bulk command preparation failed";
+      expect(calls).toEqual([]);
+      expect(result.commandResults).toEqual([{ success: false, failureKind: "execution", error }]);
+      expect(result.success).toBe(false);
+      expect(result.failureReason).toBe("Command 0 failed: " + error);
+      expect(executionLog.list()).toMatchObject([{ success: false, actions: [{ success: false, error }] }]);
+    } finally {
+      engine.dispose();
+    }
   });
 
   realIt.each(["null", "undefined", "42", '"private payload"'])(

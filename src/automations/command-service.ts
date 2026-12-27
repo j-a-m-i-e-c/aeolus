@@ -17,6 +17,7 @@ import type { MqttService } from "../mqtt/mqtt-service.js";
 import type { ConnectorManager } from "../connectors/connector-manager.js";
 import type { DeviceRegistry } from "../core/device-registry.js";
 import type { ActionResult, CommandLifecycleState, ConfirmOptions } from "../core/types.js";
+import { failureMessage } from "../core/failure-message.js";
 import { DEFAULT_CONFIRM_TIMEOUT_MS } from "../core/types.js";
 import {
   buildCommandEvidence,
@@ -36,18 +37,6 @@ import type {
 } from "./command-history-store.js";
 import { requestPublicHttp } from "../security/outbound-http.js";
 import { loggableTarget } from "../log-safety.js";
-
-// A rejected promise need not carry an Error. Never stringify an unknown
-// rejection into the command record or let a throwing getter mask the failure.
-function failureMessage(reason: unknown, fallback: string): string {
-  try {
-    const message = (reason as { message?: unknown } | null | undefined)?.message;
-    if (typeof message === "string" && message.length > 0) return message;
-  } catch {
-    // A connector may provide a custom error object.
-  }
-  return fallback;
-}
 
 /**
  * Narrow, read-only view of the active automation execution context

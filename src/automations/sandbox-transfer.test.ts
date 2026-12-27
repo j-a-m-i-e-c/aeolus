@@ -78,8 +78,9 @@ describe("action callbacks return a transferable copy", () => {
     // because isolated-vm cannot be loaded on every dev platform.
     const copyOutDefs = source.match(/const copyOut = /g) ?? [];
     expect(copyOutDefs.length, "expected a copyOut helper in both action callbacks").toBe(2);
-    expect(source).toContain("new ivm.ExternalCopy(toPlainJson(result)).copyInto()");
-    expect(source).toContain("new ivm.ExternalCopy(toPlainJson(bulk)).copyInto()");
+    expect(source).toContain("new ivm.ExternalCopy(transferableReceipt(result)).copyInto()");
+    expect(source).toContain("bulk.results.map(transferableReceipt)");
+    expect(source).toContain("new ivm.ExternalCopy(copy).copyInto()");
   });
 
   it("still pushes the uncopied result into the collector for host bookkeeping", () => {

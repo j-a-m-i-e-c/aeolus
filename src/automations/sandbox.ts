@@ -263,8 +263,8 @@ export function resolveScriptTier(perCallTier: unknown): ScriptTierResolution {
  *
  * An `ActionResult`'s `data` comes from a device handler and may carry values
  * `ExternalCopy` cannot clone, which would reject the transfer and throw inside
- * the script. JSON round-tripping drops exactly those (functions, symbols) and
- * keeps the plain report fields the contract promises.
+ * the script. JSON drops functions and symbols, but cannot represent a
+ * cycle or BigInt. Command receipts need the fallback below in that case.
  */
 export function toPlainJson<T>(value: T): T {
   try {
@@ -272,6 +272,16 @@ export function toPlainJson<T>(value: T): T {
   } catch {
     return null as unknown as T;
   }
+}
+
+// Serialize each receipt independently. A connector payload that JSON cannot
+// encode must not erase the failure flag, command identity or sibling results.
+// The collector keeps the original object, including the connector data.
+function transferableReceipt<T extends ActionResult>(result: T) {
+  const copy = toPlainJson(result);
+  if (copy !== null) return copy;
+  const { data: _data, ...report } = result;
+  return toPlainJson(report);
 }
 
 /**
@@ -521,6 +531,15 @@ const BOOTSTRAP_SCRIPT = `
   // able to clear it between actions and bypass the automation fail-fast rule.
   var commandFailed = false;
 
+  // Record the failure before returning to Logic, including when reading the
+  // diagnostic itself throws. Only the diagnostic crosses this boundary. Do
+  // not evaluate the failed call's arguments or options a second time.
+  function reportBulkFailure(message) {
+    return actionAllRef.applySync(undefined,
+      ["[]", "", undefined, undefined, undefined, undefined, undefined, message],
+      { result: { promise: true } });
+  }
+
   globalThis.devices = {
     list: function() { return data; },
     get: function(id) { return map[id]; },
@@ -569,18 +588,21 @@ const BOOTSTRAP_SCRIPT = `
         paramsJson = params === undefined ? undefined : JSON.stringify(params);
         conditionJson = (opts && opts.condition != null) ? JSON.stringify(opts.condition) : undefined;
       } catch (err) {
-        // Report isolate-side predicate/serialization failures back through the
-        // host callback as a real failed command result. Returning only a bulk
-        // error-only bulk object would make an otherwise-successful execution look
-        // successful to the AutomationEngine because no CommandResult reached
-        // its collector.
-        var preflightError = String(err && err.message ? err.message : err);
+        var preflightError;
+        try {
+          // Preserve the original conversion, even for an empty message.
+          // A custom conversion can throw and stop the caller's next statement.
+          var message = err && err.message;
+          preflightError = String(message ? err.message : err);
+          if (message === "" || err == null) preflightError = "";
+        } catch (diagnosticError) {
+          // Keep the synchronous throw. If Logic catches it, the failure still
+          // counts in history without changing which subsequent actions run.
+          reportBulkFailure("");
+          throw diagnosticError;
+        }
         commandFailed = true;
-        return actionAllRef.apply(undefined,
-          ["[]", actionType, undefined, undefined,
-           opts ? opts.deviceId : undefined, opts ? opts.timeoutMs : undefined,
-           opts ? opts.tier : undefined, preflightError],
-          { result: { promise: true } });
+        return reportBulkFailure(preflightError);
       }
       var tier = opts ? opts.tier : undefined;
       var p = actionAllRef.apply(undefined,
@@ -1099,7 +1121,7 @@ export class Sandbox {
         // type is what the SCRIPT sees, and the cast bridges host and isolate views.
         const copyOut = (result: ActionResult): ActionResult =>
           (ivm
-            ? (new ivm.ExternalCopy(toPlainJson(result)).copyInto() as unknown as ActionResult)
+            ? (new ivm.ExternalCopy(transferableReceipt(result)).copyInto() as unknown as ActionResult)
             : result);
         const record = reserve();
         const run = (async (): Promise<ActionResult> => {
@@ -1165,10 +1187,10 @@ export class Sandbox {
         perCallTier?: unknown,
         preflightError?: string,
       ): Promise<BulkActionResult> {
-        const copyOut = (bulk: BulkActionResult): BulkActionResult =>
-          (ivm
-            ? (new ivm.ExternalCopy(toPlainJson(bulk)).copyInto() as unknown as BulkActionResult)
-            : bulk);
+        const copyOut = (bulk: BulkActionResult): BulkActionResult => {
+          const copy = { ...bulk, results: bulk.results.map(transferableReceipt) };
+          return ivm ? new ivm.ExternalCopy(copy).copyInto() as unknown as BulkActionResult : bulk;
+        };
         const fail = (
           error: string,
           failureKind: ActionResult["failureKind"] = "invalid_params",
@@ -1182,7 +1204,9 @@ export class Sandbox {
         };
 
         const run = (async (): Promise<BulkActionResult> => {
-          if (preflightError) return fail(preflightError, "execution");
+          if (preflightError !== undefined) {
+            return fail(preflightError || "Bulk command preparation failed", "execution");
+          }
           const tier = resolveScriptTier(perCallTier);
           if (!tier.ok) return fail(tier.error);
 

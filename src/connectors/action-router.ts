@@ -1,5 +1,6 @@
 // src/connectors/action-router.ts — Action dispatch and validation for connector devices
 
+import { failureMessage } from "../core/failure-message.js";
 import type { DeviceRegistry } from "../core/device-registry.js";
 import type { Device, Action, ActionResult } from "../core/types.js";
 import type { CapabilityDescriptor, AcknowledgementCapability } from "./connector.interface.js";
@@ -218,7 +219,7 @@ export class ActionRouter {
 
           return result;
         } catch (err) {
-          return { success: false, error: (err as Error).message, failureKind: "execution" };
+          return { success: false, error: failureMessage(err, "Command execution failed"), failureKind: "execution" };
         }
       }
     }
@@ -401,7 +402,7 @@ export class ActionRouter {
       }
       return { success: true };
     } catch (err) {
-      return { success: false, error: (err as Error).message, failureKind: "execution" };
+      return { success: false, error: failureMessage(err, "Command execution failed"), failureKind: "execution" };
     }
   }
 }
