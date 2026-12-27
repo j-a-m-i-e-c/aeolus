@@ -27,6 +27,8 @@ vi.mock("react-grid-layout", () => ({
   verticalCompactor: {},
 }));
 
+vi.mock("./tabs/TabResources", () => ({ TabResources: ({ tabId }: { tabId: string }) => <button>Resources for {tabId}</button> }));
+
 vi.mock("./PanePicker", () => ({
   PanePicker: () => <div data-testid="pane-picker">picker</div>,
 }));

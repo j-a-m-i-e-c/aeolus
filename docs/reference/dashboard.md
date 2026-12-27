@@ -154,6 +154,12 @@ A named trigger can start automations on other tabs. Only an administrator can f
 
 Pinned platform pages are separate from user-created tabs. A System Stats pane shows the selected diagnostics. Manage retention, releases and logs from System.
 
+### Tab resources
+
+Open **System → Site inventory** as an admin to find background jobs, devices and collections, including projects without a pane. An owner determines where scoped Logic gets its permissions. A home tells people where the project belongs. The same project can appear on several tabs.
+
+On a saved custom tab, open **Tab resources** to choose the devices, projects and collections that belong together. A saved empty selection is different from resetting it. Reset restores the previous display behaviour and is required before deleting the tab. Check permissions before removing a pane. Existing pane-based access rules still apply.
+
 ### Device reporting timeouts
 
 Choose the **Search devices** magnifying glass beside the Aeolus logo, or press **Ctrl+K** or **Cmd+K**. Select a device and look under **Live reports**. You can see how long ago Aeolus received a live report even when the timeout is off. An admin can choose **Edit timeout**, enter whole seconds and choose **Save timeout**. To disable it, choose **Edit timeout → Turn off timeout**.

@@ -79,6 +79,11 @@ function layoutQueue(): LayoutQueue {
 
 let queue = layoutQueue();
 
+export function hasPendingLayoutEdits(): boolean {
+  const { layoutConflict, layoutSaveFailed } = useDashboardStore.getState();
+  return layoutConflict || layoutSaveFailed || queue.persistInFlight || queue.persistRequested || !!queue.debounceTimer;
+}
+
 export function clearDashboardLayout(): void {
   if (queue.debounceTimer) clearTimeout(queue.debounceTimer);
   queue = layoutQueue();
@@ -381,7 +386,8 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
             return;
           }
           if (get().layoutSaveFailed) set({ layoutSaveFailed: false });
-          const customTabs = tabs.filter((t) => !t.pinned);
+          // Resource selections have their own admin write, never a side effect of dragging a pane.
+          const customTabs = tabs.filter(t => !t.pinned).map(({ resources: _resources, ...tab }) => tab);
           const conflictEpochAtStart = owner.remoteConflictEpoch;
           try {
             const result = await saveLayout({ tabs: customTabs, panes }, layoutRevision);

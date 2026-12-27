@@ -1,5 +1,6 @@
 // src/api/routes/automation.routes.ts — Automation rules CRUD
 
+import { watchTabUnlink } from "../../tabs/tab-unlink.js";
 import { Router } from "express";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -583,6 +584,7 @@ export function createAutomationRoutes(
     );
     if (existing.owner_tab_id) tombstoneTabIds.add(existing.owner_tab_id);
 
+    const notifyUnlink = watchTabUnlink(db, eventBus);
     const deleteAutomation = () => {
       const deleted = db.prepare(
         "DELETE FROM automation_rules WHERE id = ? AND revision = ?",
@@ -612,6 +614,7 @@ export function createAutomationRoutes(
     // and write (F2-T1).
     stateStore?.forgetDeleted(id);
     activation.reconcile(id);
+    notifyUnlink();
     eventBus.emit(CONFIGURATION_INVALIDATED, {
       resource: "automation", id, revision: null, deleted: true,
       tabIds: [...tombstoneTabIds],

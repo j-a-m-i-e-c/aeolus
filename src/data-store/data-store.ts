@@ -7,6 +7,7 @@
 
 import type { Database as DatabaseType } from "better-sqlite3";
 import type { EventEmitter } from "node:events";
+import { unlinkCollection, watchTabUnlink } from "../tabs/tab-unlink.js";
 import logger from "../logger.js";
 import { DATA_STORE_COLLECTION_DELETED, DATA_STORE_QUERY, DATA_STORE_WRITE } from "../core/event-bus.js";
 import { SharedStateStore } from "../shared-state/shared-state-store.js";
@@ -801,6 +802,7 @@ export class DataStore {
   }
 
   deleteCollection(name: string, expectedRevision?: number): void {
+    const notifyUnlink = watchTabUnlink(this.db, this.eventBus);
     this.db.transaction(() => {
       this.checkCollectionRevision(name, expectedRevision);
       // Some callers use connections with foreign key cascades disabled.
@@ -816,8 +818,10 @@ export class DataStore {
       if (this.db.prepare("SELECT 1 FROM ds_config WHERE key IN (?, ?)").get(...keys)) {
         throw new Error("Data Store collection revision was not removed");
       }
+      unlinkCollection(this.db, name);
     }).immediate();
 
+    notifyUnlink();
     this.notifyCommitted(DATA_STORE_COLLECTION_DELETED, { collection: name });
   }
 

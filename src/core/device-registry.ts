@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { OPTIMISTIC_ECHO, type Device, type NormalizedEvent, type MqttCommandProfile } from "./types.js";
 import { isReportTimeout } from "./device-reporting.js";
 import { WS_DEVICE_REPORTING_CHANGED, WS_STATE_CHANGE } from "./event-bus.js";
+import { watchTabUnlink } from "../tabs/tab-unlink.js";
 import logger from "../logger.js";
 import { isTimestamp, readProvenance, updateProvenance } from "./device-provenance.js";
 
@@ -273,6 +274,7 @@ export class DeviceRegistry {
     const device = this.devices.get(id);
     if (!device) return false;
 
+    const notifyUnlink = watchTabUnlink(this.db, this.eventBus);
     this.db.transaction(() => {
       const result = this.db.prepare("DELETE FROM devices WHERE id = ?").run(id);
       // A newly discovered device can still be entirely in the telemetry batch.
@@ -288,6 +290,7 @@ export class DeviceRegistry {
       this.mqttDeviceIdsByTopic.delete(device.topic);
     }
     this.pendingWrites.delete(id);
+    notifyUnlink();
     return true;
   }
 

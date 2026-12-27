@@ -46,6 +46,7 @@ This is especially useful for decisions that are easy to misunderstand from code
 | [0027](0027-project-apis.md) | Project APIs: published, read-only HTTP endpoints | Phases 0–4 accepted. [Aeolus Remote](../architecture/project-apis-plan.md) implemented in Phase 5 |
 | [0028](0028-project-deployment-history.md) | Project deployment history and rollback as a new deployment | Accepted |
 | [0029](0029-declared-application-events.md) | Declared application events with host-attested delivery | Accepted for staged implementation. See the [load decision](../architecture/application-events.md#decision-c4-accepted-and-closed-21-december-2026) and [separate E3 check](../TESTING.md#declared-events-on-a-raspberry-pi) |
+| [0030](0030-tab-resources.md) | Keep a tab’s working selection separate from access and execution | Accepted |
 
 ## Writing a new ADR
 

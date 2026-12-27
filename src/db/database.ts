@@ -9,6 +9,7 @@ import logger from "../logger.js";
 import { runMigrations } from "./migration-runner.js";
 import { migrations } from "./migrations/index.js";
 import { deviceStateProvenance } from "./migrations/033-device-state-provenance.js";
+import { tabResources } from "./migrations/034-tab-resources.js";
 
 let db: DatabaseType | null = null;
 
@@ -355,6 +356,7 @@ export function initSchema(database: DatabaseType): void {
   migrateRemoveTypeCheck(database);
   // Add the new columns after any legacy devices table reconstruction.
   deviceStateProvenance.up(database);
+  tabResources.up(database);
 }
 
 /**

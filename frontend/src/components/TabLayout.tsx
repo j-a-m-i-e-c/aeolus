@@ -9,6 +9,7 @@ import "react-resizable/css/styles.css";
 import { useDashboardStore } from "../store/dashboard-store";
 import { getPaneEntry } from "../lib/pane-registry";
 import { Settings, X, Plus, Zap } from "lucide-react";
+import { TabResources } from "./tabs/TabResources";
 import { PanePicker } from "./PanePicker";
 import { PaneConfigPanel } from "./PaneConfigPanel";
 import { m as motion } from "framer-motion";
@@ -151,7 +152,8 @@ export function TabLayout({ tabId }: TabLayoutProps) {
         <div className="text-[10px] text-[#6B7785]">
           {PUBLIC_DEMO && !isAdmin ? "Layout changes stay in this browser only." : ""}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {isAdmin && !PUBLIC_DEMO && <TabResources key={tabId} tabId={tabId} />}
           <motion.button
             whileHover={{ scale: 1.02 }}
             whileTap={{ scale: 0.97 }}
