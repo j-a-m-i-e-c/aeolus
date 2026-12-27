@@ -9,7 +9,7 @@ import {
   ConflictError,
   UnauthorizedError,
   BadRequestError,
-} from "../api/middleware/error-handler.js";
+} from "../core/errors.js";
 import { dashboardLock } from "./dashboard-lock.js";
 import {
   generateAccessToken,

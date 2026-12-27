@@ -12,7 +12,7 @@
 //   • public-demo session + not allowlisted        → 403 (fail closed)
 
 import type { Request, Response, NextFunction, RequestHandler } from "express";
-import { ForbiddenError } from "../api/middleware/error-handler.js";
+import { ForbiddenError } from "../core/errors.js";
 import { config } from "../config.js";
 import { buildDemoPolicy, compileDemoPolicy, type DemoPolicyMatcher } from "./demo-policy.js";
 import type { DemoValidatorDeps } from "./demo-validators.js";

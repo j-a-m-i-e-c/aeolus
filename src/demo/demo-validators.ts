@@ -9,7 +9,7 @@
 // with no arbitrary automation context.
 
 import type { Request } from "express";
-import { BadRequestError, ForbiddenError } from "../api/middleware/error-handler.js";
+import { BadRequestError, ForbiddenError } from "../core/errors.js";
 import type { DemoRuleAccessReader } from "./demo-rule-access.js";
 import type { AutomationStateStore } from "../automations/automation-state-store.js";
 

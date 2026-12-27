@@ -17,7 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { getDatabase } from "../db/database.js";
 import { readSecretSetting, writeSecretSetting } from "../secrets/secret-store.js";
-import { NotFoundError, ConflictError } from "../api/middleware/error-handler.js";
+import { NotFoundError, ConflictError } from "../core/errors.js";
 import { buildPasswordLine, hashMosquittoPassword } from "../mqtt/mosquitto-password-hash.js";
 import { MosquittoReloader } from "../mqtt/mosquitto-reloader.js";
 import logger from "../logger.js";

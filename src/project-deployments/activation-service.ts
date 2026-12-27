@@ -29,7 +29,7 @@
 // (5 s of CPU, 30 s for async completion) and keep its generation in evidence.
 import type { Database as DatabaseType } from "better-sqlite3";
 import type { AutomationEngine } from "../automations/automation-engine.js";
-import { ConflictError } from "../api/middleware/error-handler.js";
+import { ConflictError } from "../core/errors.js";
 import { encodeDeployment, readDeploymentContent, type DeploymentContent } from "./deployment-content.js";
 import { eventContractsFromFiles, type EventContracts } from "../automations/event-contracts.js";
 import { AutomationProjectCompileError } from "../automations/project-compile-error.js";

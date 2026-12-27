@@ -3,6 +3,7 @@
 import { describe, it, expect, vi } from "vitest";
 import express from "express";
 import { ZodError, z } from "zod";
+import { BrokerNotConfirmedError, ConflictError as ServiceConflict } from "../../core/errors.js";
 import {
   errorHandler,
   AppError,
@@ -108,6 +109,18 @@ describe("error-handler", () => {
       expect(res.body.error).toBe("Validation failed");
       expect(res.body.details).toBeDefined();
       expect(Array.isArray(res.body.details)).toBe(true);
+    });
+
+    it("recognises errors created outside Express and retains service details", async () => {
+      const conflict = new ServiceConflict("Reading changed");
+      conflict.details = { revision: 2 };
+      expect(conflict).toBeInstanceOf(ConflictError);
+      expect(await request(createApp(conflict), "/test")).toEqual({
+        status: 409, body: { error: "Reading changed", details: { revision: 2 } },
+      });
+      expect(await request(createApp(new BrokerNotConfirmedError("Reload pending")), "/test")).toEqual({
+        status: 503, body: { error: "Reload pending" },
+      });
     });
 
     it("handles AppError with correct status code", async () => {
