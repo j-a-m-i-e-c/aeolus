@@ -5,7 +5,7 @@ import type { EventEmitter } from "node:events";
 import { isAckTopic } from "./command-routing.js";
 import { parseTopic } from "./topic-parser.js";
 import { DEVICE_STATE_CHANGE, MQTT_RAW_MESSAGE, MQTT_CONNECTION_STATE, MQTT_MESSAGE_PROCESSED, MQTT_MESSAGE_PUBLISHED, AUTOMATION_EVENT, AUTOMATION_EVENT_INGEST_OVERSIZE } from "../core/event-bus.js";
-import type { NormalizedEvent } from "../core/types.js";
+import { RETAINED_REPLAY, type NormalizedEvent } from "../core/types.js";
 import { newEventMetadata } from "../core/event-metadata.js";
 import { MAX_ENVELOPE_BYTES, parseAutomationEventEnvelope } from "../automations/automation-event-service.js";
 import type { AckMessage } from "../automations/pending-command-tracker.js";
@@ -434,6 +434,7 @@ export class MqttService {
       topic,
       timestamp: Date.now(),
       name: parsed.name,
+      ...(packet?.retain && { [RETAINED_REPLAY]: true as const }),
       // Additive provenance envelope (phase-1 Req 5). Legacy MQTT state carries
       // no Aeolus envelope, so we originate a fresh inbound event identity.
       meta: newEventMetadata({ kind: "mqtt-device", id: deviceId }),

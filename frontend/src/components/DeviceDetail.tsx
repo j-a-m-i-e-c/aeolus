@@ -5,7 +5,7 @@ import { RemoteReading } from "./RemoteReading";
 import { m as motion } from "framer-motion";
 import { X, Lightbulb, Thermometer, ToggleLeft, Wind, Clock } from "lucide-react";
 import { useDeviceActions } from "../hooks/useDeviceActions";
-import { useDeviceStore } from "../store/device-store";
+import { useDeviceStore, type FieldProvenance } from "../store/device-store";
 
 const TYPE_ICONS = {
   light: Lightbulb,
@@ -13,6 +13,34 @@ const TYPE_ICONS = {
   switch: ToggleLeft,
   climate: Wind,
 };
+
+const originLabels = {
+  mqtt: "MQTT report",
+  connector: "Connector report",
+  retained: "Retained MQTT message",
+  optimistic: "Optimistic update · unconfirmed",
+  derived: "Derived value",
+};
+
+function localTime(value?: number) {
+  return value && value > 0 && value <= 8.64e15 ? new Date(value).toLocaleString() : "unknown";
+}
+
+function FieldOrigin({ info }: { info?: FieldProvenance }) {
+  if (!info || !Object.hasOwn(originLabels, info.origin)) {
+    return <p className="text-xs text-secondary">Origin and time unknown</p>;
+  }
+  const local = info.origin === "optimistic" || info.origin === "derived";
+  return (
+    <div className="text-xs text-secondary">
+      <p className={info.origin === "optimistic" || info.origin === "retained" ? "text-amber-200" : undefined}>
+        {originLabels[info.origin]}
+      </p>
+      <p>{local ? "Updated" : "Received"} {localTime(info.receivedAt)}</p>
+      {(!local || info.sourceAt !== undefined) && <p>Source time {localTime(info.sourceAt)}</p>}
+    </div>
+  );
+}
 
 interface DeviceDetailProps {
   deviceId: string;
@@ -66,14 +94,17 @@ export function DeviceDetail({ deviceId, onClose }: DeviceDetailProps) {
         {/* State */}
         <div className="bg-background rounded-xl p-4 mb-4">
           <h3 className="text-xs font-semibold text-[#6B7785] uppercase tracking-wider mb-3">Current State</h3>
-          <div className="space-y-2">
+          <dl className="divide-y divide-[#2A3441]">
             {Object.entries(device.state).map(([key, value]) => (
-              <div key={key} className="flex items-center justify-between">
-                <span className="text-sm text-[#9AA6B2]">{key}</span>
-                <span className="text-sm font-mono text-accent">{String(value)}</span>
+              <div key={key} className="grid grid-cols-2 gap-x-2 gap-y-1 py-2 first:pt-0 last:pb-0">
+                <dt className="break-words text-sm text-[#9AA6B2]">{key}</dt>
+                <dd className="break-words text-right text-sm font-mono text-accent">{String(value)}</dd>
+                <dd className="col-span-2">
+                  <FieldOrigin info={device.stateProvenance?.[key]} />
+                </dd>
               </div>
             ))}
-          </div>
+          </dl>
         </div>
 
         {/* Capabilities */}
@@ -131,7 +162,7 @@ export function DeviceDetail({ deviceId, onClose }: DeviceDetailProps) {
         {/* Metadata */}
         <div className="flex items-center gap-2 text-xs text-[#6B7785]">
           <Clock size={12} />
-          Last seen: {new Date(device.lastSeen).toLocaleString()}
+          Last registry update {localTime(device.lastSeen)}
         </div>
         </>}
       </motion.div>

@@ -5,10 +5,11 @@ const { Client } = pkg;
 import type {
   Connector,
   ConnectorHealthStatus,
+  DiscoveredDevice,
   CapabilityDescriptor,
 } from "../connector.interface.js";
-import type { Device, Action } from "../../core/types.js";
-import { kasaPowerState } from "./kasa-power-state.js";
+import { DERIVED_FIELDS, type Action } from "../../core/types.js";
+import { kasaPowerState, type KasaSysInfo } from "./kasa-power-state.js";
 import logger from "../../logger.js";
 
 function kasaId(nativeId: string): string {
@@ -68,12 +69,12 @@ export class KasaConnector implements Connector {
     logger.info("Kasa connector disconnected");
   }
 
-  async discoverDevices(): Promise<Device[]> {
+  async discoverDevices(): Promise<DiscoveredDevice[]> {
     if (!this.client) {
       throw new Error("Kasa client not initialized — call connect() first");
     }
 
-    const devices: Device[] = [];
+    const devices: DiscoveredDevice[] = [];
     const client = this.client;
 
     const handleDevice = (device: unknown) => {
@@ -148,7 +149,7 @@ export class KasaConnector implements Connector {
   /**
    * Map a tplink-smarthome-api device to an Aeolus Device object.
    */
-  private mapDevice(rawDevice: unknown): Device | null {
+  private mapDevice(rawDevice: unknown): DiscoveredDevice | null {
     const device = rawDevice as Record<string, unknown>;
     const alias = (device.alias as string) || "";
     const host = (device.host as string) || "unknown";
@@ -169,7 +170,7 @@ export class KasaConnector implements Connector {
       deviceId = `kasa-${host}`;
     }
 
-    const sysInfo = device.sysInfo as Record<string, unknown> | undefined;
+    const sysInfo = device.sysInfo as (KasaSysInfo & { children?: unknown }) | undefined;
     const hasChildren = Array.isArray(sysInfo?.children) && sysInfo.children.length > 0;
     if (hasChildren || device.childId != null) {
       // A legacy parent binding cannot identify an outlet. Retire any cached
@@ -185,6 +186,12 @@ export class KasaConnector implements Connector {
     }
     if (this.multiOutletParents.has(deviceId)) return null;
     const isOn = powerState(device);
+    // Discovery implies online. The legacy standalone fallback also supplies
+    // false if the device provided no relay or bulb reading.
+    const derived = ["online"];
+    if (device.childId == null && sysInfo?.relay_state == null && sysInfo?.light_state?.on_off == null) {
+      derived.push("on");
+    }
 
     // Determine device type based on constructor name / deviceType field
     const constructorName = device.constructor?.name || "";
@@ -200,6 +207,7 @@ export class KasaConnector implements Connector {
         type: "light",
         capabilities: ["on/off"],
         state: { on: isOn, online: true },
+        [DERIVED_FIELDS]: derived,
         integration: "kasa",
         lastSeen: Date.now(),
       };
@@ -229,6 +237,7 @@ export class KasaConnector implements Connector {
       type: "plug",
       capabilities: ["on/off"],
       state,
+      [DERIVED_FIELDS]: derived,
       integration: "kasa",
       lastSeen: Date.now(),
     };

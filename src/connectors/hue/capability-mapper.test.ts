@@ -75,7 +75,8 @@ describe("extractDeviceState", () => {
 
   it("extracts all fields for Extended color light", () => {
     const caps = mapTypeToCapabilities("Extended color light");
-    const state = extractDeviceState(baseLight, caps);
+    const { state, derivedFields } = extractDeviceState(baseLight, caps);
+    expect(derivedFields).toEqual(["brightness"]);
     expect(state.on).toBe(true);
     // Canonical 0–100: round(200 / 254 * 100) = 79 (see H6)
     expect(state.brightness).toBe(79);
@@ -90,7 +91,7 @@ describe("extractDeviceState", () => {
 
   it("omits color and ct fields for Dimmable light", () => {
     const caps = mapTypeToCapabilities("Dimmable light");
-    const state = extractDeviceState(baseLight, caps);
+    const { state } = extractDeviceState(baseLight, caps);
     // Canonical 0–100: round(200 / 254 * 100) = 79 (see H6)
     expect(state.brightness).toBe(79);
     expect(state.hue).toBeUndefined();
@@ -99,7 +100,7 @@ describe("extractDeviceState", () => {
 
   it("omits brightness, color, ct for On/Off light", () => {
     const caps = mapTypeToCapabilities("On/Off light");
-    const state = extractDeviceState(baseLight, caps);
+    const { state } = extractDeviceState(baseLight, caps);
     expect(state.brightness).toBeUndefined();
     expect(state.hue).toBeUndefined();
     expect(state.ct).toBeUndefined();
@@ -112,7 +113,8 @@ describe("extractDeviceState", () => {
       config: undefined,
     };
     const caps = mapTypeToCapabilities("Extended color light");
-    const state = extractDeviceState(lightNoCaps, caps);
+    const { state, derivedFields } = extractDeviceState(lightNoCaps, caps);
+    expect(derivedFields).toEqual(["archetype", "brightness", "gamutType", "ctMin", "ctMax"]);
     expect(state.gamutType).toBeNull();
     expect(state.ctMin).toBe(153);
     expect(state.ctMax).toBe(500);

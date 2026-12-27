@@ -2,12 +2,20 @@
 
 import { create } from "zustand";
 
+export interface FieldProvenance {
+  origin: "mqtt" | "connector" | "retained" | "optimistic" | "derived";
+  receivedAt: number;
+  sourceAt?: number;
+}
+
 export interface Device {
   id: string;
   name: string;
   type: "light" | "sensor" | "switch" | "climate";
   capabilities: string[];
   state: Record<string, unknown>;
+  stateProvenance?: Record<string, FieldProvenance>;
+  lastReportAt?: number;
   integration: string;
   /** Owning connector for bridge-scoped device IDs, when reported. */
   connectorInstanceId?: string;
@@ -53,7 +61,8 @@ interface DeviceState {
   dataWriteWarning: boolean;
   deviceHistory: Record<string, number[]>; // deviceId → last N values
   setDevices: (devices: Record<string, Device>, source?: { initialVersion: number } | "snapshot") => void;
-  updateDevice: (deviceId: string, state: Record<string, unknown>, reading?: { timestamp?: number; name?: string }) => void;
+  updateDevice: (deviceId: string, state: Record<string, unknown>,
+    reading?: Pick<Device, "stateProvenance" | "lastReportAt"> & { timestamp?: number; name?: string }) => void;
   removeDevice: (deviceId: string) => void;
   setHealth: (health: HealthStatus) => void;
   setWsConnected: (connected: boolean) => void;
@@ -92,6 +101,10 @@ export const useDeviceStore = create<DeviceState>((set) => ({
           [deviceId]: {
             ...existing,
             state: { ...existing.state, ...state },
+            // The server sends the whole field map. A missing entry has unknown
+            // origin, even if the previous value had a known observation time.
+            stateProvenance: reading?.stateProvenance,
+            lastReportAt: reading?.lastReportAt,
             lastSeen: reading?.timestamp ?? existing.lastSeen,
             name: reading?.name ?? existing.name,
           },

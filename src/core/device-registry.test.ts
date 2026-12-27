@@ -72,7 +72,11 @@ describe("DeviceRegistry — unit tests", () => {
       name: "South", state: { value: 2 }, connectorInstanceId: "site",
     });
     expect(registry.getRegistration(event.deviceId)).toBe(registration);
-    expect(listener).toHaveBeenCalledWith({ deviceId: "same-id", name: "South", state: { value: 2 }, timestamp: 200 });
+    expect(listener).toHaveBeenCalledWith({
+      deviceId: "same-id", name: "South", state: { value: 2 }, timestamp: 200,
+      stateProvenance: { value: { origin: "connector", sourceAt: 200, receivedAt: expect.any(Number) } },
+      ...(integration !== "aeolus-remote" && { lastReportAt: expect.any(Number) }),
+    });
     registry.dispose();
     registry = new DeviceRegistry(db, eventBus);
     registry.loadFromDb();

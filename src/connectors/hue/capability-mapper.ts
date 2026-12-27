@@ -89,14 +89,20 @@ export function mapTypeToCapabilities(type: string): CapabilitySet {
 export function extractDeviceState(
   rawLight: RawHueLight,
   capabilitySet: CapabilitySet,
-): Record<string, unknown> {
+): { state: Record<string, unknown>; derivedFields: string[] } {
+  const derivedFields: string[] = [];
+  function withDefault(key: string, reported: unknown, fallback: unknown) {
+    if (reported != null) return reported;
+    derivedFields.push(key);
+    return fallback;
+  }
   const state: Record<string, unknown> = {
     on: rawLight.state.on,
     reachable: rawLight.state.reachable,
     lightType: rawLight.type,
     modelId: rawLight.modelid,
     manufacturer: rawLight.manufacturername,
-    archetype: rawLight.config?.archetype ?? "unknown",
+    archetype: withDefault("archetype", rawLight.config?.archetype, "unknown"),
   };
 
   if (capabilitySet.hasBrightness) {
@@ -104,6 +110,7 @@ export function extractDeviceState(
     // `bri` scale, so normalized state and the command contract share one
     // representation end-to-end (see H6). The connector translates back to
     // 0–254 only at the Hue API boundary in execute().
+    derivedFields.push("brightness");
     state.brightness = Math.round((rawLight.state.bri / 254) * 100);
   }
 
@@ -111,16 +118,16 @@ export function extractDeviceState(
     state.hue = rawLight.state.hue;
     state.saturation = rawLight.state.sat;
     state.colorMode = rawLight.state.colormode;
-    state.gamutType = rawLight.capabilities?.control?.colorgamuttype ?? null;
+    state.gamutType = withDefault("gamutType", rawLight.capabilities?.control?.colorgamuttype, null);
   }
 
   if (capabilitySet.hasColorTemp) {
     state.ct = rawLight.state.ct;
-    state.ctMin = rawLight.capabilities?.control?.ct?.min ?? 153;
-    state.ctMax = rawLight.capabilities?.control?.ct?.max ?? 500;
+    state.ctMin = withDefault("ctMin", rawLight.capabilities?.control?.ct?.min, 153);
+    state.ctMax = withDefault("ctMax", rawLight.capabilities?.control?.ct?.max, 500);
   }
 
-  return state;
+  return { state, derivedFields };
 }
 
 /**

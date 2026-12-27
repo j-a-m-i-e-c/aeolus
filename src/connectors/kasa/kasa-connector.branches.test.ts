@@ -27,6 +27,7 @@ vi.mock("tplink-smarthome-api", () => ({
   },
 }));
 
+import { DERIVED_FIELDS } from "../../core/types.js";
 import { KasaConnector } from "./kasa-connector.js";
 
 describe("KasaConnector — branch coverage", () => {
@@ -73,6 +74,7 @@ describe("KasaConnector — branch coverage", () => {
       expect(devices[0].capabilities).toEqual(["on/off"]);
       expect(devices[0].state.on).toBe(true);
       expect(devices[0].name).toBe("Bedroom Bulb");
+      expect(devices[0][DERIVED_FIELDS]).toEqual(["online"]);
     });
 
     it("maps a Plug device with energy monitoring data", async () => {
@@ -108,7 +110,25 @@ describe("KasaConnector — branch coverage", () => {
       expect(devices[0].state.voltage).toBe(120.5);
       expect(devices[0].state.current).toBe(0.8);
       expect(devices[0].state.power).toBe(96.4);
+      expect(devices[0][DERIVED_FIELDS]).toEqual(["online"]);
       expect(devices[0].state.totalConsumption).toBe(1234.5);
+    });
+
+    it("distinguishes a missing relay reading from a reported off state", async () => {
+      await connector.connect();
+      mockOn.mockImplementation((event: string, handler: (device: unknown) => void) => {
+        if (event === "device-new") {
+          handler({ deviceId: "missing" });
+          handler({ deviceId: "reported", sysInfo: { relay_state: 0 } });
+        }
+      });
+      const scan = connector.discoverDevices();
+      vi.advanceTimersByTime(600);
+      const [missing, reported] = await scan;
+      expect(missing.state.on).toBe(false);
+      expect(missing[DERIVED_FIELDS]).toEqual(["online", "on"]);
+      expect(reported.state.on).toBe(false);
+      expect(reported[DERIVED_FIELDS]).toEqual(["online"]);
     });
 
     it("maps a Plug device with total_wh (fallback energy field)", async () => {

@@ -88,6 +88,7 @@ export function KasaControlPane({ config: _config }: Props) {
               {isOn ? "Turn Off" : "Turn On"}
             </button>
 
+            {actions.previewNotice(device, ["on"])}
             {actions.feedback(device.id)}
 
             {/* Energy stats */}

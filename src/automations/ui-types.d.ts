@@ -21,6 +21,16 @@ interface Device {
   integration: string;
   /** Unix timestamp of last state update. */
   lastSeen: number;
+  /** Time of the last live report received by Aeolus, in Unix ms. Absent until known. */
+  lastReportAt?: number;
+  /** One entry per known top-level state field. A missing entry means unknown origin. */
+  stateProvenance?: Record<string, {
+    origin: "mqtt" | "connector" | "retained" | "optimistic" | "derived";
+    /** Local receipt or update time, in Unix ms. */
+    receivedAt: number;
+    /** Source time, in Unix ms, only when available. */
+    sourceAt?: number;
+  } | undefined>;
   /** MQTT state topic, present for MQTT-sourced devices. */
   topic?: string;
   /** MQTT command topic, when explicitly known. */

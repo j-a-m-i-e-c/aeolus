@@ -6,6 +6,7 @@ vi.mock("../../logger.js", () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
+import { DERIVED_FIELDS } from "../../core/types.js";
 import logger from "../../logger.js";
 import { AeolusRemoteConnector, PLAINTEXT_WARNING } from "./connector.js";
 import { configSchema, createConnector, metadata, validateConfig } from "./index.js";
@@ -71,6 +72,7 @@ describe("device", () => {
     const [device] = await connector.discoverDevices();
     expect(device).toMatchObject({ id: "aeolus-remote-inst-1", name: "Remote site-a", type: "sensor", capabilities: [], integration: "aeolus-remote", lastSeen: NOW });
     expect(device!.state).toMatchObject({ data: { level: 61, observedAt: NOW - 1000 }, sourceTime: NOW - 1000, sourceTimeBasis: "payload", stale: false, httpStatus: 200, fetchedAt: NOW });
+    expect(device![DERIVED_FIELDS]).toEqual(Object.keys(device!.state).filter(key => key !== "data"));
     expect(connector.getActionCatalog("aeolus-remote-inst-1")).toEqual([]);
     await expect(connector.execute({ type: "toggle", deviceId: device!.id, params: {} } as never)).rejects.toThrow(/read-only/);
   });

@@ -1,8 +1,11 @@
 // src/connectors/connector.interface.ts — Core TypeScript interfaces for the Connector Framework
 
-import type { DeviceType, Device, Action } from "../core/types.js";
+import type { DeviceType, Device, Action, DERIVED_FIELDS } from "../core/types.js";
 import type { ActionHandler } from "../automations/command-service.js";
 import type { ConditionFactory } from "../automations/condition-registry.js";
+
+/** Connector-local field hints stay outside the device payload and never go on the wire. */
+export type DiscoveredDevice = Device & { [DERIVED_FIELDS]?: string[] };
 
 /**
  * Static metadata descriptor for a Connector module.
@@ -338,7 +341,7 @@ export interface Connector {
    *
    * @returns An array of discovered devices in normalised Aeolus format.
    */
-  discoverDevices(signal?: AbortSignal): Promise<Device[]>;
+  discoverDevices(signal?: AbortSignal): Promise<DiscoveredDevice[]>;
 
   /**
    * Delay in milliseconds before the next poll, asked after every poll and after

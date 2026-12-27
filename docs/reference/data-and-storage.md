@@ -75,6 +75,24 @@ The device registry loads persisted device records at startup and keeps the curr
 
 Updates arrive through the internal event bus. Registry records contain the latest state, integration and last-seen time.
 
+### Device state provenance
+
+A controller reports 24 °C and a fan setting. You toggle the fan a minute later. The fan can show the requested value immediately while the temperature keeps its original receipt time.
+
+The device snapshot includes `stateProvenance`, keyed by the same top-level field names as `state`. For each field, `receivedAt` is the local receipt or update time in Unix milliseconds. An optional `sourceAt` records the timestamp supplied by the connector. For Hue and Kasa this can be when the connector discovered the device. The timestamp can come from the connector’s clock. Aeolus Remote uses the configured source timestamp for `data` when available. A missing entry means the origin and time are unknown.
+
+| `origin` | How the current value arrived |
+|---|---|
+| `mqtt` | A live MQTT message. Payload fields named `timestamp` or `origin` are ordinary device data. |
+| `retained` | The broker replayed a saved message. Its receipt time tells you when this copy arrived. |
+| `connector` | A connector supplied the field in its inventory. |
+| `optimistic` | A local action updated the displayed value before observation. |
+| `derived` | The connector calculated the value or supplied a default, such as brightness converted to a percentage. |
+
+`lastReportAt` records the latest live report for the device as a whole. An optimistic update, retained replay or failed Remote poll cannot advance it. A successful Remote fetch can still contain an old measurement. Check the [Remote freshness fields](connectors.md#aeolus-remote) as well. A live report describes the information Aeolus received. For example, a Hue bridge can report that a lamp is unreachable. For the outcome of a specific action, inspect [command evidence](automations.md#command-evidence).
+
+The registry saves the current metadata and state together in its normal telemetry batch. There is no backfill for existing readings and no change to historical snapshots. Later reports replace metadata only for the fields they include.
+
 ## Device state history
 
 `StateHistory` stores bounded snapshots for trend views.

@@ -204,6 +204,38 @@ describe("ws-client", () => {
     expect(useDeviceStore.getState().deviceHistory.tank).toEqual([42, 11]);
   });
 
+  it("replaces provenance with the complete server map on discovery, update and reconnect", () => {
+    connectWebSocket();
+    const first = latest();
+    first.open();
+    const reading = () => useDeviceStore.getState().devices.cabin;
+    const temperature = { origin: "connector", sourceAt: 100, receivedAt: 110 };
+    const cabin = { ...device("cabin"), integration: "hue", lastReportAt: 110,
+      state: { temperature: 24 }, stateProvenance: { temperature } };
+    first.message({ type: "state-change", data: { deviceId: "cabin", device: cabin, state: cabin.state } });
+    expect(reading()).toEqual(cabin);
+
+    const preview = { temperature, fan: { origin: "optimistic", receivedAt: 120 } };
+    first.message({ type: "state-change", data: {
+      deviceId: "cabin", timestamp: 120, lastReportAt: 110, state: { temperature: 24, fan: true }, stateProvenance: preview,
+    } });
+    expect(reading()).toMatchObject({ lastSeen: 120, lastReportAt: 110, stateProvenance: preview });
+    first.fireClose();
+    vi.advanceTimersByTime(3000);
+    latest().open();
+    latest().message({ type: "snapshot", data: { cabin } });
+    expect(reading()).toEqual(cabin);
+
+    latest().message({ type: "state-change", data: {
+      deviceId: "cabin", state: { temperature: 23 }, timestamp: 130, lastReportAt: 130, stateProvenance: {},
+    } });
+    expect(reading().stateProvenance).toEqual({});
+    expect(reading().lastReportAt).toBe(130);
+    latest().message({ type: "state-change", data: { deviceId: "cabin", state: { temperature: 22 } } });
+    expect(reading().lastReportAt).toBeUndefined();
+    expect(reading().stateProvenance).toBeUndefined();
+  });
+
   it("adds a brand-new device from a state-change carrying the device", () => {
     connectWebSocket();
     latest().message({ type: "state-change", data: { deviceId: "d-9", device: device("d-9"), state: {} } });

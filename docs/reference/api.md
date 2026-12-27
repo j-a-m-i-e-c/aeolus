@@ -440,7 +440,7 @@ The WebSocket server shares the HTTP server and authenticates the connection wit
 
 On connection, the server sends an initial device snapshot. Live message types include:
 
-- `state-change` carries the device ID, state and registry timestamp. The first update for a new device includes `device`. A connector rename includes `name` on the update that changes it.
+- `state-change` carries the device ID, state and registry timestamp. As with the REST device snapshot, `stateProvenance` and `lastReportAt` describe [where the values came from](data-and-storage.md#device-state-provenance). Replace the entire metadata map on each update. The first update for a new device includes `device`. A connector rename includes `name` on the update that changes it.
 - `mqtt-message`
 - `automation-fired`
 - `automation-state`

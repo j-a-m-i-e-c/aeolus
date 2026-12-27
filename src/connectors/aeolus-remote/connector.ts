@@ -5,8 +5,8 @@
 // two instances pointing at the same endpoint never share a device. The device has no
 // actions. Its state is the full RemoteObservation (observation.ts) on every poll.
 
-import type { CapabilityDescriptor, Connector, ConnectorHealthStatus } from "../connector.interface.js";
-import type { Action, Device } from "../../core/types.js";
+import type { CapabilityDescriptor, Connector, ConnectorHealthStatus, DiscoveredDevice } from "../connector.interface.js";
+import { DERIVED_FIELDS, type Action } from "../../core/types.js";
 import logger from "../../logger.js";
 import { parseRemoteConfig, type RemoteConfig } from "./config.js";
 import { fetchRemote, type FetchDeps, type TransportResult } from "./transport.js";
@@ -60,7 +60,7 @@ export class AeolusRemoteConnector implements Connector {
   }
 
   /** One poll. Never throws: every failure becomes observation state. */
-  async discoverDevices(signal?: AbortSignal): Promise<Device[]> {
+  async discoverDevices(signal?: AbortSignal): Promise<DiscoveredDevice[]> {
     const cancel = signal ? AbortSignal.any([signal, this.lifecycle.signal]) : this.lifecycle.signal;
     const fetch = this.deps.fetch ?? fetchRemote;
     const config = this.config;
@@ -141,7 +141,7 @@ export class AeolusRemoteConnector implements Connector {
     );
   }
 
-  private device(): Device {
+  private device(): DiscoveredDevice {
     return {
       id: this.deviceId,
       name: this.config.displayName,
@@ -160,6 +160,9 @@ export class AeolusRemoteConnector implements Connector {
           };
         }),
       },
+      // Only data is the peer response. Timestamps, diagnostics and the
+      // display preview belong to the local connector.
+      [DERIVED_FIELDS]: [...Object.keys(this.observation).filter(key => key !== "data"), "displayFields"],
       integration: CONNECTOR_ID,
       lastSeen: this.observation.lastSuccessAt ?? 0,
     };

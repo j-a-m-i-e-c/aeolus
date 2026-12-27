@@ -36,6 +36,7 @@ describe("ColorTempSlider", () => {
 
     fireEvent.change(slider, { target: { value: "420" } });
     expect(screen.getByText("420 mirek")).toBeInTheDocument();
+    expect(screen.getByText("Preview")).toBeInTheDocument();
     // Debounced — nothing sent yet
     expect(mockSendAction).not.toHaveBeenCalled();
 
@@ -43,6 +44,7 @@ describe("ColorTempSlider", () => {
       await vi.advanceTimersByTimeAsync(300);
     });
     expect(mockSendAction).toHaveBeenCalledWith("d1", "color-temp", { ct: 420 });
+    expect(screen.queryByText("Preview")).toBeNull();
   });
 
   it("disables interaction when the disabled prop is set", () => {

@@ -33,6 +33,76 @@ describe("foreground device commands", () => {
     store().setDevices({ a: lamp, b: { ...lamp, id: "b", name: "Bedside" } });
   });
 
+  it("shows the source of each field without using the registry update as its measurement time", () => {
+    const now = Date.UTC(2026, 11, 27, 10);
+    const temp = { origin: "connector" as const, receivedAt: now - 45_000, sourceAt: now - 60_000 };
+    store().setDevices({ a: {
+      ...lamp, lastSeen: now, state: { temperature: 24, on: true, mode: "cool" },
+      stateProvenance: { temperature: temp, on: { origin: "optimistic", receivedAt: now } },
+    } });
+    render(<DeviceDetail deviceId="a" onClose={vi.fn()} />);
+    const row = (key: string) => screen.getByText(key, { selector: "dt" }).parentElement;
+    expect(row("temperature")).toHaveTextContent("Connector report");
+    expect(row("temperature")).toHaveTextContent("Source time " + new Date(temp.sourceAt).toLocaleString());
+    expect(row("temperature")).toHaveTextContent("Received " + new Date(temp.receivedAt).toLocaleString());
+    expect(row("on")).toHaveTextContent("Optimistic update · unconfirmed");
+    expect(row("on")).toHaveTextContent("Updated " + new Date(now).toLocaleString());
+    expect(row("mode")).toHaveTextContent("Origin and time unknown");
+
+    act(() => store().updateDevice("a", { on: false }, { stateProvenance: {
+      temperature: temp, on: { origin: "connector", receivedAt: now + 10_000 }, mode: { origin: "derived", receivedAt: now },
+    } }));
+    expect(row("on")).toHaveTextContent("Connector report");
+    expect(row("on")).toHaveTextContent("Source time unknown");
+    expect(row("on")).not.toHaveTextContent("unconfirmed");
+    expect(row("mode")).toHaveTextContent("Derived value");
+    expect(row("temperature")).toHaveTextContent("Received " + new Date(temp.receivedAt).toLocaleString());
+  });
+
+  it("distinguishes retained MQTT from a live report without inventing a sample time", () => {
+    store().setDevices({ a: {
+      ...lamp, state: { value: 42 }, stateProvenance: { value: { origin: "retained", receivedAt: 100_000 } },
+    } });
+    render(<DeviceDetail deviceId="a" onClose={vi.fn()} />);
+    expect(screen.getByText("Retained MQTT message")).toBeInTheDocument();
+    expect(screen.getByText("Source time unknown")).toBeInTheDocument();
+    expect(screen.getByText("Received " + new Date(100_000).toLocaleString())).toBeInTheDocument();
+    act(() => store().updateDevice("a", { value: 43 }, { stateProvenance: {
+      value: { origin: "mqtt", receivedAt: 120_000 },
+    } }));
+    expect(screen.getByText("MQTT report")).toBeInTheDocument();
+    expect(screen.queryByText("Retained MQTT message")).toBeNull();
+  });
+
+  it.each(["hue", "kasa"])("labels local and server-side %s previews until a real reading replaces them", async integration => {
+    const reply = holdAction();
+    store().setDevices({ a: { ...lamp, integration } });
+    render(integration === "hue" ? <HueControlPane config={{}} /> : <KasaControlPane config={{}} />);
+    fireEvent.click(screen.getByText("Turn On"));
+    expect(screen.getByText("Unconfirmed preview · on/off")).toBeInTheDocument();
+    await reply(true);
+    const echo = { origin: "optimistic" as const, receivedAt: 200 };
+    act(() => store().updateDevice("a", { on: true, actionType: "toggle" }, {
+      stateProvenance: { on: echo, actionType: echo },
+    }));
+    expect(screen.getByText("Unconfirmed preview · on/off")).toBeInTheDocument();
+    act(() => store().updateDevice("a", { on: true }, {
+      stateProvenance: { on: { origin: "connector", receivedAt: 300 }, actionType: echo },
+    }));
+    expect(store().devices.a.state.actionType).toBe("toggle");
+    expect(screen.queryByText(/Unconfirmed preview/)).toBeNull();
+  });
+
+  it("marks only the optimistic Hue controls that are displayed", () => {
+    const echo = { origin: "optimistic" as const, receivedAt: 200 };
+    store().setDevices({ a: {
+      ...lamp, capabilities: ["brightness", "color-temperature"], state: { ...lamp.state, ct: 325 },
+      stateProvenance: { ct: echo, brightness: echo, hue: echo, saturation: echo },
+    } });
+    render(<HueControlPane config={{}} />);
+    expect(screen.getByText("Unconfirmed preview · brightness, color temperature")).toBeInTheDocument();
+  });
+
   it.each(["hue", "kasa"])("keeps a newer %s observation after a dropped toggle reply", async (integration) => {
     store().setDevices({ a: { ...lamp, integration } });
     let drop!: () => void;
@@ -99,14 +169,16 @@ describe("foreground device commands", () => {
   it("sends one brightness action per changed gesture, including touch followed by mouse and keyboard", async () => {
     render(<HueControlPane config={{}} />);
     const slider = screen.getAllByRole("slider")[0];
+    fireEvent.mouseUp(slider);
+    fireEvent.change(slider, { target: { value: "50" } });
+    expect(screen.getByText("Preview")).toBeInTheDocument();
     await act(async () => {
-      fireEvent.mouseUp(slider);
-      fireEvent.change(slider, { target: { value: "50" } });
       fireEvent.touchEnd(slider);
       fireEvent.mouseUp(slider);
       fireEvent.change(slider, { target: { value: "51" } });
       fireEvent.keyUp(slider, { key: "ArrowRight" });
     });
+    expect(screen.queryByText("Preview")).toBeNull();
     expect(vi.mocked(sendAction).mock.calls).toEqual([
       ["a", "brightness", { brightness: 50 }],
       ["a", "brightness", { brightness: 51 }],
@@ -121,9 +193,11 @@ describe("foreground device commands", () => {
     fireEvent.click(screen.getAllByText("Colour")[0]);
     fireEvent.click(screen.getByTitle("Red"));
     expect(chip.style.backgroundColor).not.toBe(original);
+    expect(screen.getByText("Unconfirmed preview · hue, saturation")).toBeInTheDocument();
     expect(store().devices.a.state.hue).toBe(120);
     await reply(false);
     expect(chip.style.backgroundColor).toBe(original);
+    expect(screen.queryByText(/Unconfirmed preview/)).toBeNull();
     expect(store().devices.a.state).toMatchObject({ hue: 120, saturation: 70 });
     expect(screen.getByRole("alert")).toHaveTextContent(/colou?r/i);
   });

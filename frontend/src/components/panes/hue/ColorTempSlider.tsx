@@ -56,7 +56,7 @@ function TemperatureInput({ deviceId, currentCt, ctMin, ctMax, disabled }: Props
     <div className={disabled ? "opacity-50 pointer-events-none" : ""}>
       <div className="flex items-center justify-between mb-1">
         <span className="text-[10px] text-[#6B7785] flex items-center gap-1">
-          <Thermometer size={10} /> Color Temp
+          <Thermometer size={10} /> Color Temp {localCt !== null && <span className="text-amber-200">Preview</span>}
         </span>
         <span className="text-[10px] text-[#9AA6B2] font-mono">
           {displayCt} mirek
