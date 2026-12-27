@@ -1,16 +1,16 @@
 // src/api/routes/device.routes.property.test.ts
 // Feature: unified-command-boundary — Property 6
 
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import * as fc from "fast-check";
 import express from "express";
+import { createRouteServices, mockDeviceServices } from "../../__test-helpers__/route-services.js";
+import { objectBody } from "../../__test-helpers__/route-request.js";
+import { passThrough, passthroughGuard, permissiveResolver } from "../../__test-helpers__/route-permissions.js";
 import request from "supertest";
 import { createDeviceRoutes } from "./device.routes.js";
 import { httpStatusForCommandResult } from "./command-status.js";
 import { errorHandler } from "../middleware/error-handler.js";
-import type { DeviceRegistry } from "../../core/device-registry.js";
-import type { CommandService } from "../../automations/command-service.js";
-import type { CapabilityDescriptor } from "../../connectors/connector.interface.js";
 import type { ActionResult, CommandLifecycleState } from "../../core/types.js";
 
 // Mock logger — the route logs the outcome; we don't assert on it here.
@@ -20,9 +20,9 @@ vi.mock("../../logger.js", () => ({
 
 // Pass-through auth so the property test focuses on route/result behavior.
 vi.mock("../../auth/auth-middleware.js", () => ({
-  authenticate: (_req: any, _res: any, next: any) => next(),
-  requireAdmin: (_req: any, _res: any, next: any) => next(),
-  requireTabPermission: () => (_req: any, _res: any, next: any) => next(),
+  authenticate: passThrough,
+  requireAdmin: passThrough,
+  requireTabPermission: passthroughGuard,
 }));
 
 const LIFECYCLE_STATES: CommandLifecycleState[] = [
@@ -65,72 +65,73 @@ const commandResultArb: fc.Arbitrary<ActionResult> = fc
     // Successful results omit the error; failures always carry a non-empty one.
     if (r.success) {
       const { error: _drop, ...rest } = r;
-      return rest as ActionResult;
+      return rest;
     }
-    return r as ActionResult;
+    return r;
   });
 
-function buildApp(result: ActionResult): { app: express.Express; execute: ReturnType<typeof vi.fn> } {
-  const registry = {
-    getById: vi.fn().mockReturnValue({ id: "dev-1", name: "d", type: "light" }),
-    getAll: vi.fn().mockReturnValue([]),
-  };
-  const execute = vi.fn().mockResolvedValue(result);
-  const commandService = { execute };
-  const getActionCatalog = vi.fn().mockReturnValue([] as CapabilityDescriptor[]);
-
+function buildApp() {
+  const services = createRouteServices();
+  const { registry, commands } = mockDeviceServices(services);
+  registry.getById.mockReturnValue({
+    id: "dev-1", name: "d", type: "light", state: {}, capabilities: [], integration: "hue", lastSeen: 1,
+  });
   const app = express();
   app.use(express.json());
   app.use(
     "/api/devices",
     createDeviceRoutes(
-      registry as unknown as DeviceRegistry,
-      commandService as unknown as CommandService,
-      getActionCatalog as unknown as (id: string) => CapabilityDescriptor[],
+      services.registry,
+      services.commands,
+      () => [],
       // Passthrough resource guard + permissive resolver: this property focuses
       // on the Command_Result contract, not resource authorization.
-      (() => (_req: any, _res: any, next: any) => next()) as unknown as never,
-      {
-        hasResourcePermission: () => true,
-        filterByPermission: (_u: string, _k: string, ids: string[]) => ids,
-        effectivePermission: () => "write",
-      } as never,
+      passthroughGuard,
+      permissiveResolver,
     ),
   );
   app.use(errorHandler);
-  return { app, execute };
+  return { app, execute: commands.execute };
 }
 
 // The REST route returns the Command_Result truthfully as the body, with an
 // expressive HTTP status derived purely from that result.
 describe("REST route returns the Command_Result truthfully with an expressive status", () => {
+  let app: express.Express;
+  let execute: ReturnType<typeof buildApp>["execute"];
+
+  beforeEach(() => {
+    ({ app, execute } = buildApp());
+  });
+
   it("responds with the mapped status and the unaltered Command_Result for any service outcome", async () => {
     await fc.assert(
       fc.asyncProperty(
         commandResultArb,
         actionTypeArb,
         async (result, actionType) => {
-          const { app } = buildApp(result);
+          execute.mockClear().mockResolvedValue(result);
 
           const res = await request(app)
             .post("/api/devices/dev-1/action")
             .send({ type: actionType, params: {} })
             .set("Content-Type", "application/json");
 
+          const body = objectBody(res.body);
           // Status is the pure mapping of the outcome — success is always 200,
           // failures get an expressive 4xx/5xx (never a masked 200).
           expect(res.status).toBe(httpStatusForCommandResult(result));
           if (result.success) expect(res.status).toBe(200);
           // success is returned unaltered.
-          expect(res.body.success).toBe(result.success);
+          expect(body.success).toBe(result.success);
           // lifecycleState is one of the defined values and preserved.
-          expect(LIFECYCLE_STATES).toContain(res.body.lifecycleState);
-          expect(res.body.lifecycleState).toBe(result.lifecycleState);
+          expect(LIFECYCLE_STATES).toContain(body.lifecycleState);
+          expect(body.lifecycleState).toBe(result.lifecycleState);
           // Failures carry a non-empty human-readable reason, unaltered.
           if (!result.success) {
-            expect(typeof res.body.error).toBe("string");
-            expect(res.body.error.length).toBeGreaterThan(0);
-            expect(res.body.error).toBe(result.error);
+            expect(typeof body.error).toBe("string");
+            expect(body.error).not.toBe("");
+            expect(body.error).toBe(result.error);
           }
         },
       ),
@@ -145,14 +146,14 @@ describe("REST route returns the Command_Result truthfully with an expressive st
         actionTypeArb,
         fc.dictionary(fc.string(), fc.string()),
         async (result, actionType, params) => {
-          const { app, execute } = buildApp(result);
+          execute.mockClear().mockResolvedValue(result);
 
           await request(app)
             .post("/api/devices/dev-1/action")
             .send({ type: actionType, params })
             .set("Content-Type", "application/json");
 
-          expect(execute).toHaveBeenCalledWith(
+          expect(execute).toHaveBeenCalledExactlyOnceWith(
             { type: "device_action", target: "dev-1", params: { actionType, ...params } },
             { kind: "rest", label: undefined },
           );

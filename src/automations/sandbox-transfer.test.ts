@@ -1,29 +1,9 @@
-// src/automations/sandbox-transfer.test.ts
-//
-// Guards the host->isolate transfer contract for command results.
-//
-// A host callback's return value must be TRANSFERABLE. `Reference.apply()` falls
-// back to REFERENCE semantics for anything else — isolated-vm's own typings say so:
-//
-//   type FallbackReference = { _reference: true };
-//   Options extends FallbackReference ? Reference<Result> : ...
-//
-// So returning a bare `ActionResult` from `__actionRef` made the isolate resolve a
-// `Reference` to it instead of the object. A Reference is truthy and carries none of
-// the expected properties, so in user Logic `result.success` read as `undefined`,
-// every `if (result.success)` took the failure branch, and `result.error` /
-// `result.lifecycleState` reported nothing — surfacing as "not verified: unknown"
-// while the device had actually actuated. Every sibling callback (http.get,
-// state.get, state.getAll) already returns `ExternalCopy(...).copyInto()`.
-//
-// isolated-vm is not available on Windows dev, so this covers the sanitiser that
-// makes the value copyable plus the structural guarantee that both action callbacks
-// hand back a copy.
-
-import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { toPlainJson } from "./sandbox.js";
+import { describe, it, expect, vi } from "vitest";
+import type { DeviceRegistry } from "../core/device-registry.js";
+import type { ActionResult, Device } from "../core/types.js";
+import { CommandResultCollector } from "./command-result-collector.js";
+import type { CommandService } from "./command-service.js";
+import { Sandbox, toPlainJson } from "./sandbox.js";
 
 describe("toPlainJson", () => {
   it("preserves the plain report fields of an ActionResult", () => {
@@ -47,14 +27,8 @@ describe("toPlainJson", () => {
     // A device handler's `data` is arbitrary; a function or symbol in it would make
     // ExternalCopy throw, which would reject inside the script instead of reporting
     // an outcome. Dropping them keeps the contract's report fields readable.
-    const out = toPlainJson({ success: true, data: { fn: () => 1, sym: Symbol("s"), keep: 5 } }) as {
-      success: boolean;
-      data: Record<string, unknown>;
-    };
-    expect(out.success).toBe(true);
-    expect(out.data.keep).toBe(5);
-    expect(out.data.fn).toBeUndefined();
-    expect(out.data.sym).toBeUndefined();
+    expect(toPlainJson({ success: true, data: { fn: () => 1, sym: Symbol("s"), keep: 5 } }))
+      .toStrictEqual({ success: true, data: { keep: 5 } });
   });
 
   it("survives a circular structure instead of throwing", () => {
@@ -69,31 +43,102 @@ describe("toPlainJson", () => {
   });
 });
 
-describe("action callbacks return a transferable copy", () => {
-  const source = readFileSync(join(process.cwd(), "src/automations/sandbox.ts"), "utf8");
+// Run the host callbacks registered by Sandbox.execute even without the native
+// addon. A bare object would reach Logic as an opaque Reference. Mark copies so
+// the test can distinguish them from bare results with the very same fields.
+type ActionCallback = (target: string, action: string) => Promise<unknown>;
+const runLogic = vi.fn<(refs: ReadonlyMap<string, ActionCallback>) => Promise<void>>();
 
-  it("never resolves devices.action / devices.actionAll with a bare object", () => {
-    // Structural guard: both host callbacks must funnel their returns through a
-    // copyOut() that wraps the value in ExternalCopy. Checked at source level
-    // because isolated-vm cannot be loaded on every dev platform.
-    const copyOutDefs = source.match(/const copyOut = /g) ?? [];
-    expect(copyOutDefs.length, "expected a copyOut helper in both action callbacks").toBe(2);
-    expect(source).toContain("new ivm.ExternalCopy(transferableReceipt(result)).copyInto()");
-    expect(source).toContain("bulk.results.map(transferableReceipt)");
-    expect(source).toContain("new ivm.ExternalCopy(copy).copyInto()");
-  });
+vi.mock("isolated-vm", () => {
+  class Reference {
+    constructor(readonly invoke: ActionCallback) {}
+  }
+  return { default: {
+    Reference,
+    ExternalCopy: class {
+      constructor(private readonly value: unknown) {}
+      copyInto() { return { copied: structuredClone(this.value) }; }
+    },
+    Isolate: class {
+      createContext() {
+        const refs = new Map<string, ActionCallback>();
+        return { global: {
+          set(name: string, value: unknown) {
+            if (value instanceof Reference) refs.set(name, value.invoke);
+          },
+          get: () => ({ apply: () => runLogic(refs), release() {} }),
+        } };
+      }
+      compileScript() { return { run() {} }; }
+      dispose() {}
+    },
+  } };
+});
 
-  it("still pushes the uncopied result into the collector for host bookkeeping", () => {
-    // The durable command record must keep the real object, not the sanitised copy.
-    expect(source).toContain("record?.(result)");
-    expect(source).toContain("return copyOut(result)");
-  });
+describe("sandbox command receipts", () => {
+  it("copies single and bulk results to Logic and records originals in the issuing execution", async () => {
+    const single = {
+      success: false, commandId: "one", lifecycleState: "TIMED_OUT", error: "timeout",
+      data: { keep: 5, fn: () => 1 },
+    } satisfies ActionResult;
+    const failed = { success: false, commandId: "two", error: "offline", data: { counter: 1n } };
+    const sibling = { success: true, commandId: "three", data: { brightness: 42 } };
+    let finishFirst!: () => void;
+    const first = new Promise<ActionResult>(resolve => { finishFirst = () => resolve(single); });
+    const execute = vi.fn<CommandService["execute"]>()
+      .mockReturnValueOnce(first)
+      .mockResolvedValueOnce(failed)
+      .mockResolvedValueOnce(sibling);
+    const devices: Device[] = ["a", "b"].map(id => ({
+      id, name: id, type: "light", capabilities: [], state: {}, integration: "test", lastSeen: 1,
+    }));
+    const commands: Pick<CommandService, "execute"> = { execute };
+    const registry: Pick<DeviceRegistry, "getAll"> = { getAll: () => devices };
+    const collector = new CommandResultCollector();
+    const reserve = vi.spyOn(collector, "reserve");
+    const sandbox = new Sandbox({
+      commandService: commands as CommandService,
+      deviceRegistry: registry as DeviceRegistry,
+      collector,
+    });
 
-  it("attributes receipt reservations to an explicitly captured executionId", () => {
-    // Isolate-invoked callbacks lose the collector's AsyncLocalStorage, where
-    // pushCurrent() silently no-ops. The host must capture the id up front and
-    // reserve explicitly, or every script-issued Command_Result is dropped.
-    expect(source).toContain("const collectorExecutionId = this.collector?.context.getStore()");
-    expect(source).toContain("collector?.reserve(collectorExecutionId)");
+    // The native boundary loses the caller's AsyncLocalStorage. Give callbacks
+    // a different active execution and settle the first command last.
+    collector.open("owner");
+    collector.open("other");
+    let singleCopy: unknown, bulkCopy: unknown;
+    runLogic.mockImplementationOnce(refs => collector.context.run("other", async () => {
+      const pending = refs.get("__actionRef")!("a", "on");
+      try {
+        bulkCopy = await refs.get("__actionAllRef")!(JSON.stringify(["a", "b"]), "off");
+      } finally {
+        finishFirst();
+      }
+      singleCopy = await pending;
+    }));
+
+    const outcome = await collector.context.run("owner", () => sandbox.execute(
+      "", { topic: "manual", deviceId: "", state: {}, timestamp: 1 }, "rule-1",
+    ));
+    expect(outcome).toEqual({ success: true });
+    expect(singleCopy).toStrictEqual({ copied: { ...single, data: { keep: 5 } } });
+    expect(bulkCopy).toStrictEqual({ copied: {
+      total: 2, succeeded: 1, failed: 1,
+      results: [
+        { deviceId: "a", success: false, commandId: "two", error: "offline" },
+        { deviceId: "b", ...sibling },
+      ],
+    } });
+
+    expect(reserve.mock.calls).toEqual([["owner"], ["owner"], ["owner"]]);
+    const receipts = collector.close("owner");
+    expect(receipts).toHaveLength(3);
+    for (const [index, result] of [single, failed, sibling].entries()) {
+      expect(reserve.mock.invocationCallOrder[index]).toBeLessThan(execute.mock.invocationCallOrder[index]);
+      expect(receipts[index]).toBe(result);
+    }
+    expect(single.data.fn).toBeTypeOf("function");
+    expect(failed.data.counter).toBe(1n);
+    expect(collector.close("other")).toEqual([]);
   });
 });

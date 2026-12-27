@@ -8,7 +8,6 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act, cleanup } from "@testing-library/react";
-import type { PaneConfig } from "../../types/dashboard";
 
 const { mockAuthFetch } = vi.hoisted(() => ({ mockAuthFetch: vi.fn() }));
 vi.mock("../../lib/auth-fetch", () => ({ authFetch: mockAuthFetch }));
@@ -74,7 +73,7 @@ vi.mock("../../sandbox/SandboxHost", async () => {
 const updatePaneConfig = vi.fn();
 const dashboard = {
   updatePaneConfig,
-  panes: [{ id: "p1", paneType: "automation", tabId: "tab", config: {} as PaneConfig }],
+  panes: [{ id: "p1", paneType: "automation", tabId: "tab", config: {} }],
   activeTabId: null,
 };
 vi.mock("../../store/dashboard-store", () => ({
@@ -169,7 +168,7 @@ describe("AutomationPane — setup mode", () => {
   });
 
   it("renders a project editor and a disabled Save Automation button", async () => {
-    render(<AutomationPane config={{} as PaneConfig} paneId="p1" />);
+    render(<AutomationPane config={{}} paneId="p1" />);
     expect(screen.getByPlaceholderText("Automation name")).toBeInTheDocument();
     expect(await screen.findByTestId("project-editor")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save Automation" })).toBeDisabled();
@@ -216,7 +215,7 @@ describe("AutomationPane — setup mode", () => {
 
   it("creates new automations as Automation Projects", async () => {
     mockAuthFetch.mockResolvedValue(jsonResponse({ success: true, id: "new-1", revision: 1 }));
-    render(<AutomationPane config={{} as PaneConfig} paneId="p1" />);
+    render(<AutomationPane config={{}} paneId="p1" />);
 
     fireEvent.change(screen.getByPlaceholderText("Automation name"), { target: { value: "Heat logic" } });
     // Saving is gated on a configured trigger, so the MQTT topic must be set too.
@@ -373,7 +372,7 @@ describe("AutomationPane — setup mode", () => {
 
   it("shows project compile errors without falling back to the helper editor", async () => {
     mockAuthFetch.mockResolvedValue(jsonResponse({ details: [{ path: "logic/index.ts", line: 2, column: 4, message: "boom" }] }, 400));
-    render(<AutomationPane config={{} as PaneConfig} paneId="p1" />);
+    render(<AutomationPane config={{}} paneId="p1" />);
     fireEvent.change(screen.getByPlaceholderText("Automation name"), { target: { value: "X" } });
     fireEvent.change(screen.getByTestId("trigger-selector"), { target: { value: "a/b" } });
     fireEvent.click(screen.getByRole("button", { name: "Save Automation" }));
@@ -395,7 +394,7 @@ describe("AutomationPane — status mode", () => {
 
   it("loads the rule and shows its trigger + activity feed (no ui/structured)", async () => {
     routeStatus();
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} paneId="p1" />);
+    render(<AutomationPane config={{ ruleId: "r1" }} paneId="p1" />);
     // Status mode summarises the trigger rather than printing the bare topic.
     expect(await screen.findByText("MQTT · a/b")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
@@ -413,7 +412,7 @@ describe("AutomationPane — status mode", () => {
       if (url.endsWith("/state")) return pending;
       return Promise.resolve(jsonResponse(url.endsWith("/api/automations") ? [RULE] : []));
     });
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
     await screen.findByText("MQTT · a/b");
     act(() => {
       store.setRuleState("r1", "count", 1);
@@ -432,7 +431,7 @@ describe("AutomationPane — status mode", () => {
       if (url.endsWith("/state")) return ++reads === 1 ? pending : Promise.resolve(jsonResponse({ value: "tank:18" }));
       return Promise.resolve(jsonResponse(url.endsWith("/api/automations") ? [RULE] : []));
     });
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
     await screen.findByText("MQTT · a/b");
     act(() => useConfigurationInvalidationStore.getState().noteReconcile());
     await act(async () => resolveSnapshot(jsonResponse({})));
@@ -475,7 +474,7 @@ describe("AutomationPane — status mode", () => {
       return Promise.resolve(jsonResponse({}));
     });
 
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
     await screen.findByText("MQTT · a/b");
     currentRule = { ...RULE, topic: "renamed/topic" };
 
@@ -488,7 +487,7 @@ describe("AutomationPane — status mode", () => {
     // already handled in status mode describes a change the editor has in hand.
     // Replaying it on the mode change would report a conflict against itself.
     routeStatus();
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} paneId="p1" />);
+    render(<AutomationPane config={{ ruleId: "r1" }} paneId="p1" />);
     await screen.findByText("MQTT · a/b");
 
     act(() => useConfigurationInvalidationStore.getState().noteAutomation({
@@ -507,7 +506,7 @@ describe("AutomationPane — status mode", () => {
 
   it("reports a missing automation after reconnect without discarding the open editor", async () => {
     routeStatus();
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} paneId="p1" />);
+    render(<AutomationPane config={{ ruleId: "r1" }} paneId="p1" />);
     await screen.findByText("MQTT · a/b");
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     await screen.findByTestId("project-editor");
@@ -1007,7 +1006,7 @@ describe("AutomationPane — status mode", () => {
 
   it("toggles the rule via PATCH", async () => {
     routeStatus();
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
     await screen.findByText("MQTT · a/b");
     fireEvent.click(screen.getByRole("button", { name: "Enabled" }));
     await waitFor(() => expect(lastCallWithMethod("PATCH")).toBeTruthy());
@@ -1016,14 +1015,14 @@ describe("AutomationPane — status mode", () => {
 
   it("does not expose a generic Fire Now bypass", async () => {
     routeStatus();
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
     await screen.findByText("MQTT · a/b");
     expect(screen.queryByRole("button", { name: "Fire Now" })).not.toBeInTheDocument();
   });
 
   it("opens platform-owned Command Evidence beside Edit", async () => {
     routeStatus();
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
     await screen.findByText("MQTT · a/b");
 
     const evidence = screen.getByRole("button", { name: "Evidence" });
@@ -1054,7 +1053,7 @@ describe("AutomationPane — status mode", () => {
     try {
       useAuthStore.setState({ user: { id: "u1", username: "alice", role, groupId: null } });
       routeStatus();
-      render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} paneId="p1" />);
+      render(<AutomationPane config={{ ruleId: "r1" }} paneId="p1" />);
       fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
       const editor = await screen.findByTestId("project-editor");
       if (allowed) expect(editor).toHaveAttribute("data-bindings", "r1");
@@ -1196,7 +1195,7 @@ describe("AutomationPane — status mode", () => {
 
   it("enters editing mode and updates via PUT", async () => {
     routeStatus();
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} paneId="p1" />);
+    render(<AutomationPane config={{ ruleId: "r1" }} paneId="p1" />);
     await screen.findByText("MQTT · a/b");
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
 
@@ -1221,13 +1220,13 @@ describe("AutomationPane — status mode", () => {
 
   it("renders a flow diagram for a structured rule", async () => {
     routeStatus({ ...RULE, structured: { trigger: "t", conditions: [], actions: [] } });
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
     expect(await screen.findByTestId("flow-diagram")).toBeInTheDocument();
   });
 
   it("renders SandboxHost with entityType=automation and the rule id when hasUi is true", async () => {
     routeStatus({ ...RULE, hasUi: true });
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
     const host = await screen.findByTestId("sandbox-host");
     expect(host).toBeInTheDocument();
     expect(host).toHaveAttribute("data-entity-type", "automation");
@@ -1261,7 +1260,7 @@ describe("AutomationPane — status mode", () => {
 
   it("opens the deployment history for a script automation, and refetches when it closes (F2-D3)", async () => {
     routeStatus();
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
     fireEvent.click(await screen.findByRole("button", { name: "History" }));
     const dialog = screen.getByTestId("deployment-history");
     expect(dialog).toHaveAttribute("data-automation-id", "r1");
@@ -1279,7 +1278,7 @@ describe("AutomationPane — status mode", () => {
 
   it("shows an active source that is not running, with a way to its history (F2-D3)", async () => {
     routeStatus({ ...RULE, runtime: { state: "not-running", generation: 3, reason: "registration-failed", message: "Active source not running: it could not be registered.", since: 1 } });
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Active source not running: it could not be registered.");
     fireEvent.click(screen.getByRole("button", { name: "Open the deployment history" }));
     expect(screen.getByTestId("deployment-history")).toBeInTheDocument();
@@ -1293,7 +1292,7 @@ describe("AutomationPane — status mode", () => {
       if (url.includes("/history")) return Promise.resolve(jsonResponse([]));
       return Promise.resolve(jsonResponse({}));
     });
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
     expect(await screen.findByTestId("sandbox-host")).toHaveAttribute("data-generation", "3");
 
     currentRule = { ...currentRule, activeGeneration: 4 };
@@ -1315,7 +1314,7 @@ describe("AutomationPane — status mode", () => {
       if (url.endsWith("/api/automations")) return Promise.resolve(jsonResponse([])); // rule missing
       return Promise.resolve(jsonResponse([]));
     });
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} paneId="p1" />);
+    render(<AutomationPane config={{ ruleId: "r1" }} paneId="p1" />);
     expect(await screen.findByText("Rule not found")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Reset Pane" }));
     expect(updatePaneConfig).toHaveBeenCalledWith("p1", expect.objectContaining({ ruleId: "" }));
@@ -1326,7 +1325,7 @@ describe("AutomationPane — status mode", () => {
       if (url.endsWith("/api/automations")) return Promise.resolve(jsonResponse({ error: "nope" }, 500));
       return Promise.resolve(jsonResponse([]));
     });
-    render(<AutomationPane config={{ ruleId: "r1" } as unknown as PaneConfig} />);
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
     expect(await screen.findByText("Failed to load automation")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
   });

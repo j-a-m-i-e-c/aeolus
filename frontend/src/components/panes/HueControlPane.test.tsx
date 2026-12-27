@@ -3,16 +3,27 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import type { PaneConfig } from "../../types/dashboard";
+import type { MotionProps } from "framer-motion";
+import type { Device } from "../../store/device-store";
+import type { AuthUser } from "../../store/auth-store";
+
+// Discovery can omit capabilities for an on/off-only light.
+type HueLight = Omit<Device, "capabilities"> & { capabilities?: Device["capabilities"] };
 
 const { deviceState, useDeviceStoreMock, authState, useAuthStoreMock, mockSendAction, mockFetchConnectors } = vi.hoisted(
   () => {
-    const state: any = {};
-    const store = Object.assign((selector: (s: any) => unknown) => selector(state), {
+    const state = {
+      devices: {} as Record<string, HueLight>,
+      updateDevice: vi.fn(),
+      removeDevice: vi.fn(),
+      setDevices: vi.fn(),
+    };
+    const store = Object.assign((selector: (s: typeof state) => unknown) => selector(state), {
       getState: () => state,
       subscribe: () => () => {},
     });
-    const auth: any = { user: { role: "admin" } };
-    const authStore = Object.assign((selector: (s: any) => unknown) => selector(auth), {
+    const auth: { user: Pick<AuthUser, "role"> } = { user: { role: "admin" } };
+    const authStore = Object.assign((selector: (s: typeof auth) => unknown) => selector(auth), {
       getState: () => auth,
     });
     return {
@@ -63,7 +74,7 @@ vi.mock("framer-motion", () => ({
           exit: _e,
           transition: _t,
           ...rest
-        }: any) {
+        }: React.HTMLAttributes<HTMLDivElement> & MotionProps) {
           return <div {...rest}>{children}</div>;
         },
     },
@@ -73,7 +84,7 @@ vi.mock("framer-motion", () => ({
 import { HueControlPane } from "./HueControlPane";
 import HueBridgeLights from "./hue/HueBridgeLights";
 
-function hueLight(overrides: Record<string, unknown> = {}) {
+function hueLight(overrides: Partial<HueLight> = {}): HueLight {
   return {
     id: "hue-1",
     name: "Lamp",
@@ -92,12 +103,7 @@ function renderPane() {
 
 describe("HueControlPane", () => {
   beforeEach(() => {
-    Object.assign(deviceState, {
-      devices: {},
-      updateDevice: vi.fn(),
-      removeDevice: vi.fn(),
-      setDevices: vi.fn(),
-    });
+    deviceState.devices = {};
     authState.user = { role: "admin" };
     mockSendAction.mockReset();
     mockFetchConnectors.mockResolvedValue([]);
@@ -251,7 +257,7 @@ describe("HueControlPane", () => {
     expect(screen.getByText("offline")).toBeInTheDocument();
   });
 
-  it.each(["admin", "user"])("keeps bridge management out of the %s light pane", role => {
+  it.each(["admin", "user"] as const)("keeps bridge management out of the %s light pane", role => {
     authState.user = { role };
     deviceState.devices = { "hue-1": hueLight({ name: "Lamp" }) };
     renderPane();

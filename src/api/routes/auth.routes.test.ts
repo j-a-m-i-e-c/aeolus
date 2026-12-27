@@ -4,95 +4,82 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import express from "express";
+import { passThrough } from "../../__test-helpers__/route-permissions.js";
+import { request, objectBody, objectRows } from "../../__test-helpers__/route-request.js";
 import supertest from "supertest";
+import type * as authService from "../../auth/auth-service.js";
+import type * as userService from "../../auth/user-service.js";
+import type * as groupService from "../../auth/group-service.js";
+import type * as mqttService from "../../auth/mqtt-credential-service.js";
+import type * as permissionService from "../../auth/permission-service.js";
 import { createAuthRoutes } from "./auth.routes.js";
 import { errorHandler } from "../middleware/error-handler.js";
 
 // ─── Mocks (hoisted) ────────────────────────────────────────────────────────
 
 const mocks = vi.hoisted(() => {
-  const mockAuthenticate = vi.fn<express.RequestHandler>((req, _res, next) => {
-    req.user = {
-      userId: "test-user-id",
-      username: "testuser",
-      role: "admin" as const,
-      groupId: null,
-    };
-    next();
-  });
-
-  const mockRequireAdmin = vi.fn<express.RequestHandler>((_req, _res, next) => next());
-  const mockCreateSetupGuard = vi.fn<(_needsSetup: () => boolean) => express.RequestHandler>(() => (_req, _res, next) => next());
-
   return {
-    mockAuthenticate,
-    mockRequireAdmin,
-    mockCreateSetupGuard,
+    mockAuthenticate: vi.fn<express.RequestHandler>(),
+    mockRequireAdmin: vi.fn<express.RequestHandler>(),
+    mockCreateSetupGuard: vi.fn<(_needsSetup: () => boolean) => express.RequestHandler>(() => (_req, _res, next) => next()),
     // Auth service
-    needsSetup: vi.fn().mockReturnValue(true),
-    setupAdmin: vi.fn().mockResolvedValue({
-      accessToken: "access-token-123",
-      refreshToken: "refresh-token-456",
-      user: { id: "admin-id", username: "admin", role: "admin" },
-    }),
-    login: vi.fn().mockResolvedValue({
-      accessToken: "access-token-789",
-      refreshToken: "refresh-token-abc",
-      user: { id: "user-id", username: "testuser", role: "admin" },
-    }),
-    refresh: vi.fn().mockReturnValue("new-access-token-xyz"),
-    logout: vi.fn(),
+    needsSetup: vi.fn<typeof authService.needsSetup>(),
+    setupAdmin: vi.fn<typeof authService.setupAdmin>(),
+    login: vi.fn<typeof authService.login>(),
+    refresh: vi.fn<typeof authService.refresh>(),
+    logout: vi.fn<typeof authService.logout>(),
     // User service
-    changePassword: vi.fn().mockResolvedValue(undefined),
-    listUsers: vi.fn().mockReturnValue([
-      { id: "u1", username: "admin", role: "admin", groupId: null, createdAt: 1000 },
+    changePassword: vi.fn<typeof userService.changePassword>().mockResolvedValue(undefined),
+    listUsers: vi.fn<typeof userService.listUsers>().mockReturnValue([
+      { id: "u1", username: "admin", role: "admin", groupId: null, createdAt: 1000, sessionDays: 7, inactivityMinutes: 0 },
     ]),
-    createUser: vi.fn().mockResolvedValue({
+    createUser: vi.fn<typeof userService.createUser>().mockResolvedValue({
+      passwordHash: "unused", sessionDays: 7, inactivityMinutes: 0,
       id: "new-user-id",
       username: "newuser",
       role: "user",
       groupId: "group-1",
       createdAt: 2000,
     }),
-    updateUser: vi.fn().mockResolvedValue({
+    updateUser: vi.fn<typeof userService.updateUser>().mockResolvedValue({
+      passwordHash: "unused", sessionDays: 7, inactivityMinutes: 0,
       id: "u1",
       username: "admin",
       role: "admin",
       groupId: "group-2",
       createdAt: 1000,
     }),
-    deleteUser: vi.fn(),
+    deleteUser: vi.fn<typeof userService.deleteUser>(),
     // Group service
-    listGroups: vi.fn().mockReturnValue([
+    listGroups: vi.fn<typeof groupService.listGroups>().mockReturnValue([
       { id: "g1", name: "Viewers", tabAssignments: [], createdAt: 1000 },
     ]),
-    createGroup: vi.fn().mockReturnValue({
+    createGroup: vi.fn<typeof groupService.createGroup>().mockReturnValue({
       id: "new-group-id",
       name: "Editors",
       tabAssignments: [{ tabId: "tab-1", permission: "write" }],
       createdAt: 3000,
     }),
-    updateGroup: vi.fn().mockReturnValue({
+    updateGroup: vi.fn<typeof groupService.updateGroup>().mockReturnValue({
       id: "g1",
       name: "Updated",
       tabAssignments: [{ tabId: "tab-2", permission: "read" }],
       createdAt: 1000,
     }),
-    deleteGroup: vi.fn(),
+    deleteGroup: vi.fn<typeof groupService.deleteGroup>(),
     // MQTT credential service
-    listCredentials: vi.fn().mockReturnValue([
+    listCredentials: vi.fn<typeof mqttService.listCredentials>().mockReturnValue([
       { id: "mc1", deviceName: "sensor-1", username: "mqtt-sensor-1", createdAt: 1000 },
     ]),
-    createCredential: vi.fn().mockResolvedValue({
+    createCredential: vi.fn<typeof mqttService.createCredential>().mockResolvedValue({
       id: "new-cred-id",
       deviceName: "new-sensor",
       username: "mqtt-new-sensor",
       password: "generated-pass",
-      createdAt: 4000,
     }),
-    deleteCredential: vi.fn(),
+    deleteCredential: vi.fn<typeof mqttService.deleteCredential>(),
     // Permission service
-    getUserAccessibleTabs: vi.fn().mockReturnValue([
+    getUserAccessibleTabs: vi.fn<typeof permissionService.getUserAccessibleTabs>().mockReturnValue([
       { tabId: "tab-1", permission: "write" },
     ]),
   };
@@ -122,130 +109,44 @@ vi.mock("../../auth/auth-middleware.js", () => ({
 }));
 
 vi.mock("../../auth/auth-service.js", () => ({
-  needsSetup: (...args: any[]) => mocks.needsSetup(...args),
-  setupAdmin: (...args: any[]) => mocks.setupAdmin(...args),
-  login: (...args: any[]) => mocks.login(...args),
-  refresh: (...args: any[]) => mocks.refresh(...args),
-  logout: (...args: any[]) => mocks.logout(...args),
+  needsSetup: mocks.needsSetup,
+  setupAdmin: mocks.setupAdmin,
+  login: mocks.login,
+  refresh: mocks.refresh,
+  logout: mocks.logout,
 }));
 
 vi.mock("../../auth/user-service.js", () => ({
-  changePassword: (...args: any[]) => mocks.changePassword(...args),
-  listUsers: (...args: any[]) => mocks.listUsers(...args),
-  createUser: (...args: any[]) => mocks.createUser(...args),
-  updateUser: (...args: any[]) => mocks.updateUser(...args),
-  deleteUser: (...args: any[]) => mocks.deleteUser(...args),
+  changePassword: mocks.changePassword,
+  listUsers: mocks.listUsers,
+  createUser: mocks.createUser,
+  updateUser: mocks.updateUser,
+  deleteUser: mocks.deleteUser,
 }));
 
 vi.mock("../../auth/group-service.js", () => ({
-  listGroups: (...args: any[]) => mocks.listGroups(...args),
-  createGroup: (...args: any[]) => mocks.createGroup(...args),
-  updateGroup: (...args: any[]) => mocks.updateGroup(...args),
-  deleteGroup: (...args: any[]) => mocks.deleteGroup(...args),
+  listGroups: mocks.listGroups,
+  createGroup: mocks.createGroup,
+  updateGroup: mocks.updateGroup,
+  deleteGroup: mocks.deleteGroup,
 }));
 
 vi.mock("../../auth/mqtt-credential-service.js", () => ({
-  listCredentials: (...args: any[]) => mocks.listCredentials(...args),
-  createCredential: (...args: any[]) => mocks.createCredential(...args),
-  deleteCredential: (...args: any[]) => mocks.deleteCredential(...args),
+  listCredentials: mocks.listCredentials,
+  createCredential: mocks.createCredential,
+  deleteCredential: mocks.deleteCredential,
 }));
 
 vi.mock("../../auth/permission-service.js", () => ({
-  getUserAccessibleTabs: (...args: any[]) => mocks.getUserAccessibleTabs(...args),
+  getUserAccessibleTabs: mocks.getUserAccessibleTabs,
 }));
 
 // Mock rate limiter to pass through
 vi.mock("express-rate-limit", () => ({
-  rateLimit: () => (_req: any, _res: any, next: any) => next(),
+  rateLimit: () => passThrough,
 }));
 
 // ─── Test Helpers ────────────────────────────────────────────────────────────
-
-/** Minimal HTTP helper — sends a request to an Express app and returns status + body */
-async function request(
-  app: express.Express,
-  method: string,
-  path: string,
-  body?: unknown,
-): Promise<{ status: number; body: unknown; headers: Record<string, string> }> {
-  return new Promise((resolve, reject) => {
-    const server = app.listen(0, () => {
-      const addr = server.address();
-      if (!addr || typeof addr === "string") {
-        server.close();
-        reject(new Error("Failed to get server address"));
-        return;
-      }
-      const url = `http://127.0.0.1:${addr.port}${path}`;
-      const options: RequestInit = {
-        method: method.toUpperCase(),
-        headers: { "Content-Type": "application/json" },
-      };
-      if (body !== undefined) {
-        options.body = JSON.stringify(body);
-      }
-      fetch(url, options)
-        .then(async (res) => {
-          const json = await res.json().catch(() => ({}));
-          const responseHeaders: Record<string, string> = {};
-          res.headers.forEach((value, key) => {
-            responseHeaders[key] = value;
-          });
-          server.close();
-          resolve({ status: res.status, body: json, headers: responseHeaders });
-        })
-        .catch((err) => {
-          server.close();
-          reject(err);
-        });
-    });
-  });
-}
-
-/** Send a request with a cookie header */
-async function requestWithCookie(
-  app: express.Express,
-  method: string,
-  path: string,
-  cookie: string,
-  body?: unknown,
-): Promise<{ status: number; body: unknown; headers: Record<string, string> }> {
-  return new Promise((resolve, reject) => {
-    const server = app.listen(0, () => {
-      const addr = server.address();
-      if (!addr || typeof addr === "string") {
-        server.close();
-        reject(new Error("Failed to get server address"));
-        return;
-      }
-      const url = `http://127.0.0.1:${addr.port}${path}`;
-      const options: RequestInit = {
-        method: method.toUpperCase(),
-        headers: {
-          "Content-Type": "application/json",
-          Cookie: cookie,
-        },
-      };
-      if (body !== undefined) {
-        options.body = JSON.stringify(body);
-      }
-      fetch(url, options)
-        .then(async (res) => {
-          const json = await res.json().catch(() => ({}));
-          const responseHeaders: Record<string, string> = {};
-          res.headers.forEach((value, key) => {
-            responseHeaders[key] = value;
-          });
-          server.close();
-          resolve({ status: res.status, body: json, headers: responseHeaders });
-        })
-        .catch((err) => {
-          server.close();
-          reject(err);
-        });
-    });
-  });
-}
 
 function createApp(): express.Express {
   const app = express();
@@ -267,24 +168,24 @@ describe("auth.routes", () => {
     mocks.setupAdmin.mockResolvedValue({
       accessToken: "access-token-123",
       refreshToken: "refresh-token-456",
-      user: { id: "admin-id", username: "admin", role: "admin" },
+      user: { id: "admin-id", username: "admin", role: "admin", sessionDays: 7 },
     });
     mocks.login.mockResolvedValue({
       accessToken: "access-token-789",
       refreshToken: "refresh-token-abc",
-      user: { id: "user-id", username: "testuser", role: "admin" },
+      user: { id: "user-id", username: "testuser", role: "admin", sessionDays: 7 },
     });
     mocks.refresh.mockReturnValue("new-access-token-xyz");
     mocks.mockAuthenticate.mockImplementation((req, _res, next) => {
       req.user = {
         userId: "test-user-id",
         username: "testuser",
-        role: "admin" as const,
+        role: "admin",
         groupId: null,
       };
       next();
     });
-    mocks.mockRequireAdmin.mockImplementation((_req, _res, next) => next());
+    mocks.mockRequireAdmin.mockImplementation(passThrough);
     app = createApp();
   });
 
@@ -356,9 +257,9 @@ describe("auth.routes", () => {
         password: "securepass123",
       });
       expect(res.status).toBe(201);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.accessToken).toBe("access-token-123");
-      expect(body.user).toEqual({ id: "admin-id", username: "admin", role: "admin" });
+      expect(body.user).toEqual({ id: "admin-id", username: "admin", role: "admin", sessionDays: 7 });
       expect(mocks.setupAdmin).toHaveBeenCalledWith("admin", "securepass123");
     });
 
@@ -387,9 +288,9 @@ describe("auth.routes", () => {
         password: "validpassword123",
       });
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.accessToken).toBe("access-token-789");
-      expect(body.user).toEqual({ id: "user-id", username: "testuser", role: "admin" });
+      expect(body.user).toEqual({ id: "user-id", username: "testuser", role: "admin", sessionDays: 7 });
       expect(mocks.login).toHaveBeenCalledWith("testuser", "validpassword123");
     });
 
@@ -424,7 +325,7 @@ describe("auth.routes", () => {
         password: "wrongpass",
       });
       expect(res.status).toBe(401);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.error).toContain("Invalid");
     });
 
@@ -440,14 +341,11 @@ describe("auth.routes", () => {
 
   describe("POST /api/auth/refresh", () => {
     it("returns new accessToken when valid refresh cookie is present", async () => {
-      const res = await requestWithCookie(
-        app,
-        "POST",
-        "/api/auth/refresh",
-        "refreshToken=valid-refresh-token",
-      );
+      const res = await request(app, "POST", "/api/auth/refresh", undefined, {
+        headers: { Cookie: "refreshToken=valid-refresh-token" },
+      });
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.accessToken).toBe("new-access-token-xyz");
       expect(mocks.refresh).toHaveBeenCalledWith("valid-refresh-token", false, undefined);
     });
@@ -455,9 +353,9 @@ describe("auth.routes", () => {
     it("passes only the named cookie to validation as an opaque string", async () => {
       const { UnauthorizedError } = await import("../middleware/error-handler.js");
       mocks.refresh.mockImplementationOnce(() => { throw new UnauthorizedError("Invalid refresh token"); });
-      const res = await requestWithCookie(
-        app, "POST", "/api/auth/refresh", "oldrefreshToken=ignored; refreshToken=j%3A123; layout=grid",
-      );
+      const res = await request(app, "POST", "/api/auth/refresh", undefined, {
+        headers: { Cookie: "oldrefreshToken=ignored; refreshToken=j%3A123; layout=grid" },
+      });
       expect(res.status).toBe(401);
       expect(mocks.refresh).toHaveBeenCalledWith("j:123", false, undefined);
     });
@@ -465,7 +363,7 @@ describe("auth.routes", () => {
     it("returns 401 when no refresh cookie is present", async () => {
       const res = await request(app, "POST", "/api/auth/refresh");
       expect(res.status).toBe(401);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.error).toContain("No refresh token");
     });
 
@@ -474,12 +372,9 @@ describe("auth.routes", () => {
       mocks.refresh.mockImplementation(() => {
         throw new UnauthorizedError("Invalid or expired refresh token");
       });
-      const res = await requestWithCookie(
-        app,
-        "POST",
-        "/api/auth/refresh",
-        "refreshToken=expired-token",
-      );
+      const res = await request(app, "POST", "/api/auth/refresh", undefined, {
+        headers: { Cookie: "refreshToken=expired-token" },
+      });
       expect(res.status).toBe(401);
     });
   });
@@ -488,14 +383,11 @@ describe("auth.routes", () => {
 
   describe("POST /api/auth/logout", () => {
     it("returns success and calls logout with refresh token", async () => {
-      const res = await requestWithCookie(
-        app,
-        "POST",
-        "/api/auth/logout",
-        "layout=grid; refreshToken=some-token; other=ignored",
-      );
+      const res = await request(app, "POST", "/api/auth/logout", undefined, {
+        headers: { Cookie: "layout=grid; refreshToken=some-token; other=ignored" },
+      });
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.success).toBe(true);
       expect(mocks.logout).toHaveBeenCalledWith("some-token");
     });
@@ -503,7 +395,7 @@ describe("auth.routes", () => {
     it("returns success even without refresh cookie", async () => {
       const res = await request(app, "POST", "/api/auth/logout");
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.success).toBe(true);
       expect(mocks.logout).not.toHaveBeenCalled();
     });
@@ -518,7 +410,7 @@ describe("auth.routes", () => {
         newPassword: "newpass456!",
       });
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.success).toBe(true);
       expect(mocks.changePassword).toHaveBeenCalledWith(
         "test-user-id",
@@ -542,7 +434,7 @@ describe("auth.routes", () => {
     it("returns current user info with accessible tabs", async () => {
       const res = await request(app, "GET", "/api/auth/me");
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.id).toBe("test-user-id");
       expect(body.username).toBe("testuser");
       expect(body.role).toBe("admin");
@@ -557,7 +449,7 @@ describe("auth.routes", () => {
     it("returns list of users", async () => {
       const res = await request(app, "GET", "/api/auth/users");
       expect(res.status).toBe(200);
-      const body = res.body as any[];
+      const body = objectRows(res.body);
       expect(body).toHaveLength(1);
       expect(body[0].username).toBe("admin");
     });
@@ -573,7 +465,8 @@ describe("auth.routes", () => {
         groupId: "group-1",
       });
       expect(res.status).toBe(201);
-      const body = res.body as any;
+      const body = objectBody(res.body);
+      expect(body).not.toHaveProperty("passwordHash");
       expect(body.id).toBe("new-user-id");
       expect(body.username).toBe("newuser");
       expect(body.role).toBe("user");
@@ -599,7 +492,8 @@ describe("auth.routes", () => {
     });
 
     it("passes an explicit admin role through to createUser", async () => {
-      mocks.createUser.mockResolvedValue({
+      mocks.createUser.mockResolvedValueOnce({
+        passwordHash: "unused", sessionDays: 7, inactivityMinutes: 0,
         id: "new-admin-id",
         username: "newadmin",
         role: "admin",
@@ -613,7 +507,7 @@ describe("auth.routes", () => {
         role: "admin",
       });
       expect(res.status).toBe(201);
-      expect((res.body as any).role).toBe("admin");
+      expect(objectBody(res.body).role).toBe("admin");
       // Session policy omitted from the request, so the route forwards undefined
       // and userService.createUser applies its 7-day / no-idle defaults.
       expect(mocks.createUser).toHaveBeenCalledWith(
@@ -658,14 +552,16 @@ describe("auth.routes", () => {
         groupId: "group-2",
       });
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
+      expect(body).not.toHaveProperty("passwordHash");
       expect(body.id).toBe("u1");
       expect(body.groupId).toBe("group-2");
       expect(mocks.updateUser).toHaveBeenCalledWith("u1", { groupId: "group-2" }, expect.objectContaining({ userId: "test-user-id", username: "testuser" }));
     });
 
     it("passes a role change through to updateUser", async () => {
-      mocks.updateUser.mockResolvedValue({
+      mocks.updateUser.mockResolvedValueOnce({
+        passwordHash: "unused", sessionDays: 7, inactivityMinutes: 0,
         id: "u1",
         username: "someone",
         role: "admin",
@@ -676,7 +572,7 @@ describe("auth.routes", () => {
         role: "admin",
       });
       expect(res.status).toBe(200);
-      expect((res.body as any).role).toBe("admin");
+      expect(objectBody(res.body).role).toBe("admin");
       expect(mocks.updateUser).toHaveBeenCalledWith("u1", { role: "admin" }, expect.objectContaining({ userId: "test-user-id", username: "testuser" }));
     });
 
@@ -689,7 +585,7 @@ describe("auth.routes", () => {
 
     it("returns 409 when demoting the last admin", async () => {
       const { ConflictError } = await import("../middleware/error-handler.js");
-      mocks.updateUser.mockRejectedValue(
+      mocks.updateUser.mockRejectedValueOnce(
         new ConflictError("Cannot remove the last admin user"),
       );
       const res = await request(app, "PUT", "/api/auth/users/u1", {
@@ -705,14 +601,14 @@ describe("auth.routes", () => {
     it("returns success on deletion", async () => {
       const res = await request(app, "DELETE", "/api/auth/users/u1");
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.success).toBe(true);
       expect(mocks.deleteUser).toHaveBeenCalledWith("u1", expect.objectContaining({ userId: "test-user-id", username: "testuser" }));
     });
 
     it("returns 409 when deleting the last admin", async () => {
       const { ConflictError } = await import("../middleware/error-handler.js");
-      mocks.deleteUser.mockImplementation(() => {
+      mocks.deleteUser.mockImplementationOnce(() => {
         throw new ConflictError("Cannot remove the last admin user");
       });
       const res = await request(app, "DELETE", "/api/auth/users/u1");
@@ -726,7 +622,7 @@ describe("auth.routes", () => {
     it("returns list of groups", async () => {
       const res = await request(app, "GET", "/api/auth/groups");
       expect(res.status).toBe(200);
-      const body = res.body as any[];
+      const body = objectRows(res.body);
       expect(body).toHaveLength(1);
       expect(body[0].name).toBe("Viewers");
     });
@@ -741,7 +637,7 @@ describe("auth.routes", () => {
         tabAssignments: [{ tabId: "tab-1", permission: "write" }],
       });
       expect(res.status).toBe(201);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.id).toBe("new-group-id");
       expect(body.name).toBe("Editors");
     });
@@ -764,7 +660,7 @@ describe("auth.routes", () => {
         tabAssignments: [{ tabId: "tab-2", permission: "read" }],
       });
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.name).toBe("Updated");
       expect(mocks.updateGroup).toHaveBeenCalledWith(
         "g1",
@@ -780,7 +676,7 @@ describe("auth.routes", () => {
     it("returns success on deletion", async () => {
       const res = await request(app, "DELETE", "/api/auth/groups/g1");
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.success).toBe(true);
       expect(mocks.deleteGroup).toHaveBeenCalledWith("g1");
     });
@@ -792,7 +688,7 @@ describe("auth.routes", () => {
     it("returns list of MQTT credentials", async () => {
       const res = await request(app, "GET", "/api/auth/mqtt-credentials");
       expect(res.status).toBe(200);
-      const body = res.body as any[];
+      const body = objectRows(res.body);
       expect(body).toHaveLength(1);
       expect(body[0].deviceName).toBe("sensor-1");
     });
@@ -806,7 +702,7 @@ describe("auth.routes", () => {
         deviceName: "new-sensor",
       });
       expect(res.status).toBe(201);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.id).toBe("new-cred-id");
       expect(body.deviceName).toBe("new-sensor");
       expect(body.username).toBe("mqtt-new-sensor");
@@ -832,14 +728,14 @@ describe("auth.routes", () => {
     it("returns success on deletion", async () => {
       const res = await request(app, "DELETE", "/api/auth/mqtt-credentials/mc1");
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.success).toBe(true);
       expect(mocks.deleteCredential).toHaveBeenCalledWith("mc1");
     });
 
     it("returns 404 when credential not found", async () => {
       const { NotFoundError } = await import("../middleware/error-handler.js");
-      mocks.deleteCredential.mockImplementation(() => {
+      mocks.deleteCredential.mockImplementationOnce(() => {
         throw new NotFoundError("MQTT credential not found");
       });
       const res = await request(app, "DELETE", "/api/auth/mqtt-credentials/nonexistent");
@@ -850,7 +746,7 @@ describe("auth.routes", () => {
   describe("POST /api/auth/mqtt-credentials error handling", () => {
     it("returns 409 when credential already exists", async () => {
       const { ConflictError } = await import("../middleware/error-handler.js");
-      mocks.createCredential.mockRejectedValue(new ConflictError("already exists"));
+      mocks.createCredential.mockRejectedValueOnce(new ConflictError("already exists"));
       const res = await request(app, "POST", "/api/auth/mqtt-credentials", {
         deviceName: "duplicate-sensor",
       });

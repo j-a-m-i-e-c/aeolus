@@ -119,17 +119,20 @@ test.describe("ADR-0026 — simultaneous clients", () => {
     try {
       await Promise.all([page.goto(`/tab/${TAB_SLUG}`), other.page.goto(`/tab/${TAB_SLUG}`)]);
       const [tokenA, tokenB] = await Promise.all([apiToken(page), apiToken(other.page)]);
-      const baseline = await (await request.get(`${API_URL}/api/layout`, { headers: await adminAuth(request) })).json() as { revision: number; tabs: any[]; panes: any[] };
+      const response = await request.get(`${API_URL}/api/layout`, { headers: await adminAuth(request) });
+      expect(response.ok()).toBeTruthy();
+      const baseline: { revision: number; tabs: Array<{ id: string }>; panes: unknown[] } = await response.json();
+      expect(baseline.tabs.some(tab => tab.id === TAB_ID)).toBe(true);
 
-      const write = (target: Page, token: string, suffix: string) => target.evaluate(async ({ apiUrl, token, baseline, suffix }) => {
-        const tabs = baseline.tabs.map((tab: any) => tab.id === "tab-e2e-concurrency" ? { ...tab, name: `E2E Concurrency ${suffix}` } : tab);
+      const write = (target: Page, token: string, suffix: string) => target.evaluate(async ({ apiUrl, token, baseline, tabId, suffix }) => {
+        const tabs = baseline.tabs.map(tab => tab.id === tabId ? { ...tab, name: `E2E Concurrency ${suffix}` } : tab);
         const response = await fetch(`${apiUrl}/api/layout`, {
           method: "PUT",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, "If-Match": `"${baseline.revision}"` },
           body: JSON.stringify({ tabs, panes: baseline.panes }),
         });
         return response.status;
-      }, { apiUrl: API_URL, token, baseline, suffix });
+      }, { apiUrl: API_URL, token, baseline, tabId: TAB_ID, suffix });
 
       const statuses = await Promise.all([write(page, tokenA, "A"), write(other.page, tokenB, "B")]);
       expect(statuses.sort((a, b) => a - b)).toEqual([200, 409]);

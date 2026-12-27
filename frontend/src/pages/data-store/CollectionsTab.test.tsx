@@ -6,12 +6,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 
-const { mockState } = vi.hoisted(() => ({
-  mockState: {} as any,
-}));
+const mockState = vi.hoisted(() => ({ enabled: true, selectedCollection: null as string | null }));
 
 vi.mock("../../store/data-store-store", () => ({
-  useDataStoreStore: (selector: (s: any) => unknown) => selector(mockState),
+  useDataStoreStore: (selector: (s: typeof mockState) => unknown) => selector(mockState),
 }));
 
 vi.mock("./CollectionList", () => ({ CollectionList: () => <div data-testid="collection-list" /> }));
@@ -21,7 +19,8 @@ import { CollectionsTab } from "./CollectionsTab";
 
 describe("CollectionsTab", () => {
   beforeEach(() => {
-    Object.assign(mockState, { enabled: true, selectedCollection: null });
+    mockState.enabled = true;
+    mockState.selectedCollection = null;
   });
 
   it("lists collections when history is enabled", () => {

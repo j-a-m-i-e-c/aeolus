@@ -2,6 +2,8 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, within } from "@testing-library/react";
+import type { AuthUser } from "../store/auth-store";
+import type { TabPermission } from "../store/permissions-store";
 
 const {
   mockNavigate,
@@ -10,14 +12,18 @@ const {
   dataStoreState,
   authState,
   permissionsState,
-} = vi.hoisted(() => ({
-  mockNavigate: vi.fn(),
-  mockLocation: { pathname: "/dashboard" } as { pathname: string },
-  deviceState: {} as any,
-  dataStoreState: {} as any,
-  authState: {} as any,
-  permissionsState: {} as any,
-}));
+} = vi.hoisted(() => {
+  const user: Pick<AuthUser, "username" | "role"> = { username: "alice", role: "admin" };
+  const accessibleTabs: TabPermission[] = [];
+  return {
+    mockNavigate: vi.fn(),
+    mockLocation: { pathname: "/dashboard" },
+    deviceState: { wsConnected: true, health: { mqtt: "connected" } },
+    dataStoreState: { config: { enabled: true }, enabled: true, fetchConfig: vi.fn().mockResolvedValue(undefined) },
+    authState: { user, logout: vi.fn() },
+    permissionsState: { accessibleTabs, loaded: true },
+  };
+});
 
 vi.mock("react-router-dom", () => ({
   useNavigate: () => mockNavigate,
@@ -25,19 +31,19 @@ vi.mock("react-router-dom", () => ({
 }));
 
 vi.mock("../store/device-store", () => ({
-  useDeviceStore: (selector: (s: any) => unknown) => selector(deviceState),
+  useDeviceStore: (selector: (s: typeof deviceState) => unknown) => selector(deviceState),
 }));
 
 vi.mock("../store/data-store-store", () => ({
-  useDataStoreStore: (selector: (s: any) => unknown) => selector(dataStoreState),
+  useDataStoreStore: (selector: (s: typeof dataStoreState) => unknown) => selector(dataStoreState),
 }));
 
 vi.mock("../store/auth-store", () => ({
-  useAuthStore: (selector: (s: any) => unknown) => selector(authState),
+  useAuthStore: (selector: (s: typeof authState) => unknown) => selector(authState),
 }));
 
 vi.mock("../store/permissions-store", () => ({
-  usePermissionsStore: (selector: (s: any) => unknown) => selector(permissionsState),
+  usePermissionsStore: (selector: (s: typeof permissionsState) => unknown) => selector(permissionsState),
 }));
 
 import { Sidebar } from "./Sidebar";
@@ -65,10 +71,8 @@ const PINNED = [
 ];
 
 function resetState() {
-  Object.assign(deviceState, {
-    wsConnected: true,
-    health: { mqtt: "connected" },
-  });
+  deviceState.wsConnected = true;
+  deviceState.health = { mqtt: "connected" };
   const initial = useDashboardStore.getInitialState();
   useDashboardStore.setState({
     ...initial,
@@ -77,19 +81,10 @@ function resetState() {
     renameTab: vi.fn(initial.renameTab),
     deleteTab: vi.fn(initial.deleteTab),
   });
-  Object.assign(dataStoreState, {
-    config: { enabled: true },
-    enabled: true,
-    fetchConfig: vi.fn().mockResolvedValue(undefined),
-  });
-  Object.assign(authState, {
-    user: { username: "alice", role: "admin" },
-    logout: vi.fn(),
-  });
-  Object.assign(permissionsState, {
-    accessibleTabs: [],
-    loaded: true,
-  });
+  dataStoreState.config = { enabled: true };
+  dataStoreState.enabled = true;
+  authState.user = { username: "alice", role: "admin" };
+  permissionsState.accessibleTabs = [];
 }
 
 describe("Sidebar", () => {
@@ -178,7 +173,7 @@ describe("Sidebar", () => {
   });
 
   it("hides the Security tab and Add Tab control for non-admin users", () => {
-    authState.user = { username: "bob", role: "viewer" };
+    authState.user = { username: "bob", role: "user" };
     permissionsState.accessibleTabs = [
       { tabId: "default-dashboard", permission: "read" },
       { tabId: "default-connectors", permission: "read" },
@@ -190,7 +185,7 @@ describe("Sidebar", () => {
   });
 
   it("filters custom tabs by permission for non-admin users", () => {
-    authState.user = { username: "bob", role: "viewer" };
+    authState.user = { username: "bob", role: "user" };
     useDashboardStore.setState({ tabs: [
       ...PINNED,
       makeTab({ id: "c1", name: "Allowed" }),

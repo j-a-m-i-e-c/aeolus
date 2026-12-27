@@ -4,10 +4,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import type { PaneConfig } from "../types/dashboard";
 
-const { dashboardState } = vi.hoisted(() => ({ dashboardState: {} as any }));
+const dashboardState = vi.hoisted(() => ({
+  updatePaneConfig: vi.fn<(paneId: string, config: PaneConfig) => void>(),
+}));
 
 vi.mock("../store/dashboard-store", () => ({
-  useDashboardStore: (selector: (s: any) => unknown) => selector(dashboardState),
+  useDashboardStore: (selector: (s: typeof dashboardState) => unknown) => selector(dashboardState),
 }));
 
 import { PaneConfigPanel } from "./PaneConfigPanel";
@@ -21,7 +23,7 @@ function renderPanel(paneType: string, config: PaneConfig = {}, onClose = vi.fn(
 
 describe("PaneConfigPanel", () => {
   beforeEach(() => {
-    Object.assign(dashboardState, { updatePaneConfig: vi.fn() });
+    dashboardState.updatePaneConfig.mockClear();
   });
 
   it("shows the pane display name in the header", () => {

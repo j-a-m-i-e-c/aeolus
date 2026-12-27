@@ -1,7 +1,11 @@
 // src/api/routes/data-store.routes.test.ts — Unit tests for Data Store REST API routes
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import Database from "better-sqlite3";
+import { describe, it, expect, beforeEach, onTestFinished, vi } from "vitest";
 import express from "express";
+import { passThrough, denyingResolver } from "../../__test-helpers__/route-permissions.js";
+import { request, objectBody, objectRows } from "../../__test-helpers__/route-request.js";
 import {
   createDataStoreRoutes,
   DEFAULT_RECORD_QUERY_LIMIT,
@@ -9,34 +13,26 @@ import {
 } from "./data-store.routes.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { HistoryMeasurementUnavailable } from "../../data-store/history-measurement.js";
-import type { DataStore } from "../../data-store/data-store.js";
-import type { PermissionResolver } from "../../auth/permission-resolver.js";
+import { DataStore } from "../../data-store/data-store.js";
 import type { CollectionOwnershipStore } from "../../auth/collection-ownership-store.js";
 
 // Mock auth middleware to pass through — these tests focus on route logic, not auth
 vi.mock("../../auth/auth-middleware.js", () => ({
-  authenticate: (_req: any, _res: any, next: any) => next(),
-  requireAdmin: (_req: any, _res: any, next: any) => next(),
+  authenticate: passThrough,
+  requireAdmin: passThrough,
 }));
 
 // These tests focus on route logic, so they run as an admin (full access, no
 // per-collection filtering). The stubs are only consulted for non-admins;
 // non-admin Data Store access control is covered via the fully-wired test app.
-const stubResolver = {
-  effectivePermission: () => "none",
-  hasResourcePermission: () => false,
-  filterByPermission: () => [],
-  accessibleTabIds: () => [],
-} as unknown as PermissionResolver;
-
-const stubOwnership = {
+const stubOwnership: CollectionOwnershipStore = {
   getExposingTabs: () => [],
   getCollectionsForTab: () => [],
   reconcileAll: () => {},
-} as unknown as CollectionOwnershipStore;
+};
 
 const setAdminUser: express.RequestHandler = (req, _res, next) => {
-  (req as express.Request).user = {
+  req.user = {
     userId: "admin-1",
     username: "admin",
     role: "admin",
@@ -45,88 +41,37 @@ const setAdminUser: express.RequestHandler = (req, _res, next) => {
   next();
 };
 
-/** Minimal HTTP helper — sends a request to an Express app and returns status + body */
-async function request(
-  app: express.Express,
-  method: string,
-  path: string,
-  body?: unknown,
-): Promise<{ status: number; body: unknown; headers: Record<string, string> }> {
-  return new Promise((resolve, reject) => {
-    const server = app.listen(0, () => {
-      const addr = server.address();
-      if (!addr || typeof addr === "string") {
-        server.close();
-        reject(new Error("Failed to get server address"));
-        return;
-      }
-      const url = `http://127.0.0.1:${addr.port}${path}`;
-      const options: RequestInit = {
-        method: method.toUpperCase(),
-        headers: { "Content-Type": "application/json" },
-      };
-      if (body !== undefined) {
-        options.body = JSON.stringify(body);
-      }
-      fetch(url, options)
-        .then(async (res) => {
-          const contentType = res.headers.get("content-type") || "";
-          let responseBody: unknown;
-          if (contentType.includes("application/json")) {
-            responseBody = await res.json();
-          } else {
-            responseBody = await res.text();
-          }
-          const headers: Record<string, string> = {};
-          res.headers.forEach((value, key) => {
-            headers[key] = value;
-          });
-          server.close();
-          resolve({ status: res.status, body: responseBody, headers });
-        })
-        .catch((err) => {
-          server.close();
-          reject(err);
-        });
-    });
+function createMockDataStore() {
+  const db = new Database(":memory:");
+  const store = new DataStore(db, new EventEmitter(), { enabled: true, maxStorageMb: 100 });
+  onTestFinished(() => {
+    store.dispose();
+    db.close();
   });
-}
 
-function createMockDataStore(): Record<string, any> {
   return {
-    listCollections: vi.fn().mockReturnValue([]),
-    createCollection: vi.fn(),
-    updateCollection: vi.fn(),
-    deleteCollection: vi.fn(),
-    write: vi.fn(),
-    query: vi.fn().mockReturnValue({ records: [], total: 0 }),
-    exportSnapshot: vi.fn().mockResolvedValue({ fields: [], tags: [], rows: [] }),
-    listBuckets: vi.fn().mockReturnValue([]),
-    listBucket: vi.fn().mockReturnValue([]),
-    set: vi.fn(),
-    delete: vi.fn(),
-    getConfig: vi.fn().mockReturnValue({
-      enabled: true,
-      maxStorageMb: 100,
-      maxRecordsPerCollection: 10000,
-      maxCollections: 50,
-    }),
-    updateConfig: vi.fn(),
-    measureHistory: vi.fn(),
-    getStats: vi.fn().mockReturnValue({
-      totalRecords: 0,
-      totalCollections: 0,
-      totalBuckets: 0,
-      storageMb: 0,
-    }),
-    enable: vi.fn(),
-    disable: vi.fn(),
+    store,
+    listCollections: vi.spyOn(store, "listCollections").mockReturnValue([]),
+    createCollection: vi.spyOn(store, "createCollection").mockReturnValue(undefined),
+    updateCollection: vi.spyOn(store, "updateCollection").mockReturnValue(undefined),
+    deleteCollection: vi.spyOn(store, "deleteCollection").mockReturnValue(undefined),
+    write: vi.spyOn(store, "write").mockReturnValue(undefined),
+    query: vi.spyOn(store, "query").mockReturnValue({ records: [], total: 0 }),
+    exportSnapshot: vi.spyOn(store, "exportSnapshot").mockResolvedValue({ fields: [], tags: [], rows: [] }),
+    listBuckets: vi.spyOn(store, "listBuckets").mockReturnValue([]),
+    listBucket: vi.spyOn(store, "listBucket").mockReturnValue([]),
+    set: vi.spyOn(store, "set").mockReturnValue(true),
+    delete: vi.spyOn(store, "delete").mockReturnValue(true),
+    updateConfig: vi.spyOn(store, "updateConfig").mockReturnValue(undefined),
+    measureHistory: vi.spyOn(store, "measureHistory"),
+    enable: vi.spyOn(store, "enable").mockReturnValue(undefined),
+    disable: vi.spyOn(store, "disable").mockReturnValue(undefined),
   };
 }
 
 describe("data-store.routes", () => {
   let app: express.Express;
-  let mockDataStore: Record<string, any>;
+  let mockDataStore: ReturnType<typeof createMockDataStore>;
 
   beforeEach(() => {
     mockDataStore = createMockDataStore();
@@ -134,7 +79,7 @@ describe("data-store.routes", () => {
     app = express();
     app.use(express.json());
     app.use(setAdminUser);
-    app.use("/api/data-store", createDataStoreRoutes(mockDataStore as unknown as DataStore, stubResolver, stubOwnership));
+    app.use("/api/data-store", createDataStoreRoutes(mockDataStore.store, denyingResolver, stubOwnership));
     app.use(errorHandler);
   });
 
@@ -149,11 +94,14 @@ describe("data-store.routes", () => {
 
     it("should return 200 with collection metadata", async () => {
       mockDataStore.listCollections.mockReturnValue([
-        { name: "sensors", description: "Sensor data", recordCount: 42, retentionDays: 30 },
+        {
+          name: "sensors", description: "Sensor data", recordCount: 42, retentionDays: 30,
+          oldestRecord: 1, newestRecord: 42, createdAt: 0, updatedAt: 42,
+        },
       ]);
       const res = await request(app, "GET", "/api/data-store/collections");
       expect(res.status).toBe(200);
-      const body = res.body as any[];
+      const body = objectRows(res.body);
       expect(body).toHaveLength(1);
       expect(body[0].name).toBe("sensors");
     });
@@ -167,7 +115,7 @@ describe("data-store.routes", () => {
         retentionDays: 30,
       });
       expect(res.status).toBe(201);
-      expect((res.body as any).success).toBe(true);
+      expect(objectBody(res.body).success).toBe(true);
       expect(mockDataStore.createCollection).toHaveBeenCalledWith("temperatures", "Temperature readings", 30);
     });
 
@@ -195,7 +143,7 @@ describe("data-store.routes", () => {
         description: "Updated description",
       });
       expect(res.status).toBe(200);
-      expect((res.body as any).success).toBe(true);
+      expect(objectBody(res.body).success).toBe(true);
       expect(mockDataStore.updateCollection).toHaveBeenCalledWith("sensors", { description: "Updated description" }, undefined);
     });
 
@@ -214,7 +162,7 @@ describe("data-store.routes", () => {
     it("should return 200 on successful deletion", async () => {
       const res = await request(app, "DELETE", "/api/data-store/collections/sensors");
       expect(res.status).toBe(200);
-      expect((res.body as any).success).toBe(true);
+      expect(objectBody(res.body).success).toBe(true);
       expect(mockDataStore.deleteCollection).toHaveBeenCalledWith("sensors", undefined);
     });
 
@@ -236,7 +184,7 @@ describe("data-store.routes", () => {
         tags: { location: "office" },
       });
       expect(res.status).toBe(201);
-      expect((res.body as any).success).toBe(true);
+      expect(objectBody(res.body).success).toBe(true);
       expect(mockDataStore.write).toHaveBeenCalledWith("sensors", { temperature: 22.5, humidity: 60 }, { tags: { location: "office" } });
     });
 
@@ -274,12 +222,12 @@ describe("data-store.routes", () => {
   describe("GET /api/data-store/collections/:name/records", () => {
     it("should return 200 with records", async () => {
       mockDataStore.query.mockReturnValue({
-        records: [{ id: "1", payload: { temp: 22 }, tags: {}, timestamp: 1000 }],
+        records: [{ id: 1, collection: "sensors", payload: { temp: 22 }, tags: {}, timestamp: 1000 }],
         total: 1,
       });
       const res = await request(app, "GET", "/api/data-store/collections/sensors/records");
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.records).toHaveLength(1);
       expect(body.total).toBe(1);
     });
@@ -298,7 +246,7 @@ describe("data-store.routes", () => {
       mockDataStore.query.mockReturnValue({ value: 25.5 });
       const res = await request(app, "GET", "/api/data-store/collections/sensors/records?aggregate=avg&field=temperature");
       expect(res.status).toBe(200);
-      expect((res.body as any).value).toBe(25.5);
+      expect(objectBody(res.body).value).toBe(25.5);
     });
 
     it("should return 400 for invalid aggregate parameter", async () => {
@@ -387,13 +335,13 @@ describe("data-store.routes", () => {
 
     it("forwards the sampling the store reports", async () => {
       mockDataStore.query.mockReturnValue({
-        records: [{ id: 1, payload: { temp: 22 }, tags: {}, timestamp: 1000 }],
+        records: [{ id: 1, collection: "sensors", payload: { temp: 22 }, tags: {}, timestamp: 1000 }],
         total: 8640,
         sampling: { bucketMs: 2_592_000, from: 500, to: 1000 },
       });
       const res = await request(app, "GET", "/api/data-store/collections/sensors/records?maxPoints=500");
       expect(res.status).toBe(200);
-      expect((res.body as any).sampling).toEqual({ bucketMs: 2_592_000, from: 500, to: 1000 });
+      expect(objectBody(res.body).sampling).toEqual({ bucketMs: 2_592_000, from: 500, to: 1000 });
     });
 
     it("clamps an over-large maxPoints to the maximum", async () => {
@@ -443,7 +391,7 @@ describe("data-store.routes", () => {
       ]);
       const res = await request(app, "GET", "/api/data-store/buckets");
       expect(res.status).toBe(200);
-      const body = res.body as any[];
+      const body = objectRows(res.body);
       expect(body).toHaveLength(1);
       expect(body[0].bucket).toBe("settings");
     });
@@ -456,7 +404,7 @@ describe("data-store.routes", () => {
       ]);
       const res = await request(app, "GET", "/api/data-store/buckets/settings");
       expect(res.status).toBe(200);
-      const body = res.body as any[];
+      const body = objectRows(res.body);
       expect(body).toHaveLength(1);
       expect(body[0].key).toBe("theme");
     });
@@ -468,7 +416,7 @@ describe("data-store.routes", () => {
         value: "dark",
       });
       expect(res.status).toBe(200);
-      expect((res.body as any).success).toBe(true);
+      expect(objectBody(res.body).success).toBe(true);
       expect(mockDataStore.set).toHaveBeenCalledWith("settings", "theme", "dark");
     });
 
@@ -487,7 +435,7 @@ describe("data-store.routes", () => {
     it("should return 200 on successful delete", async () => {
       const res = await request(app, "DELETE", "/api/data-store/buckets/settings/theme");
       expect(res.status).toBe(200);
-      expect((res.body as any).success).toBe(true);
+      expect(objectBody(res.body).success).toBe(true);
       expect(mockDataStore.delete).toHaveBeenCalledWith("settings", "theme");
     });
 
@@ -506,7 +454,7 @@ describe("data-store.routes", () => {
     it("should return 200 with current config", async () => {
       const res = await request(app, "GET", "/api/data-store/config");
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.enabled).toBe(true);
       expect(body.maxStorageMb).toBe(100);
     });
@@ -518,7 +466,7 @@ describe("data-store.routes", () => {
         maxStorageMb: 200,
       });
       expect(res.status).toBe(200);
-      expect((res.body as any).success).toBe(true);
+      expect(objectBody(res.body).success).toBe(true);
       expect(mockDataStore.updateConfig).toHaveBeenCalledWith({ maxStorageMb: 200 }, undefined);
     });
 
@@ -534,7 +482,7 @@ describe("data-store.routes", () => {
     it("should return 200 with stats", async () => {
       const res = await request(app, "GET", "/api/data-store/stats");
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body).toHaveProperty("totalRecords");
       expect(body).toHaveProperty("totalCollections");
       expect(mockDataStore.measureHistory).not.toHaveBeenCalled();
@@ -564,7 +512,7 @@ describe("data-store.routes", () => {
       measuring.use(setAdminUser);
       measuring.use((req, res, next) => { clients.push(res); next(); });
       measuring.use("/api/data-store", createDataStoreRoutes(
-        mockDataStore as unknown as DataStore, stubResolver, stubOwnership, shutdown.signal,
+        mockDataStore.store, denyingResolver, stubOwnership, shutdown.signal,
       ));
       let finish!: () => void;
       mockDataStore.measureHistory.mockImplementationOnce((signal: AbortSignal) => new Promise((resolve, reject) => {
@@ -584,7 +532,7 @@ describe("data-store.routes", () => {
         const b = fetch(url, { signal: second.signal });
         await vi.waitFor(() => expect(clients).toHaveLength(2));
         expect(mockDataStore.measureHistory).toHaveBeenCalledTimes(1);
-        const scan = mockDataStore.measureHistory.mock.calls[0][0] as AbortSignal;
+        const scan = mockDataStore.measureHistory.mock.calls[0][0];
         first.abort();
         await expect(a).rejects.toThrow();
         await vi.waitFor(() => expect(clients[0].destroyed).toBe(true));
@@ -613,7 +561,7 @@ describe("data-store.routes", () => {
         maxCollections: 50,
       });
       expect(res.status).toBe(200);
-      expect((res.body as any).success).toBe(true);
+      expect(objectBody(res.body).success).toBe(true);
       expect(mockDataStore.enable).toHaveBeenCalledWith({
         enabled: true,
         maxStorageMb: 100,
@@ -634,7 +582,7 @@ describe("data-store.routes", () => {
     it("should return 200 on successful disable", async () => {
       const res = await request(app, "POST", "/api/data-store/disable");
       expect(res.status).toBe(200);
-      expect((res.body as any).success).toBe(true);
+      expect(objectBody(res.body).success).toBe(true);
       expect(mockDataStore.disable).toHaveBeenCalled();
     });
   });
@@ -664,7 +612,7 @@ describe("data-store.routes", () => {
       const exporting = express();
       exporting.use(setAdminUser);
       exporting.use("/api/data-store", createDataStoreRoutes(
-        mockDataStore as unknown as DataStore, stubResolver, stubOwnership, shutdown.signal,
+        mockDataStore.store, denyingResolver, stubOwnership, shutdown.signal,
       ));
       let notify!: (signal: AbortSignal) => void;
       const started = new Promise<AbortSignal>(resolve => { notify = resolve; });
@@ -710,8 +658,8 @@ describe("data-store.routes", () => {
       const res = await request(app, "GET", "/api/data-store/collections/sensors/export");
       expect(res.status).toBe(200);
       expect(res.headers["content-type"]).toContain("text/csv");
-      const csv = res.body as string;
-      const lines = csv.trim().split("\n");
+      if (typeof res.body !== "string") throw new Error("Expected CSV text");
+      const lines = res.body.trim().split("\n");
       expect(lines[0]).toBe("timestamp,temp,tag:location");
       expect(lines[1]).toBe("1000,22.5,office");
       expect(lines[2]).toBe("2000,23,lab");
@@ -725,8 +673,8 @@ describe("data-store.routes", () => {
       });
       const res = await request(app, "GET", "/api/data-store/collections/sensors/export");
       expect(res.status).toBe(200);
-      const csv = res.body as string;
-      const lines = csv.trim().split("\n");
+      if (typeof res.body !== "string") throw new Error("Expected CSV text");
+      const lines = res.body.trim().split("\n");
       // Formula-leading values are prefixed with a single quote so Excel/LibreOffice
       // treat them as text. The "=SUM(A1,A2)" value also contains a comma, so it is
       // additionally quoted; "+cmd" has no comma so it is just prefixed.

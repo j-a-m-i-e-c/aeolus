@@ -2,19 +2,17 @@
 
 import { describe, it, expect, beforeEach, vi, type Mock } from "vitest";
 import express from "express";
+import { createAutomationRouteServices, createRuleRows } from "../../__test-helpers__/route-services.js";
+import { passThrough, passthroughGuard, permissiveResolver } from "../../__test-helpers__/route-permissions.js";
+import { request, objectBody, objectRows } from "../../__test-helpers__/route-request.js";
+import type { AutomationProject, CompiledAutomationProject } from "../../automations/automation-project.js";
 import { createAutomationRoutes, loadUiRules } from "./automation.routes.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { MachineAccessError } from "../../access/service.js";
 import { AUTOMATION_STATE_CHANGE, eventBus } from "../../core/event-bus.js";
-import type { AutomationEngine } from "../../automations/automation-engine.js";
-import type { DeviceRegistry } from "../../core/device-registry.js";
 import type { CommandHistoryStore } from "../../automations/command-history-store.js";
-import type { CommandService } from "../../automations/command-service.js";
-import type { ExecutionLog } from "../../automations/execution-log.js";
-import type { AutomationStateStore } from "../../automations/automation-state-store.js";
-import type { ConditionRegistry } from "../../automations/condition-registry.js";
+import { ConditionRegistry } from "../../automations/condition-registry.js";
 import type { ProjectApiStore } from "../../project-api/publication-store.js";
-import type Database from "better-sqlite3";
 
 // Mock logger
 vi.mock("../../logger.js", () => ({
@@ -28,19 +26,10 @@ vi.mock("../../logger.js", () => ({
 
 // Mock auth middleware to pass through — these tests focus on route logic, not auth
 vi.mock("../../auth/auth-middleware.js", () => ({
-  authenticate: (_req: any, _res: any, next: any) => next(),
-  requireAdmin: (_req: any, _res: any, next: any) => next(),
-  requireTabPermission: () => (_req: any, _res: any, next: any) => next(),
+  authenticate: passThrough,
+  requireAdmin: passThrough,
+  requireTabPermission: passthroughGuard,
 }));
-
-// Passthrough resource guard and a permissive resolver stub — these tests focus
-// on route logic, not resource-level authorization (covered separately).
-const passthroughGuard = () => (_req: any, _res: any, next: any) => next();
-const stubResolver = {
-  hasResourcePermission: () => true,
-  filterByPermission: (_userId: string, _kind: string, ids: string[]) => ids,
-  effectivePermission: () => "write",
-} as any;
 
 // Mock transpiler to avoid real TypeScript compilation
 vi.mock("../../automations/transpiler.js", () => ({
@@ -61,12 +50,14 @@ vi.mock("../../automations/automation-project.js", async (importOriginal) => {
     // Only compilation is faked; the rest of the module (limits, readers) stays real.
     ...original,
     AutomationProjectCompileError,
-    compileAutomationProject: vi.fn(async (project: any) => {
+    compileAutomationProject: vi.fn(async (project: AutomationProject): Promise<CompiledAutomationProject> => {
       const logicEntry = project.logicEntry || "logic/index.ts";
       const uiEntry = project.uiEntry ?? null;
-      const logicSource = project.files.find((file: any) => file.path === logicEntry)?.content ?? "";
-      const uiSource = uiEntry ? project.files.find((file: any) => file.path === uiEntry)?.content ?? null : null;
+      const logicSource = project.files.find(file => file.path === logicEntry)?.content ?? "";
+      const uiSource = uiEntry ? project.files.find(file => file.path === uiEntry)?.content ?? null : null;
       return {
+        api: null,
+        events: null,
         compiledJs: `compiled:${logicSource}`,
         compiledUi: uiSource == null ? null : `ui-compiled:${uiSource}`,
         logicSource,
@@ -96,195 +87,47 @@ vi.mock("../../automations/cron-utils.js", () => ({
   isValidCron: vi.fn((expr: string) => expr === "* * * * *" || expr === "0 9 * * *"),
 }));
 
-// Mock event bus
-vi.mock("../../core/event-bus.js", () => ({
-  eventBus: { emit: vi.fn() },
-  AUTOMATION_STATE_CHANGE: "automation:state-change",
-  CONFIGURATION_INVALIDATED: "configuration:invalidated",
-}));
-
-/** Minimal HTTP helper — sends a request to an Express app and returns status + body */
-async function request(
-  app: express.Express,
-  method: string,
-  path: string,
-  body?: unknown,
-  ifMatch?: number | null,
-): Promise<{ status: number; body: unknown; contentType?: string }> {
-  return new Promise((resolve, reject) => {
-    const server = app.listen(0, () => {
-      const addr = server.address();
-      if (!addr || typeof addr === "string") {
-        server.close();
-        reject(new Error("Failed to get server address"));
-        return;
-      }
-      const url = `http://127.0.0.1:${addr.port}${path}`;
-      const authoringWrite = method.toUpperCase() === "PUT" && /^\/api\/automations\/[^/]+$/.test(path);
-      const effectiveRevision = ifMatch === undefined && authoringWrite ? 1 : ifMatch;
-      const options: RequestInit = {
-        method: method.toUpperCase(),
-        headers: {
-          "Content-Type": "application/json",
-          ...(effectiveRevision == null ? {} : { "If-Match": `"${effectiveRevision}"` }),
-        },
-      };
-      if (body !== undefined) {
-        options.body = JSON.stringify(body);
-      }
-      fetch(url, options)
-        .then(async (res) => {
-          const contentType = res.headers.get("content-type") || "";
-          let responseBody: unknown;
-          if (contentType.includes("application/json")) {
-            responseBody = await res.json();
-          } else {
-            responseBody = await res.text();
-          }
-          server.close();
-          resolve({ status: res.status, body: responseBody, contentType });
-        })
-        .catch((err) => {
-          server.close();
-          reject(err);
-        });
-    });
-  });
-}
-
-// ─── Mock Factories ──────────────────────────────────────────────────────────
-
-function createMockDb() {
-  const rows: Record<string, any>[] = [];
-
-  const mockStatement = {
-    all: vi.fn(() => rows),
-    get: vi.fn((id?: string) => rows.find((r) => r.id === id) ?? undefined),
-    run: vi.fn(() => {
-      // Mock write — returns a successful result without persisting
-      return { changes: 1 };
-    }),
-  };
-
-  return {
-    prepare: vi.fn(() => mockStatement),
-    transaction: vi.fn((fn: () => unknown) => fn),
-    inTransaction: false,
-    _rows: rows,
-    _statement: mockStatement,
-  };
-}
-
-function createMockEngine() {
-  return {
-    listRules: vi.fn(() => []),
-    register: vi.fn(),
-    unregister: vi.fn(),
-    getRule: vi.fn<AutomationEngine["getRule"]>(),
-    fire: vi.fn<AutomationEngine["fire"]>().mockResolvedValue({ executionId: "mock-exec-id", success: true, commandResults: [] }),
-  };
-}
-
-function createMockRegistry() {
-  return {
-    getDevice: vi.fn(),
-    listDevices: vi.fn(() => []),
-  };
-}
-
-function createMockCommandService() {
-  return {
-    execute: vi.fn(),
-  };
-}
-
-function createMockExecutionLog() {
-  return {
-    list: vi.fn(() => [
-      { id: "log-1", ruleId: "rule-1", timestamp: 1000, status: "success" },
-      { id: "log-2", ruleId: "rule-2", timestamp: 2000, status: "error" },
-    ]),
-    getByRuleId: vi.fn((ruleId: string) => [
-      { id: "log-1", ruleId, timestamp: 1000, status: "success" },
-    ]),
-  };
-}
-
-function createMockStateStore() {
-  const store: Record<string, Record<string, unknown>> = {};
-  return {
-    getAll: vi.fn((ruleId: string) => store[ruleId] || {}),
-    set: vi.fn<AutomationStateStore["set"]>((ruleId, key, value) => {
-      if (!store[ruleId]) store[ruleId] = {};
-      store[ruleId][key] = value;
-      return true;
-    }),
-    delete: vi.fn<AutomationStateStore["delete"]>((ruleId, key) => {
-      if (!store[ruleId] || !Object.hasOwn(store[ruleId], key)) return false;
-      return delete store[ruleId][key];
-    }),
-    deleteAll: vi.fn((ruleId: string) => {
-      delete store[ruleId];
-    }),
-    deleteRows: vi.fn((ruleId: string) => {
-      delete store[ruleId];
-    }),
-    forgetDeleted: vi.fn(),
-    loadFromDb: vi.fn(),
-  };
-}
-
-function createMockConditionRegistry() {
-  return {
-    buildCondition: vi.fn(() => undefined),
-  };
-}
+// Keep event names and types in sync with the real bus. No listeners run here.
+vi.mock("../../core/event-bus.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../core/event-bus.js")>();
+  return { ...original, eventBus: { emit: vi.fn<typeof original.eventBus.emit>() } };
+});
 
 // ─── Test Suite ──────────────────────────────────────────────────────────────
 
 describe("automation.routes", () => {
   let app: express.Express;
-  let mockDb: ReturnType<typeof createMockDb>;
-  let mockEngine: ReturnType<typeof createMockEngine>;
-  let mockDeviceRegistry: ReturnType<typeof createMockRegistry>;
-  let mockCommandService: ReturnType<typeof createMockCommandService>;
-  let mockExecutionLog: ReturnType<typeof createMockExecutionLog>;
-  let mockStateStore: ReturnType<typeof createMockStateStore>;
-  let mockConditionRegistry: ReturnType<typeof createMockConditionRegistry>;
+  let rules: ReturnType<typeof createRuleRows>;
+  let services: ReturnType<typeof createAutomationRouteServices>;
+  let mockEngine: typeof services.engine;
+  let mockStateStore: typeof services.stateStore;
   let mockCommandHistoryStore: { listForRule: Mock<CommandHistoryStore["listForRule"]> };
 
-  beforeEach(() => {
-    mockDb = createMockDb();
-    mockEngine = createMockEngine();
-    mockDeviceRegistry = createMockRegistry();
-    mockCommandService = createMockCommandService();
-    mockExecutionLog = createMockExecutionLog();
-    mockStateStore = createMockStateStore();
-    mockConditionRegistry = createMockConditionRegistry();
-    mockCommandHistoryStore = {
-      listForRule: vi.fn<CommandHistoryStore["listForRule"]>(() => []),
-    };
-
-    app = express();
+  function buildApp(projectApis?: Pick<ProjectApiStore, "deleteWithAutomation" | "disableAutomation">) {
+    const app = express();
     app.use(express.json());
-    app.use(
-      "/api/automations",
-      createAutomationRoutes(
-        mockEngine as unknown as AutomationEngine,
-        mockDb as unknown as DatabaseType,
-        mockDeviceRegistry as unknown as DeviceRegistry,
-        mockCommandService as unknown as CommandService,
-        mockExecutionLog as unknown as ExecutionLog,
-        "", // sandboxTypesPath
-        passthroughGuard,
-        stubResolver,
-        undefined, // connectorRegistry
-        mockStateStore as unknown as AutomationStateStore,
-        mockConditionRegistry as unknown as ConditionRegistry,
-        mockCommandHistoryStore,
-      ),
-    );
+    if (projectApis) {
+      app.use((req, _res, next) => {
+        req.user = { userId: "u-admin", username: "admin", role: "admin", groupId: null };
+        next();
+      });
+    }
+    app.use("/api/automations", createAutomationRoutes(
+      services.engine, rules.db, services.registry, services.commands,
+      services.executionLog, "", passthroughGuard, permissiveResolver, undefined,
+      services.stateStore, new ConditionRegistry(), mockCommandHistoryStore, projectApis,
+    ));
     app.use(errorHandler);
+    return app;
+  }
+
+  beforeEach(() => {
+    rules = createRuleRows();
+    services = createAutomationRouteServices(["rule-1", "rule-2"]);
+    mockEngine = services.engine;
+    mockStateStore = services.stateStore;
+    mockCommandHistoryStore = { listForRule: vi.fn<CommandHistoryStore["listForRule"]>(() => []) };
+    app = buildApp();
   });
 
   // ─── GET /api/automations/snippets ───────────────────────────────────────
@@ -304,7 +147,7 @@ describe("automation.routes", () => {
     it("should return 500 when sandbox types file does not exist", async () => {
       const res = await request(app, "GET", "/api/automations/types");
       expect(res.status).toBe(500);
-      expect((res.body as any).error).toBe("Type definitions not available");
+      expect(objectBody(res.body).error).toBe("Type definitions not available");
     });
   });
 
@@ -314,7 +157,7 @@ describe("automation.routes", () => {
     it("should return all execution log entries", async () => {
       const res = await request(app, "GET", "/api/automations/history");
       expect(res.status).toBe(200);
-      const body = res.body as any[];
+      const body = objectRows(res.body);
       expect(body).toHaveLength(2);
       expect(body[0].id).toBe("log-1");
       expect(body[1].id).toBe("log-2");
@@ -323,7 +166,7 @@ describe("automation.routes", () => {
     it("should filter by ruleId when provided", async () => {
       const res = await request(app, "GET", "/api/automations/history?ruleId=rule-1");
       expect(res.status).toBe(200);
-      expect(mockExecutionLog.getByRuleId).toHaveBeenCalledWith("rule-1");
+      expect(services.executionLog.getByRuleId).toHaveBeenCalledWith("rule-1");
     });
 
     it("should limit results when limit query param is provided", async () => {
@@ -332,7 +175,7 @@ describe("automation.routes", () => {
       // straight to executionLog.list().
       const res = await request(app, "GET", "/api/automations/history?limit=1");
       expect(res.status).toBe(200);
-      expect((res.body as any[]).length).toBe(1);
+      expect(objectRows(res.body).length).toBe(1);
     });
   });
 
@@ -340,7 +183,7 @@ describe("automation.routes", () => {
 
   describe("GET /api/automations/:id/command-evidence", () => {
     it("returns bounded durable evidence for the readable automation", async () => {
-      mockDb._rows.push({ id: "rule-1" });
+      rules.rows.push({ id: "rule-1" });
       mockCommandHistoryStore.listForRule.mockReturnValue([
         {
           commandId: "cmd-1",
@@ -408,11 +251,11 @@ describe("automation.routes", () => {
         created_at: 1000,
         revision: 1,
       };
-      mockDb._rows.push(dbRow);
+      rules.rows.push(dbRow);
 
       const res = await request(app, "GET", "/api/automations");
       expect(res.status).toBe(200);
-      const body = res.body as any[];
+      const body = objectRows(res.body);
       expect(body).toHaveLength(1);
       expect(body[0].id).toBe("db-rule-1");
       expect(body[0].source).toBe("ui");
@@ -422,7 +265,7 @@ describe("automation.routes", () => {
     });
 
     it("returns hasUi for script rules without leaking authored UI source", async () => {
-      mockDb._rows.push({
+      rules.rows.push({
         id: "script-list-1",
         name: "Script with UI",
         trigger_topic: "none",
@@ -446,7 +289,7 @@ describe("automation.routes", () => {
 
       const res = await request(app, "GET", "/api/automations");
       expect(res.status).toBe(200);
-      const [rule] = res.body as any[];
+      const [rule] = objectRows(res.body);
       expect(rule.hasUi).toBe(true);
       expect(rule).not.toHaveProperty("uiSource");
       expect(JSON.stringify(rule)).not.toContain("SECRET_AUTHORED_SOURCE");
@@ -466,7 +309,7 @@ describe("automation.routes", () => {
         actionParams: { state: "on" },
       });
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.success).toBe(true);
       expect(body.id).toBeDefined();
       expect(typeof body.id).toBe("string");
@@ -484,7 +327,7 @@ describe("automation.routes", () => {
         },
       });
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.success).toBe(true);
       expect(body.id).toBeDefined();
     });
@@ -509,7 +352,7 @@ describe("automation.routes", () => {
         actionParams: {},
       });
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.success).toBe(true);
     });
 
@@ -523,7 +366,7 @@ describe("automation.routes", () => {
         actionTarget: "devices/light/set",
       });
       expect(res.status).toBe(400);
-      expect((res.body as any).error).toContain("Invalid cron");
+      expect(objectBody(res.body).error).toContain("Invalid cron");
     });
 
     it("should return 400 when project is missing for script rules", async () => {
@@ -532,7 +375,7 @@ describe("automation.routes", () => {
         ruleType: "script",
       });
       expect(res.status).toBe(400);
-      expect((res.body as any).error).toContain("project");
+      expect(objectBody(res.body).error).toContain("project");
     });
 
     it("rejects the removed single-blob UI field for script rules", async () => {
@@ -545,7 +388,7 @@ describe("automation.routes", () => {
         uiSource: "export default function LegacyUi() { return null; }",
       });
       expect(res.status).toBe(400);
-      expect((res.body as any).error).toContain("Automation Project");
+      expect(objectBody(res.body).error).toContain("Automation Project");
     });
 
     it("should return 400 when actionType/actionTarget missing for form rules", async () => {
@@ -555,7 +398,7 @@ describe("automation.routes", () => {
         triggerTopic: "sensors/temp",
       });
       expect(res.status).toBe(400);
-      expect((res.body as any).error).toContain("actionType");
+      expect(objectBody(res.body).error).toContain("actionType");
     });
   });
 
@@ -565,7 +408,7 @@ describe("automation.routes", () => {
     it("should return 404 when rule does not exist", async () => {
       const res = await request(app, "PUT", "/api/automations/nonexistent", {
         name: "Updated",
-      });
+      }, { ifMatch: 1 });
       expect(res.status).toBe(404);
     });
 
@@ -591,13 +434,13 @@ describe("automation.routes", () => {
         created_at: 1000,
         revision: 1,
       };
-      mockDb._rows.push(existingRule);
+      rules.rows.push(existingRule);
 
       const res = await request(app, "PUT", "/api/automations/rule-1", {
         name: "Updated Name",
-      });
+      }, { ifMatch: 1 });
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.success).toBe(true);
       expect(body.id).toBe("rule-1");
     });
@@ -624,7 +467,7 @@ describe("automation.routes", () => {
         created_at: 1000,
         revision: 1,
       };
-      mockDb._rows.push(existingRule);
+      rules.rows.push(existingRule);
 
       const res = await request(app, "PUT", "/api/automations/script-1", {
         name: "Updated Script",
@@ -633,9 +476,9 @@ describe("automation.routes", () => {
           uiEntry: null,
           files: [{ path: "logic/index.ts", content: "export default function updated() {}" }],
         },
-      });
+      }, { ifMatch: 1 });
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.success).toBe(true);
       expect(body.id).toBe("script-1");
     });
@@ -650,7 +493,7 @@ describe("automation.routes", () => {
     });
 
     it("should delete an existing rule and return success", async () => {
-      mockDb._rows.push({
+      rules.rows.push({
         id: "rule-to-delete",
         name: "Delete Me",
         trigger_topic: "sensors/temp",
@@ -672,9 +515,9 @@ describe("automation.routes", () => {
         revision: 1,
       });
 
-      const res = await request(app, "DELETE", "/api/automations/rule-to-delete", undefined, 1);
+      const res = await request(app, "DELETE", "/api/automations/rule-to-delete", undefined, { ifMatch: 1 });
       expect(res.status).toBe(200);
-      expect((res.body as any).success).toBe(true);
+      expect(objectBody(res.body).success).toBe(true);
       expect(mockEngine.unregister).toHaveBeenCalledWith("rule-to-delete");
       // F2-T2: rows go in the delete transaction, then later writes are refused.
       expect(mockStateStore.deleteRows).toHaveBeenCalledWith("rule-to-delete");
@@ -682,7 +525,7 @@ describe("automation.routes", () => {
     });
 
     it("removes the automation's Project API with the deleting user recorded (ADR-0027)", async () => {
-      mockDb._rows.push({
+      rules.rows.push({
         id: "rule-with-api", name: "Has API", trigger_topic: "t", condition_type: null, condition_value: null,
         action_type: null, action_target: null, action_params: null, rule_type: "script", script_source: null,
         compiled_js: null, structured_metadata: null, ui_source: null, compiled_ui: null, trigger_type: "mqtt",
@@ -693,17 +536,8 @@ describe("automation.routes", () => {
         disableAutomation: vi.fn(),
       };
       vi.spyOn(projectApis, "deleteWithAutomation");
-      const withApis = express();
-      withApis.use(express.json());
-      withApis.use((req, _res, next) => { (req as any).user = { userId: "u-admin", username: "admin", role: "admin", groupId: null }; next(); });
-      withApis.use("/api/automations", createAutomationRoutes(
-        mockEngine as unknown as AutomationEngine, mockDb as unknown as DatabaseType, mockDeviceRegistry as unknown as DeviceRegistry,
-        mockCommandService as unknown as CommandService, mockExecutionLog as unknown as ExecutionLog, "", passthroughGuard, stubResolver,
-        undefined, mockStateStore as unknown as AutomationStateStore, mockConditionRegistry as unknown as ConditionRegistry,
-        mockCommandHistoryStore, projectApis,
-      ));
-      withApis.use(errorHandler);
-      const res = await request(withApis, "DELETE", "/api/automations/rule-with-api", undefined, 1);
+      const withApis = buildApp(projectApis);
+      const res = await request(withApis, "DELETE", "/api/automations/rule-with-api", undefined, { ifMatch: 1 });
       expect(res.status).toBe(200);
       expect(projectApis.deleteWithAutomation).toHaveBeenCalledWith("rule-with-api", {
         actor: { userId: "u-admin", username: "admin" },
@@ -731,20 +565,20 @@ describe("automation.routes", () => {
     };
 
     beforeEach(() => {
-      mockDb._statement.run.mockReturnValue({ changes: 0 });
+      rules.changes = 0;
     });
 
     it("refuses a form-rule update whose revision no longer matches", async () => {
-      mockDb._rows.push({ ...formRule });
+      rules.rows.push({ ...formRule });
 
-      const res = await request(app, "PUT", "/api/automations/rule-1", { name: "Updated Name" }, 1);
+      const res = await request(app, "PUT", "/api/automations/rule-1", { name: "Updated Name" }, { ifMatch: 1 });
 
       expect(res.status).toBe(409);
       expect(mockEngine.register).not.toHaveBeenCalled();
     });
 
     it("refuses a script-rule update whose revision no longer matches", async () => {
-      mockDb._rows.push({
+      rules.rows.push({
         ...formRule,
         id: "script-1", rule_type: "script", action_type: "script", action_target: "",
         action_params: "{}", script_source: "export default function run() {}",
@@ -753,15 +587,15 @@ describe("automation.routes", () => {
 
       const res = await request(app, "PUT", "/api/automations/script-1", {
         scriptSource: "export default function run() { log.info('v2'); }",
-      }, 1);
+      }, { ifMatch: 1 });
 
       expect(res.status).toBe(409);
     });
 
     it("refuses a delete whose revision no longer matches and leaves the rule registered", async () => {
-      mockDb._rows.push({ ...formRule, id: "rule-doomed" });
+      rules.rows.push({ ...formRule, id: "rule-doomed" });
 
-      const res = await request(app, "DELETE", "/api/automations/rule-doomed", undefined, 1);
+      const res = await request(app, "DELETE", "/api/automations/rule-doomed", undefined, { ifMatch: 1 });
 
       expect(res.status).toBe(409);
       // The rule is still live: unregistering it here would stop a running
@@ -782,7 +616,7 @@ describe("automation.routes", () => {
     });
 
     it("should disable a rule and return success", async () => {
-      mockDb._rows.push({
+      rules.rows.push({
         id: "toggle-rule",
         name: "Toggle Me",
         trigger_topic: "sensors/temp",
@@ -808,14 +642,14 @@ describe("automation.routes", () => {
         enabled: false,
       });
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.success).toBe(true);
       expect(body.enabled).toBe(false);
       expect(mockEngine.unregister).toHaveBeenCalledWith("toggle-rule");
     });
 
     it("should enable a rule and return success", async () => {
-      mockDb._rows.push({
+      rules.rows.push({
         id: "toggle-rule-2",
         name: "Toggle Me 2",
         trigger_topic: "sensors/temp",
@@ -840,7 +674,7 @@ describe("automation.routes", () => {
         enabled: true,
       });
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.success).toBe(true);
       expect(body.enabled).toBe(true);
     });
@@ -857,24 +691,10 @@ describe("automation.routes", () => {
         compiled_js: null, structured_metadata: null, ui_source: null, compiled_ui: null, trigger_type: "mqtt",
         cron_expression: null, enabled: 1, created_at: 1000, revision: 1, authored_unrestricted: 1,
       };
-      function appWith(projectApis: Pick<ProjectApiStore, "deleteWithAutomation" | "disableAutomation">) {
-        const withApis = express();
-        withApis.use(express.json());
-        withApis.use((req, _res, next) => { (req as any).user = { userId: "u-admin", username: "admin", role: "admin", groupId: null }; next(); });
-        withApis.use("/api/automations", createAutomationRoutes(
-          mockEngine as unknown as AutomationEngine, mockDb as unknown as DatabaseType, mockDeviceRegistry as unknown as DeviceRegistry,
-          mockCommandService as unknown as CommandService, mockExecutionLog as unknown as ExecutionLog, "", passthroughGuard, stubResolver,
-          undefined, mockStateStore as unknown as AutomationStateStore, mockConditionRegistry as unknown as ConditionRegistry,
-          mockCommandHistoryStore, projectApis,
-        ));
-        withApis.use(errorHandler);
-        return withApis;
-      }
-
       it("disables through the Project API store, so a served API's withdrawal is journaled; enabling does not", async () => {
-        mockDb._rows.push({ ...rule });
+        rules.rows.push({ ...rule });
         const projectApis = { deleteWithAutomation: vi.fn(), disableAutomation: vi.fn() };
-        const withApis = appWith(projectApis);
+        const withApis = buildApp(projectApis);
         expect((await request(withApis, "PATCH", "/api/automations/rule-with-api/toggle", { enabled: false })).status).toBe(200);
         expect(projectApis.disableAutomation).toHaveBeenCalledWith("rule-with-api", { actor: { userId: "u-admin", username: "admin" }, requestId: expect.any(String) });
         expect(mockEngine.unregister).toHaveBeenCalledWith("rule-with-api");
@@ -884,12 +704,12 @@ describe("automation.routes", () => {
       });
 
       it("leaves the automation running when the journal refuses the disable", async () => {
-        mockDb._rows.push({ ...rule });
+        rules.rows.push({ ...rule });
         const projectApis = {
           deleteWithAutomation: vi.fn(),
           disableAutomation: vi.fn(() => { throw new MachineAccessError("unavailable", "not recorded"); }),
         };
-        const res = await request(appWith(projectApis), "PATCH", "/api/automations/rule-with-api/toggle", { enabled: false });
+        const res = await request(buildApp(projectApis), "PATCH", "/api/automations/rule-with-api/toggle", { enabled: false });
         expect(res.status).toBe(503);
         expect(mockEngine.unregister).not.toHaveBeenCalled();
       });
@@ -905,7 +725,7 @@ describe("automation.routes", () => {
     });
 
     it("should fire a rule and return success", async () => {
-      mockEngine.getRule.mockReturnValue({
+      vi.mocked(mockEngine.getRule).mockReturnValue({
         id: "fire-rule",
         topic: "sensors/temp",
         name: "Fire Me",
@@ -917,7 +737,7 @@ describe("automation.routes", () => {
         value: 42,
       });
       expect(res.status).toBe(200);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.success).toBe(true);
       expect(body.ruleId).toBe("fire-rule");
       expect(body.executionId).toBe("mock-exec-id");
@@ -928,8 +748,8 @@ describe("automation.routes", () => {
     });
 
     it("returns the Logic write warning even when the automation completes successfully", async () => {
-      mockEngine.getRule.mockReturnValue({ id: "fire-rule", topic: "sensors/temp", action: vi.fn() });
-      mockEngine.fire.mockResolvedValueOnce({
+      vi.mocked(mockEngine.getRule).mockReturnValue({ id: "fire-rule", topic: "sensors/temp", action: vi.fn() });
+      vi.mocked(mockEngine.fire).mockResolvedValueOnce({
         executionId: "run-1", success: true, commandResults: [], dataWriteFailed: true,
       });
       const res = await request(app, "POST", "/api/automations/fire-rule/fire", { eventName: "run" });
@@ -938,8 +758,8 @@ describe("automation.routes", () => {
     });
 
     it("distinguishes a history write failure from an action failure", async () => {
-      mockEngine.getRule.mockReturnValue({ id: "fire-rule", topic: "sensors/temp", action: vi.fn() });
-      mockEngine.fire.mockResolvedValueOnce({
+      vi.mocked(mockEngine.getRule).mockReturnValue({ id: "fire-rule", topic: "sensors/temp", action: vi.fn() });
+      vi.mocked(mockEngine.fire).mockResolvedValueOnce({
         executionId: "run-1", success: true, commandResults: [], historyRecorded: false,
       });
       const res = await request(app, "POST", "/api/automations/fire-rule/fire", { eventName: "run" });
@@ -948,7 +768,7 @@ describe("automation.routes", () => {
     });
 
     it("persists and fires a constrained stateSet without accepting an arbitrary topic", async () => {
-      mockEngine.getRule.mockReturnValue({
+      vi.mocked(mockEngine.getRule).mockReturnValue({
         id: "fire-rule", topic: "sensors/temp", name: "Fire Me", action: vi.fn(),
       });
 
@@ -967,8 +787,8 @@ describe("automation.routes", () => {
     });
 
     it("keeps a saved setting when the subsequent Logic run cannot start", async () => {
-      mockEngine.getRule.mockReturnValue({ id: "fire-rule", topic: "sensors/temp", action: vi.fn() });
-      mockEngine.fire.mockImplementationOnce(async () => {
+      vi.mocked(mockEngine.getRule).mockReturnValue({ id: "fire-rule", topic: "sensors/temp", action: vi.fn() });
+      vi.mocked(mockEngine.fire).mockImplementationOnce(async () => {
         expect(mockStateStore.getAll("fire-rule")).toEqual({ mode: "auto" });
         return { executionId: "", success: false, commandResults: [], failureReason: "Queue full" };
       });
@@ -983,7 +803,7 @@ describe("automation.routes", () => {
     });
 
     it("rejects an unqualified manual fire for a non-admin interact caller", async () => {
-      mockEngine.getRule.mockReturnValue({
+      vi.mocked(mockEngine.getRule).mockReturnValue({
         id: "fire-rule", topic: "sensors/temp", name: "Fire Me", action: vi.fn(),
       });
 
@@ -994,7 +814,7 @@ describe("automation.routes", () => {
     });
 
     it("rejects arbitrary context override for a non-admin interact caller", async () => {
-      mockEngine.getRule.mockReturnValue({
+      vi.mocked(mockEngine.getRule).mockReturnValue({
         id: "fire-rule", topic: "sensors/temp", name: "Fire Me", action: vi.fn(),
       });
 
@@ -1007,7 +827,7 @@ describe("automation.routes", () => {
     });
 
     it("treats a context-named field as payload when a safe eventName is present", async () => {
-      mockEngine.getRule.mockReturnValue({
+      vi.mocked(mockEngine.getRule).mockReturnValue({
         id: "fire-rule", topic: "sensors/temp", name: "Fire Me", action: vi.fn(),
       });
 
@@ -1024,7 +844,7 @@ describe("automation.routes", () => {
     });
 
     it("rejects a stateSet key longer than the state route allows", async () => {
-      mockEngine.getRule.mockReturnValue({
+      vi.mocked(mockEngine.getRule).mockReturnValue({
         id: "fire-rule", topic: "sensors/temp", name: "Fire Me", action: vi.fn(),
       });
 
@@ -1038,7 +858,7 @@ describe("automation.routes", () => {
     });
 
     it("rejects a stateSet that omits its value", async () => {
-      mockEngine.getRule.mockReturnValue({
+      vi.mocked(mockEngine.getRule).mockReturnValue({
         id: "fire-rule", topic: "sensors/temp", name: "Fire Me", action: vi.fn(),
       });
 
@@ -1056,15 +876,15 @@ describe("automation.routes", () => {
 
   describe("GET /api/automations/:id/state", () => {
     it("should return empty object when no state exists", async () => {
-      mockDb._rows.push({ id: "rule-1", name: "Rule 1", trigger_topic: "t", enabled: 1, created_at: 1000 });
+      rules.rows.push({ id: "rule-1", name: "Rule 1", trigger_topic: "t", enabled: 1, created_at: 1000 });
       const res = await request(app, "GET", "/api/automations/rule-1/state");
       expect(res.status).toBe(200);
       expect(res.body).toEqual({});
     });
 
     it("should return state key-value pairs for a rule", async () => {
-      mockDb._rows.push({ id: "rule-1", name: "Rule 1", trigger_topic: "t", enabled: 1, created_at: 1000 });
-      mockStateStore.getAll.mockReturnValue({ counter: 5, lastRun: "2024-01-01" });
+      rules.rows.push({ id: "rule-1", name: "Rule 1", trigger_topic: "t", enabled: 1, created_at: 1000 });
+      vi.mocked(mockStateStore.getAll).mockReturnValue({ counter: 5, lastRun: "2024-01-01" });
 
       const res = await request(app, "GET", "/api/automations/rule-1/state");
       expect(res.status).toBe(200);
@@ -1081,7 +901,7 @@ describe("automation.routes", () => {
         value: 10,
       });
       expect(res.status).toBe(200);
-      expect((res.body as any).success).toBe(true);
+      expect(objectBody(res.body).success).toBe(true);
       expect(mockStateStore.set).toHaveBeenCalledWith("rule-1", "counter", 10);
     });
 
@@ -1113,7 +933,7 @@ describe("automation.routes", () => {
       expect(mockStateStore.getAll("rule-1")).toEqual({});
       expect(mockStateStore.getAll("rule-2")).toEqual({ counter: 42 });
       expect(mockEngine.fire).not.toHaveBeenCalled();
-      expect(mockCommandService.execute).not.toHaveBeenCalled();
+      expect(services.commands.execute).not.toHaveBeenCalled();
     });
   });
 
@@ -1123,11 +943,11 @@ describe("automation.routes", () => {
     it("should return 404 when rule does not exist", async () => {
       const res = await request(app, "GET", "/api/automations/nonexistent/ui-module");
       expect(res.status).toBe(404);
-      expect((res.body as any).error).toBe("Automation rule not found");
+      expect(objectBody(res.body).error).toBe("Automation rule not found");
     });
 
     it("should return 404 when rule has no compiled UI", async () => {
-      mockDb._rows.push({
+      rules.rows.push({
         id: "no-ui-rule",
         name: "No UI",
         trigger_topic: "sensors/temp",
@@ -1151,11 +971,11 @@ describe("automation.routes", () => {
 
       const res = await request(app, "GET", "/api/automations/no-ui-rule/ui-module");
       expect(res.status).toBe(404);
-      expect((res.body as any).error).toBe("No compiled UI module");
+      expect(objectBody(res.body).error).toBe("No compiled UI module");
     });
 
     it("should return compiled UI as JavaScript when available", async () => {
-      mockDb._rows.push({
+      rules.rows.push({
         id: "ui-rule",
         name: "UI Rule",
         trigger_topic: "sensors/temp",
@@ -1185,16 +1005,12 @@ describe("automation.routes", () => {
   });
 });
 
-type DatabaseType = Database.Database;
-
 // ─── loadUiRules tests ─────────────────────────────────────────────────────
 
 describe("loadUiRules", () => {
   it("loads enabled rules from database and registers them in engine", () => {
-    const mockEngine = createMockEngine();
-    const mockDeviceRegistry = createMockRegistry();
-    const mockCommandService = createMockCommandService();
-    const mockConditionRegistry = createMockConditionRegistry();
+    const services = createAutomationRouteServices();
+    const rules = createRuleRows();
 
     const rows = [
       {
@@ -1240,43 +1056,17 @@ describe("loadUiRules", () => {
       },
     ];
 
-    // Startup lists the automations, then reads each row by id.
-    const mockDb = {
-      prepare: vi.fn(() => ({
-        all: vi.fn(() => rows),
-        get: vi.fn((id: string) => rows.find((r) => r.id === id)),
-      })),
-    };
-
+    rules.rows.push(...rows);
     loadUiRules(
-      mockEngine as unknown as AutomationEngine,
-      mockDb as unknown as DatabaseType,
-      mockDeviceRegistry as unknown as DeviceRegistry,
-      mockCommandService as unknown as CommandService,
-      mockConditionRegistry as unknown as ConditionRegistry,
+      services.engine, rules.db, services.registry, services.commands, new ConditionRegistry(),
     );
-
-    expect(mockEngine.register).toHaveBeenCalledTimes(2);
+    expect(services.engine.register).toHaveBeenCalledTimes(2);
   });
 
   it("does nothing when no enabled rules exist", () => {
-    const mockEngine = createMockEngine();
-    const mockDeviceRegistry = createMockRegistry();
-    const mockCommandService = createMockCommandService();
-
-    const mockDb = {
-      prepare: vi.fn(() => ({
-        all: vi.fn(() => []),
-      })),
-    };
-
-    loadUiRules(
-      mockEngine as unknown as AutomationEngine,
-      mockDb as unknown as DatabaseType,
-      mockDeviceRegistry as unknown as DeviceRegistry,
-      mockCommandService as unknown as CommandService,
-    );
-
-    expect(mockEngine.register).not.toHaveBeenCalled();
+    const services = createAutomationRouteServices();
+    const rules = createRuleRows();
+    loadUiRules(services.engine, rules.db, services.registry, services.commands);
+    expect(services.engine.register).not.toHaveBeenCalled();
   });
 });

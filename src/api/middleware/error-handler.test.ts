@@ -2,6 +2,7 @@
 
 import { describe, it, expect, vi } from "vitest";
 import express from "express";
+import { objectBody, request as routeRequest } from "../../__test-helpers__/route-request.js";
 import { ZodError, z } from "zod";
 import { BrokerNotConfirmedError, ConflictError as ServiceConflict } from "../../core/errors.js";
 import {
@@ -20,23 +21,9 @@ vi.mock("../../logger.js", () => ({
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-async function request(
-  app: express.Express,
-  path: string,
-): Promise<{ status: number; body: any }> {
-  return new Promise((resolve, reject) => {
-    const server = app.listen(0, () => {
-      const addr = server.address();
-      if (!addr || typeof addr === "string") { server.close(); reject(new Error("No address")); return; }
-      fetch(`http://127.0.0.1:${addr.port}${path}`)
-        .then(async (res) => {
-          const json = await res.json().catch(() => ({}));
-          server.close();
-          resolve({ status: res.status, body: json });
-        })
-        .catch((err) => { server.close(); reject(err); });
-    });
-  });
+async function request(app: express.Express, path: string) {
+  const { status, body } = await routeRequest(app, "GET", path);
+  return { status, body: objectBody(body) };
 }
 
 function createApp(errorToThrow: Error): express.Express {

@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { expect, onTestFinished, vi } from "vitest";
 import { config } from "../config.js";
 import { DeviceRegistry } from "../core/device-registry.js";
-import { closeDatabase } from "../db/database.js";
+import { generateAccessToken } from "../auth/token-service.js";
+import { closeDatabase, getDatabase } from "../db/database.js";
 import { metricsService } from "../metrics/metrics-service.js";
 import { MqttService } from "../mqtt/mqtt-service.js";
 
@@ -66,4 +67,14 @@ export function isolateServer() {
   }
 
   return { dbPath, signals, exit, listen, connect, dispose, disconnect, start };
+}
+
+/** Call the real subscription router with a normal administrator on the disposable installation. */
+export function requestEventProducers(port: number) {
+  getDatabase().prepare("INSERT INTO users (id, username, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?)")
+    .run("startup-admin", "admin", "unused", "admin", 1);
+  const token = generateAccessToken({ userId: "startup-admin", username: "admin", role: "admin", groupId: null });
+  return fetch(`http://127.0.0.1:${port}/api/event-producers?event=reading&version=1`, {
+    headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000),
+  });
 }

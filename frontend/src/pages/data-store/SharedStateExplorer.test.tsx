@@ -2,13 +2,13 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
+import type { useDataStoreStore } from "../../store/data-store-store";
 
-const { mockState } = vi.hoisted(() => ({
-  mockState: {} as any,
-}));
+type DataStore = ReturnType<typeof useDataStoreStore.getState>;
+const mockState = vi.hoisted<Partial<DataStore>>(() => ({}));
 
 vi.mock("../../store/data-store-store", () => ({
-  useDataStoreStore: (selector: (s: any) => unknown) => selector(mockState),
+  useDataStoreStore: (selector: (s: typeof mockState) => unknown) => selector(mockState),
 }));
 
 import { SharedStateExplorer } from "./SharedStateExplorer";
@@ -21,7 +21,7 @@ function resetState() {
     sharedStateEntries: [],
     selectedSharedStateBucket: null,
     selectSharedStateBucket: vi.fn(),
-  });
+  } satisfies Partial<DataStore>);
 }
 
 describe("SharedStateExplorer", () => {

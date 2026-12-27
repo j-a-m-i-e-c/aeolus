@@ -3,9 +3,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import type { PaneConfig } from "../../types/dashboard";
+import type { MetricsState, MetricsSummary } from "../../store/metrics-store";
 
 const { metricsState, startPolling, stopPolling } = vi.hoisted(() => ({
-  metricsState: {} as any,
+  metricsState: {} as Partial<MetricsState>,
   startPolling: vi.fn(),
   stopPolling: vi.fn(),
 }));
@@ -17,7 +18,7 @@ vi.mock("../../store/metrics-store", () => ({
 
 import { MetricsPane } from "./MetricsPane";
 
-function makeSummary(overrides: Record<string, any> = {}) {
+function makeSummary(overrides: Partial<MetricsSummary> = {}): MetricsSummary {
   return {
     mqtt: { messagesReceivedRate: 12.3, messagesPublishedRate: 4.5, connected: true },
     devices: { registeredCount: 7 },
@@ -40,7 +41,7 @@ describe("MetricsPane", () => {
       error: null,
       startPolling,
       stopPolling,
-    });
+    } satisfies Partial<MetricsState>);
     startPolling.mockClear();
     stopPolling.mockClear();
   });
