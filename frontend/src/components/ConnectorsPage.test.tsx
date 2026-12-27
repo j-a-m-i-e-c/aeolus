@@ -9,7 +9,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 
-const demoState = vi.hoisted(() => ({ readOnly: false }));
+const demoState = vi.hoisted(() => ({ readOnly: false, role: "user" }));
+vi.mock("../store/auth-store", () => ({
+  useAuthStore: (select: (state: { user: { role: string } }) => unknown) => select({ user: { role: demoState.role } }),
+}));
 vi.mock("../hooks/useReadOnlyDemo", () => ({
   useReadOnlyDemo: () => demoState.readOnly,
 }));
@@ -77,6 +80,7 @@ const STEP_DESC = "**Prerequisites:**\n\n• Have your account ready\n• Be on 
 beforeEach(() => {
   vi.clearAllMocks();
   demoState.readOnly = false;
+  demoState.role = "user";
   api.fetchAvailableConnectors.mockResolvedValue(AVAILABLE);
   api.fetchEnabledConnectors.mockResolvedValue(ENABLED);
   api.enableConnector.mockResolvedValue({ success: true, id: "new-1" });
@@ -97,6 +101,22 @@ describe("ConnectorsPage — main", () => {
     // Active connectors section + a disconnected one showing its error.
     expect(screen.getByText("Kasa")).toBeInTheDocument();
     expect(screen.getByText("boom")).toBeInTheDocument();
+  });
+
+  it("offers Hue search to admins before the first light and drops it on access change", async () => {
+    api.fetchEnabledConnectors.mockResolvedValue([{
+      ...ENABLED[0], id: "bridge", connectorType: "hue", displayName: "Hue bridge", deviceCount: 0,
+      health: { status: "connected", lastSeen: 0, updatesAvailable: true, updateType: "bridge" },
+    }]);
+    demoState.role = "admin";
+    const view = render(<ConnectorsPage />);
+    expect(await screen.findByRole("button", { name: "Search for new lights" })).toBeEnabled();
+    expect(screen.getByText(/Bridge firmware update available/)).toBeInTheDocument();
+    expect(api.fetchEnabledConnectors).toHaveBeenCalledTimes(1);
+    demoState.role = "user";
+    view.rerender(<ConnectorsPage />);
+    expect(screen.queryByRole("region", { name: "Hue bridge lights" })).toBeNull();
+    expect(screen.getByText("Hue bridge")).toBeInTheDocument();
   });
 
   it("labels the hosted public demo as read-only", async () => {

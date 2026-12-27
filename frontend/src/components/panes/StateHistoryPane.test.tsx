@@ -51,6 +51,10 @@ function renderPane(config: PaneConfig = {}) {
   render(<StateHistoryPane config={config} />);
 }
 
+function renderManagement() {
+  render(<StateHistoryPane config={{}} manageHistory />);
+}
+
 const NOW = Date.UTC(2026, 11, 22, 13);
 function windowFor(minutes: number) {
   return { from: NOW - minutes * 60_000, to: NOW, rangeLimit: 500 };
@@ -270,7 +274,7 @@ describe("StateHistoryPane", () => {
     const pending = heldRequest();
     mockFetchHistory.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
     mockClearDevice.mockReturnValueOnce(pending.promise);
-    renderPane({ deviceId: "d1" });
+    renderManagement();
     fireEvent.click(await screen.findByTitle("Clear history for Thermostat"));
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "d2" } });
     await screen.findByText("points:2");
@@ -287,7 +291,7 @@ describe("StateHistoryPane", () => {
     const pending = heldRequest();
     mockFetchHistory.mockResolvedValueOnce(first).mockResolvedValueOnce([...first, ...first]);
     mockClearDevice.mockReturnValueOnce(pending.promise);
-    renderPane({ deviceId: "d1" });
+    renderManagement();
     fireEvent.click(await screen.findByTitle("Clear history for Thermostat"));
     fireEvent.click(screen.getByText("15m"));
     await screen.findByText("points:2");
@@ -299,10 +303,10 @@ describe("StateHistoryPane", () => {
     deviceState.devices = { d1: device() };
     const pending = heldRequest();
     mockFetchHistory.mockResolvedValueOnce(first).mockReturnValueOnce(pending.promise);
-    renderPane({ deviceId: "d1" });
+    renderManagement();
     await screen.findByText("points:1");
     fireEvent.click(screen.getByTitle("Refresh"));
-    fireEvent.click(scope === "device" ? screen.getByTitle("Clear history for Thermostat") : screen.getByText("Clear All"));
+    fireEvent.click(scope === "device" ? screen.getByTitle("Clear history for Thermostat") : screen.getByRole("button", { name: "Clear history for all devices" }));
     await screen.findByText("points:0");
     await act(async () => pending.resolve(first));
     expect(screen.getByText("points:0")).toBeInTheDocument();
@@ -316,23 +320,54 @@ describe("StateHistoryPane", () => {
     expect(await screen.findByText("fetch failed")).toBeInTheDocument();
   });
 
+  it("never exposes installation controls through a saved pane configuration", async () => {
+    deviceState.devices = { d1: device() };
+    mockFetchHistory.mockResolvedValue(first);
+    renderPane({ deviceId: "d1", manageHistory: true });
+    await screen.findByText("points:1");
+    expect(screen.getByTitle("Refresh")).toBeEnabled();
+    expect(screen.queryByTitle(/Clear history/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Clear/i })).toBeNull();
+  });
+
+  it("keeps the snapshots if the admin cancels either site-wide clear", async () => {
+    window.confirm = vi.fn(() => false);
+    deviceState.devices = { d1: device() };
+    mockFetchHistory.mockResolvedValue(first);
+    renderManagement();
+    fireEvent.click(await screen.findByTitle("Clear history for Thermostat"));
+    fireEvent.click(screen.getByRole("button", { name: "Clear history for all devices" }));
+    expect(window.confirm).toHaveBeenCalledTimes(2);
+    expect(mockClearDevice).not.toHaveBeenCalled();
+    expect(mockClearAll).not.toHaveBeenCalled();
+    expect(screen.getByText("points:1")).toBeVisible();
+  });
+
   it("clears the selected device's history after confirmation", async () => {
     deviceState.devices = { d1: device({ id: "d1", name: "Thermostat" }) };
     mockFetchHistory.mockResolvedValue([
       { deviceId: "d1", state: { temp: 20 }, timestamp: NOW },
     ]);
-    renderPane({ deviceId: "d1" } as PaneConfig);
+    renderManagement();
     const clearBtn = await screen.findByTitle(/Clear history for/i);
     fireEvent.click(clearBtn);
-    expect(window.confirm).toHaveBeenCalled();
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringMatching(/Thermostat \(d1\).*all tabs.*cannot be undone/i));
     await waitFor(() => expect(mockClearDevice).toHaveBeenCalledWith("d1"));
+  });
+
+  it("shows a failed site-wide clear even with no registered devices and never retries it", async () => {
+    mockClearAll.mockRejectedValueOnce(new Error("network disconnected"));
+    renderManagement();
+    fireEvent.click(screen.getByRole("button", { name: "Clear history for all devices" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/could not confirm.*network disconnected/i);
+    expect(mockClearAll).toHaveBeenCalledTimes(1);
   });
 
   it("clears all history after confirmation", async () => {
     deviceState.devices = { d1: device({ id: "d1" }) };
-    renderPane({ deviceId: "d1" } as PaneConfig);
-    fireEvent.click(screen.getByText("Clear All"));
-    expect(window.confirm).toHaveBeenCalled();
+    renderManagement();
+    fireEvent.click(screen.getByRole("button", { name: "Clear history for all devices" }));
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringMatching(/all devices.*all tabs.*cannot be undone/i));
     await waitFor(() => expect(mockClearAll).toHaveBeenCalled());
   });
 });

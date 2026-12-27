@@ -24,7 +24,8 @@ test("keyboard inspection announces device readings and skips empty snapshots", 
   await page.goto("/tab/e2e-history");
   const chart = page.getByRole("slider", { name: "Device history readings" });
   await expect(chart).toBeVisible();
-  const prior = page.getByRole("button", { name: "Clear All", exact: true });
+  await expect(page.getByRole("button", { name: /^Clear/i })).toHaveCount(0);
+  const prior = page.getByRole("button", { name: "Refresh", exact: true });
   // Start observing the accessibility tree before focus changes.
   const session = await page.context().newCDPSession(page);
   await session.send("Accessibility.enable");

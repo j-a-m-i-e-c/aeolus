@@ -11,9 +11,12 @@ import {
   type PrivateTopic,
 } from "../lib/api-client";
 import { useManualPublish } from "../hooks/useManualPublish";
-import { matchesAnyFilter, isValidTopicFilter } from "../lib/topic-filter";
+import { useReadOnlyDemo } from "../hooks/useReadOnlyDemo";
+import { matchesAnyFilter, matchesTopicFilter, isValidTopicFilter } from "../lib/topic-filter";
 
-export function MqttInspector() {
+export function MqttInspector({ embedded = false, topicPattern }: { embedded?: boolean; topicPattern?: string }) {
+  const readOnlyDemo = useReadOnlyDemo();
+  const canManage = !embedded && !readOnlyDemo;
   const messages = useDeviceStore((s) => s.mqttMessages);
   const clearMessages = useDeviceStore((s) => s.clearMqttMessages);
   const isAdmin = useAuthStore((s) => s.user?.role === "admin");
@@ -40,17 +43,18 @@ export function MqttInspector() {
 
   useEffect(() => {
     // Every authenticated user can view and add filters, so load for all.
-    void loadPrivateTopics();
-  }, [loadPrivateTopics]);
+    if (canManage) void loadPrivateTopics();
+  }, [canManage, loadPrivateTopics]);
 
   const patterns = privateTopics.map((t) => t.pattern);
   const trimmedPattern = newPattern.trim();
   const patternInvalid = trimmedPattern !== "" && !isValidTopicFilter(trimmedPattern);
   const canSubmitPattern = trimmedPattern !== "" && !patternInvalid && !privacyBusy;
 
+  const visible = topicPattern ? messages.filter(m => matchesTopicFilter(topicPattern, m.topic)) : messages;
   const filtered = filter
-    ? messages.filter((m) => m.topic.toLowerCase().includes(filter.toLowerCase()))
-    : messages;
+    ? visible.filter((m) => m.topic.toLowerCase().includes(filter.toLowerCase()))
+    : visible;
 
   const handlePublish = () => {
     void publish(pubTopic.trim(), pubPayload, () => setPubPayload(""));
@@ -91,16 +95,16 @@ export function MqttInspector() {
   return (
     <div className="bg-surface border border-[#2A3441] rounded-xl overflow-hidden">
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-[#2A3441]">
+      <div className="flex flex-wrap gap-2 items-center justify-between px-4 py-3 border-b border-[#2A3441]">
         <button
           onClick={() => setExpanded(!expanded)}
           className="flex items-center gap-2 text-sm font-semibold text-[#9AA6B2] uppercase tracking-wider hover:text-[#E6EDF3] transition-colors"
         >
           <Radio size={14} className="text-primary" />
           MQTT Inspector
-          {messages.length > 0 && (
+          {visible.length > 0 && (
             <span className="text-[10px] bg-primary/20 text-primary px-1.5 py-0.5 rounded-full font-mono">
-              {messages.length}
+              {visible.length}
             </span>
           )}
           {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
@@ -115,7 +119,7 @@ export function MqttInspector() {
               className="text-xs bg-background border border-[#2A3441] rounded px-2 py-1 text-[#E6EDF3] placeholder-[#6B7785] w-40 focus:outline-none focus:border-primary"
             />
           )}
-          {expanded && (
+          {canManage && expanded && (
             <button
               onClick={() => setShowPrivacy((v) => !v)}
               className={`transition-colors ${
@@ -129,18 +133,18 @@ export function MqttInspector() {
               )}
             </button>
           )}
-          <button
+          {!embedded && <button
             onClick={clearMessages}
             className="text-[#6B7785] hover:text-[#EF4444] transition-colors"
             title="Clear messages"
           >
             <Trash2 size={14} />
-          </button>
+          </button>}
         </div>
       </div>
 
       {/* Private topics management (any user can add/view; only admins remove) */}
-      {expanded && showPrivacy && (
+      {canManage && expanded && showPrivacy && (
         <div className="px-4 py-3 border-b border-[#2A3441] bg-background/40">
           <div className="flex items-center gap-2 mb-2">
             <Lock size={12} className="text-primary" />
@@ -220,15 +224,15 @@ export function MqttInspector() {
       )}
 
       {/* Publish form */}
-      {expanded && (
-        <div className="px-4 py-2 border-b border-[#2A3441] flex items-center gap-2">
+      {canManage && expanded && (
+        <div className="px-4 py-2 border-b border-[#2A3441] flex flex-wrap items-center gap-2">
           <input
             type="text"
             placeholder="Topic (e.g. sensor/kitchen/temp)"
             value={pubTopic}
             aria-label="MQTT topic"
             onChange={(e) => { edited(); setPubTopic(e.target.value); }}
-            className="flex-1 text-xs bg-background border border-[#2A3441] rounded px-2 py-1.5 text-[#E6EDF3] placeholder-[#6B7785] font-mono focus:outline-none focus:border-primary"
+            className="min-w-32 flex-1 text-xs bg-background border border-[#2A3441] rounded px-2 py-1.5 text-[#E6EDF3] placeholder-[#6B7785] font-mono focus:outline-none focus:border-primary"
           />
           <input
             type="text"
@@ -286,7 +290,7 @@ export function MqttInspector() {
                     <span className="text-accent font-mono truncate flex-1" title={msg.payload}>
                       {msg.payload}
                     </span>
-                    {isPrivate ? (
+                    {canManage && (isPrivate ? (
                       <span
                         className="shrink-0 text-primary flex items-center gap-1"
                         title={isAdmin ? "Hidden from non-admins" : "Private topic"}
@@ -302,7 +306,7 @@ export function MqttInspector() {
                       >
                         <ShieldOff size={11} />
                       </button>
-                    )}
+                    ))}
                   </div>
                 );
               })}

@@ -1,13 +1,11 @@
-// frontend/src/pages/data-store/DataExplorer.test.tsx — the Data page's three concepts
+// frontend/src/pages/data-store/DataExplorer.test.tsx — the Data page
 //
-// The tabs are the product model: Collections (optional history), Shared Automation
-// State (always available) and Storage Settings (history configuration). Several
-// tests below exist to stop shared state being re-absorbed into the Data Store
-// (ADR-0016).
+// Shared Automation State (ADR-0016) and device history stay independent
+// of historical Collections.
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { useAuthStore } from "../../store/auth-store";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { act, render, screen, fireEvent } from "@testing-library/react";
 
 const demoState = vi.hoisted(() => ({ readOnly: false }));
 vi.mock("../../hooks/useReadOnlyDemo", () => ({
@@ -109,13 +107,37 @@ describe("DataExplorer", () => {
     expect(screen.queryByTestId("shared-state-explorer")).not.toBeInTheDocument();
   });
 
-  it("offers Collections, Shared Automation State and Storage Settings in that order", () => {
+  it("offers Collections, Shared Automation State and Storage Settings in that order to ordinary users", () => {
     const TABS = ["Collections", "Shared Automation State", "Storage Settings"];
     render(<DataExplorer />);
     const labels = Array.from(document.querySelectorAll("button"))
       .map((b) => b.textContent?.trim())
       .filter((t): t is string => TABS.includes(t ?? ""));
     expect(labels).toEqual(TABS);
+    expect(screen.queryByRole("button", { name: "Device History" })).toBeNull();
+  });
+
+  it.each([true, false])("lets admins manage device history with Collections enabled=%s", async enabled => {
+    useAuthStore.setState({ user: { role: "admin", id: "a", username: "admin", groupId: null } });
+    mockStoreState = { ...mockStoreState, enabled };
+    render(<DataExplorer />);
+    fireEvent.click(screen.getByRole("button", { name: "Device History" }));
+    expect(await screen.findByRole("button", { name: "Clear history for all devices" })).toBeEnabled();
+    expect(screen.getByRole("combobox", { name: "History device" })).toBeVisible();
+    expect(screen.queryByTestId("setup-wizard")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Storage Settings" }));
+    expect(screen.queryByRole("button", { name: "Clear history for all devices" })).toBeNull();
+  });
+
+  it("returns to Collections immediately if the user loses admin access", async () => {
+    useAuthStore.setState({ user: { role: "admin", id: "a", username: "admin", groupId: null } });
+    render(<DataExplorer />);
+    fireEvent.click(screen.getByRole("button", { name: "Device History" }));
+    await screen.findByRole("button", { name: "Clear history for all devices" });
+    act(() => { useAuthStore.setState({ user: { role: "user", id: "a", username: "admin", groupId: null } }); });
+    expect(screen.getByTestId("collections-tab")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Device History" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Clear history/ })).toBeNull();
   });
 
   it("names the shared store as automation state, not bare 'Shared State'", () => {
@@ -156,7 +178,9 @@ describe("DataExplorer", () => {
 
   it("keeps manual scans out of the read-only demo", () => {
     demoState.readOnly = true;
+    useAuthStore.setState({ user: { role: "admin", id: "a", username: "admin", groupId: null } });
     render(<DataExplorer />);
+    expect(screen.queryByRole("button", { name: "Device History" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Storage Settings" }));
     expect(screen.queryByRole("button", { name: "Measure stored JSON" })).toBeNull();
   });
@@ -195,9 +219,9 @@ describe("DataExplorer", () => {
       expect(dot).toBeInTheDocument();
     });
 
-    it("says it is not recording history instead of showing a misleading zero bar", () => {
+    it("says it is not recording Collections instead of showing a misleading zero bar", () => {
       render(<DataExplorer />);
-      expect(screen.getByText("Not recording history")).toBeInTheDocument();
+      expect(screen.getByText("Not recording Collections")).toBeInTheDocument();
     });
 
     it("lets the Collections tab send the operator to Storage Settings to configure it", () => {

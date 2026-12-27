@@ -7,6 +7,6 @@ interface Props {
   config: PaneConfig;
 }
 
-export function SystemStatsPane({ config: _config }: Props) {
-  return <SystemPage />;
+export function SystemStatsPane({ config }: Props) {
+  return <SystemPage embedded showSections={Array.isArray(config.showSections) ? config.showSections : undefined} />;
 }

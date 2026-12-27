@@ -12,6 +12,7 @@ Aeolus follows semantic versioning for published releases. Until the first stabl
 
 ### Dashboard
 
+* Find site-wide actions under **Data → Device History**, **Connectors → Manage bridge lights** and **System → MQTT tools**. Device search can open the MQTT form and leaves it blank. The MQTT Inspector and System Stats panes now respect their saved display filters.
 * Opening and closing **Pane settings** now preserves automation links and trigger targets. Saving an editable field keeps unrelated settings. Previously lost links need to be restored separately.
 
 ### Device readings

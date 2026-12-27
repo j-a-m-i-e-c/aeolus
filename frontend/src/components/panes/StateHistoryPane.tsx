@@ -26,9 +26,11 @@ function SnapshotTime({ at }: { at: number }) {
 interface Props {
   config: PaneConfig;
   paneId?: string;
+  /** Only the pinned Data page opts in. Never read this from saved pane config. */
+  manageHistory?: boolean;
 }
 
-export function StateHistoryPane({ config }: Props) {
+export function StateHistoryPane({ config, manageHistory = false }: Props) {
   const paneConfig = config as PaneConfig & StateHistoryPaneConfig;
   const devices = useDeviceStore((s) => s.devices);
   const deviceList = useMemo(() => Object.values(devices), [devices]);
@@ -50,6 +52,7 @@ export function StateHistoryPane({ config }: Props) {
   const activeRead = useRef<AbortController | null>(null);
   const selection = useRef<{ deviceId: string } | null>(null);
   const [clearing, setClearing] = useState(false);
+  const [clearError, setClearError] = useState<string | null>(null);
 
   useLayoutEffect(() => {
     setRequestedDeviceId(paneConfig.deviceId ?? "");
@@ -95,6 +98,7 @@ export function StateHistoryPane({ config }: Props) {
   // Clear the previous selection before the browser paints its new label.
   useLayoutEffect(() => {
     selection.current = { deviceId: selectedDeviceId };
+    setClearError(null);
     setSnapshot(null);
     setError(null);
     void loadHistory();
@@ -109,15 +113,14 @@ export function StateHistoryPane({ config }: Props) {
   const selectedDevice = selectedDeviceId ? devices[selectedDeviceId] : null;
 
   const handleClear = async (scope: "device" | "all") => {
-    if (clearing || (scope === "device" && !selectedDeviceId)) return;
+    if (!manageHistory || clearing || (scope === "device" && !selectedDeviceId)) return;
     const name = selectedDevice?.name ?? selectedDeviceId;
-    const message = scope === "all"
-      ? "Clear history for ALL devices? This cannot be undone."
-      : `Clear all history for ${name}?`;
-    if (!confirm(message)) return;
+    const target = scope === "all" ? "ALL devices" : `${name} (${selectedDeviceId})`;
+    if (!confirm(`Clear the entire history for ${target} across all tabs? This cannot be undone.`)) return;
     // Deletes affect every range for their target. Navigation must neither
     // cancel a confirmed delete nor clear an unrelated device's chart.
     const origin = selection.current;
+    setClearError(null);
     setClearing(true);
     try {
       if (scope === "all") await clearAllDeviceHistory();
@@ -128,7 +131,10 @@ export function StateHistoryPane({ config }: Props) {
       setError(null);
       setSnapshot(null);
     } catch (err) {
-      if (selection.current === origin) setError((err as Error).message);
+      if (selection.current === origin) {
+        const detail = err instanceof Error ? err.message : "Check your connection.";
+        setClearError(`Could not confirm history deletion. ${detail} Check the history before trying again.`);
+      }
     } finally {
       setClearing(false);
     }
@@ -143,13 +149,13 @@ export function StateHistoryPane({ config }: Props) {
           aria-label="History device"
           value={selectedDeviceId}
           onChange={(e) => setRequestedDeviceId(e.target.value)}
-          className="bg-[#1A2330] text-[#E6EDF3] text-sm border border-[#2A3441] rounded-lg px-3 py-1.5 outline-none focus:border-[#3BA4FF] transition-colors duration-200"
+          className="max-w-full bg-[#1A2330] text-[#E6EDF3] text-sm border border-[#2A3441] rounded-lg px-3 py-1.5 outline-none focus:border-[#3BA4FF] transition-colors duration-200"
           style={{ fontFamily: "Inter, sans-serif" }}
         >
           <option value="">Select device…</option>
           {deviceList.map((d) => (
             <option key={d.id} value={d.id}>
-              {d.name}
+              {manageHistory ? `${d.name} (${d.id})` : d.name}
             </option>
           ))}
         </select>
@@ -183,30 +189,7 @@ export function StateHistoryPane({ config }: Props) {
           <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
         </button>
 
-        {/* Clear device history */}
-        {selectedDeviceId && history.length > 0 && (
-          <button
-            onClick={() => { void handleClear("device"); }}
-            disabled={clearing}
-            className="p-1.5 rounded-lg border border-[#2A3441] text-[#9AA6B2] hover:text-[#EF4444] hover:border-[#EF4444] transition-all duration-200"
-            title={`Clear history for ${selectedDevice?.name ?? selectedDeviceId}`}
-          >
-            <Trash2 size={14} />
-          </button>
-        )}
-
-        {/* Spacer pushes clear-all to the right */}
         <div className="flex-1" />
-
-        {/* Clear all history */}
-        <button
-          onClick={() => { void handleClear("all"); }}
-          disabled={clearing}
-          className="text-[10px] px-2 py-1 rounded-lg border border-[#2A3441] text-[#6B7785] hover:text-[#EF4444] hover:border-[#EF4444] transition-all duration-200"
-          style={{ fontFamily: "Inter, sans-serif" }}
-        >
-          Clear All
-        </button>
 
         {/* Device type badge */}
         {selectedDevice && (
@@ -243,6 +226,36 @@ export function StateHistoryPane({ config }: Props) {
           <StateHistoryChart data={history} bounds={snapshot?.bounds} height={240} />
         )}
       </div>
+
+      {manageHistory && (
+        <section className="space-y-2 border-t border-[#30363D] pt-4">
+          <h3 className="font-semibold text-[#E6EDF3]">Clear device history</h3>
+          <p className="text-sm text-[#A7B6C5]">
+            This permanently removes device snapshots for every time range across all tabs.
+            Collections and automation records stay intact.
+          </p>
+          {clearError && <p role="alert" className="text-sm text-[#FCA5A5]">{clearError}</p>}
+          <div className="flex flex-wrap gap-3">
+            {selectedDevice && history.length > 0 && (
+              <button
+                onClick={() => { void handleClear("device"); }}
+                disabled={clearing}
+                title={`Clear history for ${selectedDevice.name}`}
+                className="flex items-center gap-2 rounded-lg border border-[#6B7785] px-3 py-2 text-sm text-[#E6EDF3] hover:border-[#EF4444] disabled:opacity-50"
+              >
+                <Trash2 size={14} /> Clear history for selected device
+              </button>
+            )}
+            <button
+              onClick={() => { void handleClear("all"); }}
+              disabled={clearing}
+              className="rounded-lg border border-[#EF4444] px-3 py-2 text-sm text-[#FCA5A5] hover:bg-[#EF4444]/10 disabled:opacity-50"
+            >
+              Clear history for all devices
+            </button>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

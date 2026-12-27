@@ -17,19 +17,24 @@ The System area shows:
 - MQTT traffic inspection;
 - version and update availability.
 
+Choose **System → MQTT tools** for the site feed, topic privacy and manual publishing. Typing a topic containing a slash in device search offers a shortcut to the same blank form. Opening it sends nothing. Existing broker permissions still apply. On a custom tab the MQTT Inspector pane is read-only. Its saved topic pattern filters the displayed messages only.
+
 ### Connectors
 
 The Connectors area lists available and configured connector instances. It provides setup flows, status, retry, configuration editing and integration-specific actions such as Hue light search. A stored secret is shown only as `********`; leaving it unchanged keeps it. Standing warnings (such as plain HTTP for Aeolus Remote) and the reason for a refused configuration are shown on the card. Aeolus Remote may have several instances, one per remote route.
 
+For Hue, admins can use **Manage bridge lights** on the active connector to search, rename and remove lights. These changes affect every tab. The Hue Lights pane keeps day-to-day controls. A saved Connectors pane points to the setup page.
+
 ### Data
 
-The Data area covers two separate things, in three tabs:
+The Data area includes:
 
 - **Collections** — optional historical records, with retention, limits and export. The
   landing tab, and the reason most operators open the page.
 - **Shared Automation State** — durable current values automations share with each other.
   Always browseable; needs no setup.
 - **Storage Settings** — configuration for historical accumulation.
+- **Device History** — admins can review and clear recorded device snapshots for one device or all devices, even with Collections off. Deletion affects all time ranges across tabs. Use a State History pane for everyday viewing.
 
 Disabling recording leaves existing Collections and Shared Automation State in
 place. Authorised clients can still read stored history. A Logic run started
@@ -147,7 +152,7 @@ Common pane types include:
 
 A named trigger can start automations on other tabs. Only an administrator can fire it, even when a user has interaction or write access to this tab. Other users see a disabled button with an explanation.
 
-Pinned platform pages are separate from user-created tabs.
+Pinned platform pages are separate from user-created tabs. A System Stats pane shows the selected diagnostics. Manage retention, releases and logs from System.
 
 ### Device reporting timeouts
 
