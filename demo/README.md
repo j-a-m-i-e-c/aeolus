@@ -14,7 +14,7 @@ simulated hardware:
 | | Command | What you get |
 |---|---|---|
 | **Real Aeolus** | `make up` | The product. No simulator, no showcase content, no restrictions. |
-| **Aeolus + Showcase** | `make showcase` | The *same unrestricted* app plus simulated hardware and seeded showcase content. |
+| **Aeolus + Showcase** | `make showcase` | The same app plus simulated hardware. Run the seed step separately to add showcase projects. |
 
 The hosted public demo is not a third mode — it is Aeolus + Showcase plus visitor
 restrictions plus host hardening. See the hosted runbook below.
@@ -24,18 +24,14 @@ restrictions plus host hardening. See the hosted runbook below.
 The full application with simulated hardware. Normal login, normal admin, normal
 authoring — this is what you want on a Pi while developing or reviewing the showcase.
 
-> **Use a separate machine or a fresh install, not your real one.** There is no
-> command that removes the showcase again, and the simulator publishes retained fake
-> devices into the broker. The seeder refuses an install that has never been seeded
-> and already has automations or custom tabs of its own; `FORCE=1` overrides that,
-> after a backup. `make deploy` stops a leftover simulator (`--remove-orphans`).
+**Use a disposable host with its own broker and storage.** Starting the simulator publishes retained device readings before seeding. The first-seed check looks for existing tabs and automations. It cannot prove the host is empty. Seeding also sets global history limits, and later writes can evict unrelated records. Keep real devices and data off this installation. There is no automatic uninstall.
 
 Compose definition: [`compose/local-showcase.yml`](compose/local-showcase.yml), an
 **overlay** on the normal root [`../docker-compose.yml`](../docker-compose.yml):
 
 ```bash
 make showcase                        # build + start with simulated hardware
-make showcase-seed PASS=<password>   # PASS is required; no default exists
+make showcase-seed PASS=your-unique-password   # PASS is required; no default exists
 make showcase-reset                  # restart the simulator only; the database is untouched
 ```
 
@@ -46,10 +42,10 @@ Pane geometry is not written by hand. It lives in
 change it is to drag the panes where you want them and capture the result:
 
 ```bash
-make showcase                                 # arrange on a real, unrestricted install
-make showcase-seed PASS=<password>
+make showcase                                 # use the disposable local showcase
+make showcase-seed PASS=your-unique-password
 #   ... drag and resize the panes in the browser ...
-make showcase-capture-layout PASS=<password>  # writes the JSON
+make showcase-capture-layout PASS=your-unique-password  # writes the JSON
 git diff demo/seed/layouts/showcase-layout.json
 ```
 
@@ -84,7 +80,7 @@ Notes that are easy to discover the hard way:
     -f demo/compose/local-showcase.yml up -d --build
   ```
 - **A full wipe drops the retained device state.** `docker compose down -v` removes the broker volume, so the simulator's retained device publishes go with it. `make showcase-seed` restarts the simulator first so the backend sees the simulated actuators before the command-profile step runs.
-- **Reseeding is safe.** The seeder reclaims its own fixture set and leaves automations, tabs, collections, buckets and data you created alone. You should not need `down -v` to seed again. See [Showcase ownership](#showcase-ownership) below.
+- **Reseeding replaces fixtures.** Keep anything you need outside this disposable installation. See [Showcase ownership](#showcase-ownership) below.
 
 ### 2. Public-demo restrictions (local)
 
@@ -94,7 +90,7 @@ visitor session, the demo banner, hidden admin/authoring surfaces and the fail-c
 
 ```bash
 make public-demo-local                        # showcase + visitor restrictions
-make public-demo-local-seed PASS=<password>   # also provisions the demo user/group
+make public-demo-local-seed PASS=your-unique-password   # also provisions the demo user/group
 ```
 
 Compose definition: [`compose/public-demo-local.yml`](compose/public-demo-local.yml).
@@ -165,11 +161,11 @@ public-demo banners or notices.
 
 ### Showcase ownership
 
-Seeding is a reconcile, not a wipe. Rerun `make showcase-seed` as often as you like — you should never need `docker compose down -v` to seed again.
+Rerunning `make showcase-seed` replaces showcase content in place. It also enables history and sets the installation's storage budget to 200 MB. If the new budget is smaller, a subsequent write can evict older records in other collections. The ownership checks below only describe which resources the seeder targets directly.
 
-The seeder owns exactly what it declares and nothing else:
+The seeder identifies existing fixtures as follows.
 
-| Resource | How a rerun reclaims it | Yours survives because |
+| Resource | How a rerun reclaims it | Scope of direct replacement |
 |---|---|---|
 | Collections, showcase-owned Shared State buckets | Each declared name resets only its own namespace | Resources outside those declared namespaces are never selected for removal |
 | Automations | By id, recorded in a ledger when created | An id the ledger does not name is not touched |
@@ -266,7 +262,7 @@ The showcase has an additional authoring rule: `logic/index.ts` and `ui/index.ts
 
 ## Hosted operations
 
-The main entry points are:
+These are separate operations. Check the [release procedure](infrastructure/terraform/README.md#4-first-deployment-from-the-operator-pc) before choosing one. Never run the entire list as a sequence.
 
 ```bash
 # operator PC

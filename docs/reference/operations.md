@@ -8,7 +8,10 @@
 | Backend | `3001` | API, WebSocket, automations, connectors and storage |
 | Frontend | `3000` | nginx serving the React application |
 
-The backend uses host networking in Docker so it can reach LAN products and perform UDP discovery for Kasa devices.
+The standard Compose backend uses host networking for LAN access and Kasa discovery.
+Before first start, restrict access to the setup network. The first successful
+[setup](../how-to/first-run-setup.md) creates the administrator and the broker starts
+in Open mode. Choose a broker policy in **Security → MQTT** before connecting clients.
 
 ## Backend configuration
 
@@ -16,12 +19,21 @@ The backend uses host networking in Docker so it can reach LAN products and perf
 |---|---|---|
 | `MQTT_BROKER_URL` | `mqtt://localhost:1883` | Broker URL |
 | `MQTT_TOPICS` | `#` | Comma-separated subscription filters |
-| `PORT` | `3001` | Backend port |
-| `DB_PATH` | `./data/aeolus.db` | SQLite path |
+| `MQTT_DISCOVERY_IGNORED_TOPIC_SUFFIXES` | `set,command,cmd,heartbeat,availability` | Excluded final topic levels. Empty selects the default in Compose and disables this filter on direct startup. See [topic conventions](../MICROCONTROLLERS.md#topic-conventions). |
+| `MQTT_PUBLISH_USER_NAMESPACE` | `aeolus/pub/` | Raw HTTP publish prefix for non-admin users |
+| `MQTT_PUBLISH_MAX_BYTES` | `262144` | Maximum payload bytes for raw HTTP publishes |
+| `MQTT_PROVISIONING_VERIFY_BUDGET_MS` | `12000` | Time budget in ms for checking a managed broker change |
+| `MQTT_PROVISIONING_VERIFY_POLL_MS` | `500` | Delay in ms between verification attempts |
+| `MQTT_PROVISIONING_VERIFY_TIMEOUT_MS` | `3000` | Connection timeout in ms for each probe |
+| `PORT` | `3001` | Backend listener. Compose sets this from `API_PORT`. |
+| `FRONTEND_PORT` | `3000` | Same-host dashboard port, also published by Compose |
+| `DB_PATH` | `./data/aeolus.db` | SQLite path. Compose fixes it at `/app/data/aeolus.db`. |
 | `LOG_LEVEL` | `info` (`.env.example` and Compose) | pino level; source development may set `debug` |
 | `NODE_ENV` | `production` (`.env.example` and Compose) | Runtime environment; source development may set `development` |
 | `STATE_HISTORY_MAX` | `100` | History entries per device |
-| `HISTORY_RECORD_INTERVAL` | `5000` | Minimum stored-history interval |
+| `HISTORY_RECORD_INTERVAL` | `5000` | Minimum stored-history interval in ms |
+| `MAX_CONFIRM_TIMEOUT_MS` | `5000` | Minimum allowed value for `REST_ACTION_TIMEOUT_MS` at startup. Individual confirmation waits use their own `timeoutMs` or the 5 s default. |
+| `REST_ACTION_TIMEOUT_MS` | `7000` | Outer timeout in ms for the REST device action route. Check the device before retrying a timed-out command. |
 | `RATE_LIMIT_RPM` | `1000` | Global requests per minute per IP |
 | `CORS_ORIGINS` | empty | Extra exact dashboard origins, separated by commas. Compose passes `FRONTEND_PORT` for the same host automatically. See [browser sessions](../security/tokens-and-api.md#cors-and-rate-limits). |
 | `TRUST_PROXY_HOPS` | `0` | Trusted reverse-proxy hops; `1` behind exactly one local HTTPS proxy |
@@ -38,14 +50,23 @@ The backend uses host networking in Docker so it can reach LAN products and perf
 | `JWT_SECRET` | generated and stored | Optional explicit JWT signing key |
 | `METRICS_TOKEN` | unset | Bearer token for `/metrics`. Until it is set, `/metrics` answers `503` and serves nothing |
 | `AEOLUS_PROJECT_DIR` | process working directory | Mosquitto config root used to locate broker files in a custom runtime |
-| `MQTT_PASSWORD_FILE` | `<project>/mosquitto/password_file` | Live broker password-file path; the standard Compose stack sets this itself |
+| `MQTT_PASSWORD_FILE` | `<project>/mosquitto/password_file` | Compose supplies `/mosquitto/config/password_file` |
+| `MQTT_CONFIG_FILE` | `<project>/mosquitto/mosquitto.conf` | Compose supplies `/mosquitto/config/mosquitto.conf` |
+| `AEOLUS_PUBLIC_DEMO` | `false` | Visitor mode for disposable installations. The base Compose stack excludes it. |
+| `DEMO_SESSION_MINUTES` | `120` | Lifetime of a public-demo access token. No refresh cookie. |
+| `DEMO_RESET_TIME` | `03:30` | Demo setting only. The [systemd timer](../../demo/operations/systemd/aeolus-demo-reset.timer) controls the actual hosted reset. |
 | `AEOLUS_E2E` | unset | `true` only on the disposable E2E stack (`e2e/docker-compose.e2e.yml`). Adds `"e2e": true` to `/api/health` so the destructive Playwright suite will run; changes no behaviour. Never set it on a real installation |
 
-Docker Compose also accepts deployment variables such as `API_PORT`, `FRONTEND_PORT`, `MQTT_PORT`, `BUILD_COMMIT` and `BUILD_DATE`. The browser endpoints `VITE_API_URL` and `VITE_WS_URL` are Vite build-time variables, not backend runtime variables.
+Compose passes an explicit set of backend variables from [`.env`](../../.env.example).
+Use [the Compose file](../../docker-compose.yml) to check which values reach the
+container. [Source defaults](../../src/config.ts) also apply to direct startup.
+Only the dedicated demo overlays enable visitor mode. The local demo overlay
+fixes the session length and reset time. The hosted runtime accepts overrides.
 
-`docker-compose.yml` passes an explicit allowlist of backend settings from the project `.env` rather than forwarding the ambient environment. `AEOLUS_PUBLIC_DEMO` is deliberately excluded from that list — only the dedicated public-demo overlays under `demo/compose/` can enable public-demo mode. Reverse-proxy guidance for `TRUST_PROXY_HOPS` lives in [production deployment](../production-deployment.md#7-environment-variables).
-
-Use `.env.example` and `docker-compose.yml` as deployment starting points. `src/config.ts` defines backend runtime defaults, while `frontend/.env.example` documents build-time browser endpoints.
+If you change `MQTT_PORT`, update `MQTT_BROKER_URL` and device settings to match.
+Changing `API_PORT` does not change the browser URLs. For a different API port
+or HTTPS, supply `VITE_API_URL` and `VITE_WS_URL` as frontend build arguments
+and rebuild the frontend. See [production deployment](../production-deployment.md#3-https-via-reverse-proxy).
 
 ## Container startup and the data volume
 
@@ -83,7 +104,18 @@ driver error.
 
 ## MQTT provisioning deployment boundary
 
-The provisioning service needs writable access to the live Mosquitto configuration and password file, plus a way to reload the broker. The default `docker-compose.yml` provides that plumbing without a Docker socket: a Docker-managed `mosquitto_config` volume is shared with the backend and broker, and the `mosquitto-reloader` sidecar watches that volume and sends Mosquitto `SIGHUP` after atomic config changes. A one-shot init service seeds the volume from the committed `mosquitto/mosquitto.conf` on first creation. The tracked `mosquitto/` directory is never used as mutable runtime storage. Open, Shared Password and Per-Device provisioning are supported by this default Compose plumbing with no feature flags. The backend detects the live broker paths supplied by Compose and initializes managed broker security automatically. See [MQTT security](../security/mqtt.md).
+Use **Security → MQTT** to manage the bundled broker. On startup the backend
+reapplies the saved policy, defaulting to Open on a new installation. Manual
+edits to the live files can be overwritten. An anonymous Compose health probe
+can fail after authentication is enabled. Check the backend connection and
+[verify the selected mode](../security/mqtt.md#change-verification) before
+diagnosing a broker outage.
+
+Compose supplies both live file paths and a writable `mosquitto_config` volume.
+An init job seeds the volume from the tracked template. The reload sidecar
+signals Mosquitto after file changes without needing a Docker socket. A custom
+runtime needs both path variables set explicitly, writable broker files and a
+working reload mechanism for dashboard provisioning.
 
 ## Demo simulator (Phase 2)
 
@@ -107,7 +139,13 @@ make sim            # AEOLUS_SIMULATOR_ENABLED=true npm run sim
 
 Simulated actuators are ordinary generic MQTT devices. Their acknowledgement capability is configured through the normal `PUT /api/devices/:id/mqtt-command-profile` path by a seed-time bootstrap (`demo/seed/simulator-bootstrap.mjs`), not by the simulator itself.
 
-The local showcase overlay runs the full application and a separate `simulator` service. Both connect to the broker on the host. On a fresh test machine, replace the example password and run these commands from the checkout.
+**Use a fresh, disposable Linux host.** The local showcase overlay shares the
+standard stack's broker and storage. Each seed sets the global Data Store budget
+to 200 MB, up to 100 collections and 100,000 records per collection. At capacity,
+writing fixtures can evict history from unrelated collections. The preflight
+checks for other tabs and automations cannot protect that history.
+
+Replace the example password with a unique one for the test installation.
 
 ```bash
 make showcase                        # real Aeolus + simulated hardware
@@ -116,7 +154,10 @@ make showcase-seed PASS=your-password
 
 To restart just the simulator and republish its initial state, run `make showcase-reset`. Add visitor restrictions only when those are what you are testing, with `make public-demo-local`. See [demo/README.md](../../demo/README.md).
 
-`showcase-seed` is a reconcile and is safe to rerun. It reclaims the resources a previous run created: automations by id from the `_showcase:seed-ledger` Shared State bucket, tabs and panes by declared tab id, Collections by declared name, and the explicitly showcase-owned Shared State buckets declared by the seed. Resources outside those showcase-owned namespaces are left alone. Wiping the database is not part of reseeding; `make reset` remains the separate full reset.
+Reseeding replaces showcase automations tracked by the `_showcase:seed-ledger`,
+tabs and panes with declared tab IDs, and named history collections and Shared
+State buckets. See [showcase ownership](../../demo/README.md#showcase-ownership)
+before rerunning the seed. `make reset` is a separate full reset.
 
 The reference `reference-water` scenario is a conformance fixture, not a public tab. Its device models live in `src/simulator/`.
 
@@ -136,7 +177,11 @@ demo/operations/deploy + demo/compose/hosted-runtime.yml
   -> immutable Aeolus release + active/golden demo lifecycle
 ```
 
-See **`demo/infrastructure/terraform/README.md`** for the complete first-deployment runbook.
+See the [hosted demo guide](../../demo/infrastructure/terraform/README.md).
+**Fresh host limitation.** The public release check requires an existing seeded
+`demo` user. On an empty database the session check fails before the guide's
+seed step. Keep the host private and the reset timer disabled until initial
+seeding, snapshot verification and the public checks can all complete.
 
 ### Runtime / build separation
 
@@ -144,15 +189,16 @@ The Lightsail host does **not** build Aeolus. `demo/compose/hosted-runtime.yml` 
 runtime-only and consumes `AEOLUS_APP_IMAGE` / `AEOLUS_FRONTEND_IMAGE`. Local or
 CI builds use the explicit `demo/compose/hosted-build.yml` overlay.
 
-For a first deployment, the recommended path is operator-PC `transfer` mode:
+For an existing seeded deployment, run `transfer` mode from the operator PC.
 
 ```bash
 ./demo/operations/deploy/deploy-from-pc.sh
 ```
 
 It builds images locally, streams them over source-restricted SSH, starts the
-hardened stack without `--build`, and health-checks the release. A failed health
-gate attempts to restore the complete previous deployment source + image configuration.
+hardened stack without `--build`, and checks the release. If startup or internal
+health checks fail, the script attempts to restore the previous source and image
+configuration. A failed external check stops the release without that rollback.
 
 The production stack enforces:
 
@@ -177,7 +223,9 @@ Cloudflare dashboard configuration remains possible by setting
 └── data/aeolus.db          # active disposable DB
 ```
 
-After seeding/reviewing the final release, run on the demo host:
+**This step runs the seed again and can enable the nightly reset timer.**
+Only proceed on a disposable, verified demo deployment after the public checks
+have passed. Run on the demo host.
 
 ```bash
 ./demo/operations/deploy/seed-and-create-golden.sh
@@ -194,10 +242,12 @@ to the configured backend uid/gid before backend/simulator restart.
 `demo/operations/reset.sh` requires the golden `.sha256` sidecar and refuses to stop
 services or replace the active database unless verification succeeds. The systemd
 timer in `demo/operations/systemd/` restores the demo around 03:30 Sydney each day.
-`demo/operations/deploy/deploy-from-pc.sh` enables that timer only when the golden DB and checksum
-both exist and verify successfully; failure leaves the timer disabled. The external
-Cloudflare release gate is also fatal rather than advisory. Manual remote reset
-from an operator machine is:
+The deployment script enables the timer only after verifying the golden snapshot
+and the public checks, including a demo session. Golden creation can independently
+enable it after local checks. Confirm the timer state after either operation.
+
+To replace the disposable active database with the verified golden snapshot,
+run the following from the operator machine.
 
 ```bash
 ./demo/operations/deploy/reset-remote.sh
@@ -238,6 +288,10 @@ Free-form secrets such as passwords have no recognisable shape, so the last pass
 
 ## Metrics
 
+`GET /api/health` can return HTTP 200 while MQTT is disconnected. Check the
+`mqtt` field for `connected` or `disconnected`. For backend memory use,
+read `system.memoryUsageMb` from the authenticated `/api/metrics/summary`.
+
 `prom-client` exposes:
 
 - process and runtime metrics;
@@ -257,8 +311,6 @@ scrape_configs:
     static_configs:
       - targets: ["aeolus.local:3001"]
 ```
-
-The authenticated dashboard summary is served at `/api/metrics/summary`.
 
 With the Data Store enabled, the **Metrics** charts use two sets of records.
 The **1h** view shows live rates and gauges for the available retention period.
@@ -401,11 +453,15 @@ docker compose start backend
 - `aeolus.db.pre-migration.*.bak` checkpoints beside the database from earlier schema migrations, and `hue-credentials.json.migrated` from the legacy Hue import (the first start lists any it finds; it does not delete them);
 - the deleted stage-1 checkpoint and the old database and WAL pages: `VACUUM` and WAL truncation rewrite the files, but freed filesystem blocks, the filesystem journal, SSD and SD-card wear-levelled blocks, the page cache and swap can keep the old bytes. Deletion is not secure erasure.
 
-Treat those copies as holding the credentials until they expire. To make them worthless, replace the credentials with `aeolus-secrets rotate-credentials --jwt --mqtt-backend --mqtt-shared` (see [Key rotation, pruning and credential rotation](#key-rotation-pruning-and-credential-rotation)), rotate each Aeolus Remote key on its publishing installation, and re-pair Hue.
+Assume those copies still hold usable credentials. Replace any exposed credentials
+using the relevant flags below. Rotate exposed Aeolus Remote keys on the publishing
+installation and re-pair affected Hue bridges.
 
 ### Key rotation, pruning and credential rotation
 
-These commands change the keyring and the database together. Each one opens the database exclusively and refuses with "in use" while the backend runs, so stop it first. None prints a key or a credential.
+Stop the backend first. These offline commands need exclusive database access.
+Each requires `--db <path>` and the matching keyring. None prints a key or credential.
+Rotate the root key in the standard Compose stack as follows.
 
 ```bash
 docker compose stop backend
@@ -430,15 +486,33 @@ The retired key stays in the keyring, so database backups made before the rotati
 
 **`prune`** lists the retired keys that no stored secret uses and that were retired longer ago than the retention period (`--retention-days`, else `AEOLUS_KEY_RETENTION_DAYS`, default 400). `--force` ignores the retention period. Neither changes anything. A key still used by a stored secret is never removed, even with `--force`. Neither is a key named by an encrypted value outside the recognised locations, and if such a value names no readable key, `prune` refuses and removes nothing. Nor is a key that signs any segment of the machine-access journal, current or archived: `prune` refuses, removing nothing, when the current journal does not verify, when the keyring records a journal that is missing, or when an archived one cannot be read. Add `--confirm-unrecoverable-backups` to remove the listed keys: every database backup that needs them becomes unrecoverable. The binding is updated first, then the keyring, then `keyring.prev.json` is rewritten without them. Keyring backups made earlier still hold them.
 
-**`rotate-credentials`** replaces credential values, which key rotation does not do. Name each one:
+**`rotate-credentials`** replaces the selected credential values. Choose one or
+more flags. Check the prerequisites for **all** selected flags before proceeding.
 
-| Flag | Replaces | Effect |
+| Flag | When to use it | Expected effect |
 |---|---|---|
-| `--jwt` | the database JWT secret | Every access token stops verifying and every refresh token is deleted, so every user signs in again. Refused when `JWT_SECRET` is set: change that instead |
-| `--mqtt-backend` | the backend's broker password and its hash | None visible. The backend also replaces it at every start |
-| `--mqtt-shared` | the shared broker password (`shared_password` mode only) | Devices using it need the new value. Administrators see it in the dashboard under MQTT security |
+| `--jwt` | Aeolus manages the JWT signing secret. Refused if `JWT_SECRET` is set. | Deletes every refresh token immediately. At the next backend start, tokens signed with the old key fail and users must sign in again. |
+| `--mqtt-backend` | Replace the backend's own broker password and hash. Ordinary restarts reuse the stored password. | The backend uses the new credential on restart in authenticated modes. Open mode checks no password. |
+| `--mqtt-shared` | Shared Password mode only. | Retrieve the new value in **Security → MQTT** after restart and update every device using the shared login. |
 
-**This is not immediate revocation.** The command reports `PENDING ACTIVATION`. It writes the new values to the database only, and deletes refresh tokens at once. The old MQTT passwords **stay valid at the broker** until the backend starts, rewrites the broker password file from the new values and the broker reloads it. Old access tokens are refused from that start, because the backend loads the new JWT secret then. Start the backend straight away. In open mode the broker checks no password, so the command says a rotated backend password is not enforced. Aeolus Remote keys and Hue pairings are held by other systems: rotate each Remote key on its publishing installation and pair Hue again.
+For example, to replace only the backend's MQTT password in standard Compose,
+run these steps in order, checking each result.
+
+```bash
+docker compose stop backend
+docker compose run --rm --no-deps backend node dist/cli/aeolus-secrets.js rotate-credentials --db /app/data/aeolus.db --mqtt-backend
+docker compose start backend
+```
+
+**`PENDING ACTIVATION`** means Aeolus has saved the new values. Old MQTT passwords
+remain valid at the broker until the backend rewrites the files on startup and
+Mosquitto reloads them. Check that MQTT reconnects and the intended clients can
+authenticate. MQTT-only rotation leaves dashboard refresh sessions intact.
+
+If the deployment supplies `JWT_SECRET`, replace it in the deployment settings
+and recreate the backend so it receives the change. This invalidates old access
+signatures. Existing [refresh sessions](../security/tokens-and-api.md) can still
+obtain a new access token.
 
 ### A lost keyring
 
@@ -452,15 +526,24 @@ aeolus-secrets verify --db "$DB_PATH" --keyring "$AEOLUS_SECRETS_DIR/keyring.pre
 
 If verification succeeds, keep the originals safe, restore a copy to the configured keyring path with mode 600 and verify that file before starting the backend. If verification fails, check permissions and other backups. Move an uncertain copy to a separate secure location before attempting recovery. Binding and journal updates preserve an existing previous copy. Later rotation and pruning can replace it, so keep a separate backup. Use `aeolus-secrets restore --in <keyring-backup>` to restore an encrypted backup to an empty keyring path.
 
-If the keys are truly gone, the encrypted secrets cannot be recovered. `recover --db <path> --discard-undecryptable` does not pretend to recover them. It:
+If the keys are truly gone, the encrypted secrets cannot be recovered. Review
+the full impact before using `recover --db <path> --discard-undecryptable`.
 
-- creates a new keyring (a new installation id) and binds the database to it;
-- generates a new database JWT secret and deletes every refresh token, so no signing or refresh authority from before survives and every user signs in again. If `JWT_SECRET` is set, it still signs access tokens, and tokens it signed stay valid until they expire (15 minutes); change it to end them at once;
-- generates new backend and shared MQTT passwords;
-- disables every connector that held an encrypted value, in any field, and clears that value, so no connector runs with a key it cannot use. Disabled connectors no longer appear in the dashboard, so `recover` lists them: add each one again with a new credential;
-- keeps user passwords and per-device MQTT credentials, which are stored as hashes;
-- **suspends Project API (machine) access**: the record of revoked access was protected by the lost keys, so a key or grant revoked earlier could work again. Project API callers get `503` until `access-recovery --discard-untrusted-journal` revokes every key and grant ([Machine access after a restore](#machine-access-after-a-restore)). `recover` says so, and never makes the old keys usable;
-- records in `system_settings.secrets_recovery` which values were **destroyed**, which were **replaced** with new values, and that **none was recovered**. The command prints the same three lists. No value appears in either.
+- Aeolus creates a new keyring, binds the database to it, replaces the stored JWT
+  signing secret and ends every refresh session. An external `JWT_SECRET` remains
+  unchanged.
+- **Dashboard sign-in is locked.** With the backend stopped, follow the
+  [locked dashboard procedure](#machine-access-after-a-restore). Recovery of
+  machine access alone cannot reopen sign-in.
+- **Project API and event access is suspended.** Recovery with
+  `access-recovery --db <path> --discard-untrusted-journal` revokes all API keys
+  and route grants and withdraws all event approvals.
+- Aeolus generates new backend and shared MQTT passwords. Per-device MQTT
+  credentials are unaffected.
+- Connectors with encrypted credentials are disabled and those fields cleared.
+  The report identifies the affected connectors so you can add them again.
+- Aeolus records destroyed and replaced credentials in `system_settings.secrets_recovery`.
+  Neither the report nor this record contains credential values.
 
 Before it commits, every encrypted value left in the database must open with the new keyring. If one would not, for example a nested connector field it cannot identify, it refuses and changes nothing. It also refuses when the keyring is not lost, when `keyring.prev.json` is present, and when another installation's bound keyring is in place. Each step can be resumed after a crash. Afterwards, back up the new keyring, re-issue Aeolus Remote keys on the publishing installations, add the listed connectors again, pair Hue again, and give devices the new shared password. Database backups made before the recovery cannot be opened with the new keyring.
 
@@ -485,8 +568,8 @@ Published Project APIs ([reference](project-apis.md)) are served by the backend 
 
 - **Backups.** Publications, snapshots, clients, key hashes, grants and the audit log are all
   in the SQLite database, so the normal database backup covers them. Keys cannot be
-  recovered from a backup, only their hashes. A restored backup does not bring back a key or
-  grant revoked since: see [Machine access after a restore](#machine-access-after-a-restore).
+  recovered from a backup, only their hashes. Keep the current secrets volume so
+  the journal can reapply later revocations. See [Machine access after a restore](#machine-access-after-a-restore).
 - **Keys held by a reading installation.** An installation that reads another with the Aeolus
   Remote connector stores that key in its connector configuration, encrypted under its
   keyring ([Secrets at rest](#secrets-at-rest)). Its database backups contain a usable key only
@@ -515,7 +598,7 @@ At each start, after the secrets checks, the backend compares the database with 
 - **Consistent:** normal. A change interrupted by a crash is finished.
 - **The database is older than revocations in the journal** (a database backup was restored): every missed revocation is applied again: deleted and demoted users, new passwords, ended sessions, removed MQTT credentials, Project API withdrawals and ended event subscription approvals. Then:
   - every refresh session is ended, so everyone signs in again;
-  - the stored JWT signing secret is replaced, so earlier access tokens stop verifying, and access tokens issued before this start are refused in any case;
+  - the database signing secret is replaced when Aeolus manages it. Access tokens issued before this start are refused even with an external `JWT_SECRET`.
   - the broker password file is rewritten from the database without the removed MQTT credentials. The broker refuses them once it reloads the file (the backend requests the reload as at every start; it does not confirm it). In `open` mode the broker checks no password at all;
   - machine access is **suspended**.
 - **The journal cannot be trusted** (missing, damaged, replaced, from another installation, older than the database, or signed with keys the keyring no longer holds), or the keyring was replaced by `recover`: **suspended**. The journal cannot show whether the database was restored, so the first such start also ends every refresh session and replaces the JWT secret, as above. It also **locks dashboard sign-in**: the database may hold admins deleted since, or old passwords, and nothing can show otherwise. While locked, sign-in, session refresh, first-run setup and demo sessions answer `503` for every account. Recovering machine access does not lift the lock. With the backend stopped, run `aeolus-secrets dashboard-recovery --db <path> --admin <username>` (it prompts for a new password, or reads `--password-file`): that account becomes the only administrator with the new password, every other account's password is locked and every other administrator becomes a user, and every session ends. Then sign in, delete the accounts that should not exist, and reset the others. The lock is also set by `recover` (lost keyring), and when a database older than a machine-access recovery is restored.
@@ -523,38 +606,64 @@ At each start, after the secrets checks, the backend compares the database with 
 
 While suspended, every caller with a valid key and grant gets `503` with `Retry-After: 300`, and no endpoint handler runs; a bad key is still `401` and an ungranted route `404`. Dashboard users can sign in unless a separate dashboard lock is active (see above). Signed-in admins see a warning on every page, and **Review** (or the Endpoints section of any project) explains the cause and offers recovery.
 
-**Recovery** revokes **every** Project API key and grant, and withdraws every event subscription approval, including ones that were never revoked: the restored database cannot show which are still meant to work. Clients and subscription bindings are kept; each approval must be given again. Afterwards, issue new keys, grant routes again, and give the new keys to every consumer, including Aeolus Remote connectors on other installations. Nothing is restored. From the dashboard, confirm on the recovery view. Offline, with the backend stopped:
+**Before confirming recovery**, check the affected clients and event
+subscriptions. Recovery revokes **all Project API keys and grants** and
+**withdraws every approved event subscription**. It keeps the client and
+binding records. An automation relying on these events will stop receiving
+them until you bind and approve each subscription again.
+
+Confirm via **Review** in the dashboard, or check the impact offline with
+the backend stopped. `access-status` runs the same journal checks as startup
+and can apply missed revocations. It lists affected keys, grants and any
+event approvals.
 
 ```bash
 docker compose stop backend
 docker compose run --rm --no-deps backend node dist/cli/aeolus-secrets.js access-status --db /app/data/aeolus.db
+```
+
+Review the reported reason and required flags in the table below. If the
+journal is trusted and the report calls for ordinary recovery, run the
+following. Stop if recovery fails.
+
+```bash
 docker compose run --rm --no-deps backend node dist/cli/aeolus-secrets.js access-recovery --db /app/data/aeolus.db
 docker compose start backend
 ```
 
+**After recovery**, sign in as an administrator. If the dashboard remains
+locked, complete the separate dashboard recovery first.
+
+1. Issue new keys, grant the intended routes and update each consumer, including
+   Aeolus Remote connectors. Verify a read with the replacement key.
+2. In each receiving project, open **Events → Bindings (admin)**. For each
+   intended subscription, choose **Bind again**, select the producer, then
+   **Review and approve** the contract. Check the delivery count when the next
+   event arrives. See [Connect two automations](../how-to/connect-automation-events.md).
+
 | Command | Does |
 |---|---|
 | `access-status --db <path>` | Checks the journal as a start would (finishing an interrupted change, re-applying missed revocations) and reports whether access is suspended, why, and what recovery would revoke |
-| `access-recovery --db <path>` | Revokes every key and grant and lifts the suspension. Refused while not suspended |
+| `access-recovery --db <path>` | Revokes all API keys and grants, withdraws all event approvals and lifts suspension. Requires suspension unless `--force` is supplied. |
 | `… --discard-untrusted-journal` | Needed when the journal cannot be trusted: the old journal is moved aside (`access-journal.untrusted-<time>-<id>`, never deleted) and a new one started. Each step can be resumed after a crash, and every old key is revoked before any journal file changes |
 | `… --force` | Recovers while not suspended: after restoring the database **and** the secrets volume from the same backup set, which the journal cannot detect |
-| `access-init --db <path> --trust-current-state` | Only for an installation that has never had a journal: trusts its current keys and grants and starts the journal. Use it only when you know none was revoked and then restored |
+| `access-init --db <path> --trust-current-state` | Only for an installation that has never had a journal. Starts the journal while keeping current keys, grants and event approvals. Use only if you know none was revoked and then restored. |
 
 **Backups.**
 
-- Back up the secrets volume separately from the database, and do not restore both from the same snapshot unless you mean a full rollback; then run `access-recovery --force`. A whole-disk image, VM snapshot or restore of both volumes together rolls the journal back too, and nothing on the host can tell.
+- Back up the secrets volume separately from the database, and do not restore both from the same snapshot unless you mean a full rollback; then run `access-recovery --db <path> --force`. A whole-disk image, VM snapshot or restore of both volumes together rolls the journal back too, and nothing on the host can tell.
 - `aeolus-secrets backup` holds the keys, not the journal. Restoring a keyring backup alone does not restore a trusted history: if the journal is gone, access is suspended until recovery.
 - `prune` never removes a key the journal still needs.
 
 While the journal cannot record a change, the change is refused with `503` and nothing happens: this includes renaming a published API and disabling an automation that serves one. Recover machine access first. **Operational safety:** until then, an automation that serves a published API cannot be disabled or deleted from Aeolus and keeps running, so if it controls hardware, be ready to recover machine access (or make the secrets volume writable and restart) promptly, or stop the device another way. Enabling is never journaled, so after a restore an automation disabled since the backup stays disabled even if it was enabled again later.
 
-**`JWT_SECRET` set outside Aeolus.** The backend cannot change it, and does not claim to. After a detected restore it still ends every refresh session and refuses access tokens issued before that start, and every request checks the account's current role. To also end the old secret's signing authority (for example if the secret itself may have leaked), set a new `JWT_SECRET` and restart the backend; everyone signs in again.
+**`JWT_SECRET` set outside Aeolus.** The backend cannot change it, and does not claim to. After a detected restore it still ends every refresh session and refuses access tokens issued before that start, and every request checks the account's current role. To also end the old secret's signing authority (for example if the secret itself may have leaked), set a new `JWT_SECRET` and recreate the backend with the updated setting. A signing-key change alone leaves refresh sessions intact.
 
 **Dashboard and credential changes while the journal is unusable.** Signing out, a password change, deleting or demoting a user without published Project APIs, and removing an MQTT credential are still made, without a journal record and with a warning in the log: refusing them would keep that authority usable now. A database restored to before such a change can bring it back. Demoting or deleting a user whose Project API approvals must be withdrawn is refused, as other machine-access changes are.
 
 **Not covered.**
 
-- A change made directly in the database, outside Aeolus, is not journaled and so not protected against a later restore. This includes the [admin password reset](../how-to/reset-admin-password.md), which deletes users with `sqlite3`.
+- Direct database edits bypass the journal. Use [the account recovery guide](../how-to/reset-admin-password.md) for forgotten passwords.
 - The code of an earlier publication: a restored database serves the snapshot it recorded, to the grants that survived each republish.
 - `aeolus-secrets rotate-credentials` runs offline and is not journaled. A database restored to before it brings back the earlier JWT secret and shared MQTT password, unless a journaled change made after the backup lets the restore be detected. After rotating a credential because it leaked, keep no database backup from before the rotation, or rotate again after restoring one.
 - The shared MQTT password (`shared_password` mode) is a single credential: it is not journaled.

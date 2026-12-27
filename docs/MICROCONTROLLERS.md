@@ -4,6 +4,11 @@ Microcontrollers connect to the local Mosquitto broker, publish telemetry and op
 
 Aeolus discovers devices from incoming MQTT state topics. Firmware flashing and OTA updates remain outside the platform.
 
+Complete [first-run setup](how-to/first-run-setup.md) and check **Security → MQTT** first.
+The first sketch assumes an Open broker on an isolated test network. If your broker
+requires credentials, use [the configured account](how-to/add-mqtt-device.md) in
+`mqtt.connect(clientId, username, password)`. Keep credentials out of source control.
+
 ## 1. Publish telemetry
 
 A simple ESP32 publisher:
@@ -58,10 +63,16 @@ Examples:
 
 Recognised first segments help Aeolus choose a device type and display name, but unfamiliar topic shapes are still accepted.
 
-Topics ending in `set`, `command`, `cmd`, `heartbeat` or `availability` are treated as control-plane signals and do
-not create devices by default. They remain visible in the MQTT inspector. Set
-`MQTT_DISCOVERY_IGNORED_TOPIC_SUFFIXES` to an empty value, or replace the list, when a deployment intentionally uses
-one of those names for state.
+By default, topics ending in `set`, `command`, `cmd`, `heartbeat` or `availability`
+do not create devices. You can still see these messages in the MQTT inspector
+if your account can view the topic.
+
+If your sensor publishes readings to a topic ending in `availability`, for example,
+set `MQTT_DISCOVERY_IGNORED_TOPIC_SUFFIXES=set,command,cmd,heartbeat` and recreate
+the backend. Compose restores the default list when the variable is empty or unset.
+To disable this filter, use a Compose override with an explicit empty string
+under `services.backend.environment`. A backend started directly accepts an empty
+environment variable. Check that the next reading appears as a device.
 
 ## Payloads
 
@@ -169,12 +180,14 @@ Aeolus resolves the first available command destination in this order.
 
 | State topic | Derived command destination |
 |---|---|
+| `pump` | `set` |
 | `switch/workshop/extractor/state` | `switch/workshop/extractor/set` |
 | `switch/workshop/fan/state` | `switch/workshop/fan/set` |
 | `switch/workshop/extractor` | `switch/workshop/set` |
 | `switch/workshop/fan` | `switch/workshop/set` |
 
-The last two devices have different IDs and share a destination. Open the MQTT device details
+A single-level topic such as `pump` resolves to the bare topic `set`. The last two
+devices have different IDs and share a destination. Open the MQTT device details
 and expand **Routing and example payloads**. Check the destination and payload against the firmware
 before sending a command. The shared destination warning covers only devices you can see.
 

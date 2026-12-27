@@ -61,7 +61,7 @@ that no tab exposes is inaccessible to non-admins (fail-closed). Missing
 resources return `404` before any permission check. Destructive device-history
 routes remain admin-only.
 
-For automation firing, `interact` means operating the exposed UI contract, not fabricating an arbitrary trigger. Non-admins may fire a named `ui/<ruleId>/<eventName>` event or use the bounded atomic `stateSet` primitive used by `saveAndFire()`. A caller-supplied topic/state context and an unqualified manual fire are admin-only.
+For automation firing, `interact` means operating the exposed UI contract, not fabricating an arbitrary trigger. Non-admins may fire a named `ui/<ruleId>/<eventName>` event or use the `stateSet` request made by `saveAndFire()`. This saves a value before requesting a run. A failed or suppressed run can leave the new value stored. A caller-supplied topic/state context and an unqualified manual fire are admin-only.
 
 Public-demo sessions accept the same two forms inside a tighter envelope. A named event must appear in the rule's declared `fireEvents`; a `stateSet` clears exactly the bounds a direct state write clears, including the rule's `writableStateKeys` allowlist, so firing is never a looser route into the automation state store than `PUT /api/automations/:id/state`. A `context` override is refused outright.
 
@@ -93,13 +93,11 @@ cannot exceed the authority of whoever wrote it. Scope is two columns on
   the Data Store collections it surfaces; it may not publish raw MQTT, may not use
   Shared State, and its outbound HTTP is limited to public destinations.
 
-  Shared State is withheld in both directions: `shared` is `undefined` in a scoped
-  automation's sandbox, **and** a scoped automation is never woken by a `shared-state`
-  trigger. Waking it would hand it, in `context.state`, the value the read boundary
-  withholds. Shared State is global with no bucket-to-tab ownership model, so there is
-  nothing to scope it against — widening this needs an explicit ownership design rather
-  than authority inferred from a name prefix. See
-  [ADR-0016](../adr/0016-shared-state-and-automation-events.md).
+  A scoped script can see `shared` when the service is available. Its
+  `shared.get()` returns `undefined` and `shared.set()` and `shared.delete()`
+  return `false` without changing data. A scoped automation also cannot be
+  woken by a `shared-state` trigger. Shared State has no tab ownership model.
+  See [ADR-0016](../adr/0016-shared-state-and-automation-events.md).
   Form-rule webhook actions are refused for scoped automations.
 
 Scope is bound at creation from the caller's server-side role, never from a body
@@ -140,20 +138,13 @@ resource (see Resource-level authorization above), so holding permission on an
 unrelated tab no longer authorizes operations on a resource that tab does not
 expose.
 
-WebSocket visibility now follows the same resource model and is fail-closed:
-device state and automation events are scoped to the tabs that expose the
-resource, and any event without an explicit scope (Data Store events) is
-delivered to admins only rather than to every client. The raw MQTT feed is a
-deliberate exception: it is a discovery firehose and is visible to every
-authenticated client so it stays useful for building automations and onboarding
-devices. Sensitive topics can be withheld from that feed with private topic
-filters (`/api/mqtt/private-topics`): a message whose topic matches a filter is
-delivered to admins only. Any authenticated user may add a filter or view the
-list, because marking a topic private only hides data; removing a filter
-re-exposes the topic and is therefore admin-only. Raw MQTT publish remains
-outside the resource model. Do not present the group system as strong tenant
-isolation between hostile users; it is designed for a small, mostly-trusted
-local installation.
+WebSocket updates for devices and automations follow the tabs that expose them.
+For `data-store-write` and `data-store-collection-deleted`, readers of a tab with
+a data collection pane that exposes the collection can receive its updates.
+Only admins receive these events if no tab exposes the collection.
 
-For a future multi-site or multi-tenant product, permissions should attach
-directly to sites and resources, with tabs treated as views.
+**Raw MQTT traffic** is visible to authenticated clients across tabs by default.
+Use private topic filters (`/api/mqtt/private-topics`) to limit matching messages
+in this feed to admins. Any authenticated user may add or list filters.
+Only admins may remove them. These filters apply to the dashboard feed.
+[Broker access and raw HTTP publishing](mqtt.md) have separate rules.

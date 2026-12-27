@@ -103,6 +103,8 @@ The image should say "this operating screen is backed by code here" without need
 
 Use a Linux host with Git, Make, Docker Engine and Docker Compose. The backend uses Linux host networking for LAN discovery and direct communication with devices such as Kasa plugs and Hue bridges. The [contributor guide](CONTRIBUTING.md) covers source development.
 
+Before starting either installation, keep the host reachable only by people you trust. The first successful setup creates the administrator, and the bundled broker starts in Open mode. Claim the account promptly and review **Security → MQTT** before connecting other clients.
+
 Choose **one** setup below. For the showcase, use a separate machine or disposable Linux VM with its own broker and storage. The showcase adds a simulator to the same Compose project as a normal installation. It publishes retained readings as soon as it starts, before the seeder checks for existing data.
 
 ```bash
@@ -128,6 +130,8 @@ The seeder creates the first administrator on an empty installation. Open **http
 The [showcase](demo/README.md) gives you the full editor with simulated devices and seeded Automation Projects. Stopping the simulator leaves the seeded projects and retained MQTT messages in place.
 
 ### Raspberry Pi installation
+
+Use a fresh Pi. The script changes the hostname and Avahi interfaces, stops and disables an active native Mosquitto service, and updates an existing `~/aeolus` checkout. Review [the installer](scripts/setup-pi.sh) first. To pin a release, download the matching script and set `AEOLUS_REF` to the tag or commit when running it.
 
 ```bash
 curl -sSL https://raw.githubusercontent.com/j-a-m-i-e-c/aeolus/main/scripts/setup-pi.sh | bash

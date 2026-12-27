@@ -1,10 +1,10 @@
 # MQTT security
 
-Aeolus supports three broker security modes out of the box in the standard Docker Compose deployment: **Open**, **Shared Password**, and **Per-Device**. Changing mode from **Security → MQTT Security** rewrites the live Mosquitto configuration, reloads the broker through the scoped sidecar, reconnects the Aeolus backend as needed, and verifies the resulting broker behaviour before reporting success.
+Aeolus supports three broker security modes out of the box in the standard Docker Compose deployment: **Open**, **Shared Password**, and **Per-Device**. Changing mode from **Security → MQTT** rewrites the live Mosquitto configuration, reloads the broker through the scoped sidecar, reconnects the Aeolus backend as needed, and verifies the resulting broker behaviour before reporting success.
 
 Open remains the first-run default for compatibility and low-friction hardware onboarding. It is intended for trusted or isolated local networks. Use Shared Password or Per-Device whenever other clients on the broker network should not have anonymous access.
 
-The rationale for keeping all three modes is recorded in [ADR-0017](../adr/0017-mqtt-security-modes.md).
+The three modes control who can connect. The standard broker does not restrict individual clients to particular topics. Give broker access only to clients you trust. See [ADR-0017](../adr/0017-mqtt-security-modes.md).
 
 ## Security levels
 
@@ -42,7 +42,7 @@ All three modes are supported by the standard deployment. There are no feature f
 
 The standard Docker Compose runtime exposes the live broker config/password paths to the backend. A custom raw source-run that is not connected to writable/reloadable broker files can still inspect status but cannot apply broker changes until equivalent plumbing is provided.
 
-Legacy credential endpoints also exist under `/api/auth/mqtt-credentials`.
+For managed broker changes, use the provisioning routes above. The legacy admin routes remain available at `GET /api/auth/mqtt-credentials`, `POST /api/auth/mqtt-credentials` and `DELETE /api/auth/mqtt-credentials/:id`.
 
 ## Raw publish confinement
 
@@ -72,6 +72,8 @@ The Shared Password is intentionally recoverable in the admin dashboard so an op
 
 The default Compose deployment keeps live broker configuration in the Docker-managed `mosquitto_config` volume, mounted into both the backend and broker at `/mosquitto/config`. A one-shot init service copies the committed `mosquitto/mosquitto.conf` into that volume only when the live config does not yet exist. The tracked `mosquitto/` directory remains source-only.
 
+At startup the backend writes the saved mode to the live configuration, defaulting to Open if no mode was saved. For authenticated modes it also rebuilds the password file from stored credentials. Manual edits to this volume can be overwritten. Manage the bundled broker in **Security → MQTT**.
+
 The reload sidecar mounts the same runtime volume read-only and watches the config **directory** for move/create/write events. It arms that watch immediately, then sends one startup reconciliation `SIGHUP`. This prevents the first Open → authenticated transition from landing before the watcher is ready. Later atomic temp-file-plus-rename writes trigger another `SIGHUP`.
 
 The sidecar signals the broker over a shared PID namespace rather than the Docker API, so no container needs the Docker socket. [ADR-0018](../adr/0018-mosquitto-reload-sidecar.md) records why that shape was chosen, the PID-1 invariant it depends on, and how it fails.
@@ -89,7 +91,9 @@ After a managed security change, Aeolus probes the broker with short-lived MQTT 
 
 The probes use a bounded retry budget to tolerate asynchronous `SIGHUP` handling. If the broker does not converge within the budget, the API returns `503` rather than claiming success without broker evidence.
 
-Per-Device create/connect/restart/revoke behaviour, including actual rejection of a revoked field credential, has also been field-tested on the Raspberry Pi deployment used to validate the feature.
+The backend does not retain a device’s original password, so its revocation probe cannot attempt a login with that password. If a change is unconfirmed, [check the broker and the affected client](troubleshooting.md#mqtt-device-cannot-connect) before retrying.
+
+After a restart, check the saved mode, the backend connection and a fresh connection from an intended client. In the authenticated modes, anonymous clients should be refused. The standard Compose health probe itself uses an anonymous connection.
 
 ### Reload strategies
 

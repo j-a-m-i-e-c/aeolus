@@ -8,13 +8,9 @@ Groups decide which dashboard tabs a normal user can see and what they can do th
 |---|---|
 | `read` | View the tab |
 | `interact` | Use normal controls and fire actions |
-| `write` | Edit writable content such as panes and automation configuration |
+| `write` | Create and edit scoped automations on the assigned tab |
 
-The hierarchy is:
-
-```text
-write > interact > read
-```
+The `interact` level includes `read`. The `write` level includes both. Only an admin can create tabs or add, remove, move or resize panes.
 
 ## Create a group
 
@@ -25,7 +21,7 @@ write > interact > read
 5. Enter a name.
 6. Select the tabs the group should see.
 7. Set a permission for each selected tab.
-8. Save the group.
+8. Choose **Create**. [Assign a user to the group](add-a-user.md) and check the result with that account.
 
 **Before sharing a Sensor Panel**, check who should see every local and remote sensor, including sites connected later. Even `read` access to a tab containing the panel lets group members retrieve full sensor state through the API. Putting panels on separate tabs does not separate sites. See [Sensor Panel access](../security/permissions.md#sensor-panel-access).
 
@@ -38,13 +34,10 @@ write > interact > read
 
 ## Edit or delete a group
 
-Use the controls on the group card.
+Choose **Edit group** to update the settings and **Save Changes** to apply them. To remove the group, choose **Delete group** and confirm.
 
 Deleting a group removes its assignments. Users who belonged to it can still sign in, but they will not receive normal tab access until they are assigned to another group.
 
-## Notes
+## Check access across tabs
 
-- Create a group before creating a normal user.
-- The administrator bypasses group permissions.
-- The Security page itself is admin-only.
-- The current model is tab-based, not full tenant or resource isolation. See [Permissions](../security/permissions.md).
+If multiple tabs expose the same resource, the most permissive assignment applies to it. Check every tab the group can see. [Permissions](../security/permissions.md) explains resource access and the separate rules for the raw MQTT feed.

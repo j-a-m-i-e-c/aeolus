@@ -4,11 +4,7 @@ Authentication is always active.
 
 ## First-run setup
 
-When no admin exists, the frontend shows the setup page. The initial account:
-
-- receives the `admin` role;
-- bypasses group and tab permission checks;
-- can manage users, groups, connectors and the MQTT security controls.
+On a fresh installation, the first successful setup request claims the administrator account. Restrict access before starting the server. The administrator can access every tab and manage users, groups, connectors and MQTT security.
 
 Setup requires a non-empty username and a password of at least eight characters. It is blocked after the first admin is created.
 
@@ -26,12 +22,7 @@ Login has a dedicated limit of five attempts per minute per IP, in addition to t
 
 ## Users
 
-Admins can:
-
-- list users;
-- create users;
-- update passwords, group assignment and per-user session policies;
-- delete users.
+In **Security → Users & Groups**, admins can [add users or other administrators](../how-to/add-a-user.md), adjust roles, groups and session policies, [reset individual passwords](../how-to/reset-admin-password.md) and delete accounts. Aeolus protects the last administrator from deletion or demotion.
 
 Normal users can change their own password.
 
@@ -56,6 +47,7 @@ Changing a user's password revokes that user's refresh tokens.
 | `GET` | `/api/auth/status` | Public |
 | `POST` | `/api/auth/setup` | Public only while setup is required |
 | `POST` | `/api/auth/login` | Public |
+| `POST` | `/api/auth/refresh` | Valid refresh cookie |
 | `POST` | `/api/auth/logout` | Authenticated; revokes the refresh cookie when present |
 | `PUT` | `/api/auth/password` | Authenticated user |
 | `GET` | `/api/auth/me` | Authenticated user |
@@ -66,7 +58,7 @@ Changing a user's password revokes that user's refresh tokens.
 
 ## Administrator-managed session policy
 
-Admins choose each new or existing user's session lifetime in the **Users** page: **1, 7 (default), or 30 days**. Optional idle logout is disabled by default, or may be set to 30 minutes, 2 hours or 8 hours. This sets the server-side *refresh-session* policy; access JWTs are always limited to 15 minutes. An idle logout concerns deliberate browser interaction; passive telemetry, background API requests and automatic refresh are not operator activity.
+In **Security → Users & Groups**, an admin can set **Session lifetime** to 1, 7 (default) or 30 days per account. **Idle logout** defaults to off and can be set to 30 minutes, 2 hours or 8 hours. Only deliberate browser interaction counts as activity. These settings apply to refresh sessions. Standard dashboard access tokens last 15 minutes.
 
 Session-policy changes are evaluated at the next token refresh. Decreasing the maximum lifetime or idle timeout can shorten an existing session. Increasing the lifetime only applies to newly issued sessions; ask the user to sign out and sign back in. Idle enforcement happens at refresh time and outstanding 15-minute access JWTs are not immediately revoked. Explicit password resets revoke the affected user's refresh tokens independently.
 

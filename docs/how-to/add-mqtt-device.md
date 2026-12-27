@@ -4,13 +4,13 @@ Configure an ESP32, Arduino or other MQTT client for the local broker.
 
 ## Choose the broker security mode
 
-Open **Security → MQTT Security** and choose one of the three supported modes:
+As an administrator, open **Security → MQTT**. Switching modes affects the entire broker. Plan to update existing clients before you select a new mode.
 
 - **Open** — no MQTT username/password. Best for bring-up on a trusted or isolated LAN.
 - **Shared Password** — one generated credential used by all external MQTT devices.
 - **Per-Device** — a unique credential for each device, with independent revocation.
 
-The standard Docker Compose deployment supports all three immediately; there are no MQTT provisioning feature flags to enable.
+The standard Docker Compose deployment supports all three modes. These control who can connect. They do not restrict each client to its own topics.
 
 ## Shared Password
 
@@ -19,12 +19,11 @@ Switch to **Shared Password** and copy the displayed username and password into 
 ## Create a Per-Device credential
 
 1. Switch to **Per-Device**.
-2. Choose **Add Device**.
-3. Enter a recognisable device name, such as `living-room-esp32`.
-4. Create the credential.
-5. Copy the generated password immediately. It is shown once.
+2. Under **Device Credentials**, enter a recognisable device name, such as `living-room-esp32`.
+3. Choose **Create**.
+4. Copy the username and password from **Credential Created**. The password is shown once.
 
-Example:
+For this device, use the following values.
 
 | Field | Value |
 |---|---|
@@ -57,6 +56,6 @@ docker logs aeolus-mosquitto
 
 ## Revoke a Per-Device credential
 
-Delete the credential from **Security → MQTT Security**. Aeolus regenerates the broker password file and reloads Mosquitto automatically. The revoked username/password will no longer authenticate while other device credentials remain active.
+In **Security → MQTT**, choose **Revoke credential** beside the device and confirm. Aeolus regenerates the broker password file and reloads Mosquitto automatically. After the broker applies the change, the revoked credentials no longer work for new connections. Other devices keep their credentials. If the change cannot be confirmed, [check the broker](../security/troubleshooting.md#mqtt-device-cannot-connect) before assuming it took effect.
 
 See [MQTT security](../security/mqtt.md) for the endpoint list, broker wiring and security trade-offs.
