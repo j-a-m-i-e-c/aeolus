@@ -1,11 +1,13 @@
 import { useRef, useState, type KeyboardEvent } from "react";
 import { usePendingAction } from "../../hooks/usePendingAction";
 import { ApiRequestError } from "../../lib/api-client";
+import { isReportTimeout } from "../../lib/device-reporting";
 import { saveTabResources, type TabInventory, type TabResourcesConfig } from "../../lib/tab-resources";
 import { useAuthStore } from "../../store/auth-store";
 import { hasPendingLayoutEdits, useDashboardStore } from "../../store/dashboard-store";
 import type { Tab } from "../../types/dashboard";
 import { PackageDialog } from "../packages/PackageDialog";
+import { ReadingWarningEditor } from "./ReadingWarningEditor";
 import { inventorySession, missingLinks, useInventory } from "./use-inventory";
 
 const EMPTY: TabResourcesConfig = { deviceIds: [], projectIds: [], homeProjectIds: [], collections: [], warnings: [] };
@@ -55,7 +57,7 @@ function dialogKeys(event: KeyboardEvent<HTMLDivElement>) {
   }
   if (event.key !== "Tab") return;
   const dialog = (event.target as HTMLElement).closest('[role="dialog"]');
-  const stops = Array.from(dialog?.querySelectorAll<HTMLElement>(":is(input, button)") ?? []).filter(e => !e.matches(":disabled"));
+  const stops = Array.from(dialog?.querySelectorAll<HTMLElement>(":is(input, button, select)") ?? []).filter(e => !e.matches(":disabled"));
   if (!stops.length) return event.preventDefault();
   const first = stops[0];
   const last = stops[stops.length - 1];
@@ -79,11 +81,12 @@ function ResourceDialog({ opening, onClose }: { opening: Opening; onClose: () =>
   const unresolved = !!missing && missing.projects.length + missing.devices.length + missing.collections.length > 0;
   const blocked = !inventory || pending || stale || !!problem;
   const warnings = draft.warnings.filter(w => draft.deviceIds.includes(w.deviceId));
+  const invalid = warnings.some(w => !isReportTimeout(w.seconds));
   const lost = draft.warnings.length - warnings.length;
 
   function save(reset: boolean) {
     const current = () => inventorySession(useAuthStore.getState()) === session;
-    if (!current() || blocked || (!reset && unresolved)) return;
+    if (!current() || blocked || (!reset && (unresolved || invalid))) return;
     if (useDashboardStore.getState().layoutRevision !== revision) return setProblem(staleMessage);
     if (hasPendingLayoutEdits()) return setProblem(pendingMessage);
     if (reset && !window.confirm(`Remove the saved choices, home links and reading warnings for ${tab.name}? The original dashboard defaults will apply again.`)) return;
@@ -108,7 +111,7 @@ function ResourceDialog({ opening, onClose }: { opening: Opening; onClose: () =>
       footer={<div className="flex w-full flex-wrap justify-end gap-2">
         {tab.resources && <button type="button" className={button + " mr-auto"} disabled={blocked} onClick={() => save(true)}>Restore defaults</button>}
         <button type="button" className={button} disabled={pending} onClick={onClose}>Cancel</button>
-        <button type="button" className={button + " bg-primary/20"} disabled={blocked || unresolved} onClick={() => save(false)}>
+        <button type="button" className={button + " bg-primary/20"} disabled={blocked || unresolved || invalid} onClick={() => save(false)}>
           {pending ? "Saving…" : "Save resources"}
         </button>
       </div>}>
@@ -126,6 +129,7 @@ function ResourceDialog({ opening, onClose }: { opening: Opening; onClose: () =>
             : "Saving an empty list keeps this tab’s selection empty."}
         </p>}
         {!!lost && <p role="alert" className="text-amber-200">Saving removes {lost} reading {lost === 1 ? "warning" : "warnings"} for deselected devices.</p>}
+        {invalid && <p role="alert" className="text-amber-200">Choose 1 second to 365 days in whole seconds for each reading warning.</p>}
         {(stale || problem) && <p role="alert" className="text-amber-200">{problem || staleMessage}</p>}
       </div>
     </PackageDialog>
@@ -219,6 +223,7 @@ function Choices({ tabId, draft, update, inventory, missing }: {
           onChange={() => update({ ...draft, deviceIds: toggle(draft.deviceIds, d.id) })} /> {d.name} ({d.id})
       </label>)}
     </div>
+    {!!draft.deviceIds.length && <ReadingWarningEditor draft={draft} update={update} devices={devices} />}
     <div>
       <h3 className="font-semibold text-white">Collections</h3>
       {collections.filter(c => match(c.name)).map(({ name, generation }) => {

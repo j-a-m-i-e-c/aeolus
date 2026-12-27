@@ -169,6 +169,12 @@ Suppose you have a header tank on Water and want to see it on Overview too. In *
 * A project can run without a pane. When you create one from the projects list, check **Just created** and ask an admin to link it in **Tab resources**. Saving the project can start it straight away. An admin still creates site-wide Logic. A member creating scoped Logic needs write access here and this tab becomes its owner.
 * Existing custom project interfaces still receive their usual inputs. Site diagnostics, MQTT traffic and trigger destinations keep their existing scope. Changing a tab selection does not restrict code, duplicate timers or affect clients using a published API.
 
+#### Reading warnings
+
+The tank controller can keep sending battery updates after its level sensor stops. To watch the level on Water, open **Tab resources**, select the tank, then choose the level under **Reading warnings**. Select **Add warning**, choose a time in minutes or seconds and **Save resources**. Warnings start off. Adding one suggests two minutes. Use **Readings** on the tab to see values and ages.
+
+If the level arrived at 10:00 and the battery at 10:10, the level is eleven minutes old at 10:11. Water can warn after two minutes while Overview stays quiet for thirty. Aeolus uses the sample time when available and otherwise labels the time it received or fetched the reading. A retained message, a command preview or a value of unknown origin cannot confirm freshness. Warnings never fire automations.
+
 ### Device reporting timeouts
 
 For a site-wide timeout, open **System** and choose **Search devices**, or press **Ctrl+K** or **Cmd+K** there. Select a device and look under **Live reports**. You can see how long ago Aeolus received a live report even when the timeout is off. An admin can choose **Edit timeout**, enter whole seconds and choose **Save timeout**. To disable it, choose **Edit timeout → Turn off timeout**.

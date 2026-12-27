@@ -10,6 +10,7 @@ import { useDashboardStore } from "../store/dashboard-store";
 import { getPaneEntry } from "../lib/pane-registry";
 import { Settings, X, Plus, Zap } from "lucide-react";
 import { TabTools } from "./tabs/TabTools";
+import { ReadingWarnings } from "./tabs/ReadingWarnings";
 import { TabResources } from "./tabs/TabResources";
 import { PanePicker } from "./PanePicker";
 import { PaneConfigPanel } from "./PaneConfigPanel";
@@ -189,6 +190,7 @@ export function TabLayout({ tabId, onSearchDevices }: TabLayoutProps) {
       )}
 
       {!CAPTURE_MODE && <TabTools panes={tabPanes} />}
+      {!CAPTURE_MODE && <ReadingWarnings />}
 
       {/* PanePicker modal */}
       {showPicker && (
