@@ -187,7 +187,7 @@ export interface MachineAccessStatus {
   /** "discard-untrusted-journal": recovery must also replace the damaged record, with separate consent. */
   recovery: "journaled" | "discard-untrusted-journal";
   /** What recovery would revoke now. */
-  invalidates: { credentials: number; grants: number };
+  invalidates: { credentials: number; grants: number; eventApprovals: number };
   /** Revocations re-applied to a restored database, when one was detected. */
   reapplied: number | null;
 }
@@ -196,6 +196,7 @@ export interface MachineAccessRecoveryResult {
   mode: MachineAccessStatus["recovery"];
   revokedCredentials: number;
   revokedGrants: number;
+  revokedEventApprovals: number;
   archivedJournal: boolean;
   status: MachineAccessStatus;
 }

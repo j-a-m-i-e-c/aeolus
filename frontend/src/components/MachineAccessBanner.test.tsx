@@ -13,8 +13,8 @@ vi.mock("../store/auth-store", () => ({
 
 import { MachineAccessBanner } from "./MachineAccessBanner";
 
-const WORKING: MachineAccessStatus = { suspended: false, reason: null, explanation: "Machine access is working normally.", recovery: "journaled", invalidates: { credentials: 0, grants: 0 }, reapplied: null };
-const SUSPENDED: MachineAccessStatus = { ...WORKING, suspended: true, reason: "keyring-recovered", explanation: "The secrets keyring was lost and replaced.", recovery: "discard-untrusted-journal", invalidates: { credentials: 2, grants: 3 } };
+const WORKING: MachineAccessStatus = { suspended: false, reason: null, explanation: "Machine access is working normally.", recovery: "journaled", invalidates: { credentials: 0, grants: 0, eventApprovals: 0 }, reapplied: null };
+const SUSPENDED: MachineAccessStatus = { ...WORKING, suspended: true, reason: "keyring-recovered", explanation: "The secrets keyring was lost and replaced.", recovery: "discard-untrusted-journal", invalidates: { credentials: 2, grants: 3, eventApprovals: 2 } };
 
 describe("MachineAccessBanner", () => {
   beforeEach(() => {
@@ -26,7 +26,7 @@ describe("MachineAccessBanner", () => {
 
   it("warns an admin on every page while machine access is suspended", async () => {
     render(<MachineAccessBanner />);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Project API access is suspended. API clients are refused until an administrator reviews it.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Project API access is suspended. API clients are refused and approved event deliveries are paused.");
   });
 
   it.each([
@@ -53,7 +53,7 @@ describe("MachineAccessBanner", () => {
   });
 
   it("opens the recovery view, and after recovery reports it and clears the warning", async () => {
-    api.recoverMachineAccess.mockResolvedValue({ mode: "discard-untrusted-journal", revokedCredentials: 2, revokedGrants: 3, archivedJournal: true, status: WORKING });
+    api.recoverMachineAccess.mockResolvedValue({ mode: "discard-untrusted-journal", revokedCredentials: 2, revokedGrants: 3, revokedEventApprovals: 2, archivedJournal: true, status: WORKING });
     const changed = vi.fn();
     window.addEventListener("aeolus:machine-access-changed", changed);
     render(<MachineAccessBanner />);
@@ -64,6 +64,7 @@ describe("MachineAccessBanner", () => {
     api.fetchMachineAccess.mockResolvedValue(WORKING);
     fireEvent.click(screen.getByRole("button", { name: "Revoke all machine access and resume" }));
     expect(await screen.findByText(/2 API keys and 3 grants were revoked, and the untrusted record of revocations was archived/)).toBeInTheDocument();
+    expect(screen.getByText(/Recovery withdrew 2 event subscription approvals/)).toHaveTextContent(/Events → Bindings/);
     expect(api.recoverMachineAccess).toHaveBeenCalledWith(true);
     expect(changed).toHaveBeenCalled();
     expect(screen.queryByRole("alert")).toBeNull();

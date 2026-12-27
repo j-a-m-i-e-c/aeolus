@@ -13,11 +13,11 @@ const status = (over: Partial<MachineAccessStatus> = {}): MachineAccessStatus =>
   reason: "restore-detected",
   explanation: "The database was restored from an earlier copy.",
   recovery: "journaled",
-  invalidates: { credentials: 3, grants: 1 },
+  invalidates: { credentials: 3, grants: 1, eventApprovals: 2 },
   reapplied: 1,
   ...over,
 });
-const RESULT = { mode: "journaled" as const, revokedCredentials: 3, revokedGrants: 1, archivedJournal: false, status: status({ suspended: false, reason: null }) };
+const RESULT = { mode: "journaled" as const, revokedCredentials: 3, revokedGrants: 1, revokedEventApprovals: 2, archivedJournal: false, status: status({ suspended: false, reason: null }) };
 const submit = () => screen.getByRole("button", { name: "Revoke all machine access and resume" });
 
 describe("MachineAccessRecovery", () => {
@@ -29,6 +29,8 @@ describe("MachineAccessRecovery", () => {
     expect(screen.getByText(/gets/)).toHaveTextContent("every API client with a valid key and grant gets 503");
     expect(screen.getByText(/1 earlier revocation was applied/)).toBeInTheDocument();
     expect(screen.getByText(/3 API keys and 1 grant will be revoked permanently/)).toBeInTheDocument();
+    expect(screen.getByText(/Recovery will withdraw 2 event subscription approvals/)).toHaveTextContent(/Events → Bindings/);
+    expect(screen.getByRole("checkbox", { name: /every event subscription approval withdrawn/ })).toBeInTheDocument();
     expect(screen.getByText(/aeolus-secrets access-recovery --db <path>$/)).toBeInTheDocument();
   });
 
@@ -45,7 +47,7 @@ describe("MachineAccessRecovery", () => {
   });
 
   it("needs separate consent to replace an untrusted record", async () => {
-    api.recoverMachineAccess.mockResolvedValue({ ...RESULT, mode: "discard-untrusted-journal", archivedJournal: true });
+    api.recoverMachineAccess.mockResolvedValue({ ...RESULT, mode: "discard-untrusted-journal", revokedEventApprovals: 2, archivedJournal: true });
     render(<MachineAccessRecovery status={status({ reason: "journal-untrusted", recovery: "discard-untrusted-journal", reapplied: null })} onRecovered={vi.fn()} />);
     fireEvent.click(screen.getByRole("checkbox", { name: /every Project API key and grant will be revoked/ }));
     expect(submit()).toBeDisabled();

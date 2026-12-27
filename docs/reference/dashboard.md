@@ -104,7 +104,7 @@ The default Compose stack provides the shared Mosquitto files and reload sidecar
 
 ### Machine access warning
 
-While Project API access is suspended (after a restored database, a replaced keyring or a damaged record of revocations), admins see a red banner on every page. **Review** opens the recovery view, which is also shown first in every project's Endpoints section. It gives the cause, what callers get (`503`) and how many keys and grants recovery revokes, and needs explicit confirmation, plus a second one when the record of revocations must be replaced. Afterwards it says what to issue again. Non-admins and public-demo sessions never see it. See [Machine access after a restore](operations.md#machine-access-after-a-restore).
+While Project API access is suspended (after a restored database, a replaced keyring or a damaged record of revocations), admins see a red banner on every page. **Review** opens the recovery view, which is also shown first in every project's Endpoints section. It gives the cause, what callers get (`503`) and how many API keys, route grants and event subscription approvals recovery will remove, and needs explicit confirmation, plus a second one when the record of revocations must be replaced. Afterwards it reports the actual counts. Issue replacement keys, grant the routes again and update clients. To resume approved events, open **Events → Bindings** on the receiving project, choose **Bind again**, then **Review and approve**. Non-admins and public-demo sessions never see it. See [Machine access after a restore](operations.md#machine-access-after-a-restore).
 
 ## Modular dashboard
 

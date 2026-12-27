@@ -135,7 +135,7 @@ export function projectWaterTelemetry(topic: string): WaterSnapshot {
 // how often the tanks published, and tied the sampling interval to the publish
 // interval; both are retention decisions that do not belong in this control loop.
 
-export async function reconcileBatchTransfer(snapshot: WaterSnapshot) {
+export async function reconcileBatchTransfer(snapshot: WaterSnapshot, topic: string) {
     const transferActive = Boolean(state.get("transferActive"));
     const target = Math.max(0, Number(state.get("transferTargetLitres")) || 0);
     const start = Math.max(0, Number(state.get("transferStartTotalLitres")) || 0);
@@ -143,7 +143,9 @@ export async function reconcileBatchTransfer(snapshot: WaterSnapshot) {
         return snapshot.pumpOn;
     const progress = Math.max(0, snapshot.flowTotal - start);
     state.set("transferProgressLitres", progress);
-    if (progress >= target - 1 && snapshot.pumpOn && !Boolean(state.get("transferStopping"))) {
+    // Tank and meter reports can run concurrently with the same final total.
+    // Only the meter orders the volume stop. Its own reports run in sequence.
+    if (topic === "sensor/farm/transfer-flow" && progress >= target - 1 && snapshot.pumpOn && !Boolean(state.get("transferStopping"))) {
         setAction("Batch target reached · stopping transfer at " + Math.round(progress) + " L");
         await stopPump("batch volume reached");
         return false;
