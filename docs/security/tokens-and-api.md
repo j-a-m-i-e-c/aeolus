@@ -11,7 +11,7 @@ They contain:
 - role;
 - group ID.
 
-The lifetime is 15 minutes. The frontend keeps the access token in memory rather than localStorage.
+A standard dashboard access token lasts 15 minutes. The frontend keeps the access token in memory rather than localStorage.
 
 The claims identify the account; they do not grant authority. Every request, and every WebSocket connection, looks the account up: a token whose account was deleted is refused (`401`), and the role and group are the account's current ones, so a demoted admin's token carries no admin rights from the next request. Deleting or demoting an account, or changing its password, also closes its open WebSocket connections. Tokens issued before a detected database restore are refused (see [Machine access after a restore](../reference/operations.md#machine-access-after-a-restore)).
 
@@ -37,6 +37,8 @@ SQLite stores only the SHA-256 hash.
 
 `POST /api/auth/refresh` exchanges a valid refresh cookie for a new access token. The dashboard may include `{ "active": true }` when deliberate user activity occurred in its current refresh interval. The backend records activity *only after validating the refresh credential* and checks the per-user absolute/idle policy before issuing the new JWT. The activity field is a convenience signal, not cryptographic proof of presence. Requests with no activity field do not keep an idle session alive.
 
+A client can also send `expectedUserId`. If another tab signed into a different account, the server returns HTTP 409 without renewing the old tab or crediting its activity to the new account.
+
 The frontend renews access tokens roughly every 13 minutes. Network failures and temporary server errors are retried without treating the cookie as invalid; a definitive `401/403` clears the browser session. Bearer tokens are still enforced by the server during outages. See [ADR-0025](../adr/0025-resilient-sessions-and-local-automation-drafts.md).
 
 ## JWT signing secret
@@ -47,7 +49,7 @@ Resolution order:
 2. persisted `jwt_secret` in `system_settings`, encrypted under the keyring;
 3. generate and persist (encrypted) a new 256-bit secret.
 
-When `JWT_SECRET` is set, a stored `jwt_secret` is still kept encrypted, so removing the variable later keeps the same sessions.
+An environment override takes precedence over a stored secret. Removing the override returns Aeolus to the database-backed signing key on restart.
 
 Changing the secret invalidates existing access tokens. Refresh tokens remain in the database, but refresh requires the current user and then produces tokens signed by the current secret. After a detected database restore the backend replaces the stored secret itself (when `JWT_SECRET` is not set) and ends every refresh session.
 
@@ -62,7 +64,10 @@ The authentication middleware allows these routes without a dashboard access tok
 | `POST` | `/api/auth/setup` |
 | `POST` | `/api/auth/login` |
 | `POST` | `/api/auth/refresh` |
+| `POST` | `/api/auth/demo-session` |
 | `GET` | `/metrics` |
+
+`POST /api/auth/demo-session` is for the [public demo](../../demo/README.md#3-public-demo-application-mode) only. It issues a restricted access token for the seeded demo user without a refresh cookie. Outside demo mode the handler returns `404`.
 
 `/metrics` has its own bearer-token guard through `METRICS_TOKEN`, compared in constant time. It is closed by default: until the token is set, it answers `503` with a body that does not say why, and serves no metrics. `/api/metrics/summary` needs a dashboard session like the rest of `/api`.
 
@@ -125,6 +130,7 @@ Credentials go in the `Authorization` header, or, for the refresh token, its htt
 
 - A request whose query string has a credential-shaped parameter (`token`, `access_token`, `api_key`, `password`, `secret` and similar, compared case-insensitively) is refused with `400` before authentication. A value that looks like an Aeolus API key (`aeo_...`) or a JWT is refused under any parameter name. The list is in `src/api/middleware/url-credential-guard.ts`.
 - Request logs record the path only, never the query string. An API key or JWT pasted into the path itself is masked in request logs and in Prometheus metrics labels. Headers, cookies and request bodies are never logged.
+
 ## CORS and rate limits
 
 **Before upgrading**, check the URL you use to sign in. Aeolus accepts the API’s own origin and a dashboard on the same scheme and host at `FRONTEND_PORT` (default 3000). Setting a different port in Compose replaces the default grant. An invalid port grants no additional origin.

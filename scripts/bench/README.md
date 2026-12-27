@@ -1,15 +1,30 @@
 # MQTT load check
 
-`mqtt-load.mjs` creates synthetic MQTT devices and publishes state at a fixed rate. It is intended for a Raspberry Pi or another edge host running a normal Aeolus stack.
+**Use a disposable stack with its own broker, storage and no real equipment.**
+`mqtt-load.mjs` publishes synthetic readings under `bench/devices/…/state`.
+Aeolus can discover these devices, record history and trigger matching automations.
 
-Run the two baseline cases from the repository root:
+The script uses the first available broker from `MQTT_BROKER_URL`, `--broker`,
+the fourth positional argument and finally `mqtt://127.0.0.1:1883`. A non-empty
+environment variable overrides even an explicit `--broker`. Supply `MQTT_USERNAME`
+and `MQTT_PASSWORD` separately if needed. Use test credentials only.
+
+From the repository root in a fresh shell, set the address of your isolated
+broker. Replace the example host before continuing. Check the printed host and port
+against the disposable stack. The preview omits credentials.
+
+```bash
+export MQTT_BROKER_URL=mqtt://test-broker.example:1883
+node -e 'console.log(new URL(process.env.MQTT_BROKER_URL).host)'
+```
+
+Once the destination is confirmed, run each baseline separately. Clear any
+`DEVICES`, `HZ` and `SECONDS` environment overrides so the command-line values apply.
 
 ```bash
 node scripts/bench/mqtt-load.mjs --devices 100 --hz 1 --seconds 300
 node scripts/bench/mqtt-load.mjs --devices 500 --hz 1 --seconds 300
 ```
-
-Use `MQTT_URL`, `MQTT_USERNAME` and `MQTT_PASSWORD` when the broker is not the local anonymous development broker.
 
 During each run, watch the backend container rather than only the load generator:
 
@@ -25,7 +40,7 @@ The goal is not a single marketing number. Keep the result with the Pi model, st
 
 `project-api-bench.ts` measures published Project API requests ([ADR-0027](../../docs/adr/0027-project-apis.md)) on the host it runs on. It uses the real compiler, publication and access stores, `/api/exposed` router and API sandbox, against a migrated SQLite file (WAL, as the backend opens it). The persisted automation state is about 9 KB: 24 tank records, a site record and a 1,000-point history. The server runs in a forked child process, so its CPU and memory figures exclude the load generator.
 
-On a Raspberry Pi, from the repository root, with only Docker installed:
+On a disposable test host with Make and Docker, run the benchmark from the repository root.
 
 ```bash
 make bench-project-api
@@ -38,7 +53,7 @@ That builds a throwaway image (`Dockerfile.project-api`: the backend's Node imag
 node --no-node-snapshot --import tsx scripts/bench/project-api-bench.ts --out result.json
 ```
 
-For a clean baseline, stop the Aeolus stack first (`make down`). To see the effect of normal load on API latency, leave it running instead and record that you did.
+For a clean baseline, use a host with no other workloads. To measure latency under load, leave the disposable stack running and record that choice.
 
 What it reports:
 

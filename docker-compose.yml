@@ -128,10 +128,8 @@ services:
       # the dev scripts; override with NODE_ENV=development if needed.
       NODE_ENV: ${NODE_ENV:-production}
       PORT: ${API_PORT:-3001}
-      # Interpolated so a deployment can point the backend at an authenticated
-      # broker from .env. The manual broker-security procedure in
-      # docs/production-deployment.md relies on this: without interpolation the
-      # base value would win and the backend would keep connecting anonymously.
+      # This selects the connection target. The standard deployment manages
+      # broker credentials and the live Mosquitto files via Security → MQTT.
       MQTT_BROKER_URL: ${MQTT_BROKER_URL:-mqtt://localhost:1883}
       MQTT_TOPICS: "${MQTT_TOPICS:-#}"
       DB_PATH: /app/data/aeolus.db

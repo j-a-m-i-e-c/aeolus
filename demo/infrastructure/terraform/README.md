@@ -141,8 +141,9 @@ normally.
 
 ## 4. First deployment from the operator PC
 
-The first deployment deliberately does not need a container registry. From the
-repo root:
+**Check for an existing demo account before proceeding.** The standard release check requires a successful public demo session. An empty database has no visitor account until seeding. Keep a new installation private and stop here if it has no seed. A successful internal health check alone cannot establish that visitors can sign in.
+
+For an already provisioned demo, run the deployment from the repository root.
 
 ```bash
 ./demo/operations/deploy/deploy-from-pc.sh
@@ -166,15 +167,16 @@ Default `transfer` mode:
 3. streams the Docker images over the source-restricted SSH connection;
 4. writes the host-only `.env` without committing secrets;
 5. starts the hardened Compose stack **without compiling on Lightsail**;
-6. runs the health gate;
-7. installs the nightly reset units and keeps the timer disabled until a verified golden exists;
-8. runs the external Cloudflare/demo-session release gate;
-9. rolls back to the previous deployment source + image configuration if the release
-   health gate fails.
+6. checks internal health and attempts rollback on failure when a previous release is available
+7. installs the nightly reset units and disarms the timer
+8. checks the public dashboard, API and visitor sign-in through Cloudflare
+9. arms the timer only when public checks pass and a verified golden snapshot exists.
+
+A public check failure exits without the internal rollback. Keep the timer disabled, check the active release and repair the route or visitor sign-in before proceeding.
 
 ## 5. Seed and create the golden database
 
-After the first release is reachable, review the site, then run from the operator PC:
+For an existing disposable demo, check the public release first. This operation replaces the baseline used by nightly resets and can enable the timer. Run it from the operator PC only when ready to publish that baseline.
 
 ```bash
 ./demo/operations/deploy/seed-and-create-golden-remote.sh

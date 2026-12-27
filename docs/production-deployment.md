@@ -1,8 +1,10 @@
 # Production Deployment Guide
 
-A practical guide for running Aeolus on a Raspberry Pi in production. Covers authentication, MQTT security, TLS, firewalling, backups, monitoring, and updates.
+This guide covers the standard Docker Compose installation on a Linux host, including Raspberry Pi. Run Compose commands from the repository root, keeping the same project name and override files throughout.
 
-Aeolus runs as four long-running services defined in `docker-compose.yml`, plus a one-shot Mosquitto config initializer:
+> **Before first start**, restrict access to the people commissioning the site. The first successful setup request creates the administrator. The bundled MQTT broker starts in Open mode. Claim the account and choose a broker policy before admitting other clients.
+
+Aeolus runs as four long-running services defined in `docker-compose.yml`, plus a one-shot Mosquitto configuration service. The table shows the default ports.
 
 | Service | Network | Port | Description |
 |---------|---------|------|-------------|
@@ -14,131 +16,92 @@ Aeolus runs as four long-running services defined in `docker-compose.yml`, plus 
 
 > The backend uses `network_mode: host` so it can do UDP-broadcast discovery (Kasa) and reach LAN devices (Hue bridge) directly. That means the backend binds port `3001` straight onto the host rather than through Docker port mapping.
 
-> The `seed` service is defined behind the `seed` Compose profile for one-shot demo seeding. It is **not** started by `docker compose up` — run it on demand (`make seed PASS=...`).
+> Keep the [showcase](../demo/README.md) on a disposable host with its own storage and broker. Demo seeding can change storage settings and displace existing history. Normal startup leaves the `seed` service off.
 
 ---
 
 ## 1. Authentication & First-Run Setup
 
-Authentication is always on — there is no anonymous/disabled mode for the dashboard. On first launch (no admin exists yet), Aeolus serves a **Setup Page** on every route. Create the admin account there:
+On a fresh installation, open `http://localhost:3000` on the host or use the site's configured dashboard URL. [Create the first administrator](how-to/first-run-setup.md) with a non-empty username and a unique password of at least eight characters. If you expect an existing site and see setup, stop and check the database mount before creating an account.
 
-- Username (non-empty)
-- Password (minimum 8 characters)
+In **Security → Users & Groups**, set up groups with the appropriate `read`, `interact` or `write` access to each tab. Dashboard layout changes require an admin. Consider adding a second trusted administrator who can [reset an individual password](how-to/reset-admin-password.md). Every admin has access to the whole installation.
 
-After setup you get a JWT-based session: a short-lived access token (15 min) held in memory plus an httpOnly refresh cookie (7 days). Non-admin users belong to groups with per-tab `read` / `interact` / `write` permissions.
+### Dashboard sessions
 
-For the full auth model — token flow, group permissions, user management API, and emergency admin recovery — see **[security reference](security/README.md)**.
+The browser holds a 15-minute access token in memory and a refresh credential in an HttpOnly cookie. Refresh sessions default to seven days. An administrator can choose 1, 7 or 30 days per account and set an inactivity limit.
 
-### JWT secret
-
-By default Aeolus generates a random 256-bit signing key on first run and stores it in the database, encrypted under the keyring. To pin it across rebuilds (recommended if you ever restore to a different machine), set `JWT_SECRET`. Changing the secret invalidates all existing sessions.
+Aeolus generates a signing secret and stores it encrypted in SQLite. Retain the database and secrets volume across upgrades. An explicit `JWT_SECRET` takes precedence. Changing the signing secret invalidates existing access tokens, but valid refresh sessions can still obtain new ones. See [token handling](security/tokens-and-api.md#jwt-signing-secret) and [offline credential rotation](reference/operations.md#key-rotation-pruning-and-credential-rotation) before attempting to end sessions.
 
 ---
 
 ## 2. MQTT Broker Security
 
-The committed `mosquitto/mosquitto.conf` ships with `allow_anonymous true` — fine for a trusted LAN during setup, but you should lock it down for production.
+### Standard Compose installation
 
-### Security modes in Aeolus
+Sign in as an administrator and open **Security → MQTT** to choose the broker mode. Dashboard accounts and MQTT credentials are independent.
 
-The **Security → MQTT Security** screen supports three modes:
+| Mode | When to use it |
+|---|---|
+| **Open** | Anonymous connections on an isolated or fully trusted broker network. This is the initial default. |
+| **Shared Password** | All external devices can share a credential. Rotating it requires updating all of them. |
+| **Per-Device** | Each device needs a separately revocable login. Save each generated password when it is shown. |
 
-| Level | Description |
-|-------|-------------|
-| **Open** | No authentication, for development or a tightly trusted network |
-| **Shared Password** | One credential shared by external devices |
-| **Per-Device** | A separate username and password for each device |
+The standard stack manages the broker files. The backend writes the configuration from its saved mode on each startup, defaulting to Open when no mode has been saved. For authenticated modes it regenerates the password file and configures its own login. The reload sidecar signals Mosquitto when files change. Manual edits in `mosquitto_config` can be lost on restart. The tracked `mosquitto/mosquitto.conf` supplies the initial configuration when the runtime file is missing or empty.
 
-The backend provisioning service can write the Mosquitto configuration and password file, then reload the broker. The default Compose stack wires this up through the Docker-managed `mosquitto_config` volume (`MQTT_PASSWORD_FILE` / `MQTT_CONFIG_FILE`) and the `aeolus-mosquitto-reloader` sidecar, which `SIGHUP`s Mosquitto when the files change (`MQTT_RELOAD_STRATEGY=none`; the backend writes files and lets the sidecar reload). A one-shot init service seeds the runtime volume from the committed `mosquitto/mosquitto.conf` when the volume is first created. The tracked `mosquitto/` directory is source-only and is never recursively owned by a running container. No Docker socket is mounted; the reload happens over a shared PID namespace, not the Docker API.
+Wait for [broker verification](security/mqtt.md#change-verification) to succeed. On an isolated setup, check that a device with the intended credentials reconnects, that an anonymous client gets the expected result and that the policy survives a planned restart. If verification fails, check the backend, broker and reloader logs before admitting clients.
 
-> **MQTT security is built into the standard stack:** it includes the writable runtime config volume and reload sidecar needed for Open, Shared Password and Per-Device changes. All three modes are available from the dashboard without feature flags. The Docker socket is deliberately never mounted — do not expose it to make this feature work.
+**An unhealthy broker container can mean the anonymous probe was rejected.** The Compose health check uses no credentials. In either authenticated mode, confirm the backend's MQTT connection and the client checks above. Leave authentication enabled while diagnosing the probe.
 
-See [MQTT security](security/mqtt.md) for the credential model and provisioning API.
+### Separately managed broker
 
-### Manual broker configuration
-
-If you choose to manage Mosquitto manually instead of using the dashboard, edit the live Docker volume rather than the tracked `mosquitto/` source directory. Start the broker once so the config volume is created and seeded:
-
-```bash
-docker compose up -d mosquitto
-```
-
-Create or update a broker password inside the live config volume:
-
-```bash
-docker compose exec -u 0 mosquitto \
-  mosquitto_passwd -b -c /mosquitto/config/password_file aeolus 'replace-this-password'
-```
-
-Add more users without `-c`, because `-c` recreates the file:
-
-```bash
-docker compose exec -u 0 mosquitto \
-  mosquitto_passwd -b /mosquitto/config/password_file another-user 'another-password'
-```
-
-Copy the current live config out, edit it locally, then copy it back. This deliberately operates on runtime state rather than the committed template:
-
-```bash
-docker compose cp mosquitto:/mosquitto/config/mosquitto.conf ./mosquitto.runtime.conf
-```
-
-Set the relevant lines to:
-
-```conf
-listener 1883
-allow_anonymous false
-password_file /mosquitto/config/password_file
-persistence true
-persistence_location /mosquitto/data/
-log_dest stdout
-```
-
-Then install it into the live volume and reload the broker:
-
-```bash
-docker compose cp ./mosquitto.runtime.conf mosquitto:/mosquitto/config/mosquitto.conf
-docker compose exec -u 0 mosquitto kill -HUP 1
-rm ./mosquitto.runtime.conf
-```
-
-Configure the backend credential in `.env`, URL-encoding reserved password characters:
-
-```env
-MQTT_BROKER_URL=mqtt://aeolus:replace-this-password@localhost:1883
-```
-
-Recreate the backend and inspect the logs:
-
-```bash
-docker compose up -d --force-recreate backend
-docker logs aeolus-mosquitto --tail 50
-docker logs aeolus-backend --tail 50
-```
-
-Back up the `mosquitto_config` Docker volume with the rest of the deployment state if you manage broker credentials manually.
+For a broker managed outside Aeolus, use a custom runtime without the bundled broker, reload sidecar or managed volume mounts. Manage its accounts, configuration, reloads and backups at the broker. Omit the backend's managed broker file settings (`MQTT_CONFIG_FILE` and `MQTT_PASSWORD_FILE`) and configure `MQTT_BROKER_URL` for that broker. In this configuration the dashboard cannot provision it. Changing only the URL in the standard stack leaves the bundled broker and file management active.
 
 ---
 
 ## 3. HTTPS via Reverse Proxy
 
-The default frontend build talks directly to `http://<host>:3001` and `ws://<host>:3001/ws`. When the dashboard itself is served over HTTPS, browsers will block those insecure requests. Build the frontend with secure API and WebSocket URLs before placing it behind a reverse proxy.
+Use one origin for the dashboard, API and WebSocket. The examples below assume a proxy on the same host and a browser that trusts the site's certificate. Replace `aeolus.local` with your hostname.
 
-For a single origin such as `https://aeolus.local`, create `frontend/.env.production.local`:
+### Configure the frontend build
+
+The default dashboard connects to `http://<host>:3001` and `ws://<host>:3001/ws`. HTTPS requires secure URLs. [The frontend build context](../frontend/.dockerignore) excludes local environment files. Save the following build arguments in `docker-compose.override.yml` beside `docker-compose.yml`. Merge them into any existing override.
+
+```yaml
+services:
+  frontend:
+    build:
+      args:
+        VITE_API_URL: https://aeolus.local
+        VITE_WS_URL: wss://aeolus.local/ws
+```
+
+Keep the API URL free of any `/api` suffix. The socket URL includes `/ws`. Changing `API_PORT` moves the backend listener only. With a proxy, update its upstream port. For direct access on a custom port, put that port in both public build URLs. If you change `FRONTEND_PORT`, update the proxy's frontend upstream too.
+
+### Configure the backend
+
+For one proxy running directly on the same host, set these values in the project `.env`.
 
 ```env
-VITE_API_URL=https://aeolus.local
-VITE_WS_URL=wss://aeolus.local/ws
+BIND_ADDRESS=127.0.0.1
+TRUST_PROXY_HOPS=1
+TRUSTED_PROXY_ADDRESSES=loopback
+AUTH_COOKIE_SECURE=auto
 ```
 
-Then rebuild the frontend:
+Aeolus uses the original scheme and client address for secure cookies and rate limits when the hop count and proxy address are trusted. Keep `TRUST_PROXY_HOPS=0` for direct access. For a separate proxy host or container, use a reachable backend address, restrict access to the proxy and trust only its actual address or range.
+
+The API's own origin and a dashboard with the same scheme and host at `FRONTEND_PORT` are allowed automatically. For additional browser origins, see [CORS and rate limits](security/tokens-and-api.md#cors-and-rate-limits). These settings are separate from [outbound LAN access](reference/automations.md#local-http-for-automation-projects) and [machine access to Project APIs](reference/project-apis.md).
+
+### Apply and verify
+
+Include the [Compose override](https://docs.docker.com/compose/how-tos/multiple-compose-files/merge/) on every rebuild and update. If you use explicit `-f` options, list all the files in order. Check the effective frontend URLs before rebuilding. The first command prints the URL settings. Check both values before running the second command.
 
 ```bash
-docker compose build --no-cache frontend
-docker compose up -d frontend
+docker compose -f docker-compose.yml -f docker-compose.override.yml config | grep -E 'VITE_(API|WS)_URL:'
+docker compose -f docker-compose.yml -f docker-compose.override.yml up -d --build
 ```
 
-Keep that local environment file out of version control if it contains site-specific hostnames.
+Configure one of the proxies below. Open the HTTPS dashboard, sign in and reload. Check that API requests use HTTPS and that `wss://aeolus.local/ws` connects and delivers a live update. If the browser still calls `http://` or `ws://`, check the effective build arguments and rebuild the frontend. Restarting a container alone cannot change its bundled URLs.
 
 ### Caddy example
 
@@ -147,15 +110,15 @@ https://aeolus.local {
   tls internal
 
   handle /api/* {
-    reverse_proxy localhost:3001
+    reverse_proxy 127.0.0.1:3001
   }
 
   handle /ws {
-    reverse_proxy localhost:3001
+    reverse_proxy 127.0.0.1:3001
   }
 
   handle {
-    reverse_proxy localhost:3000
+    reverse_proxy 127.0.0.1:3000
   }
 }
 ```
@@ -175,71 +138,51 @@ server {
     ssl_certificate_key /etc/ssl/private/aeolus.key;
 
     location /api/ {
-        proxy_pass http://localhost:3001;
-        proxy_set_header Host $host;
+        proxy_pass http://127.0.0.1:3001;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
     location /ws {
-        proxy_pass http://localhost:3001;
+        proxy_pass http://127.0.0.1:3001;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
     location / {
-        proxy_pass http://localhost:3000;
+        proxy_pass http://127.0.0.1:3000;
     }
 }
 ```
 
-Public tunnels should point at the reverse proxy, not only at the frontend container, so `/api` and `/ws` share the same protected origin. Restrict public access with the tunnel provider's identity controls as well as Aeolus authentication.
-
-For either example, set `TRUST_PROXY_HOPS=1` in the project `.env` and recreate the backend. Caddy supplies the forwarded scheme/client address automatically; the nginx example above sets them explicitly. With exactly one trusted hop, `AUTH_COOKIE_SECURE=auto` sees the original HTTPS scheme and the rate limiter keys requests by the original client IP rather than by the proxy. Leave `TRUST_PROXY_HOPS=0` when clients connect to Aeolus directly.
-
-**Only the proxy may set forwarded headers.** A hop is trusted only when it also comes from an address in `TRUSTED_PROXY_ADDRESSES` (default `loopback`, which covers a Caddy or nginx on the same host, as in both examples). Any other client's `X-Forwarded-For` and `X-Forwarded-Proto` are ignored, so a LAN host that reaches port 3001 directly cannot pose as a different client to the login rate limiter or claim HTTPS. If your proxy runs elsewhere (another host, or a container on a Docker bridge network), set `TRUSTED_PROXY_ADDRESSES` to its address or range, for example `172.18.0.0/16` or `uniquelocal`; until you do, Aeolus logs "Forwarded headers from a peer that is not a trusted proxy were ignored" and treats the proxy as the client.
-
-Also set `BIND_ADDRESS=127.0.0.1` when the proxy is on the same host, so the backend is not reachable directly at all. With the default host networking the backend otherwise listens on every interface.
+Keep the original HTTP Host header and forward both the API and the WebSocket. Restrict remote access to trusted users, for example through a VPN. The dashboard proxy does not protect the separate MQTT listener.
 
 ---
 
 ## 4. Firewall Rules
 
-Use UFW to restrict access to the LAN only. Replace `192.168.1.0/24` with your actual subnet.
+Review the host's interfaces and upstream network rules **before startup**. The default listeners do not enforce a trusted subnet. Keep an existing administration path available while changing firewall rules.
 
-```bash
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
+| Connection | Intended reachability |
+|---|---|
+| HTTPS proxy (443) | Approved dashboard users and Project API consumers on the site network or VPN |
+| Backend (3001, host network) | Loopback for the same-host proxy above, or the intended clients for direct access |
+| Frontend (3000, Docker published port) | Proxy host or intended dashboard clients |
+| Broker (1883, Docker published port) | Trusted MQTT clients and the backend |
 
-# Allow SSH (so you don't lock yourself out)
-sudo ufw allow ssh
-
-# Allow Aeolus ports from the LAN only
-sudo ufw allow from 192.168.1.0/24 to any port 3000 proto tcp  # Frontend
-sudo ufw allow from 192.168.1.0/24 to any port 3001 proto tcp  # Backend API
-sudo ufw allow from 192.168.1.0/24 to any port 1883 proto tcp  # MQTT
-
-# Deny those ports from anywhere else (implicit with default deny, but explicit is clearer)
-sudo ufw deny 3000
-sudo ufw deny 3001
-sudo ufw deny 1883
-
-sudo ufw enable
-sudo ufw status verbose
-```
-
-> UFW processes rules in order. The `allow from LAN` rules match before the `deny` rules for LAN traffic, while WAN traffic hits the deny rules.
+Docker can forward traffic to published container ports before UFW applies its input rules. See [Docker and UFW](https://docs.docker.com/engine/network/packet-filtering-firewalls/#docker-and-ufw). Use network isolation or Docker-aware firewall rules for the published ports. Check the effective host and router configuration, including IPv6 where enabled. Confirm access from an intended client and verify that unintended networks cannot reach the services.
 
 ---
 
 ## 5. Backup & Restore
 
-Aeolus application state such as configuration, automations, users, history and Data Store content lives in a single SQLite database (`better-sqlite3`, WAL mode) inside a Docker volume. Mosquitto is a separate service and can persist broker/security state (for example credentials) outside that database, so back up any deployment-specific broker files as well when you use them.
+Protect two volumes. The `backend_data` volume holds SQLite application state, including users, automations, history and Data Store content. The `aeolus_secrets` volume holds the keyring and access journal. A database snapshot alone cannot restore the installation. Keep the current journal when restoring an older database so Aeolus can reapply later revocations. Preserve any separate broker state and deployment-specific secrets as well.
 
 > **Data volume ownership.** The backend runs as an unprivileged user. The entrypoint repairs ownership when the directory has the wrong owner. It can miss individual files copied as root into an otherwise correctly owned directory. Check file and directory ownership before restarting. Stage restored files as the application user as shown below.
 
@@ -293,7 +236,7 @@ credentials and broker configuration needed to recover the installation.
 
 ### The keyring: back it up separately
 
-The backend's keyring of encryption keys lives on its own volume (`aeolus_secrets`), not in the database volume, so the database backups above do not include it, by design. A database bound to a keyring will not start without it. Make a passphrase-protected keyring backup once after the first start, and again whenever the keys are rotated, and keep it away from this host and away from the database backups (a password manager, a USB key):
+The keyring encrypts stored credentials. A database bound to a keyring requires matching keys to start. Make a passphrase-protected keyring export after first start and whenever the keys rotate. Keep it off the host and separate from database backups. **A keyring export omits the access journal.** Keep a separate protected backup of the full secrets volume.
 
 ```bash
 umask 077
@@ -302,9 +245,9 @@ docker compose run --rm --no-deps backend node dist/cli/aeolus-secrets.js backup
   docker compose cp "backend:/app/secrets/$save" "./$save"
 ```
 
-The command prompts for the passphrase; it is never passed as an argument. To check that a database backup and a keyring belong together without starting anything: `aeolus-secrets verify --db <backup.db>`. To recreate a lost keyring: `aeolus-secrets restore --in keyring-backup.json`.
+The command prompts for a passphrase. Use `aeolus-secrets verify --db <backup.db>` with the matching keyring to check a database backup offline. For a lost keyring, follow [the recovery procedure](reference/operations.md#a-lost-keyring) before restarting the backend.
 
-The stored credentials (connector API keys, the JWT secret, the MQTT passwords) are encrypted under the keyring, so a database backup is restorable only together with a keyring backup holding its keys, and a database backup alone does not reveal them. Backups made **before** the upgrade that encrypted them still hold them in plaintext: protect or expire those, and treat their credentials as exposed if one leaks. Restoring such a backup onto an installation whose keyring is already in use is refused until you confirm it with `aeolus-secrets adopt`. Details, recovery steps and what encryption does not erase: [Secrets at rest](reference/operations.md#secrets-at-rest).
+Backups made **before** the upgrade that encrypted stored credentials still contain plaintext secrets. Protect or expire those backups and treat credentials as exposed if one leaks. Review [Secrets at rest](reference/operations.md#secrets-at-rest) for the adoption procedure before restoring an older database to an installation whose keyring is already in use.
 
 ### Automated nightly backup
 
@@ -389,7 +332,9 @@ examine. This verification does not validate the journal or run migrations.
    lock dashboard sign-in. Follow [Machine access after a
    restore](reference/operations.md#machine-access-after-a-restore) before
    authorising recovery. Machine recovery revokes all Project API keys, grants
-   and event subscription approvals. Rolling back both volumes together can
+   and event subscription approvals. Review clients and issue new keys and
+   grants where needed. Rebind withdrawn subscriptions in **Events → Bindings**
+   before approving delivery again. Rolling back both volumes together can
    hide revocations. Check external credentials and offline rotations separately.
 
 ### Automatic pre-migration backups
@@ -408,13 +353,13 @@ Stop other writers before upgrading. If snapshot creation or verification fails,
 curl http://localhost:3001/api/health
 ```
 
-Returns MQTT connection state, device count, uptime, and memory usage. Use it for external monitoring.
+An HTTP 200 confirms the API responded. Check the JSON field `mqtt` separately. It can be `"disconnected"` even when the API is healthy. The response also includes device and rule counts, uptime and execution gate statistics. Use the authenticated `/api/metrics/summary` endpoint for `system.memoryUsageMb`.
 
 ### Prometheus metrics
 
 The backend exposes `/metrics` in Prometheus text-exposition format (MQTT throughput, device counts, automation execution, HTTP stats, WebSocket connections, system resources).
 
-The endpoint is closed by default. Set `METRICS_TOKEN` to a random value (for example `openssl rand -hex 32`) and restart the backend; until then `/metrics` answers `503` and serves nothing. With the token set, the endpoint requires `Authorization: Bearer <token>` and bypasses JWT auth so Prometheus can scrape it without a user account:
+The endpoint returns `503` until you set `METRICS_TOKEN` to a random value in the project `.env` and recreate the backend. It uses its own bearer token. Set the same value in the monitoring client's environment before running this check.
 
 ```bash
 curl -H "Authorization: Bearer $METRICS_TOKEN" http://localhost:3001/metrics
@@ -445,7 +390,7 @@ Application logs are also viewable in the dashboard's **System** tab.
 ### Simple uptime alert
 
 ```cron
-# Check health every 5 minutes, notify on failure
+# Check API availability every 5 minutes. Monitor MQTT separately.
 */5 * * * * curl -sf http://localhost:3001/api/health > /dev/null || echo "Aeolus backend is DOWN" | mail -s "Aeolus Alert" you@example.com
 ```
 
@@ -460,21 +405,21 @@ Or run [Uptime Kuma](https://github.com/louislam/uptime-kuma) on the same Pi for
 | Variable | Default | Production value | Description |
 |----------|---------|------------------|-------------|
 | `NODE_ENV` | `production` in Compose | `production` | Suppresses stack traces in error responses; source development may override to `development` |
-| `PORT` | `3001` | `3001` | Backend API port (set via `API_PORT` in compose) |
-| `MQTT_BROKER_URL` | `mqtt://localhost:1883` | deployment-specific | Broker URL; set it in `.env` when the broker requires credentials |
+| `PORT` | `3001` | `3001` | Backend API port (set via `API_PORT` in Compose) |
+| `MQTT_BROKER_URL` | `mqtt://localhost:1883` | match `MQTT_PORT` on the host | The standard backend manages its broker credentials |
 | `MQTT_TOPICS` | `#` | `#` | MQTT subscription filter |
 | `DB_PATH` | `./data/aeolus.db` | `/app/data/aeolus.db` | Database path (the Docker volume path) |
 | `LOG_LEVEL` | `info` in Compose | `info` | Log verbosity (`debug`, `info`, `warn`, `error`); source development may override to `debug` |
 | `RATE_LIMIT_RPM` | `1000` | `1000` | Max API requests per minute per IP |
-| `CORS_ORIGINS` | _(empty)_ | `https://aeolus.local` | Extra dashboard origins, comma-separated. The API origin and the same scheme and host on `FRONTEND_PORT` are allowed by default. |
+| `CORS_ORIGINS` | _(empty)_ | empty for the single-origin example | Extra dashboard origins, comma-separated. The API origin and the same scheme and host on `FRONTEND_PORT` are allowed by default. |
 | `TRUST_PROXY_HOPS` | `0` | `1` behind one Caddy/nginx proxy | Number of trusted reverse-proxy hops; keep 0 for direct/LAN access |
 | `TRUSTED_PROXY_ADDRESSES` | `loopback` | the proxy's address or range | Where a trusted hop must come from: addresses, CIDR ranges, `loopback`, `linklocal`, `uniquelocal`. Other peers' forwarded headers are ignored |
 | `BIND_ADDRESS` | unset (every interface) | `127.0.0.1` behind a same-host proxy | Interface the backend listens on |
 | `AUTH_COOKIE_SECURE` | `auto` | `auto` behind a correctly trusted HTTPS proxy | Refresh-cookie Secure policy |
 | `STATE_HISTORY_MAX` | `100` | `100` | Max state-history records kept per device |
 | `HISTORY_RECORD_INTERVAL` | `5000` | `5000` | Minimum ms between recorded state-history points (throttle) |
-| `JWT_SECRET` | _(auto-generated)_ | _(your 256-bit key)_ | JWT signing key; auto-generated and stored in the DB if unset |
-| `MQTT_PASSWORD_FILE` | `mosquitto/password_file` | set by the standard Compose stack | Live broker password-file path; only set this by hand in a custom runtime |
+| `JWT_SECRET` | _(auto-generated)_ | leave unset unless managing your own signing key | Overrides the encrypted signing key stored in SQLite |
+| `MQTT_PASSWORD_FILE` | `/mosquitto/config/password_file` in Compose | set by the standard stack | Live broker password file |
 | `AEOLUS_PROJECT_DIR` | _(process.cwd())_ | deployment-specific | Project/config root used to locate Mosquitto files in a custom runtime |
 | `METRICS_TOKEN` | _(empty)_ | _(your token)_ | Bearer token for `/metrics`; the endpoint answers `503` until it is set |
 | `FRONTEND_PORT` | `3000` | `3000` | Frontend container host port |
@@ -482,21 +427,7 @@ Or run [Uptime Kuma](https://github.com/louislam/uptime-kuma) on the same Pi for
 | `VITE_WS_URL` | `ws://<host>:3001/ws` | site WebSocket URL | Build-time frontend WebSocket URL, required for HTTPS deployments |
 | `MQTT_PORT` | `1883` | `1883` | MQTT broker host port |
 
-Example production `.env`:
-
-```env
-NODE_ENV=production
-LOG_LEVEL=info
-RATE_LIMIT_RPM=1000
-CORS_ORIGINS=https://aeolus.local
-JWT_SECRET=replace-with-a-long-random-string
-METRICS_TOKEN=replace-with-a-random-token
-# Set to 1 only when exactly one trusted reverse proxy terminates HTTPS.
-TRUST_PROXY_HOPS=1
-AUTH_COOKIE_SECURE=auto
-```
-
-When Aeolus is behind one Caddy/nginx reverse proxy, `TRUST_PROXY_HOPS=1` lets Express use that hop's forwarded scheme/IP for secure-cookie detection and per-client rate limiting. Do not set a larger value than the actual trusted proxy chain, and never use an unrestricted `trust proxy=true`.
+For settings exposed by Compose, edit the project `.env` and recreate affected containers after changes. Supply the `VITE_` values as [frontend build arguments](#configure-the-frontend-build) and rebuild. Setting `MQTT_PORT` changes the published broker port. If you move it to 1884, for example, set `MQTT_BROKER_URL=mqtt://localhost:1884` too.
 
 ---
 
@@ -505,6 +436,8 @@ When Aeolus is behind one Caddy/nginx reverse proxy, `TRUST_PROXY_HOPS=1` lets E
 Aeolus does **not** self-update from the web UI (that feature, and the Docker socket mount it required, were removed for security — see Section 9). Updates are applied externally.
 
 ### Manual update (via SSH)
+
+Verify the backup, note the current revision and confirm any [custom build settings](#configure-the-frontend-build) are active before upgrading. This example assumes a checkout on `main` and Compose defaults. If you use explicit override files, include them as usual.
 
 ```bash
 cd ~/aeolus
@@ -540,15 +473,15 @@ See the [disposable recovery rehearsal](TESTING.md#adverse-condition-drill).
 
 ## 9. Security Hardening
 
-The default deployment removes several high-risk host-control paths, but it should still be treated as an edge service that needs ordinary network and host hardening:
+Keep network restrictions and host controls in place alongside the application safeguards.
 
-- **No Docker socket mount** — the backend container has no access to `/var/run/docker.sock`, so a compromised container cannot control the host's Docker daemon. Mosquitto reloads do not require that privilege: the default stack uses a narrowly scoped `mosquitto-reloader` sidecar sharing Mosquitto's PID namespace and watching the shared config directory. Open, Shared Password and Per-Device provisioning are all supported by that plumbing without feature flags.
-- **No host control in the system router** — `/api/system` exposes diagnostics only: `GET /` (admin), `GET /logs` (admin) and `GET /version` (local build info, no network I/O). The one non-GET route, `POST /version/check`, is admin-only, changes nothing locally, and exists so an update check never runs merely because somebody opened the System page. There are no shutdown, reboot, update, or prune endpoints; host control is done via SSH/Docker, not the web app.
+- **Host access.** The standard stack does not mount the Docker socket. The Mosquitto reloader uses a shared PID namespace and watches the broker configuration directory. Shutdown, reboot and software updates remain host operations.
+- **System controls.** In addition to diagnostics and version checks, admins can change [automation networking](reference/automations.md#local-http-for-automation-projects) and execution history retention. Shortening retention can immediately prune execution logs. Command evidence is kept separately.
 - **No git or Docker CLI in the production image** — the build commit is baked into `dist/build-info.json` at build time, so no runtime git is needed.
 - **Backend runs as a non-root user** — the container starts as root only long enough for the entrypoint to repair volume ownership, then uses `setpriv` to run Node as the unprivileged `aeolus` user. The application process never runs as root.
 - **Authentication always on** — bcrypt (cost 12) password hashing, short-lived JWTs, httpOnly refresh cookies, and login rate-limiting (5 attempts/min per IP).
-- **Sandboxed automations** — user scripts run in `isolated-vm` V8 isolates (32 MB cap, 5 s timeout, no filesystem, no module imports).
-- **LAN-only by default** — combine with the firewall rules (Section 4) and a TLS reverse proxy (Section 3) for a hardened deployment.
+- **Automation Logic.** [Project-local imports](reference/automations.md#script-rules) are bundled at save time. Logic runs in a V8 isolate with a 32 MB memory limit and a 5-second CPU timeout. A separate 30-second completion budget covers the exported function and outstanding device commands. A timed-out run does not cancel a command already sent. Check the device before retrying.
+- **Network reachability.** The site controls which networks can reach Aeolus. Review the [firewall guidance](#4-firewall-rules) and [HTTPS configuration](#3-https-via-reverse-proxy) before allowing access.
 
 > **Native build dependencies are confined to the builder stage.** Debian Bookworm builds the native addons with `python3`, `make` and `g++`. The image copies Node and the compiled modules into Ubuntu 24.04 LTS, upgrades the base packages and requests `util-linux` for `setpriv` and `libstdc++6` for the C++ runtime. The `aeolus` account retains UID and GID 999. The image removes Ubuntu’s default account so numeric user 1000 remains available for hosted deployments.
 >
