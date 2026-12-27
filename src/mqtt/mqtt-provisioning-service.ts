@@ -18,7 +18,7 @@ import {
   type MqttCredentialListItem,
 } from "../auth/mqtt-credential-service.js";
 import { buildPasswordLine } from "./mosquitto-password-hash.js";
-import { BadRequestError, ConflictError, BrokerNotConfirmedError } from "../api/middleware/error-handler.js";
+import { BadRequestError, ConflictError, BrokerNotConfirmedError } from "../core/errors.js";
 import type { MosquittoConfigWriter } from "./mosquitto-config-writer.js";
 import type { MosquittoReloader } from "./mosquitto-reloader.js";
 import type { MqttService } from "./mqtt-service.js";

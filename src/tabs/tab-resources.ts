@@ -1,7 +1,7 @@
 import type { Database } from "better-sqlite3";
 import { z } from "zod";
 import type { PermissionResolver } from "../auth/permission-resolver.js";
-import { BadRequestError, ConflictError } from "../api/middleware/error-handler.js";
+import { BadRequestError, ConflictError } from "../core/errors.js";
 import { readTabResources, replaceTabResources, type TabResourcesConfig } from "./tab-resource-store.js";
 import { readTabInventory, type TabInventorySources } from "./tab-inventory.js";
 

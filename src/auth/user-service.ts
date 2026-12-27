@@ -18,7 +18,7 @@ import {
   ConflictError,
   NotFoundError,
   UnauthorizedError,
-} from "../api/middleware/error-handler.js";
+} from "../core/errors.js";
 
 const BCRYPT_COST = 12;
 const MIN_PASSWORD_LENGTH = 8;

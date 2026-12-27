@@ -9,7 +9,7 @@ import {
   UnauthorizedError,
   ForbiddenError,
   NotFoundError,
-} from "../api/middleware/error-handler.js";
+} from "../core/errors.js";
 import logger from "../logger.js";
 
 // ─── Express Request Type Augmentation ───────────────────────────────────────

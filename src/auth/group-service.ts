@@ -6,7 +6,7 @@ import { getDatabase } from "../db/database.js";
 import {
   ConflictError,
   NotFoundError,
-} from "../api/middleware/error-handler.js";
+} from "../core/errors.js";
 
 export interface TabAssignment {
   tabId: string;

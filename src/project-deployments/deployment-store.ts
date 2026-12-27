@@ -17,7 +17,7 @@
 // Nothing here registers, runs, publishes or deletes anything outside this table.
 import { randomUUID } from "node:crypto";
 import type { Database as DatabaseType } from "better-sqlite3";
-import { ConflictError } from "../api/middleware/error-handler.js";
+import { ConflictError } from "../core/errors.js";
 import { decodeDeployment, encodeDeployment, readDeploymentContent, type DeploymentContent, type EncodedDeployment } from "./deployment-content.js";
 
 const MiB = 1024 * 1024;
