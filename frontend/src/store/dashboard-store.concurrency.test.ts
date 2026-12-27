@@ -21,7 +21,7 @@ vi.mock("../lib/api-client", async () => {
   };
 });
 
-import { useDashboardStore } from "./dashboard-store";
+import { clearDashboardLayout, useDashboardStore } from "./dashboard-store";
 import { fetchLayout, saveLayout, ApiRequestError } from "../lib/api-client";
 import type { Tab, Pane } from "../types/dashboard";
 
@@ -42,6 +42,7 @@ describe("dashboard-store — shared layout concurrency", () => {
   let warn: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
+    clearDashboardLayout();
     vi.mocked(saveLayout).mockReset().mockResolvedValue({ success: true, revision: 5 });
     vi.mocked(fetchLayout).mockReset().mockResolvedValue({ revision: 9, tabs: [tab("remote")], panes: [] });
     useDashboardStore.setState({
@@ -56,6 +57,7 @@ describe("dashboard-store — shared layout concurrency", () => {
   });
 
   afterEach(() => {
+    clearDashboardLayout();
     warn.mockRestore();
   });
 
@@ -78,6 +80,7 @@ describe("dashboard-store — shared layout concurrency", () => {
       await flush();
 
       expect(saveLayout).not.toHaveBeenCalled();
+      expect(d().layoutSaveFailed).toBe(true);
     });
 
     it("excludes pinned system tabs from what it sends", async () => {
@@ -110,8 +113,25 @@ describe("dashboard-store — shared layout concurrency", () => {
 
       // An unreachable server is not a competing edit.
       expect(d().layoutConflict).toBe(false);
+      expect(d().layoutSaveFailed).toBe(true);
       expect(d().layoutRevision).toBe(4);
       expect(warn).toHaveBeenCalled();
+    });
+
+    it("allows explicit retry with the original revision when the server has not changed", async () => {
+      vi.mocked(saveLayout).mockRejectedValueOnce(new Error("offline"));
+      vi.mocked(fetchLayout).mockResolvedValueOnce({ revision: 4, tabs: [], panes: [] });
+      d().addTab("Mine", "leaf");
+      d().persistLayout();
+      await flush();
+      d().reconcileLayout();
+      await flush();
+      expect(saveLayout).toHaveBeenCalledOnce();
+      expect(d().layoutSaveFailed).toBe(true);
+      d().persistLayout();
+      await flush();
+      expect(saveLayout).toHaveBeenLastCalledWith(expect.objectContaining({ tabs: d().tabs }), 4);
+      expect(d()).toMatchObject({ layoutRevision: 5, layoutSaveFailed: false, layoutConflict: false });
     });
 
     it("coalesces a request made while a save is already in flight", async () => {
@@ -146,6 +166,46 @@ describe("dashboard-store — shared layout concurrency", () => {
   });
 
   describe("handleRemoteLayoutRevision", () => {
+    it("keeps local edits through repeated revisions and reconnect until an explicit reload", async () => {
+      d().addTab("Mine", "leaf");
+      d().handleRemoteLayoutRevision(6);
+      d().handleRemoteLayoutRevision(7);
+      d().reconcileLayout();
+      await flush();
+      expect(d().tabs.map(t => t.name)).toContain("Mine");
+      expect(d().layoutConflict).toBe(true);
+      expect(d().layoutRevision).toBe(4);
+      expect(saveLayout).not.toHaveBeenCalled();
+
+      await d().resetLayout();
+      expect(d().layoutRevision).toBe(9);
+      expect(d().layoutConflict).toBe(false);
+      expect(d().tabs.map(t => t.name)).not.toContain("Mine");
+    });
+
+    it.each([409, 503])("retains a failed save (%s) when reconnect discovers a newer layout", async status => {
+      vi.mocked(saveLayout).mockRejectedValue(new ApiRequestError(status, "save failed"));
+      d().persistLayout();
+      await flush();
+      d().reconcileLayout();
+      await flush();
+      expect(d().tabs.map(t => t.id)).toEqual(["local"]);
+      expect(d().layoutConflict).toBe(true);
+      d().persistLayout();
+      await flush();
+      expect(saveLayout).toHaveBeenCalledOnce();
+    });
+
+    it("protects an edit made while the passive refresh is still fetching", async () => {
+      d().handleRemoteLayoutRevision(9);
+      d().updatePanePosition("p1", 4, 5);
+      await flush();
+      expect(d().panes).toMatchObject([{ id: "p1", x: 4, y: 5 }]);
+      expect(d().layoutConflict).toBe(true);
+      expect(d().layoutRevision).toBe(4);
+      expect(saveLayout).not.toHaveBeenCalled();
+    });
+
     it("ignores a revision it has already seen", async () => {
       d().handleRemoteLayoutRevision(4);
       await flush();

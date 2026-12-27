@@ -53,7 +53,7 @@ interface DeviceState {
   dataWriteWarning: boolean;
   deviceHistory: Record<string, number[]>; // deviceId → last N values
   setDevices: (devices: Record<string, Device>, source?: { initialVersion: number } | "snapshot") => void;
-  updateDevice: (deviceId: string, state: Record<string, unknown>) => void;
+  updateDevice: (deviceId: string, state: Record<string, unknown>, reading?: { timestamp?: number; name?: string }) => void;
   removeDevice: (deviceId: string) => void;
   setHealth: (health: HealthStatus) => void;
   setWsConnected: (connected: boolean) => void;
@@ -82,14 +82,19 @@ export const useDeviceStore = create<DeviceState>((set) => ({
     if (source && source.initialVersion !== state.snapshotVersion) return state;
     return { devices };
   }),
-  updateDevice: (deviceId, state) =>
+  updateDevice: (deviceId, state, reading) =>
     set((prev) => {
       const existing = prev.devices[deviceId];
       if (!existing) return prev;
       return {
         devices: {
           ...prev.devices,
-          [deviceId]: { ...existing, state: { ...existing.state, ...state } },
+          [deviceId]: {
+            ...existing,
+            state: { ...existing.state, ...state },
+            lastSeen: reading?.timestamp ?? existing.lastSeen,
+            name: reading?.name ?? existing.name,
+          },
         },
       };
     }),

@@ -179,6 +179,31 @@ describe("ws-client", () => {
     expect(useDeviceStore.getState().deviceHistory["d-1"]).toEqual([42]);
   });
 
+  it("keeps the shown reading and its server timestamp together on every update", () => {
+    connectWebSocket();
+    latest().message({ type: "snapshot", data: { tank: { ...device("tank"), lastSeen: 100 } } });
+    for (const [timestamp, value] of [[200, 29], [300, 30]]) {
+      latest().message({ type: "state-change", data: { deviceId: "tank", state: { value }, timestamp } });
+      expect(useDeviceStore.getState().devices.tank).toMatchObject({ lastSeen: timestamp, state: { value } });
+    }
+    latest().message({ type: "state-change", data: { deviceId: "tank", state: { unit: "%" } } });
+    expect(useDeviceStore.getState().devices.tank).toMatchObject({ lastSeen: 300, state: { value: 30, unit: "%" } });
+  });
+
+  it("shows a renamed remote sensor with its new reading, keeping its owner and history", () => {
+    connectWebSocket();
+    const tank = { ...device("tank"), integration: "aeolus-remote", connectorInstanceId: "site", name: "North" };
+    latest().message({ type: "snapshot", data: { tank } });
+    latest().message({ type: "state-change", data: { deviceId: "tank", state: { value: 42 }, timestamp: 100 } });
+    latest().message({ type: "state-change", data: {
+      deviceId: "tank", name: "South", state: { value: 11 }, timestamp: 200,
+    } });
+    expect(useDeviceStore.getState().devices.tank).toMatchObject({
+      id: "tank", connectorInstanceId: "site", name: "South", state: { value: 11 }, lastSeen: 200,
+    });
+    expect(useDeviceStore.getState().deviceHistory.tank).toEqual([42, 11]);
+  });
+
   it("adds a brand-new device from a state-change carrying the device", () => {
     connectWebSocket();
     latest().message({ type: "state-change", data: { deviceId: "d-9", device: device("d-9"), state: {} } });

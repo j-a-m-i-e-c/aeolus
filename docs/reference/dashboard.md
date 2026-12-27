@@ -110,6 +110,10 @@ While Project API access is suspended (after a restored database, a replaced key
 
 Custom tabs contain draggable and resizable panes. Layout is persisted through `/api/layout`.
 
+If a save fails, the dashboard keeps your edits in the current browser tab across reconnects. **Retry save** uses the revision you started from. If someone else saved a newer layout, **Reload latest layout** discards your unsaved edits and loads theirs. Refreshing or closing the tab also loses unsaved layout changes.
+
+**Last seen** shows the latest device registry update. This can include an optimistic state change. Check command history for device acknowledgement.
+
 Common pane types include:
 
 - device and sensor views;

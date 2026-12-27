@@ -58,6 +58,39 @@ describe("DeviceRegistry — unit tests", () => {
     expect(registry.getById(remote.deviceId)?.state).toMatchObject({ data: { level: 12 }, stale: false });
   });
 
+  it.each(["aeolus-remote", "hue", "kasa"])("updates the %s label in the live feed and on disk without re-registering", integration => {
+    const event = {
+      deviceId: "same-id", deviceType: "sensor" as const, name: "North", integration,
+      connectorInstanceId: "site", topic: "connector/site", state: { value: 1 }, timestamp: 100,
+    };
+    registry.upsert(event);
+    const registration = registry.getRegistration(event.deviceId);
+    const listener = vi.fn();
+    eventBus.on("ws:state-change", listener);
+    registry.upsert({ ...event, name: "South", state: { value: 2 }, timestamp: 200 });
+    expect(registry.getById(event.deviceId)).toMatchObject({
+      name: "South", state: { value: 2 }, connectorInstanceId: "site",
+    });
+    expect(registry.getRegistration(event.deviceId)).toBe(registration);
+    expect(listener).toHaveBeenCalledWith({ deviceId: "same-id", name: "South", state: { value: 2 }, timestamp: 200 });
+    registry.dispose();
+    registry = new DeviceRegistry(db, eventBus);
+    registry.loadFromDb();
+    expect(registry.getById(event.deviceId)).toMatchObject({ name: "South", connectorInstanceId: "site" });
+  });
+
+  it("keeps saved MQTT names and ignores optimistic echoes for connector renames", () => {
+    const event = { deviceId: "light", deviceType: "light" as const, topic: "house/light", state: {}, timestamp: 1 };
+    registry.upsert({ ...event, name: "Living room" });
+    registry.upsert({ ...event, name: "Derived name" });
+    expect(registry.getById("light")?.name).toBe("Living room");
+
+    const bridge = { ...event, deviceId: "hue-light", integration: "hue" };
+    registry.upsert({ ...bridge, name: "Kitchen" });
+    registry.upsert({ ...bridge, name: "Old label", [OPTIMISTIC_ECHO]: true });
+    expect(registry.getById("hue-light")?.name).toBe("Kitchen");
+  });
+
   it("keeps each watch’s latest observation through optimistic echoes", () => {
     const event = { deviceId: "a", deviceType: "light" as const, integration: "hue",
       topic: "connector/hue/a", state: {}, timestamp: 1 };
