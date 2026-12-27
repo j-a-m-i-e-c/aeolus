@@ -47,7 +47,7 @@ import {
 import { automationChangeNotice, checkEditorAfterReconnect } from "./automation-editor-conflicts";
 import { reserveDraftKey, useAutomationDraft } from "../hooks/useAutomationDraft";
 import { isAutomationSaveReceipt } from "../lib/automation-save";
-import type { RuntimeStatus } from "../lib/deployment-api";
+import { isAutomationToggleReceipt, parseAutomationList, type AutomationRule } from "../lib/automation-contract";
 import { canRecoverDraft } from "../lib/draft-access";
 import { AutomationDraftBanner } from "./AutomationDraftBanner";
 import { authFetch } from "../lib/auth-fetch";
@@ -58,48 +58,6 @@ import { useConfigurationInvalidationStore, type AutomationInvalidation } from "
 import { createMutationId } from "../lib/mutation-id";
 
 import { API_URL, PUBLIC_DEMO } from "../lib/env";
-
-interface AutomationRule {
-  id: string;
-  name: string;
-  topic: string;
-  hasCondition: boolean;
-  source: "ui";
-  ruleType: "form" | "script";
-  enabled: boolean;
-  runtime?: RuntimeStatus | null;
-  actionType?: string;
-  actionTarget?: string;
-  actionParams?: Record<string, unknown>;
-  conditionType?: string | null;
-  conditionValue?: string | null;
-  ownerTabId?: string | null;
-  authoredUnrestricted?: boolean;
-  triggerType?: AutomationTriggerType;
-  cronExpression?: string | null;
-  revision: number;
-  /** Present when the automation carries package metadata; installed means it came from the Library. */
-  package?: { installed: boolean } | null;
-}
-
-// A partial or malformed snapshot must not unlock actions on stale rows.
-function isRuleList(rows: unknown): rows is AutomationRule[] {
-  if (!Array.isArray(rows)) return false;
-  const ids = new Set<string>();
-  return rows.every((value: unknown) => {
-    if (!value || typeof value !== "object") return false;
-    const row = value as Partial<AutomationRule>;
-    if (typeof row.id !== "string" || !row.id.trim() || ids.has(row.id)) return false;
-    ids.add(row.id);
-    return typeof row.name === "string" && typeof row.enabled === "boolean"
-      && row.source === "ui" && (row.ruleType === "script" || row.ruleType === "form")
-      && Number.isSafeInteger(row.revision)
-      && (row.topic == null || typeof row.topic === "string")
-      && (row.cronExpression == null || typeof row.cronExpression === "string")
-      && (row.runtime?.state !== "not-running" || typeof row.runtime.message === "string")
-      && (row.package == null || typeof row.package.installed === "boolean");
-  });
-}
 
 export function AutomationsPage({ view, readOnly = false }: { view?: TabView | null; readOnly?: boolean }) {
   const role = useAuthStore((s) => s.user?.role);
@@ -234,8 +192,7 @@ export function AutomationsPage({ view, readOnly = false }: { view?: TabView | n
     try {
       const res = await authFetch(`${API_URL}/api/automations`);
       if (!res.ok) throw new Error("Automation list unavailable");
-      const rows: unknown = await res.json();
-      if (!isRuleList(rows)) throw new Error("Invalid automation list");
+      const rows = parseAutomationList(await res.json());
       if (!active.current || version !== listVersion.current) return;
       // An older project response can still match the row that was clicked.
       // Invalidate only that pending switch, leaving any open draft intact.
@@ -449,6 +406,8 @@ export function AutomationsPage({ view, readOnly = false }: { view?: TabView | n
           failure = typeof data.error === "string" && data.error
             ? data.error
             : `The automation could not be ${enabled ? "enabled" : "disabled"}.`;
+        } else if (!isAutomationToggleReceipt(await res.json(), enabled)) {
+          throw new Error("Invalid toggle receipt");
         }
       }
     } catch {
@@ -476,7 +435,7 @@ export function AutomationsPage({ view, readOnly = false }: { view?: TabView | n
     try {
       const response = await authFetch(`${API_URL}/api/automations/${rule.id}/project`);
       if (!response.ok) throw new Error("Failed to load Automation Project");
-      const loaded = await response.json() as AutomationProjectSource & { automationId: string; revision: number };
+      const loaded: unknown = await response.json();
       // The store may already have received the event before React runs its effect.
       checkOpening(useConfigurationInvalidationStore.getState().automationById[rule.id]);
       if (request !== opening.current) return;

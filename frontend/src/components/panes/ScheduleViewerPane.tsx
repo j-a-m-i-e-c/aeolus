@@ -10,18 +10,8 @@ import { useReadOnlyDemo } from "../../hooks/useReadOnlyDemo";
 import { useTabView } from "../tabs/tab-view";
 import { ActivationDialog } from "../packages/ActivationDialog";
 import { API_URL } from "../../lib/env";
-import { checkAutomationList, requestAutomationToggle } from "./automation-requests";
-
-interface Automation {
-  id: string;
-  name: string;
-  triggerType: string;
-  cronExpression?: string | null;
-  enabled: boolean;
-  authoredUnrestricted?: boolean;
-  /** Present when the automation carries package metadata. */
-  package?: { installed: boolean } | null;
-}
+import { parseAutomationList, type AutomationRule } from "../../lib/automation-contract";
+import { requestAutomationToggle } from "./automation-requests";
 
 type FilterMode = "all" | "enabled" | "disabled";
 
@@ -56,7 +46,7 @@ function Schedules({ projectIds, readOnly, isAdmin }: {
   projectIds?: string[]; readOnly: boolean; isAdmin: boolean;
 }) {
   const [selected] = useState(() => projectIds && new Set(projectIds));
-  const [automations, setAutomations] = useState<Automation[]>([]);
+  const [automations, setAutomations] = useState<AutomationRule[]>([]);
   const [lastFiredMap, setLastFiredMap] = useState<Record<string, number | null>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -94,10 +84,9 @@ function Schedules({ projectIds, readOnly, isAdmin }: {
     async function readList() {
       const res = await authFetch(`${API_URL}/api/automations`, { signal });
       if (!res.ok) throw new Error("Failed to fetch automations");
-      const data: Automation[] = await res.json();
+      const data: unknown = await res.json();
       if (signal.aborted) return;
-      checkAutomationList(data);
-      const schedules = data.filter(a => a.triggerType === "cron" && (!selected || selected.has(a.id)));
+      const schedules = parseAutomationList(data).filter(a => a.triggerType === "cron" && (!selected || selected.has(a.id)));
       setAutomations(schedules);
       setError(null);
       setLoading(false);
@@ -125,7 +114,7 @@ function Schedules({ projectIds, readOnly, isAdmin }: {
     };
   }, [fetchAutomations]);
 
-  const handleToggle = ({ id, enabled, name, package: metadata }: Automation) => {
+  const handleToggle = ({ id, enabled, name, package: metadata }: AutomationRule) => {
     if (pending.current.has(id)) return;
     if (!enabled && metadata) {
       setActivationId(id);
@@ -145,7 +134,7 @@ function Schedules({ projectIds, readOnly, isAdmin }: {
     });
   };
 
-  const getCronExpression = (a: Automation): string => {
+  const getCronExpression = (a: AutomationRule): string => {
     return a.cronExpression || "";
   };
 

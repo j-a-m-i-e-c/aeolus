@@ -1,13 +1,6 @@
 import type { AutomationProjectSource } from "./AutomationProjectEditor";
-
-/**
- * What wakes an automation.
- *
- * `shared-state` watches a durable Shared State path (`<bucket>/<key>`) rather
- * than a broker topic. The two are separate namespaces: a Shared State rule is
- * never woken by MQTT and vice versa, even when the pattern would match both.
- */
-export type AutomationTriggerType = "mqtt" | "cron" | "none" | "shared-state" | "events";
+import { isAutomationProject, type AutomationTriggerType } from "../lib/automation-contract";
+export { AUTOMATION_TRIGGER_TYPES, isAutomationTriggerType, type AutomationTriggerType } from "../lib/automation-contract";
 
 export interface TranspileError {
   path?: string;
@@ -97,10 +90,11 @@ function parseAuthoringErrors(details: unknown): TranspileError[] {
  * matching snapshot is safe to submit under the same If-Match revision. */
 export function matchingAutomationProject(
   rule: { id: string; revision: number },
-  loaded: AutomationProjectSource & { automationId: string; revision: number },
+  loaded: unknown,
 ): AutomationProjectSource | null {
+  if (!isAutomationProject(loaded)) return null;
   const { automationId, revision, ...project } = loaded;
-  if (automationId !== rule.id || !Number.isInteger(revision) || revision !== rule.revision) return null;
+  if (automationId !== rule.id || revision !== rule.revision) return null;
   return project;
 }
 
@@ -152,24 +146,6 @@ export function describeSharedStatePatternProblem(pattern: string): string | nul
     }
   }
   return null;
-}
-
-/** Every trigger type, in one place so a narrowing check cannot fall behind. */
-export const AUTOMATION_TRIGGER_TYPES: readonly AutomationTriggerType[] = [
-  "mqtt",
-  "cron",
-  "none",
-  "shared-state",
-  "events",
-];
-
-/**
- * Narrow an untrusted value (a persisted pane draft, an API response) to a
- * trigger type. Anything unrecognised is rejected so a stale draft falls back to
- * the default rather than rendering as a type the UI cannot configure.
- */
-export function isAutomationTriggerType(value: unknown): value is AutomationTriggerType {
-  return typeof value === "string" && (AUTOMATION_TRIGGER_TYPES as readonly string[]).includes(value);
 }
 
 /**

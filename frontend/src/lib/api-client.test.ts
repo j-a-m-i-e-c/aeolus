@@ -177,7 +177,6 @@ describe("api-client — remaining endpoints", () => {
       [() => fetchDevice("d1"), "/api/devices/d1"],
       [fetchState, "/api/state"],
       [fetchHealth, "/api/health"],
-      [fetchAutomations, "/api/automations"],
       [fetchLayout, "/api/layout"],
       [fetchAvailableConnectors, "/api/connectors/available"],
       [fetchEnabledConnectors, "/api/connectors"],
@@ -192,6 +191,16 @@ describe("api-client — remaining endpoints", () => {
         expect.objectContaining({ headers: { "Content-Type": "application/json" } }),
       );
     }
+  });
+
+  it("verifies the automation list before returning it", async () => {
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse([])).mockResolvedValueOnce(jsonResponse([{ id: "unverified" }]));
+    expect(await fetchAutomations()).toEqual([]);
+    expect(mockAuthFetch).toHaveBeenCalledWith(
+      `${base}/api/automations`,
+      expect.objectContaining({ headers: { "Content-Type": "application/json" } }),
+    );
+    await expect(fetchAutomations()).rejects.toThrow("Invalid automation list");
   });
 
   it("publishes an MQTT message via POST", async () => {

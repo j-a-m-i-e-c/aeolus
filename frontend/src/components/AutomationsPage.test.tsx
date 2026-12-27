@@ -57,10 +57,10 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 const RULES = [
   // Legacy form rule with a non-device action: no acknowledgement level applies.
-  { id: "r1", revision: 1, name: "Form Rule", topic: "a/b", hasCondition: false, source: "ui", ruleType: "form", enabled: true, actionType: "log" },
-  { id: "r2", revision: 1, name: "Script Rule", topic: "c/d", hasCondition: true, source: "ui", ruleType: "script", enabled: false },
+  { id: "r1", revision: 1, name: "Form Rule", topic: "a/b", hasCondition: false, authoredUnrestricted: false, source: "ui", ruleType: "form", enabled: true, actionType: "log" },
+  { id: "r2", revision: 1, name: "Script Rule", topic: "c/d", hasCondition: true, authoredUnrestricted: false, source: "ui", ruleType: "script", enabled: false },
   // Legacy device-directed form rule: runtime-only, no authoring surface any more.
-  { id: "r3", revision: 1, name: "Toggle Rule", topic: "e/f", hasCondition: false, source: "ui", ruleType: "form", enabled: false, actionType: "toggle", actionTarget: "light/x" },
+  { id: "r3", revision: 1, name: "Toggle Rule", topic: "e/f", hasCondition: false, authoredUnrestricted: false, source: "ui", ruleType: "form", enabled: false, actionType: "toggle", actionTarget: "light/x" },
 ];
 
 function jsonResponse(body: unknown, status = 200) {
@@ -557,12 +557,26 @@ describe("AutomationsPage", () => {
     expect(mockAuthFetch.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["GET", "PATCH", "GET"]);
   });
 
+  it.each([{ success: true }, { success: true, enabled: false }, { success: false, enabled: true }])(
+    "does not confirm an unusable 200 response or retry the toggle (%#)", async receipt => {
+      const rule = RULES[1];
+      mockAuthFetch.mockResolvedValueOnce(jsonResponse([rule]))
+        .mockResolvedValueOnce(jsonResponse(receipt))
+        .mockResolvedValueOnce(jsonResponse([{ ...rule, enabled: true }]));
+      render(<AutomationsPage />);
+      fireEvent.click(await screen.findByTitle("Enable"));
+      expect(await screen.findByTitle("Disable")).toBeEnabled();
+      expect(screen.getByRole("alert")).toHaveTextContent(/Script Rule.*could not confirm enabling/i);
+      expect(mockAuthFetch.mock.calls.map(([, init]) => init?.method ?? "GET")).toEqual(["GET", "PATCH", "GET"]);
+    },
+  );
+
   it.each([200, 503])("discards an older list response (%i) after a newer toggle refresh", async status => {
     const rule = RULES[1];
     let finish!: (response: Response) => void;
     const old = new Promise<Response>(resolve => { finish = resolve; });
     mockAuthFetch.mockResolvedValueOnce(jsonResponse([rule])).mockReturnValueOnce(old)
-      .mockResolvedValueOnce(jsonResponse({ success: true }))
+      .mockResolvedValueOnce(jsonResponse({ success: true, enabled: true }))
       .mockResolvedValueOnce(jsonResponse([{ ...rule, name: "Current", enabled: true }]));
     render(<AutomationsPage />);
     const enable = await screen.findByTitle("Enable");
@@ -584,7 +598,7 @@ describe("AutomationsPage", () => {
     const enable = await screen.findByTitle("Enable");
     mockAuthFetch.mockImplementationOnce(async () => {
       fireEvent.click(enable);
-      return jsonResponse({ success: true });
+      return jsonResponse({ success: true, enabled: true });
     }).mockReturnValueOnce(stalled).mockResolvedValueOnce(jsonResponse([{ ...rule, enabled: true }]));
     await act(async () => { fireEvent.click(enable); });
     expect(enable).toBeDisabled();
@@ -603,7 +617,7 @@ describe("AutomationsPage", () => {
   ])(
     "keeps the previous row locked after an unusable recovery list (%#)", async invalid => {
       mockAuthFetch.mockResolvedValueOnce(jsonResponse([RULES[1]]))
-        .mockResolvedValueOnce(jsonResponse({ success: true }))
+        .mockResolvedValueOnce(jsonResponse({ success: true, enabled: true }))
         .mockResolvedValueOnce(jsonResponse([invalid]))
         .mockResolvedValueOnce(jsonResponse([{ ...RULES[1], enabled: true }]));
       render(<AutomationsPage />);
@@ -1277,8 +1291,8 @@ describe("AutomationsPage", () => {
 
 describe("AutomationsPage packages", () => {
   const PACKAGED = [
-    { id: "p1", name: "Imported", topic: "", hasCondition: false, source: "ui", ruleType: "script", enabled: false, revision: 2, package: { installed: true } },
-    { id: "p2", name: "Plain", topic: "x/y", hasCondition: false, source: "ui", ruleType: "script", enabled: false, revision: 4, package: null },
+    { id: "p1", name: "Imported", topic: "", hasCondition: false, authoredUnrestricted: false, source: "ui", ruleType: "script", enabled: false, revision: 2, package: { installed: true } },
+    { id: "p2", name: "Plain", topic: "x/y", hasCondition: false, authoredUnrestricted: false, source: "ui", ruleType: "script", enabled: false, revision: 4, package: null },
   ];
   beforeEach(() => {
     mockAuthFetch.mockReset();
