@@ -27,6 +27,7 @@ interface DashboardState {
   initialized: boolean;
   layoutRevision: number | null;
   layoutConflict: boolean;
+  layoutSaveFailed: boolean;
 
   // Tab actions
   // Return the accepted local slug, or null if the layout rejected the edit.
@@ -62,6 +63,7 @@ interface LayoutQueue {
   persistRequested: boolean;
   persistPromise: Promise<void> | null;
   remoteConflictEpoch: number;
+  editVersion: number;
 }
 
 function layoutQueue(): LayoutQueue {
@@ -71,6 +73,7 @@ function layoutQueue(): LayoutQueue {
     persistRequested: false,
     persistPromise: null,
     remoteConflictEpoch: 0,
+    editVersion: 0,
   };
 }
 
@@ -94,6 +97,8 @@ function debouncedPersist(getState: () => DashboardState): void {
   // shared server layout. A refresh/reset restores the seeded workspace.
   if (PUBLIC_DEMO) return;
   const owner = queue;
+  owner.editVersion++;
+  if (getState().layoutConflict) return;
   if (owner.debounceTimer) clearTimeout(owner.debounceTimer);
   owner.debounceTimer = setTimeout(() => {
     if (owner !== queue) return;
@@ -142,6 +147,7 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
   initialized: false,
   layoutRevision: null,
   layoutConflict: false,
+  layoutSaveFailed: false,
 
   // ---- Tab actions ----
 
@@ -311,6 +317,7 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
 
   resetLayout: async () => {
     const owner = queue;
+    const editsAtStart = owner.editVersion;
     if (queue.debounceTimer) {
       clearTimeout(queue.debounceTimer);
       queue.debounceTimer = null;
@@ -327,6 +334,12 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
       if (layout.revision == null) return;
       const currentRevision = get().layoutRevision;
       if (currentRevision != null && layout.revision < currentRevision) return;
+      // A passive refresh can be in flight when the operator starts editing.
+      // Even an explicit reload only discards edits made before the click.
+      if (owner.editVersion !== editsAtStart) {
+        get().handleRemoteLayoutRevision(layout.revision);
+        return;
+      }
       const pinnedTabs = DEFAULT_TABS.filter((t) => t.pinned);
       const savedCustomTabs = (layout.tabs || []).filter((t: Tab) => !t.pinned);
       const allTabs = [...pinnedTabs, ...savedCustomTabs];
@@ -340,6 +353,7 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
         initialized: true,
         layoutRevision: layout.revision,
         layoutConflict: false,
+        layoutSaveFailed: false,
       }));
     } catch (err) {
       console.warn("[dashboard-store] Failed to reset layout:", err);
@@ -347,8 +361,12 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
   },
 
   persistLayout: () => {
-    if (PUBLIC_DEMO) return;
+    if (PUBLIC_DEMO || get().layoutConflict) return;
     const owner = queue;
+    if (owner.debounceTimer) {
+      clearTimeout(owner.debounceTimer);
+      owner.debounceTimer = null;
+    }
     owner.persistRequested = true;
     if (owner.persistInFlight) return;
     owner.persistInFlight = true;
@@ -358,7 +376,11 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
         while (owner === queue && owner.persistRequested) {
           owner.persistRequested = false;
           const { tabs, panes, layoutRevision } = get();
-          if (layoutRevision == null) return;
+          if (layoutRevision == null) {
+            set({ layoutSaveFailed: true });
+            return;
+          }
+          if (get().layoutSaveFailed) set({ layoutSaveFailed: false });
           const customTabs = tabs.filter((t) => !t.pinned);
           const conflictEpochAtStart = owner.remoteConflictEpoch;
           try {
@@ -370,12 +392,13 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
             });
           } catch (err) {
             if (owner !== queue) return;
+            owner.persistRequested = false;
             if (err instanceof ApiRequestError && err.status === 409) {
               set({ layoutConflict: true });
               console.warn("[dashboard-store] Dashboard changed elsewhere; local layout was not persisted.");
-              owner.persistRequested = false;
               return;
             }
+            set({ layoutSaveFailed: true });
             console.warn("[dashboard-store] Failed to persist layout:", err);
             return;
           }
@@ -394,7 +417,7 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
     // A remote commit arriving while local layout work is queued means this
     // browser's base snapshot is stale. Preserve local state and force an
     // explicit reload instead of silently discarding either operator's work.
-    if (queue.persistInFlight || queue.persistRequested || queue.debounceTimer) {
+    if (get().layoutConflict || get().layoutSaveFailed || queue.persistInFlight || queue.persistRequested || queue.debounceTimer) {
       queue.remoteConflictEpoch += 1;
       if (queue.debounceTimer) {
         clearTimeout(queue.debounceTimer);

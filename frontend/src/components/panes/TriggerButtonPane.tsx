@@ -1,9 +1,10 @@
 // frontend/src/components/panes/TriggerButtonPane.tsx — Configurable trigger button pane
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Zap, Check } from "lucide-react";
 import type { PaneConfig } from "../../types/dashboard";
 import { authFetch } from "../../lib/auth-fetch";
+import { useAuthStore } from "../../store/auth-store";
 
 const API_URL = import.meta.env.VITE_API_URL || `http://${window.location.hostname}:3001`;
 
@@ -32,6 +33,9 @@ export function TriggerButtonPane({ config }: Props) {
 }
 
 function TriggerButton({ triggerName, url, config }: Props & { triggerName: string; url: string }) {
+  // Named triggers are global, even when this tab grants interaction.
+  const isAdmin = useAuthStore((s) => s.user?.role === "admin");
+  const explanationId = useId();
   const label = (config.label as string) || triggerName;
   const color = (config.color as string) || "primary";
   const payload = config.payload as Record<string, unknown> | undefined;
@@ -76,7 +80,8 @@ function TriggerButton({ triggerName, url, config }: Props & { triggerName: stri
     <div className="h-full flex flex-col items-center justify-center gap-3 p-4">
       <button
         onClick={() => { void handleFire(); }}
-        disabled={status !== "idle"}
+        disabled={!isAdmin || status !== "idle"}
+        aria-describedby={isAdmin ? undefined : explanationId}
         aria-busy={status === "pending"}
         className={`flex items-center gap-3 px-8 py-4 text-lg font-semibold rounded-xl border transition-all duration-200 ${colorClasses} disabled:opacity-60`}
       >
@@ -87,6 +92,12 @@ function TriggerButton({ triggerName, url, config }: Props & { triggerName: stri
         )}
         {label}
       </button>
+
+      {!isAdmin && (
+        <p id={explanationId} className="text-center text-xs text-[#9AA6B2]">
+          Only administrators can fire this trigger.
+        </p>
+      )}
 
       <div className="text-[10px] text-[#6B7785] font-mono">
         service/trigger/{triggerName}

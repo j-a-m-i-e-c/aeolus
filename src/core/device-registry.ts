@@ -196,6 +196,10 @@ export class DeviceRegistry {
     const device: Device = existing
       ? {
           ...existing,
+          // A discovery can rename a device without changing its identity.
+          // MQTT names are inferred from topics and must not replace a saved name.
+          ...(integration !== "mqtt" && integration === existing.integration && !event[OPTIMISTIC_ECHO] && event.name
+            ? { name: event.name } : {}),
           state: { ...existing.state, ...event.state },
           capabilities: event.capabilities ?? existing.capabilities,
           lastSeen: event.timestamp,
@@ -236,6 +240,7 @@ export class DeviceRegistry {
       deviceId: device.id,
       state: device.state,
       timestamp: device.lastSeen,
+      ...(existing && existing.name !== device.name ? { name: device.name } : {}),
       // Include full device info for new devices so the frontend can add them
       ...(!existing && { device }),
     });
