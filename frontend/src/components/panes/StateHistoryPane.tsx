@@ -1,9 +1,9 @@
+import { useTabDevices } from "../tabs/use-tab-devices";
 // frontend/src/components/panes/StateHistoryPane.tsx — Dashboard pane for device state history
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LineChart, RefreshCw, Trash2 } from "lucide-react";
 import type { PaneConfig } from "../../types/dashboard";
-import { useDeviceStore } from "../../store/device-store";
 import { fetchDeviceHistory, clearDeviceHistory, clearAllDeviceHistory, type HistoryEntry, type HistoryWindow } from "../../lib/api-client";
 import { StateHistoryChart } from "../StateHistoryChart";
 
@@ -32,7 +32,7 @@ interface Props {
 
 export function StateHistoryPane({ config, manageHistory = false }: Props) {
   const paneConfig = config as PaneConfig & StateHistoryPaneConfig;
-  const devices = useDeviceStore((s) => s.devices);
+  const devices = useTabDevices();
   const deviceList = useMemo(() => Object.values(devices), [devices]);
 
   const [requestedDeviceId, setRequestedDeviceId] = useState<string>(

@@ -825,6 +825,14 @@ export class DataStore {
     this.notifyCommitted(DATA_STORE_COLLECTION_DELETED, { collection: name });
   }
 
+  /** Prevent an old tab from reopening a replacement collection by name. */
+  getCollectionGeneration(name: string): number | undefined {
+    const row = this.db.prepare<[string, string], { value: string | null }>(
+      "SELECT g.value FROM ds_collections c LEFT JOIN ds_config g ON g.key = ? WHERE c.name = ?",
+    ).get(GENERATION_PREFIX + name, name);
+    return row && readRevision(row.value);
+  }
+
   /** Read a single retention policy without counting records across all collections. */
   getCollectionRetentionDays(name: string): number | null {
     const row = this.db.prepare("SELECT retention_days FROM ds_collections WHERE name = ?")

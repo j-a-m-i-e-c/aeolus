@@ -1,13 +1,19 @@
 // frontend/src/components/EventLog.tsx — Automation event log
 
 import { useState } from "react";
-import { useDeviceStore } from "../store/device-store";
+import { useDeviceStore, type AutomationEvent } from "../store/device-store";
 import { Zap, Trash2, ChevronDown, ChevronUp } from "lucide-react";
 
-export function EventLog() {
-  const events = useDeviceStore((s) => s.automationEvents);
+export function EventLog({ projectIds, local = false }: { projectIds?: string[]; local?: boolean }) {
+  const allEvents = useDeviceStore((s) => s.automationEvents);
   const clearEvents = useDeviceStore((s) => s.clearAutomationEvents);
   const [expanded, setExpanded] = useState(true);
+  // Shared projects can appear in several tabs. Hide the current entries in
+  // this pane only, retaining new events even when their timestamps coincide.
+  const [hidden, setHidden] = useState(() => new Set<AutomationEvent>());
+  const selected = projectIds && new Set(projectIds);
+  const events = allEvents.filter(event => (!selected || selected.has(event.ruleId)) && !hidden.has(event));
+  const hideEvents = () => setHidden(new Set(allEvents.filter(e => hidden.has(e) || !selected || selected.has(e.ruleId))));
 
   return (
     <div className="bg-surface border border-[#2A3441] rounded-xl overflow-hidden">
@@ -26,9 +32,9 @@ export function EventLog() {
           {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
         </button>
         <button
-          onClick={clearEvents}
+          onClick={local ? hideEvents : clearEvents}
           className="text-[#6B7785] hover:text-[#EF4444] transition-colors"
-          title="Clear events"
+          title={local ? "Hide current events in this pane" : "Clear events"}
         >
           <Trash2 size={14} />
         </button>
@@ -36,9 +42,10 @@ export function EventLog() {
 
       {expanded && (
         <div className="max-h-48 overflow-y-auto">
+          {!selected && <p className="px-4 pt-2 text-xs text-[#B9C4CF]">Recent events from all projects you can access</p>}
           {events.length === 0 ? (
             <div className="px-4 py-6 text-center text-[#6B7785] text-xs">
-              No automation events yet — rules fire when matching MQTT messages arrive
+              {selected ? "No recent events from this tab’s projects." : "No automation events yet — rules fire when matching MQTT messages arrive"}
             </div>
           ) : (
             <div className="divide-y divide-[#2A3441]">

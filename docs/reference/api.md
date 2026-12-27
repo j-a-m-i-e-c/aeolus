@@ -90,7 +90,8 @@ and command payloads are unchanged.
 
 ### MQTT command preview
 
-Open the command palette with **Ctrl+K** or **Cmd+K**, select an MQTT device
+Open **System** for site-wide search or a custom tab for its selection.
+Press **Ctrl+K** or **Cmd+K**, select an MQTT device
 and expand **Routing and example payloads**. The preview is a snapshot.
 Use **Refresh** after changing the profile or telemetry. Opening and refreshing
 the preview both perform a read. Neither sends a command.
@@ -300,7 +301,7 @@ names, 5,000 total entries, or a name containing `/`, `+` or `#`. See
 |---|---|---|
 | `GET`, `POST` | `/api/data-store/collections` | List or create collections |
 | `PATCH`, `DELETE` | `/api/data-store/collections/:name` | Update or remove a collection |
-| `GET`, `POST` | `/api/data-store/collections/:name/records` | Query or write records |
+| `GET`, `POST` | `/api/data-store/collections/:name/records` | Query or write records. On GET an optional `tabGeneration` checks the saved collection identity and returns 409 for a missing or replaced collection. Existing read permissions apply first. |
 | `GET` | `/api/data-store/collections/:name/export` | Export a collection |
 | `GET`, `PUT` | `/api/data-store/config` | Read or update configuration |
 | `GET` | `/api/data-store/stats` | Usage statistics and the estimated history budget |

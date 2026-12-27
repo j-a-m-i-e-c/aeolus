@@ -6,8 +6,10 @@
 // multiple collections can be shown on the same dashboard.
 
 import { useEffect, useState } from "react";
+import { useTabView } from "../tabs/tab-view";
 import { Database } from "lucide-react";
 import type { PaneConfig } from "../../types/dashboard";
+import { useConfigurationInvalidationStore } from "../../store/configuration-invalidation-store";
 import { useDataStoreStore, type DataRecord } from "../../store/data-store-store";
 import { insertRecord, mergeRecords } from "../../store/data-store-snapshot";
 import { authFetch } from "../../lib/auth-fetch";
@@ -20,6 +22,8 @@ interface Props {
 }
 
 export function DataCollectionPane({ config }: Props) {
+  const selection = useTabView()?.resources;
+  const reconnect = useConfigurationInvalidationStore(s => selection ? s.reconcileSequence : 0);
   const collection = typeof config.collection === "string" ? config.collection : "";
   if (!collection) {
     return (
@@ -30,8 +34,12 @@ export function DataCollectionPane({ config }: Props) {
     );
   }
 
+  const generation = selection?.collections.find(c => c.name === collection)?.generation;
+  if (selection && generation === undefined) {
+    return <p className="p-3 text-sm text-secondary">Collection unavailable here. Ask an admin to check Tab resources and your access.</p>;
+  }
   // A different collection owns a fresh view, including its very first render.
-  return <CollectionRecords key={collection} collection={collection} />;
+  return <CollectionRecords key={JSON.stringify([collection, generation, reconnect])} collection={collection} generation={generation} />;
 }
 
 function isRecord(row: DataRecord, collection: string): boolean {
@@ -48,7 +56,7 @@ interface View {
   blocked: boolean;
 }
 
-function CollectionRecords({ collection }: { collection: string }) {
+function CollectionRecords({ collection, generation }: { collection: string; generation?: number }) {
   const [view, setView] = useState<View>({ records: [], status: "loading", blocked: false });
   const [attempt, setAttempt] = useState(0);
 
@@ -62,7 +70,7 @@ function CollectionRecords({ collection }: { collection: string }) {
       const event = next.paneInvalidation;
       if (event && event !== previous.paneInvalidation && (event.type === "reset" || event.collection === collection)) {
         request.abort();
-        setView(current => event.type === "reset" || current.blocked
+        setView(current => generation !== undefined || event.type === "reset" || current.blocked
           ? { records: [], status: "error", blocked: true }
           : { records: [], status: "ready", blocked: false });
         return;
@@ -78,11 +86,11 @@ function CollectionRecords({ collection }: { collection: string }) {
 
     async function load() {
       const res = await authFetch(
-        `${API_URL}/api/data-store/collections/${encodeURIComponent(collection)}/records?limit=${LIMIT}`,
+        `${API_URL}/api/data-store/collections/${encodeURIComponent(collection)}/records?limit=${LIMIT}${generation ? `&tabGeneration=${generation}` : ""}`,
         { signal },
       );
       if (signal.aborted) return;
-      if (res.status === 401 || res.status === 403 || res.status === 404) {
+      if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 409) {
         setView({ records: [], status: "error", blocked: true });
         return;
       }
@@ -107,19 +115,19 @@ function CollectionRecords({ collection }: { collection: string }) {
     }
 
     void load().catch(() => {
-      if (!signal.aborted) setView(current => ({ ...current, status: "error" }));
+      if (!signal.aborted) setView(current => ({ ...current, status: "error", blocked: !!generation || current.blocked }));
     });
     return () => {
       unsubscribe();
       request.abort();
     };
-  }, [collection, attempt]);
+  }, [collection, generation, attempt]);
 
   const retry = () => {
     setView(current => ({ ...current, records: [], status: "loading" }));
     setAttempt(value => value + 1);
   };
-  const records = view.blocked ? [] : view.records;
+  const records = view.blocked || (generation && view.status !== "ready") ? [] : view.records;
 
   return (
     <div className="h-full flex flex-col">
@@ -133,7 +141,7 @@ function CollectionRecords({ collection }: { collection: string }) {
       <div className="flex-1 overflow-auto">
         {view.status === "error" && (
           <div role="alert" className="p-3 text-sm text-amber-300">
-            Unable to load recent records.
+            {generation ? "Check the collection link in Tab resources and your access." : "Unable to load recent records."}
             <button type="button" className="ml-2 underline" onClick={retry}>Retry</button>
           </div>
         )}

@@ -4,7 +4,7 @@ import { useAuthStore } from "../../store/auth-store";
 import { useDashboardStore } from "../../store/dashboard-store";
 import { inventorySession, missingLinks, useInventory } from "./use-inventory";
 
-export function SiteInventory() {
+export function SiteInventory({ onOpenProjects }: { onOpenProjects?: () => void }) {
   const session = useAuthStore(inventorySession);
   const [opened, setOpened] = useState<symbol>();
   const [refresh, setRefresh] = useState(0);
@@ -19,6 +19,9 @@ export function SiteInventory() {
         {open && <button type="button" className="py-2 text-xs text-accent" onClick={() => setRefresh(r => r + 1)}>Refresh inventory</button>}
       </div>
       <p className="text-xs text-[#A7B6C5]">Check where projects, devices and collections appear, including anything missing or without a tab.</p>
+      {open && onOpenProjects && <button type="button" className="mt-2 py-2 text-xs text-accent" onClick={onOpenProjects}>
+        Open all projects
+      </button>}
       {open && <InventoryList key={`${revision}-${refresh}`} session={session} />}
     </section>
   );

@@ -156,13 +156,22 @@ Pinned platform pages are separate from user-created tabs. A System Stats pane s
 
 ### Tab resources
 
-Open **System → Site inventory** as an admin to find background jobs, devices and collections, including projects without a pane. An owner determines where scoped Logic gets its permissions. A home tells people where the project belongs. The same project can appear on several tabs.
+Open **System → Site inventory** as an admin to find background jobs, devices and collections, including projects without a pane. Choose **Open all projects** to inspect or edit an unplaced project. An owner determines where scoped Logic gets its permissions. A home tells people where the project belongs. The same project can appear on several tabs.
 
 On a saved custom tab, open **Tab resources** to choose the devices, projects and collections that belong together. A saved empty selection is different from resetting it. Reset restores the previous display behaviour and is required before deleting the tab. Check permissions before removing a pane. Existing pane-based access rules still apply.
 
+#### Finding work on a tab
+
+Suppose you have a header tank on Water and want to see it on Overview too. In **Water → Tab resources**, tick the tank, the transfer project and the collection that holds the measurements. Choose **Save resources**. On Overview, select just the tank. Both tabs now show the same device. Its history stays in one place and the transfer still runs once.
+
+* **Search devices**, **Ctrl+K** and **Cmd+K** use the current selection. On a pinned page, or before anyone saves a list for this tab, search covers all the devices you can read. An intentionally empty list stays empty.
+* The sensor, Hue, Kasa and device history views draw from those devices. **Projects**, **Schedules**, **Activity**, **Device history** and **Collections** let you inspect related work without adding panes. If the tab already has a projects, schedules, activity or history pane, use that pane. Linked collections keep their original identity even if someone later reuses a name.
+* A project can run without a pane. When you create one from the projects list, check **Just created** and ask an admin to link it in **Tab resources**. Saving the project can start it straight away. An admin still creates site-wide Logic. A member creating scoped Logic needs write access here and this tab becomes its owner.
+* Existing custom project interfaces still receive their usual inputs. Site diagnostics, MQTT traffic and trigger destinations keep their existing scope. Changing a tab selection does not restrict code, duplicate timers or affect clients using a published API.
+
 ### Device reporting timeouts
 
-Choose the **Search devices** magnifying glass beside the Aeolus logo, or press **Ctrl+K** or **Cmd+K**. Select a device and look under **Live reports**. You can see how long ago Aeolus received a live report even when the timeout is off. An admin can choose **Edit timeout**, enter whole seconds and choose **Save timeout**. To disable it, choose **Edit timeout → Turn off timeout**.
+For a site-wide timeout, open **System** and choose **Search devices**, or press **Ctrl+K** or **Cmd+K** there. Select a device and look under **Live reports**. You can see how long ago Aeolus received a live report even when the timeout is off. An admin can choose **Edit timeout**, enter whole seconds and choose **Save timeout**. To disable it, choose **Edit timeout → Turn off timeout**.
 
 For a tank sensor that reports every minute, try `300` seconds. Leave the timeout off for a switch that only reports when it changes. All devices start with the timeout off.
 

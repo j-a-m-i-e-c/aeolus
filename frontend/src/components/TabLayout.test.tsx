@@ -53,6 +53,7 @@ vi.mock("../lib/auth-fetch", () => ({
   authFetch: mockAuthFetch,
 }));
 
+import { TabViewContext } from "./tabs/tab-view";
 import { TabLayout } from "./TabLayout";
 
 function pane(overrides: Record<string, unknown> = {}) {
@@ -96,6 +97,39 @@ describe("TabLayout", () => {
     permState.canWrite = true;
     permState.canInteract = true;
     permState.isAdmin = true;
+  });
+
+  it("opens temporary views without duplicating installed panes or assigning a resource", () => {
+    mockDashState.panes = [pane({ paneType: "schedule-viewer" })];
+    const search = vi.fn();
+    render(<TabViewContext.Provider value={{ tabId: "tab1", name: "Water", resources: {
+      deviceIds: [], projectIds: [], homeProjectIds: [], warnings: [],
+      collections: [{ name: "levels", generation: 1 }, { name: "flows", generation: 2 }],
+    } }}>
+      <TabLayout tabId="tab1" onSearchDevices={search} />
+    </TabViewContext.Provider>);
+    fireEvent.click(screen.getByRole("button", { name: "Search devices" }));
+    expect(search).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "Schedules" })).toBeNull();
+    for (const label of ["Projects", "Activity", "Device history", "Collections"]) {
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      expect(screen.getAllByTestId("pane-body")).toHaveLength(label === "Projects" ? 2 : 3);
+    }
+    fireEvent.change(screen.getByRole("combobox", { name: "Collection" }), { target: { value: "flows" } });
+    expect(screen.getByRole("combobox")).toHaveValue("flows");
+    fireEvent.click(screen.getByRole("button", { name: "Collections" }));
+    expect(screen.getAllByTestId("pane-body")).toHaveLength(2);
+    expect(screen.getAllByTestId("pane-body")[0]).not.toBeVisible();
+    expect(mockDashState.addPane).not.toHaveBeenCalled();
+  });
+
+  it("also disables keyboard activation of device buttons on a read-only tab", () => {
+    permState.canInteract = false;
+    permState.isAdmin = false;
+    mockDashState.panes = [pane({ paneType: "kasa-control" })];
+    mockGetPaneEntry.mockReturnValue({ component: () => <button>Switch</button> });
+    render(<TabLayout tabId="tab1" />);
+    expect(screen.getByRole("button", { name: "Switch" })).toBeDisabled();
   });
 
   it("renders the write controls and pane content for a writable tab", () => {

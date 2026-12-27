@@ -1,8 +1,8 @@
+import { useTabDevices } from "../tabs/use-tab-devices";
 // frontend/src/components/panes/KasaControlPane.tsx — Kasa device control pane
 
 import { Plug, Zap } from "lucide-react";
 import type { PaneConfig } from "../../types/dashboard";
-import { useDeviceStore } from "../../store/device-store";
 import { useDeviceActions } from "../../hooks/useDeviceActions";
 import { ReportAge } from "../ReportAge";
 
@@ -22,7 +22,7 @@ function deviceTypeBadge(type: string): string {
 }
 
 export function KasaControlPane({ config: _config }: Props) {
-  const devices = useDeviceStore((s) => s.devices);
+  const devices = useTabDevices();
   const actions = useDeviceActions();
 
   const kasaDevices = Object.values(devices).filter(

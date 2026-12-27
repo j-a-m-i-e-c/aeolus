@@ -3,6 +3,7 @@ import { usePendingAction } from "../hooks/usePendingAction";
 import { ApiRequestError, fetchDevice, saveReportTimeout } from "../lib/api-client";
 import { isReportTimeout, MAX_REPORT_TIMEOUT_SECONDS } from "../lib/device-reporting";
 import { useAuthStore } from "../store/auth-store";
+import { useTabView } from "./tabs/tab-view";
 import { useDeviceStore, type Device } from "../store/device-store";
 import { ReportAge } from "./ReportAge";
 
@@ -96,6 +97,7 @@ function TimeoutEditor({ device }: { device: Device }) {
 
 export function DeviceReporting({ device }: { device: Device }) {
   const isAdmin = useAuthStore(s => s.user?.role === "admin");
+  const tab = useTabView();
   const timeout = device.reportTimeoutSeconds;
   return (
     <section aria-label="Live reports" className="bg-background rounded-xl p-4 mb-4 space-y-2 text-xs text-secondary">
@@ -103,7 +105,9 @@ export function DeviceReporting({ device }: { device: Device }) {
       <ReportAge device={device} />
       {device.integration === "aeolus-remote" && <p>A successful fetch can still contain older measurements. Check the sample time below.</p>}
       <p role="status">{timeout ? `Timeout ${timeout} second${timeout === 1 ? "" : "s"}` : "Timeout off"}</p>
-      {isAdmin && <TimeoutEditor key={device.id} device={device} />}
+      {isAdmin && (tab
+        ? <p>To change the device timeout for the whole site, open System and search for this device. For one reading here, use Tab resources.</p>
+        : <TimeoutEditor key={device.id} device={device} />)}
     </section>
   );
 }

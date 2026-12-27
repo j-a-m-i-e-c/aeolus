@@ -141,3 +141,14 @@ it("refreshes connected editors after each committed unlink, with no deleted IDs
     bus.off(CONFIGURATION_INVALIDATED, record);
   }
 });
+
+it("checks a linked collection generation before returning records to a tab", async () => {
+  const records = (generation: number) => request(app).get("/api/data-store/collections/levels/records")
+    .query({ tabGeneration: generation }).set("Authorization", admin());
+  await records(1).expect(200);
+  db.exec("INSERT INTO ds_config VALUES ('generation:collection:levels','2')");
+  await records(1).expect(409);
+  await records(2).expect(200);
+  db.exec("DELETE FROM ds_collections WHERE name='levels'");
+  await records(2).expect(409);
+});

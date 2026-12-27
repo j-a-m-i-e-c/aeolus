@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, act, fireEvent } from "@testing-library/react";
+import { useConfigurationInvalidationStore } from "../../store/configuration-invalidation-store";
 import { useDataStoreStore, type DataRecord } from "../../store/data-store-store";
 import { useAuthStore } from "../../store/auth-store";
 import { authFetch } from "../../lib/auth-fetch";
+import { TabViewContext } from "../tabs/tab-view";
 import { DataCollectionPane } from "./DataCollectionPane";
 
 vi.mock("../../lib/auth-fetch", () => ({ authFetch: vi.fn() }));
@@ -37,6 +39,35 @@ describe("DataCollectionPane", () => {
   beforeEach(() => {
     request.mockReset();
     useDataStoreStore.setState(useDataStoreStore.getInitialState(), true);
+  });
+
+  it("only opens a linked generation and never shows replacement rows while checking it", async () => {
+    const scoped = (generation?: number) => <TabViewContext.Provider value={{ tabId: "water", name: "Water", resources: {
+      deviceIds: [], projectIds: [], homeProjectIds: [], warnings: [],
+      collections: generation ? [{ name: "temps", generation }] : [],
+    } }}>{pane()}</TabViewContext.Provider>;
+    const { rerender } = render(scoped());
+    expect(screen.getByText(/unavailable here/)).toBeInTheDocument();
+    expect(request).not.toHaveBeenCalled();
+    const reject = hold();
+    rerender(scoped(3));
+    expect(request).toHaveBeenCalledWith(expect.stringContaining("&tabGeneration=3"), expect.anything());
+    act(() => live(record(42)));
+    expect(values()).toEqual([]);
+    await reject(new Response(null, { status: 409 }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Tab resources");
+    act(() => live(record(43)));
+    expect(values()).toEqual([]);
+    request.mockResolvedValueOnce(snapshot([record(44)]));
+    rerender(scoped(4));
+    expect(await screen.findByText(/"temp":44/)).toBeInTheDocument();
+    expect(values()).toEqual([44]);
+    const replace = hold();
+    act(() => useConfigurationInvalidationStore.getState().noteReconcile());
+    act(() => live(record(45)));
+    expect(values()).toEqual([]);
+    await replace(new Response(null, { status: 409 }));
+    expect(screen.getByRole("alert")).toHaveTextContent("Tab resources");
   });
 
   it("shows a prompt when no collection is configured", () => {

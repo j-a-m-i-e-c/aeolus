@@ -12,7 +12,7 @@
 // device. A tier is chosen per call in Logic via `devices.action(..., { tier })`, or
 // omitted so each device resolves to the strongest level it can actually prove.
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useLayoutEffect, useRef } from "react";
 import { m as motion } from "framer-motion";
 import {
   Plus,
@@ -26,6 +26,7 @@ import {
   Download,
   PackageCheck,
 } from "lucide-react";
+import type { TabView } from "./tabs/tab-view";
 import { DeferredProjectEditor } from "./DeferredProjectEditor";
 import type { AutomationProjectSource } from "./AutomationProjectEditor";
 import { bindingsFor } from "./events/bindings-access";
@@ -100,28 +101,40 @@ function isRuleList(rows: unknown): rows is AutomationRule[] {
   });
 }
 
-export function AutomationsPage() {
+export function AutomationsPage({ view, readOnly = false }: { view?: TabView | null; readOnly?: boolean }) {
   const role = useAuthStore((s) => s.user?.role);
   const userId = useAuthStore((s) => s.user?.id) ?? "anonymous";
   const isAdmin = role === "admin";
   const canPerform = usePermissionsStore((s) => s.canPerform);
   const dashboardTabs = useDashboardStore((s) => s.tabs);
 
-  // Tabs the current user may author into. Admins author unrestricted (no owning
-  // tab); a non-admin authors a scoped automation bound to one tab they can write.
-  const writableTabs = dashboardTabs.filter((t) => canPerform(t.id, "write"));
-  // A non-admin with no writable tab cannot author (the server would 403).
-  const canAuthor = isAdmin || writableTabs.length > 0;
+  // The pane's tab fixes the authority ceiling for new non-admin projects.
+  // Only a standalone editor may ask the author to choose another writable tab.
+  const tabId = view?.tabId;
+  const writableHere = usePermissionsStore(s => !!tabId && s.canPerform(tabId, "write"));
+  const writableTabs = dashboardTabs.filter(t => canPerform(t.id, "write"));
+  const canAuthor = !readOnly && (isAdmin || (view ? writableHere : writableTabs.length > 0));
+  const canManage = (rule: AutomationRule) => !readOnly && (isAdmin || !rule.authoredUnrestricted);
+  const [chosenOwner, setOwnerTabId] = useState("");
+  const ownerTabId = isAdmin ? "" : tabId ?? (chosenOwner || writableTabs[0]?.id || "");
 
-  // The owning tab a non-admin author binds the new automation to.
-  const [ownerTabId, setOwnerTabId] = useState<string>("");
+  const [allRules, setRules] = useState<AutomationRule[]>([]);
+  const [created, setCreated] = useState<{ id: string; name: string }[]>([]);
+  const projectIds = view?.resources?.projectIds;
+  const selected = projectIds && new Set(projectIds);
+  const inTab = (id: string) => !selected || selected.has(id);
+  const rules = allRules.filter(rule => inTab(rule.id));
+  // Creation enables a rule immediately. Keep its actions within reach until
+  // linked, without adding the project to this tab or changing its authority.
+  const recent = allRules.filter(rule => !inTab(rule.id) && created.some(c => c.id === rule.id));
   useEffect(() => {
-    if (!isAdmin && !ownerTabId && writableTabs.length > 0) {
-      setOwnerTabId(writableTabs[0].id);
-    }
-  }, [isAdmin, ownerTabId, writableTabs]);
-
-  const [rules, setRules] = useState<AutomationRule[]>([]);
+    setCreated(items => items.length ? items.filter(c => projectIds && !projectIds.includes(c.id)) : items);
+  }, [projectIds]);
+  const linkHelp = isAdmin
+    ? "Select the project in Tab resources to keep it in this list."
+    : "Ask an admin to select the project in Tab resources to keep it in this list.";
+  const listed = useCallback((id: string) => !projectIds || projectIds.includes(id) || created.some(c => c.id === id),
+    [projectIds, created]);
   const [showForm, setShowForm] = useState(false);
 
   // Authoring state
@@ -151,6 +164,13 @@ export function AutomationsPage() {
 
   // Editing state
   const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+  // Retire the editor and shortcuts immediately, but keep the local recovery
+  // hook alive so even changes inside its debounce window can be retained.
+  const unlinked = editingRuleId !== null && !listed(editingRuleId);
+  const editingHere = showForm && !unlinked;
+  useLayoutEffect(() => {
+    if (unlinked) setNewProjectSession(++currentSession.current);
+  }, [unlinked]);
   const serverRevisionAtOpen = useRef<number | null>(null);
   /** The project as last loaded or saved, to tell the Endpoints view about unsaved edits. */
   const savedProjectJson = useRef<string | null>(null);
@@ -166,10 +186,11 @@ export function AutomationsPage() {
   const automationSequence = useConfigurationInvalidationStore((state) => state.automationSequence);
   const reconcileSequence = useConfigurationInvalidationStore((state) => state.reconcileSequence);
   const localMutationIds = useRef(new Set<string>());
-  const draftKey = `${userId}:page:${editingRuleId || "new"}`;
+  const newDraft = tabId && projectIds ? `new:${tabId}` : "new";
+  const draftKey = `${userId}:page:${editingRuleId || newDraft}`;
   const draftPayload = { name: scriptName, topic: scriptTriggerTopic, triggerType, cronExpression, project: projectSource, ownerTabId };
   const checkDraft = useCallback((saved: { ownerTabId: string }) =>
-    canRecoverDraft(userId, editingRuleId, saved.ownerTabId), [userId, editingRuleId]);
+    canRecoverDraft(userId, editingRuleId, saved.ownerTabId, tabId), [userId, editingRuleId, tabId]);
   const draft = useAutomationDraft({
     key: draftKey,
     confirmAccess: checkDraft,
@@ -224,6 +245,7 @@ export function AutomationsPage() {
         if (!latest || latest.revision !== target.revision) invalidateOpening(!latest);
       }
       setRules(rows);
+      setCreated(items => items.length ? items.filter(c => rows.some(rule => rule.id === c.id)) : items);
       setListStatus("ready");
       for (const [id, { phase }] of actions.current) {
         if (phase === "refresh") actions.current.delete(id);
@@ -291,13 +313,13 @@ export function AutomationsPage() {
     // disconnect cannot leave this page stale indefinitely.
     void fetchRules();
 
-    if (!editingRuleId || !showForm) return;
+    if (!editingRuleId || !editingHere) return;
     return checkEditorAfterReconnect(
       () => authFetch(`${API_URL}/api/automations/${editingRuleId}/project`),
       serverRevisionAtOpen,
       setProjectLoadError,
     );
-  }, [reconcileSequence, editingRuleId, showForm, fetchRules]);
+  }, [reconcileSequence, editingRuleId, editingHere, fetchRules]);
 
   const resetAuthoring = () => {
     cancelOpening();
@@ -317,7 +339,8 @@ export function AutomationsPage() {
   };
 
   const saveScript = async () => {
-    if (pending.current || !showForm || currentSession.current !== newProjectSession) return;
+    if (pending.current || !editingHere || currentSession.current !== newProjectSession) return;
+    if (!editingRuleId && !canAuthor) return;
     if (!scriptName.trim() || !triggerIsConfigured(triggerType, scriptTriggerTopic, cronExpression, triggerValid)) return;
     setTranspileErrors([]);
 
@@ -350,6 +373,7 @@ export function AutomationsPage() {
       const saved: unknown = await res.json();
       if (!owner.current() || session !== useAuthStore.getState().session) return;
       if (!isAutomationSaveReceipt(saved, editingRuleId, revision)) throw new Error("Invalid save receipt");
+      if (!isEditing && selected) setCreated(items => [...items, { id: saved.id, name: scriptName.trim() }]);
       const newer = draft.markSaved(draftPayload, `${userId}:page:${saved.id}`);
       if (newer) {
         // The server has committed the write. A local recovery failure
@@ -480,17 +504,27 @@ export function AutomationsPage() {
     }
   };
 
+  const groups = [{ title: "Just created", rows: recent }, { title: null, rows: rules }];
+  useLayoutEffect(() => {
+    if (opening.current && !listed(opening.current.id)) invalidateOpening(true);
+    if (activationId && !listed(activationId)) setActivationId(null);
+    if (exporting && !listed(exporting.id)) setExporting(null);
+  }, [listed, invalidateOpening, activationId, exporting]);
+  const notices = [...actionErrors].filter(([id]) => listed(id));
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-[#E6EDF3]">Automations</h1>
+        <div>
+          <h1 className="text-2xl font-bold text-[#E6EDF3]">Automations</h1>
+          {view && !selected && <p className="text-xs text-[#B9C4CF]">All projects you can access</p>}
+        </div>
         <div className="flex items-center gap-3">
           {canAuthor ? (
             <button
               disabled={busy === "saving"}
               onClick={() => {
-                if (showForm) {
+                if (editingHere) {
                   setShowForm(false);
                   resetAuthoring();
                 } else {
@@ -505,19 +539,24 @@ export function AutomationsPage() {
             </button>
           ) : (
             <span className="text-xs text-[#6B7785]">
-              Authoring requires write access to a tab.
+              {readOnly ? "Read only" : view ? `Creating an automation here requires write access to ${view.name}.` : "Authoring requires write access to a tab."}
             </span>
           )}
         </div>
       </div>
 
       {busy === "loading" && <p role="status">Loading automation…</p>}
-      {[...actionErrors].map(([id, notice]) => (
+      {listStatus !== "ready" && created.filter(c => !inTab(c.id) && !recent.some(rule => rule.id === c.id)).map(c => (
+        <p key={c.id} role="status" className="text-xs text-[#B9C4CF]">
+          Saved {c.name}. Refresh the list to check its status. {linkHelp}
+        </p>
+      ))}
+      {notices.map(([id, notice]) => (
         <div key={id} role="alert" className="text-sm text-[#FCA5A5]">
           <strong>{notice.name}</strong> · <span>{notice.message}</span>
         </div>
       ))}
-      {(listStatus !== "ready" || actionErrors.size > 0) && (
+      {(listStatus !== "ready" || notices.length > 0) && (
         <div className="flex items-center gap-3 text-sm">
           {listStatus === "failed" && (
             <span role="alert" className="text-[#FCA5A5]">Could not refresh the automation list. Displayed rules may be out of date.</span>
@@ -540,7 +579,10 @@ export function AutomationsPage() {
       {/* Authoring panel — create and edit share one surface, so a setting is
           defined in exactly one place for both. */}
       {/* Animate entry only. Closing must detach every interactive control immediately. */}
-      {showForm && (
+      {unlinked && <p role="status" className="text-xs text-amber-200">
+        This project was removed from the tab. Editing is paused. Your changes stay here until you open another project or leave this view.
+      </p>}
+      {editingHere && (
         <motion.div
           initial={{ opacity: 0, height: 0 }}
           animate={{ opacity: 1, height: "auto" }}
@@ -549,7 +591,15 @@ export function AutomationsPage() {
           {/* Owning-tab selector — non-admin authors bind scope to a tab they
               can write. The automation may then act only on that tab's devices
               and collections. Admins author unrestricted, so no selector. */}
-          {!editingRuleId && !isAdmin && (
+          {!editingRuleId && view && (
+            <p className="text-xs text-[#B9C4CF]">
+              {isAdmin
+                ? "New automations are enabled immediately. Their Logic can use devices and collections across the site."
+                : `New automations are enabled immediately. Their Logic is limited to devices and collections exposed by ${view.name}.`}
+              {selected && ` ${linkHelp}`}
+            </p>
+          )}
+          {!editingRuleId && !isAdmin && !view && (
             <div className="rounded-lg border border-[#2A3441] bg-background p-3 space-y-1.5">
               <label className="block text-[10px] text-[#6B7785] uppercase">Owning tab</label>
               <select
@@ -638,7 +688,7 @@ export function AutomationsPage() {
               </button>
               <button
                 onClick={() => { void saveScript(); }}
-                disabled={busy !== null || !scriptName.trim() || !triggerIsConfigured(triggerType, scriptTriggerTopic, cronExpression, triggerValid)}
+                disabled={busy !== null || (!editingRuleId && !canAuthor) || !scriptName.trim() || !triggerIsConfigured(triggerType, scriptTriggerTopic, cronExpression, triggerValid)}
                 className="flex-1 py-2 text-xs font-medium rounded-lg bg-primary/20 text-primary border border-primary/30 hover:bg-primary/30 transition-colors disabled:opacity-40"
               >
                 {editingRuleId ? "Update Automation" : "Create Automation"}
@@ -650,142 +700,151 @@ export function AutomationsPage() {
 
       {/* Rules list */}
       <div className="space-y-2">
-        {rules.length === 0 ? listStatus === "ready" && (
+        {!rules.length && !recent.length && listStatus === "ready" && (
           <div className="text-center py-12 text-[#6B7785]">
-            <p className="text-lg">No automation rules</p>
+            <p className="text-lg">{selected ? "No projects to show in this tab" : "No automation rules"}</p>
             <p className="text-sm mt-1">
-              Create your first rule to get started
+              {selected ? "An admin can add projects to this list in Tab resources." : "Create your first rule to get started"}
             </p>
           </div>
-        ) : (
-          rules.map((rule) => (
-            <div
-              key={rule.id}
-              className={`flex items-center justify-between px-4 py-3 rounded-xl border transition-colors ${
-                rule.enabled
-                  ? "bg-surface border-[#2A3441]"
-                  : "bg-surface/50 border-[#2A3441]/50 opacity-60"
-              } ${rule.ruleType === "script" ? "cursor-pointer hover:border-primary/40" : ""}`}
-              onClick={() => {
-                if (rule.ruleType === "script") {
-                  void openForEditing(rule);
-                }
-              }}
-            >
-              <div className="flex min-w-0 items-center gap-3">
-                <GitBranch
-                  size={14}
-                  className={rule.enabled ? "text-primary" : "text-[#6B7785]"}
-                />
-                <div className="min-w-0 break-words">
-                  <div className="text-sm text-[#E6EDF3] font-medium">
-                    {rule.name}
+        )}
+        {groups.map(({ title, rows }) => rows.length > 0 && (
+          <section key={title ?? "linked"} className="space-y-2">
+            {title && (
+              <div role="status" className="text-xs text-[#B9C4CF]">
+                <h2 className="font-semibold">{title}</h2>
+                {linkHelp}
+              </div>
+            )}
+            {rows.map((rule) => (
+              <div
+                key={rule.id}
+                className={`flex items-center justify-between px-4 py-3 rounded-xl border transition-colors ${
+                  rule.enabled
+                    ? "bg-surface border-[#2A3441]"
+                    : "bg-surface/50 border-[#2A3441]/50 opacity-60"
+                } ${canManage(rule) && rule.ruleType === "script" ? "cursor-pointer hover:border-primary/40" : ""}`}
+                onClick={() => {
+                  if (canManage(rule) && rule.ruleType === "script") {
+                    void openForEditing(rule);
+                  }
+                }}
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <GitBranch
+                    size={14}
+                    className={rule.enabled ? "text-primary" : "text-[#6B7785]"}
+                  />
+                  <div className="min-w-0 break-words">
+                    <div className="text-sm text-[#E6EDF3] font-medium">
+                      {rule.name}
+                    </div>
+                    <div className="text-[10px] text-[#6B7785] font-mono">
+                      {describeAutomationTrigger(rule)}
+                      {rule.hasCondition && " → if(...)"}
+                      {rule.actionType && ` → ${rule.actionType}`}
+                      {rule.ruleType === "script" && " → Logic"}
+                    </div>
+                    {rule.runtime?.state === "not-running" && (
+                      <p role="alert" className="mt-1 text-xs text-[#FCA5A5]">{rule.runtime.message}</p>
+                    )}
                   </div>
-                  <div className="text-[10px] text-[#6B7785] font-mono">
-                    {describeAutomationTrigger(rule)}
-                    {rule.hasCondition && " → if(...)"}
-                    {rule.actionType && ` → ${rule.actionType}`}
-                    {rule.ruleType === "script" && " → Logic"}
-                  </div>
-                  {rule.runtime?.state === "not-running" && (
-                    <p role="alert" className="mt-1 text-xs text-[#FCA5A5]">{rule.runtime.message}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {/* Type badge */}
+                  {rule.ruleType === "script" ? (
+                    <span className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-accent/20 text-accent">
+                      <Code size={10} />
+                      script
+                    </span>
+                  ) : rule.ruleType === "form" ? (
+                    <span className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-primary/20 text-primary">
+                      <FormInput size={10} />
+                      form
+                    </span>
+                  ) : (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#6B7785]/20 text-[#6B7785]">
+                      file
+                    </span>
+                  )}
+
+                  {rule.source === "ui" && canManage(rule) && (
+                    <>
+                      {rule.package?.installed && (
+                        <span className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-[#6B7785]/20 text-[#9AA6B2]" title="Installed from a Library package">
+                          <PackageCheck size={10} />
+                          imported
+                        </span>
+                      )}
+                      {rule.ruleType === "script" && !PUBLIC_DEMO && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setExporting(rule);
+                          }}
+                          className="p-1 text-[#6B7785] hover:text-primary transition-colors"
+                          title="Export package"
+                          aria-label={`Export ${rule.name} as a package`}
+                        >
+                          <Download size={14} />
+                        </button>
+                      )}
+                      {rule.ruleType === "script" && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void openForEditing(rule);
+                          }}
+                          className="p-1 text-[#6B7785] hover:text-primary transition-colors"
+                          disabled={busy === "saving" || lockedRules.get(rule.id)?.action === "delete"}
+                          title="Edit automation"
+                        >
+                          <Pencil size={14} />
+                        </button>
+                      )}
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void changeRule(rule, "toggle");
+                        }}
+                        className={`p-1 rounded transition-colors ${
+                          rule.enabled
+                            ? "text-[#22C55E] hover:text-[#22C55E]/70"
+                            : "text-[#6B7785] hover:text-[#9AA6B2]"
+                        }`}
+                        disabled={lockedRules.has(rule.id)}
+                        title={rule.enabled ? "Disable" : rule.package ? "Review and enable" : "Enable"}
+                      >
+                        {rule.enabled ? <Power size={14} /> : <PowerOff size={14} />}
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void changeRule(rule, "delete");
+                        }}
+                        className="p-1 text-[#6B7785] hover:text-[#EF4444] transition-colors"
+                        disabled={lockedRules.has(rule.id)}
+                        title="Delete"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
-                {/* Type badge */}
-                {rule.ruleType === "script" ? (
-                  <span className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-accent/20 text-accent">
-                    <Code size={10} />
-                    script
-                  </span>
-                ) : rule.ruleType === "form" ? (
-                  <span className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-primary/20 text-primary">
-                    <FormInput size={10} />
-                    form
-                  </span>
-                ) : (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#6B7785]/20 text-[#6B7785]">
-                    file
-                  </span>
-                )}
-
-                {rule.source === "ui" && (
-                  <>
-                    {rule.package?.installed && (
-                      <span className="flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-[#6B7785]/20 text-[#9AA6B2]" title="Installed from a Library package">
-                        <PackageCheck size={10} />
-                        imported
-                      </span>
-                    )}
-                    {rule.ruleType === "script" && !PUBLIC_DEMO && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setExporting(rule);
-                        }}
-                        className="p-1 text-[#6B7785] hover:text-primary transition-colors"
-                        title="Export package"
-                        aria-label={`Export ${rule.name} as a package`}
-                      >
-                        <Download size={14} />
-                      </button>
-                    )}
-                    {rule.ruleType === "script" && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void openForEditing(rule);
-                        }}
-                        className="p-1 text-[#6B7785] hover:text-primary transition-colors"
-                        disabled={busy === "saving" || lockedRules.get(rule.id)?.action === "delete"}
-                        title="Edit automation"
-                      >
-                        <Pencil size={14} />
-                      </button>
-                    )}
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void changeRule(rule, "toggle");
-                      }}
-                      className={`p-1 rounded transition-colors ${
-                        rule.enabled
-                          ? "text-[#22C55E] hover:text-[#22C55E]/70"
-                          : "text-[#6B7785] hover:text-[#9AA6B2]"
-                      }`}
-                      disabled={lockedRules.has(rule.id)}
-                      title={rule.enabled ? "Disable" : rule.package ? "Review and enable" : "Enable"}
-                    >
-                      {rule.enabled ? <Power size={14} /> : <PowerOff size={14} />}
-                    </button>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void changeRule(rule, "delete");
-                      }}
-                      className="p-1 text-[#6B7785] hover:text-[#EF4444] transition-colors"
-                      disabled={lockedRules.has(rule.id)}
-                      title="Delete"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          ))
-        )}
+            ))}
+          </section>
+        ))}
       </div>
 
-      {activationId && (
+      {activationId && listed(activationId) && (
         <ActivationDialog
           automationId={activationId}
           onClose={() => { setActivationId(null); void fetchRules(); }}
           onEnabled={() => { setActivationId(null); void fetchRules(); }}
         />
       )}
-      {exporting && (
+      {exporting && listed(exporting.id) && (
         <ExportPackageDialog
           automationId={exporting.id}
           automationName={exporting.name}
