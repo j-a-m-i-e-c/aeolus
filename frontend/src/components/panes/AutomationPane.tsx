@@ -2,9 +2,10 @@
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import { AlertTriangle, Loader2, RotateCcw, Save, X } from "lucide-react";
-import { AutomationStatusControls, AutomationVisual, type AutomationRule } from "./AutomationStatus";
+import { AutomationStatusControls, AutomationVisual, type PaneRule } from "./AutomationStatus";
 import { flushSync } from "react-dom";
-import { checkAutomationList, requestAutomationToggle } from "./automation-requests";
+import { parseAutomationList } from "../../lib/automation-contract";
+import { requestAutomationToggle } from "./automation-requests";
 import { authFetch } from "../../lib/auth-fetch";
 import { DeferredProjectEditor } from "../DeferredProjectEditor";
 import type { AutomationProjectSource } from "../AutomationProjectEditor";
@@ -96,7 +97,7 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
   const [toggleError, setToggleError] = useState<string | null>(null);
 
   // Status mode state
-  const [rule, setRule] = useState<AutomationRule | null>(null);
+  const [rule, setRule] = useState<PaneRule | null>(null);
   const [loading, setLoading] = useState(false);
   const [toggling, setToggling] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -163,10 +164,9 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
     try {
       const res = await authFetch(`${API_URL}/api/automations`, { signal });
       if (!res.ok) throw new Error("Failed to load automations");
-      const rules: AutomationRule[] = await res.json();
+      const data: unknown = await res.json();
       if (signal.aborted) return;
-      checkAutomationList(rules);
-      const found = rules.find((r) => r.id === ruleId);
+      const found = parseAutomationList(data).find((r) => r.id === ruleId);
       if (found) {
         setRule(found);
       } else {
@@ -269,7 +269,7 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
       if (mutationId) localMutationIds.current.add(mutationId);
       const { url, init } = buildScriptSaveRequest(API_URL, draftPayload, { surface: "pane", ...target });
       const res = await authFetch(url, init);
-      const data = await res.json();
+      const data: unknown = await res.json();
       if (!owner.current()) return;
       if (!res.ok) {
         if (mutationId) localMutationIds.current.delete(mutationId);
@@ -347,7 +347,7 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
       // The project endpoint also projects legacy single-file automations.
       const response = await authFetch(`${API_URL}/api/automations/${rule.id}/project`, { signal });
       if (!response.ok) throw new Error("Failed to load Automation Project");
-      const loaded = await response.json() as AutomationProjectSource & { automationId: string; revision: number };
+      const loaded: unknown = await response.json();
       if (signal.aborted) return;
       const project = matchingAutomationProject(rule, loaded);
       if (!project) {

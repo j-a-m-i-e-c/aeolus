@@ -3,6 +3,7 @@
 import type { Device, HealthStatus } from "../store/device-store";
 import type { CommandResult } from "../sandbox/rpc-types";
 import { checkCommandHistory } from "./history-warning";
+import { parseAutomationList } from "./automation-contract";
 import { devicePath } from "./device-path";
 import { authFetch } from "./auth-fetch";
 import { API_URL } from "./env";
@@ -125,15 +126,10 @@ export async function removePrivateTopic(id: string) {
   });
 }
 
-export interface AutomationRule {
-  id: string;
-  topic: string;
-  name: string | null;
-  hasCondition: boolean;
-}
+export type { AutomationRule } from "./automation-contract";
 
 export async function fetchAutomations() {
-  return request<AutomationRule[]>("/api/automations");
+  return parseAutomationList(await request<unknown>("/api/automations"));
 }
 
 export async function deleteAutomation(id: string, revision: number) {

@@ -7,6 +7,7 @@
 // refuses (the project changed, or a role is no longer usable), the screen reloads the
 // review or keeps unsaved choices visible until the user requests a new review.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isAutomationToggleReceipt } from "../../lib/automation-contract";
 import { authFetch } from "../../lib/auth-fetch";
 import { API_URL } from "../../lib/env";
 import {
@@ -256,7 +257,7 @@ function ActivationSession({ automationId, onClose, onEnabled }: ActivationProps
       } else {
         const result = await enableReviewed(automationId, revision);
         if (scope.aborted) return;
-        if (result?.success !== true || result.enabled !== true) throw new Error("Invalid enable receipt");
+        if (!isAutomationToggleReceipt(result, true)) throw new Error("Invalid enable receipt");
         setReview({ ...review, enabled: true });
         onEnabled();
       }

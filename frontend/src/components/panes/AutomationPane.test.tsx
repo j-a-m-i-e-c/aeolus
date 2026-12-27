@@ -106,6 +106,9 @@ function lastCallWithMethod(method: string) {
 }
 
 const RULE = {
+  source: "ui",
+  hasCondition: false,
+  authoredUnrestricted: false,
   id: "r1",
   revision: 1,
   name: "My Rule",
@@ -764,18 +767,20 @@ describe("AutomationPane — status mode", () => {
     expect(JSON.parse(writes[0][1].body)).toEqual({ enabled: true });
   });
 
-  it("keeps a lost toggle warning and retries only the status read after a malformed list", async () => {
-    routeStatus();
-    render(<AutomationPane config={{ ruleId: "r1" }} />);
-    const toggle = await screen.findByRole("button", { name: "Enabled" });
-    mockAuthFetch.mockRejectedValueOnce(new Error("network")).mockResolvedValueOnce(jsonResponse([{}]));
-    await act(async () => { fireEvent.click(toggle); });
-    expect(screen.getByRole("alert")).toHaveTextContent(/could not confirm/i);
-    expect(screen.queryByText("Rule not found")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByRole("button", { name: "Enabled" })).toBeEnabled();
-    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
-  });
+  it.each([{}, { ...RULE, revision: null }, { ...RULE, ruleType: "unknown" }])(
+    "keeps a lost toggle warning and retries only the status read after a malformed list (%#)", async invalid => {
+      routeStatus();
+      render(<AutomationPane config={{ ruleId: "r1" }} />);
+      const toggle = await screen.findByRole("button", { name: "Enabled" });
+      mockAuthFetch.mockRejectedValueOnce(new Error("network")).mockResolvedValueOnce(jsonResponse([invalid]));
+      await act(async () => { fireEvent.click(toggle); });
+      expect(screen.getByRole("alert")).toHaveTextContent(/could not confirm/i);
+      expect(screen.queryByText("Rule not found")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(await screen.findByRole("button", { name: "Enabled" })).toBeEnabled();
+      expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "PATCH")).toHaveLength(1);
+    },
+  );
 
   it("uses one five-row read per tick and shows execution failures without failed actions", async () => {
     vi.useFakeTimers();
@@ -1119,6 +1124,8 @@ describe("AutomationPane — status mode", () => {
   it.each([
     [jsonResponse({ automationId: "other", revision: 1 }), /changed while loading/i],
     [jsonResponse({ automationId: "r1" }), /changed while loading/i],
+    [jsonResponse({ automationId: "r1", revision: 1, logicEntry: "logic/index.ts", uiEntry: null,
+      files: [{ path: "logic/index.ts", content: 7 }] }), /changed while loading/i],
     [jsonResponse({}, 503), /failed to load automation project/i],
   ] as const)("keeps status visible if a project cannot be opened (%#)", async (response, message) => {
     routeStatus();
@@ -1203,6 +1210,13 @@ describe("AutomationPane — status mode", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save Automation" }));
     await waitFor(() => expect(lastCallWithMethod("PUT")).toBeTruthy());
     expect(lastCallWithMethod("PUT")![0]).toBe("http://test.local:3001/api/automations/r1");
+  });
+
+  it("still offers the project when a legacy script only describes its actions", async () => {
+    routeStatus({ ...RULE, structured: { actions: ["publish"] } });
+    render(<AutomationPane config={{ ruleId: "r1" }} />);
+    expect(await screen.findByRole("button", { name: "History" })).toBeInTheDocument();
+    expect(screen.queryByTestId("flow-diagram")).not.toBeInTheDocument();
   });
 
   it("renders a flow diagram for a structured rule", async () => {

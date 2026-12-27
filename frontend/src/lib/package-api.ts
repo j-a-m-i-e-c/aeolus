@@ -6,6 +6,7 @@
 // package verifies and compiles, which devices can fill a role, and whether an
 // automation may be enabled. The UI only shows those answers and sends decisions back.
 
+import type { AutomationTriggerType } from "./automation-contract";
 import { authFetch } from "./auth-fetch";
 import { API_URL } from "./env";
 import { createMutationId } from "./mutation-id";
@@ -15,7 +16,7 @@ export const PACKAGE_FILE_EXTENSION = ".aeolus-project.json";
 /** The server refuses larger package documents. */
 export const MAX_PACKAGE_BYTES = 2 * 1024 * 1024;
 
-export type PackageTriggerType = "mqtt" | "cron" | "none" | "shared-state" | "events";
+export type PackageTriggerType = AutomationTriggerType;
 
 export interface PackageTrigger {
   type: PackageTriggerType;

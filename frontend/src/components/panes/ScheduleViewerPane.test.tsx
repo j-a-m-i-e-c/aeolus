@@ -23,10 +23,13 @@ function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status });
 }
 
+const rule = {
+  source: "ui", revision: 1, ruleType: "script", authoredUnrestricted: false, hasCondition: false, topic: "",
+};
 const AUTOMATIONS = [
-  { id: "a1", name: "Hourly Report", triggerType: "cron", cronExpression: "0 * * * *", enabled: true },
-  { id: "a2", name: "Nightly Backup", triggerType: "cron", cronExpression: "0 2 * * *", enabled: false },
-  { id: "a3", name: "MQTT Rule", triggerType: "mqtt", cronExpression: null, enabled: true },
+  { ...rule, id: "a1", name: "Hourly Report", triggerType: "cron", cronExpression: "0 * * * *", enabled: true },
+  { ...rule, id: "a2", name: "Nightly Backup", triggerType: "cron", cronExpression: "0 2 * * *", enabled: false },
+  { ...rule, id: "a3", name: "MQTT Rule", triggerType: "mqtt", cronExpression: null, enabled: true },
 ];
 
 describe("ScheduleViewerPane", () => {
@@ -132,6 +135,14 @@ describe("ScheduleViewerPane", () => {
     expect(lists).toBe(3);
   });
 
+  it("rejects a partial list before showing schedules or requesting history", async () => {
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse([AUTOMATIONS[0], { ...AUTOMATIONS[2], revision: null }]));
+    render(<ScheduleViewerPane config={{}} />);
+    expect(await screen.findByText("Failed to load schedules.")).toBeInTheDocument();
+    expect(screen.queryByText("Hourly Report")).toBeNull();
+    expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores a poll started before a confirmed change", async () => {
     vi.useFakeTimers();
     let finish!: (value: Response) => void;
@@ -228,7 +239,7 @@ describe("ScheduleViewerPane", () => {
   });
 
   it("shows empty state when no cron automations exist", async () => {
-    mockAuthFetch.mockResolvedValue(jsonResponse([{ id: "a3", name: "MQTT Rule", triggerType: "mqtt", enabled: true }]));
+    mockAuthFetch.mockResolvedValue(jsonResponse([AUTOMATIONS[2]]));
     render(<ScheduleViewerPane config={{} as PaneConfig} />);
     expect(await screen.findByText("No scheduled automations.")).toBeInTheDocument();
   });

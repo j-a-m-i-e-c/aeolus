@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { AlertTriangle, History, Pencil, Power, PowerOff, ShieldCheck } from "lucide-react";
-import type { RuntimeStatus } from "../../lib/deployment-api";
+import type { AutomationRule } from "../../lib/automation-contract";
 import { CAPTURE_MODE } from "../../lib/capture-mode";
 import { useCommandActivityStore } from "../../store/command-activity-store";
 import { useDeviceStore } from "../../store/device-store";
@@ -9,34 +9,14 @@ import { SandboxHost } from "../../sandbox/SandboxHost";
 import type { PropsPayload } from "../../sandbox/rpc-types";
 import { ActivityFeed } from "../ActivityFeed";
 import { FlowDiagram } from "../FlowDiagram";
-import { describeAutomationTrigger, type AutomationTriggerType } from "../automation-authoring";
+import { describeAutomationTrigger } from "../automation-authoring";
 import type { useAutomationHistory } from "./useAutomationHistory";
 
-export interface AutomationRule {
-  id: string;
-  name: string;
-  topic: string;
-  ruleType: string;
-  enabled: boolean;
-  hasUi?: boolean;
-  triggerType?: AutomationTriggerType;
-  cronExpression?: string | null;
-  revision: number;
-  /** The active deployment generation (F2-D2); null for form rules and older servers. */
-  activeGeneration?: number | null;
-  /** Whether its active source is running (F2-D2); null before the server reconciled it. */
-  runtime?: RuntimeStatus | null;
-  /** Present when the automation carries package metadata. */
-  package?: { installed: boolean } | null;
-  structured?: {
-    trigger: string;
-    conditions: string[];
-    actions: string[];
-  } | null;
-}
+// A new save can keep the editor open before the first list response.
+export type PaneRule = Omit<AutomationRule, "source" | "authoredUnrestricted" | "hasCondition">;
 
 interface StatusControlsProps {
-  rule: AutomationRule;
+  rule: PaneRule;
   lastFired: number | null;
   disableEdit: boolean;
   disableToggle: boolean;
@@ -146,7 +126,7 @@ export function AutomationStatusControls({
 const EMPTY_HISTORY: PropsPayload["history"] = [];
 
 interface VisualProps {
-  rule: AutomationRule;
+  rule: PaneRule;
   history: ReturnType<typeof useAutomationHistory>;
   state: Record<string, unknown>;
   paneTabId: string | null;
