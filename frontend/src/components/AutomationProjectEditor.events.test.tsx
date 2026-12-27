@@ -7,7 +7,11 @@ import { automationProjectModelUri } from "../lib/automation-project-model";
 import type { InspectResult } from "../lib/event-contracts-api";
 
 const editorHarness = vi.hoisted(() => ({
-  props: null as null | { path?: string; onChange?: (value: string | undefined) => void },
+  props: null as null | {
+    path?: string;
+    onChange?: (value: string | undefined) => void;
+    onMount?: (editor: unknown, monaco: unknown) => void;
+  },
 }));
 const transport = vi.hoisted(() => ({
   sources: [] as string[],
@@ -31,6 +35,7 @@ vi.mock("../lib/env", () => ({ API_URL: "http://aeolus.local:3001" }));
 vi.mock("../lib/clipboard", () => ({ copyTextToClipboard: vi.fn() }));
 vi.mock("../lib/auth-fetch", () => ({
   authFetch: vi.fn(async (_url: string, init: RequestInit) => {
+    if (_url.endsWith("/types") || _url.endsWith("/ui-types")) return new Response(null, { status: 404 });
     if (_url.endsWith("/farm-water/event-subscriptions")) {
       return Response.json({ automationId: "farm-water", contractsReadable: true, aliases: [], undeclared: [] });
     }
@@ -88,6 +93,31 @@ const eventsTab = () => screen.getByRole("button", { name: /Events/ });
 const eventsView = () => screen.queryByRole("heading", { name: "Declared events" });
 const typeInMonaco = (text: string) => act(() => editorHarness.props?.onChange?.(text));
 
+function mountMonaco() {
+  const libraries = new Map<string, string>();
+  const addExtraLib = (text: string, uri: string) => {
+    libraries.set(uri, text);
+    return { dispose: () => libraries.delete(uri) };
+  };
+  const focus = vi.fn();
+  const editor = {
+    addCommand: vi.fn(), layout: vi.fn(), setPosition: vi.fn(), revealPositionInCenter: vi.fn(), focus,
+    getModel: vi.fn(() => ({ uri: editorHarness.props?.path, getLineCount: () => 1, getLineMaxColumn: () => 1 })),
+  };
+  act(() => editorHarness.props!.onMount!(editor, {
+    KeyMod: { CtrlCmd: 1 }, KeyCode: { KeyS: 2 },
+    Uri: { parse: (uri: string) => uri },
+    editor: {
+      getModels: () => [], getModel: () => null, createModel: vi.fn(), defineTheme: vi.fn(), setTheme: vi.fn(),
+    },
+    typescript: {
+      ScriptTarget: {}, ModuleKind: {}, ModuleResolutionKind: {}, JsxEmit: {},
+      typescriptDefaults: { setCompilerOptions: vi.fn(), setDiagnosticsOptions: vi.fn(), addExtraLib },
+    },
+  }));
+  return { libraries, editor };
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
   transport.sources = [];
@@ -97,6 +127,37 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); });
 
 describe("AutomationProjectEditor Events view", () => {
+  it("retires the old project's event declarations before its replacement is checked", async () => {
+    const first = "file:///aeolus-event-types/farm-water/events.d.ts";
+    const second = "file:///aeolus-event-types/farm-energy/events.d.ts";
+    const { unmount } = render(<Host initial={project(contracts("tank.low"))} />);
+    const { libraries } = mountMonaco();
+    await advance();
+    expect(libraries.get(first)).toContain("tank.low");
+    act(() => switchProject("farm-energy", project(contracts("solar.ready"))));
+    expect(libraries.has(first)).toBe(false);
+    expect(libraries.has(second)).toBe(false);
+    await advance();
+    expect(libraries.get(second)).toContain("solar.ready");
+    unmount();
+    expect(libraries.has(second)).toBe(false);
+  });
+
+  it("cancels a pending file reveal when the project changes before the next frame", async () => {
+    render(<Host initial={project(contracts("tank.low"))} />);
+    const { editor } = mountMonaco();
+    fireEvent.click(eventsTab());
+    await advance();
+    fireEvent.click(screen.getByRole("button", { name: /Open file/ }));
+    act(() => switchProject("farm-energy", project(contracts("solar.ready"))));
+    await advance(50);
+    expect(editor.getModel).not.toHaveBeenCalled();
+    fireEvent.click(eventsTab());
+    fireEvent.click(screen.getByRole("button", { name: /Open file/ }));
+    await advance(50);
+    expect(editor.focus).toHaveBeenCalledOnce();
+  });
+
   it("shows the saved automation's bindings inside Events even without a contracts file", async () => {
     render(<AutomationProjectEditor project={project(null)} projectKey="farm-water"
       bindings={{ automationId: "farm-water", unsavedChanges: false }} onChange={vi.fn()} />);

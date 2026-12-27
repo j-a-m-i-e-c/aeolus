@@ -1,3 +1,15 @@
+export interface AutomationProjectFile {
+  path: string;
+  content: string;
+}
+
+export interface AutomationProjectSource {
+  files: AutomationProjectFile[];
+  logicEntry: string;
+  uiEntry: string | null;
+  legacyProjection?: boolean;
+}
+
 /**
  * Stable Monaco URI for one file in one Automation Project.
  *
