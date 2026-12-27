@@ -55,25 +55,30 @@ export function PaneConfigPanel({ paneId, paneType, config, onClose }: PaneConfi
   };
 
   const handleSave = () => {
-    const newConfig: PaneConfig = {};
+    // The layout store replaces config. Keep bindings and options this form does not edit.
+    const newConfig = { ...config };
 
     switch (paneType) {
       case "data-collection": {
         if (collection.trim()) newConfig.collection = collection.trim();
+        else delete newConfig.collection;
         break;
       }
       case "mqtt-inspector": {
         if (topicPattern.trim()) newConfig.topicPattern = topicPattern.trim();
+        else delete newConfig.topicPattern;
         break;
       }
       case "system-stats": {
         if (showSections.length > 0 && showSections.length < SYSTEM_SECTIONS.length) {
           newConfig.showSections = [...showSections];
+        } else {
+          delete newConfig.showSections;
         }
-        // If all selected or none, omit to show everything (unfiltered)
         break;
       }
-      // hue-lights, automation-rules, topic-tree, event-log: no config fields
+      default:
+        return;
     }
 
     updatePaneConfig(paneId, newConfig);
@@ -98,6 +103,7 @@ export function PaneConfigPanel({ paneId, paneType, config, onClose }: PaneConfi
             Configure: {displayName}
           </h3>
           <button
+            aria-label="Dismiss pane settings"
             onClick={onClose}
             className="p-1 rounded text-[#6B7785] hover:text-[#9AA6B2] hover:bg-elevated transition-colors"
           >
@@ -166,15 +172,17 @@ export function PaneConfigPanel({ paneId, paneType, config, onClose }: PaneConfi
             onClick={onClose}
             className="px-3 py-1.5 rounded-lg text-xs font-medium text-[#9AA6B2] hover:text-[#E6EDF3] hover:bg-elevated/50 border border-[#2A3441] transition-colors"
           >
-            Cancel
+            {hasConfig ? "Cancel" : "Close"}
           </button>
-          <button
-            onClick={handleSave}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-primary hover:bg-primary/80 transition-colors"
-          >
-            <Save size={13} />
-            Save
-          </button>
+          {hasConfig && (
+            <button
+              onClick={handleSave}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-primary hover:bg-primary/80 transition-colors"
+            >
+              <Save size={13} />
+              Save
+            </button>
+          )}
         </div>
       </div>
     </div>
