@@ -6,6 +6,7 @@ import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { AutomationEngine } from "../automations/automation-engine.js";
 import type { CommandService } from "../automations/command-service.js";
+import { ExecutionLog } from "../automations/execution-log.js";
 import { Sandbox } from "../automations/sandbox.js";
 import type { ActionResult, Device } from "../core/types.js";
 import { CommandResultCollector } from "../automations/command-result-collector.js";
@@ -128,6 +129,7 @@ describe("real isolated-vm automation boundary", () => {
     else data.self = data;
     const failed: ActionResult = {
       success: false, commandId: "first", error: "not observed", lifecycleState: "TIMED_OUT", data,
+      failureKind: "execution", correlationId: "request-1", commandHistoryRecorded: false,
     };
     const sibling = { success: true, commandId: "second", data: { level: 12 } };
     const execute = vi.fn<CommandService["execute"]>().mockResolvedValueOnce(failed).mockResolvedValue(sibling);
@@ -147,7 +149,8 @@ describe("real isolated-vm automation boundary", () => {
         if (!${allowNext}) return;
         const first = bulk ? result.results[0] : result;
         if (first.success !== false || first.commandId !== "first" || first.error !== "not observed"
-            || first.lifecycleState !== "TIMED_OUT" || "data" in first) throw new Error("lost receipt");
+            || first.failureKind !== "execution" || first.correlationId !== "request-1"
+            || first.commandHistoryRecorded !== false || first.lifecycleState !== "TIMED_OUT" || "data" in first) throw new Error("lost receipt");
         if (bulk && (result.failed !== 1 || result.succeeded !== 1 || first.deviceId !== "light-1"
             || result.results[1].data.level !== 12)) throw new Error("lost sibling result");
       }, () => devices.action("light-1", "off")] });
@@ -160,6 +163,30 @@ describe("real isolated-vm automation boundary", () => {
       "on", ...(kind === "bulk" ? ["on"] : []), ...(allowNext ? ["off"] : []),
     ]);
     expect(receipts).toHaveLength(execute.mock.calls.length);
+  });
+
+  realIt("preserves successful bulk receipts and serializes each connector payload once", async () => {
+    const valid = vi.fn(() => null);
+    const unreadable = vi.fn(() => { throw new Error("private connector data"); });
+    const execute = vi.fn<CommandService["execute"]>()
+      .mockResolvedValueOnce({ success: true, data: { toJSON: valid } })
+      .mockResolvedValueOnce({ success: true, data: { toJSON: unreadable } });
+    const sandbox = new Sandbox({
+      commandService: { execute } as never,
+      deviceRegistry: { getAll: () => devices } as never,
+    });
+    const result = await sandbox.execute(`
+      automation({ actions: async () => {
+        const bulk = await devices.actionAll(() => true, "on");
+        const [first, second] = bulk.results;
+        if (bulk.succeeded !== 2 || bulk.failed !== 0 || !first.success || !second.success
+            || first.data !== null || "data" in second) throw new Error("bad transfer");
+      } });
+    `, { topic: "manual", deviceId: "", state: {}, timestamp: 1 }, "rule");
+    expect(result).toEqual({ success: true });
+    expect(valid).toHaveBeenCalledExactlyOnceWith("data");
+    expect(unreadable).toHaveBeenCalledExactlyOnceWith("data");
+    expect(execute).toHaveBeenCalledTimes(2);
   });
 
   realIt("keeps bulk command parameters separate from the sensor and condition used for confirmation", async () => {
@@ -242,6 +269,8 @@ describe("real isolated-vm automation boundary", () => {
 
   realIt.each([
     ["empty diagnostic", 'throw ""', false],
+    ["empty Error message", 'throw new Error("")', false],
+    ["unreadable string conversion", 'throw { toString() { throw new Error("unreadable"); } }', true],
     ["unreadable diagnostic", 'throw { get message() { throw new Error("unreadable"); } }', true],
   ] as const)("records one failure and preserves caller control flow for a predicate with an %s", async (_, source, throws) => {
     const calls: string[] = [];
@@ -267,6 +296,41 @@ describe("real isolated-vm automation boundary", () => {
       { success: false, failureKind: "execution", error: "Bulk command preparation failed" },
     ]);
     expect(result).toEqual({ success: true });
+  });
+
+  realIt("records a failed run when Logic catches an unreadable bulk filter error", async () => {
+    const calls: string[] = [];
+    const collector = new CommandResultCollector();
+    const executionLog = new ExecutionLog();
+    const sandbox = makeSandbox(calls, collector);
+    const engine = new AutomationEngine(new EventEmitter(), { sandbox, collector, executionLog });
+    const context = { topic: "manual", deviceId: "", state: {}, timestamp: 1 };
+    try {
+      engine.register({
+        id: "bulk", topic: context.topic, action: () => {},
+        compiled_js: `automation({ actions: () => {
+          const reason = {};
+          try {
+            devices.actionAll(device => {
+              if (device.id === "light-1") return true;
+              throw { get message() { throw reason; } };
+            }, "on", {}, { get tier() { throw new Error("unexpected option read"); } });
+          } catch (err) {
+            if (err === reason) return;
+          }
+          throw new Error("expected original error");
+        } });`,
+      });
+      const result = await engine.fire("bulk", context);
+      const error = "Bulk command preparation failed";
+      expect(calls).toEqual([]);
+      expect(result.commandResults).toEqual([{ success: false, failureKind: "execution", error }]);
+      expect(result.success).toBe(false);
+      expect(result.failureReason).toBe("Command 0 failed: " + error);
+      expect(executionLog.list()).toMatchObject([{ success: false, actions: [{ success: false, error }] }]);
+    } finally {
+      engine.dispose();
+    }
   });
 
   realIt.each(["null", "undefined", "42", '"private payload"'])(
