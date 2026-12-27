@@ -14,9 +14,12 @@
 // implementation, and they use a real database because the guarantee depends on
 // real transaction semantics.
 
-import Database from "better-sqlite3";
+import type Database from "better-sqlite3";
 import express from "express";
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { createRouteServices } from "../../__test-helpers__/route-services.js";
+import { passThrough, passthroughGuard, permissiveResolver } from "../../__test-helpers__/route-permissions.js";
+import { request, objectBody, objectRows } from "../../__test-helpers__/route-request.js";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { initSchema } from "../../db/database.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { createAutomationRoutes } from "./automation.routes.js";
@@ -27,15 +30,9 @@ vi.mock("../../logger.js", () => ({
 
 // Auth is exercised elsewhere; these tests are about write atomicity.
 vi.mock("../../auth/auth-middleware.js", () => ({
-  authenticate: (_req: any, _res: any, next: any) => next(),
-  requireAdmin: (_req: any, _res: any, next: any) => next(),
-  requireTabPermission: () => (_req: any, _res: any, next: any) => next(),
-}));
-
-vi.mock("../../core/event-bus.js", () => ({
-  eventBus: { emit: vi.fn() },
-  AUTOMATION_STATE_CHANGE: "automation:state-change",
-  CONFIGURATION_INVALIDATED: "configuration:invalidated",
+  authenticate: passThrough,
+  requireAdmin: passThrough,
+  requireTabPermission: passthroughGuard,
 }));
 
 const RULE_ID = "rule-project";
@@ -65,48 +62,38 @@ function workingProject() {
 }
 
 function readProjection(): Projection {
-  return db.prepare("SELECT script_source, compiled_js, ui_source, compiled_ui FROM automation_rules WHERE id = ?").get(RULE_ID) as Projection;
+  const row = db.prepare<[string], Projection>(
+    "SELECT script_source, compiled_js, ui_source, compiled_ui FROM automation_rules WHERE id = ?",
+  ).get(RULE_ID);
+  if (!row) throw new Error("Project rule missing");
+  return row;
 }
 
-function readFiles(): Array<{ path: string; content: string }> {
-  return db.prepare("SELECT path, content FROM automation_project_files WHERE automation_id = ? ORDER BY path").all(RULE_ID) as Array<{ path: string; content: string }>;
+function readRule() {
+  const row = db.prepare<[string], { name: string; revision: number; compiled_js: string | null }>(
+    "SELECT name, revision, compiled_js FROM automation_rules WHERE id = ?",
+  ).get(RULE_ID);
+  if (!row) throw new Error("Project rule missing");
+  return row;
 }
 
-async function put(body: unknown, revision?: number): Promise<{ status: number; body: any }> {
-  const server = app.listen(0);
-  try {
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("no port");
-    const currentRevision = revision ?? (db.prepare("SELECT revision FROM automation_rules WHERE id = ?").get(RULE_ID) as { revision: number }).revision;
-    const res = await fetch(`http://127.0.0.1:${address.port}/api/automations/${RULE_ID}/project`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json", "If-Match": `"${currentRevision}"` },
-      body: JSON.stringify(body),
-    });
-    return { status: res.status, body: await res.json().catch(() => undefined) };
-  } finally {
-    server.close();
-  }
+function readFiles() {
+  return db.prepare<[string], { path: string; content: string }>(
+    "SELECT path, content FROM automation_project_files WHERE automation_id = ? ORDER BY path",
+  ).all(RULE_ID);
 }
 
-async function putAutomation(body: unknown, revision: number): Promise<{ status: number; body: any }> {
-  const server = app.listen(0);
-  try {
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("no port");
-    const res = await fetch(`http://127.0.0.1:${address.port}/api/automations/${RULE_ID}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json", "If-Match": `"${revision}"` },
-      body: JSON.stringify(body),
-    });
-    return { status: res.status, body: await res.json().catch(() => undefined) };
-  } finally {
-    server.close();
-  }
+function put(body: unknown, revision = readRule().revision) {
+  return request(app, "PUT", `/api/automations/${RULE_ID}/project`, body, { ifMatch: revision });
+}
+
+function putAutomation(body: unknown, revision: number) {
+  return request(app, "PUT", `/api/automations/${RULE_ID}`, body, { ifMatch: revision });
 }
 
 beforeEach(() => {
-  db = new Database(":memory:");
+  const services = createRouteServices();
+  db = services.db;
   db.pragma("foreign_keys = ON");
   initSchema(db);
 
@@ -115,30 +102,23 @@ beforeEach(() => {
      VALUES (?, 'Project Rule', 'sensor/x', NULL, NULL, 'script', '', '{}', 'script', NULL, NULL, NULL, NULL, NULL, 'mqtt', 0, 0)`,
   ).run(RULE_ID);
 
-  const engine = { listRules: () => [], register: vi.fn(), unregister: vi.fn(), getRule: () => null } as any;
   const router = createAutomationRoutes(
-    engine,
-    db as any,
-    { getDevice: vi.fn(), listDevices: () => [] } as any,
-    { execute: vi.fn() } as any,
-    { getEntries: () => [] } as any,
+    services.engine,
+    db,
+    services.registry,
+    services.commands,
+    services.executionLog,
     "/tmp/sandbox-types.d.ts",
-    () => (_req: any, _res: any, next: any) => next(),
-    {
-      hasResourcePermission: () => true,
-      filterByPermission: (_u: string, _k: string, ids: string[]) => ids,
-      effectivePermission: () => "write",
-    } as any,
+    passthroughGuard,
+    permissiveResolver,
   );
 
   app = express();
   app.use(express.json());
-  app.use((req, _res, next) => { (req as any).user = { id: "admin", role: "admin" }; next(); });
+  app.use((req, _res, next) => { req.user = { userId: "admin", username: "admin", role: "admin", groupId: null }; next(); });
   app.use("/api/automations", router);
   app.use(errorHandler);
 });
-
-afterEach(() => db.close());
 
 describe("PUT /api/automations/:id/project — write atomicity", () => {
   it("stores the authored tree and the compiled projection together on success", async () => {
@@ -160,7 +140,7 @@ describe("PUT /api/automations/:id/project — write atomicity", () => {
   it("atomically rejects a stale project revision", async () => {
     const first = await put(workingProject(), 1);
     expect(first.status).toBe(200);
-    expect(first.body.project.revision).toBe(2);
+    expect(first.body).toMatchObject({ project: { revision: 2 } });
 
     const staleProject = workingProject();
     staleProject.files[1] = { path: "logic/constants.ts", content: `export const LABEL = "stale-overwrite";` };
@@ -168,21 +148,21 @@ describe("PUT /api/automations/:id/project — write atomicity", () => {
     expect(stale.status).toBe(409);
 
     expect(readProjection().compiled_js).toContain("working-v1");
-    expect((db.prepare("SELECT revision FROM automation_rules WHERE id = ?").get(RULE_ID) as { revision: number }).revision).toBe(2);
+    expect(readRule().revision).toBe(2);
   });
 
 
   it("applies the same atomic revision guard to the editor's PUT /:id save path", async () => {
     const first = await putAutomation({ name: "Project Rule", project: workingProject() }, 1);
     expect(first.status).toBe(200);
-    expect(first.body.revision).toBe(2);
+    expect(objectBody(first.body).revision).toBe(2);
 
     const staleProject = workingProject();
     staleProject.files[1] = { path: "logic/constants.ts", content: `export const LABEL = "stale-main-route";` };
     const stale = await putAutomation({ name: "Stale Rename", project: staleProject }, 1);
     expect(stale.status).toBe(409);
 
-    const row = db.prepare("SELECT name, revision, compiled_js FROM automation_rules WHERE id = ?").get(RULE_ID) as { name: string; revision: number; compiled_js: string };
+    const row = readRule();
     expect(row.name).toBe("Project Rule");
     expect(row.revision).toBe(2);
     expect(row.compiled_js).toContain("working-v1");
@@ -197,7 +177,7 @@ describe("PUT /api/automations/:id/project — write atomicity", () => {
 
     const renamed = await putAutomation({ name: "Renamed" }, 2);
     expect(renamed.status).toBe(200);
-    expect(renamed.body.revision).toBe(3);
+    expect(objectBody(renamed.body).revision).toBe(3);
     const stale = await putAutomation({ name: "Stale" }, 2);
     expect(stale.status).toBe(409);
 
@@ -300,10 +280,10 @@ describe("PUT /api/automations/:id/project — write atomicity", () => {
     });
 
     expect(res.status).toBe(400);
-    expect(String(res.body?.error)).toMatch(/compilation failed/i);
+    expect(objectBody(res.body).error).toMatch(/compilation failed/i);
     // Details carry a location so the editor can put the marker on a line.
-    expect(Array.isArray(res.body?.details)).toBe(true);
-    expect(res.body.details[0]).toMatchObject({ line: expect.any(Number), message: expect.any(String) });
+    const details = objectRows(objectBody(res.body).details);
+    expect(details[0]).toMatchObject({ line: expect.any(Number), message: expect.any(String) });
   });
 
   it("does not create a project row at all when the very first save fails", async () => {

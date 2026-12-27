@@ -3,16 +3,17 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import type { PaneConfig } from "../../types/dashboard";
+import type { MetricsHistoryState } from "../../store/metrics-history-store";
 
-const { historyState, dataStoreState, startPolling, stopPolling, setTimeRange, fetchConfig } =
+const { historyState, dataStoreState, startPolling, stopPolling, setTimeRange } =
   vi.hoisted(() => ({
-    historyState: {} as any,
-    dataStoreState: {} as any,
+    historyState: {} as Partial<MetricsHistoryState>,
+    dataStoreState: { enabled: true, fetchConfig: vi.fn() },
     startPolling: vi.fn(),
     stopPolling: vi.fn(),
     setTimeRange: vi.fn(),
-    fetchConfig: vi.fn(),
   }));
+const { fetchConfig } = dataStoreState;
 
 // Whole-store consumption (no selector).
 vi.mock("../../store/metrics-history-store", () => ({
@@ -21,7 +22,7 @@ vi.mock("../../store/metrics-history-store", () => ({
 
 // Selector-based consumption.
 vi.mock("../../store/data-store-store", () => ({
-  useDataStoreStore: (selector: (s: any) => unknown) => selector(dataStoreState),
+  useDataStoreStore: (selector: (s: typeof dataStoreState) => unknown) => selector(dataStoreState),
 }));
 
 // Isolate charts + time range widget.
@@ -51,8 +52,8 @@ describe("MetricsChartsPane", () => {
       setTimeRange,
       startPolling,
       stopPolling,
-    });
-    Object.assign(dataStoreState, { enabled: true, fetchConfig });
+    } satisfies Partial<MetricsHistoryState>);
+    dataStoreState.enabled = true;
     startPolling.mockClear();
     stopPolling.mockClear();
     fetchConfig.mockClear();
@@ -96,7 +97,8 @@ describe("MetricsChartsPane", () => {
 
   it("keeps live HTTP and automation rates in seconds", () => {
     historyState.chartData = {
-      httpRequestRate: { currentValue: 0.5 }, automationExecutionRate: { currentValue: 2 },
+      httpRequestRate: { points: [], currentValue: 0.5 },
+      automationExecutionRate: { points: [], currentValue: 2 },
     };
     renderPane();
     expect(screen.getByText("HTTP Request Rate")).toHaveAttribute("data-unit", "req/s");
@@ -105,7 +107,10 @@ describe("MetricsChartsPane", () => {
 
   it("labels each historical count per window and preserves MQTT rate units", () => {
     historyState.timeRange = "24h";
-    historyState.chartData = { totalRequests: { currentValue: 30 }, totalExecutions: { currentValue: 15 } };
+    historyState.chartData = {
+      totalRequests: { points: [], currentValue: 30 },
+      totalExecutions: { points: [], currentValue: 15 },
+    };
     renderPane();
     expect(screen.getByText("HTTP Requests")).toHaveAttribute("data-unit", "per window");
     expect(screen.getByText("HTTP Requests")).toHaveAttribute("data-value", "30");

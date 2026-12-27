@@ -3,6 +3,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import type { PaneConfig } from "../../types/dashboard";
+import type { Device } from "../../store/device-store";
 
 const {
   deviceState,
@@ -10,14 +11,14 @@ const {
   mockClearDevice,
   mockClearAll,
 } = vi.hoisted(() => ({
-  deviceState: {} as any,
+  deviceState: { devices: {} as Record<string, Device> },
   mockFetchHistory: vi.fn(),
   mockClearDevice: vi.fn(),
   mockClearAll: vi.fn(),
 }));
 
 vi.mock("../../store/device-store", () => ({
-  useDeviceStore: (selector: (s: any) => unknown) => selector(deviceState),
+  useDeviceStore: (selector: (s: typeof deviceState) => unknown) => selector(deviceState),
 }));
 
 vi.mock("../../lib/api-client", () => ({
@@ -34,7 +35,7 @@ vi.mock("../StateHistoryChart", () => ({
 
 import { StateHistoryPane } from "./StateHistoryPane";
 
-function device(overrides: Record<string, unknown> = {}) {
+function device(overrides: Partial<Device> = {}): Device {
   return {
     id: "d1",
     name: "Thermostat",
@@ -73,7 +74,7 @@ function heldRequest() {
 describe("StateHistoryPane", () => {
   beforeEach(() => {
     vi.spyOn(Date, "now").mockReturnValue(NOW);
-    Object.assign(deviceState, { devices: {} });
+    deviceState.devices = {};
     mockFetchHistory.mockReset().mockResolvedValue([]);
     mockClearDevice.mockReset().mockResolvedValue({ success: true, deleted: 1 });
     mockClearAll.mockReset().mockResolvedValue({ success: true, deleted: 1 });

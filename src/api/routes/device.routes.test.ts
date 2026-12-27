@@ -1,13 +1,13 @@
 // src/api/routes/device.routes.test.ts — Unit tests for device REST API routes
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, vi, type Mock } from "vitest";
 import express from "express";
+import { createRouteServices, mockDeviceServices } from "../../__test-helpers__/route-services.js";
+import { passThrough, passthroughGuard, permissiveResolver } from "../../__test-helpers__/route-permissions.js";
+import { request, objectBody, objectRows } from "../../__test-helpers__/route-request.js";
 import { createDeviceRoutes } from "./device.routes.js";
 import { errorHandler } from "../middleware/error-handler.js";
-import type { DeviceRegistry } from "../../core/device-registry.js";
-import type { CommandService } from "../../automations/command-service.js";
 import type { CapabilityDescriptor } from "../../connectors/connector.interface.js";
-import type { StateHistory } from "../../core/state-history.js";
 import type { Device } from "../../core/types.js";
 
 // Mock logger
@@ -22,56 +22,10 @@ vi.mock("../../logger.js", () => ({
 
 // Mock auth middleware to pass through — these tests focus on device route logic, not auth
 vi.mock("../../auth/auth-middleware.js", () => ({
-  authenticate: (_req: any, _res: any, next: any) => next(),
-  requireAdmin: (_req: any, _res: any, next: any) => next(),
-  requireTabPermission: () => (_req: any, _res: any, next: any) => next(),
+  authenticate: passThrough,
+  requireAdmin: passThrough,
+  requireTabPermission: passthroughGuard,
 }));
-
-// Passthrough resource guard and a permissive resolver stub — these tests focus
-// on device route logic, not resource-level authorization (covered elsewhere).
-const passthroughGuard = () => (_req: any, _res: any, next: any) => next();
-const stubResolver = {
-  hasResourcePermission: () => true,
-  filterByPermission: (_userId: string, _kind: string, ids: string[]) => ids,
-  effectivePermission: () => "write",
-} as any;
-
-/** Minimal HTTP helper — sends a request to an Express app and returns status + body */
-async function request(
-  app: express.Express,
-  method: string,
-  path: string,
-  body?: unknown,
-): Promise<{ status: number; body: unknown }> {
-  return new Promise((resolve, reject) => {
-    const server = app.listen(0, () => {
-      const addr = server.address();
-      if (!addr || typeof addr === "string") {
-        server.close();
-        reject(new Error("Failed to get server address"));
-        return;
-      }
-      const url = `http://127.0.0.1:${addr.port}${path}`;
-      const options: RequestInit = {
-        method: method.toUpperCase(),
-        headers: { "Content-Type": "application/json" },
-      };
-      if (body !== undefined) {
-        options.body = JSON.stringify(body);
-      }
-      fetch(url, options)
-        .then(async (res) => {
-          const json = await res.json();
-          server.close();
-          resolve({ status: res.status, body: json });
-        })
-        .catch((err) => {
-          server.close();
-          reject(err);
-        });
-    });
-  });
-}
 
 function makeDevice(id: string, overrides: Partial<Device> = {}): Device {
   return {
@@ -88,42 +42,31 @@ function makeDevice(id: string, overrides: Partial<Device> = {}): Device {
 
 describe("device.routes", () => {
   let app: express.Express;
-  let mockRegistry: Record<string, any>;
-  let mockCommandService: Record<string, any>;
-  let mockGetActionCatalog: ReturnType<typeof vi.fn>;
-  let mockStateHistory: Record<string, any>;
+  let services: ReturnType<typeof createRouteServices>;
+  let mockRegistry: ReturnType<typeof mockDeviceServices>["registry"];
+  let mockCommandService: ReturnType<typeof mockDeviceServices>["commands"];
+  let mockStateHistory: ReturnType<typeof mockDeviceServices>["history"];
+  let mockGetActionCatalog: Mock<(id: string) => CapabilityDescriptor[]>;
 
   beforeEach(() => {
-    mockRegistry = {
-      getAll: vi.fn().mockReturnValue([]),
-      getById: vi.fn().mockReturnValue(undefined),
-      setReportingTimeout: vi.fn(),
-    };
-
-    mockCommandService = {
-      execute: vi.fn().mockResolvedValue({ success: true, lifecycleState: "DISPATCHED" }),
-    };
-
-    mockGetActionCatalog = vi.fn().mockReturnValue([] as CapabilityDescriptor[]);
-
-    mockStateHistory = {
-      getHistory: vi.fn().mockReturnValue([]),
-      getHistoryRange: vi.fn().mockReturnValue([]),
-      clearDevice: vi.fn().mockReturnValue(0),
-      clearAll: vi.fn().mockReturnValue(0),
-    };
+    services = createRouteServices();
+    const mocks = mockDeviceServices(services);
+    mockRegistry = mocks.registry;
+    mockCommandService = mocks.commands;
+    mockStateHistory = mocks.history;
+    mockGetActionCatalog = vi.fn<(id: string) => CapabilityDescriptor[]>(() => []);
 
     app = express();
     app.use(express.json());
     app.use(
       "/api/devices",
       createDeviceRoutes(
-        mockRegistry as unknown as DeviceRegistry,
-        mockCommandService as unknown as CommandService,
-        mockGetActionCatalog as unknown as (id: string) => CapabilityDescriptor[],
+        services.registry,
+        services.commands,
+        mockGetActionCatalog,
         passthroughGuard,
-        stubResolver,
-        mockStateHistory as unknown as StateHistory,
+        permissiveResolver,
+        services.history,
       ),
     );
     app.use(errorHandler);
@@ -142,7 +85,7 @@ describe("device.routes", () => {
 
       const res = await request(app, "GET", "/api/devices");
       expect(res.status).toBe(200);
-      const body = res.body as any[];
+      const body = objectRows(res.body);
       expect(body).toHaveLength(2);
       expect(body[0].id).toBe("dev-1");
       expect(body[1].id).toBe("dev-2");
@@ -153,7 +96,7 @@ describe("device.routes", () => {
     it("should return 404 when device not found", async () => {
       const res = await request(app, "GET", "/api/devices/nonexistent");
       expect(res.status).toBe(404);
-      expect((res.body as any).error).toContain("Device not found");
+      expect(objectBody(res.body).error).toContain("Device not found");
     });
 
     it("should return device when found", async () => {
@@ -162,9 +105,10 @@ describe("device.routes", () => {
 
       const res = await request(app, "GET", "/api/devices/dev-1");
       expect(res.status).toBe(200);
-      expect((res.body as any).id).toBe("dev-1");
-      expect((res.body as any).name).toBe("Test Device dev-1");
-      expect((res.body as any).type).toBe("light");
+      const body = objectBody(res.body);
+      expect(body.id).toBe("dev-1");
+      expect(body.name).toBe("Test Device dev-1");
+      expect(body.type).toBe("light");
     });
   });
 
@@ -185,8 +129,10 @@ describe("device.routes", () => {
       const expected = { ...device, ...(status && { reportingStatus: status }) };
       const list = await request(app, "GET", "/api/devices");
       const detail = await request(app, "GET", "/api/devices/dev-1");
-      expect(list).toEqual({ status: 200, body: [expected] });
-      expect(detail).toEqual({ status: 200, body: expected });
+      expect(list.status).toBe(200);
+      expect(list.body).toEqual([expected]);
+      expect(detail.status).toBe(200);
+      expect(detail.body).toEqual(expected);
       expect(device).not.toHaveProperty("reportingStatus");
     });
   });
@@ -258,21 +204,21 @@ describe("device.routes", () => {
     it("should return 404 when device not found", async () => {
       const res = await request(app, "GET", "/api/devices/nonexistent/actions");
       expect(res.status).toBe(404);
-      expect((res.body as any).error).toContain("Device not found");
+      expect(objectBody(res.body).error).toContain("Device not found");
     });
 
     it("should return the action catalog via the injected accessor", async () => {
       const device = makeDevice("dev-1");
       mockRegistry.getById.mockReturnValue(device);
       const catalog: CapabilityDescriptor[] = [
-        { type: "toggle", displayName: "Toggle", params: [] } as unknown as CapabilityDescriptor,
+        { type: "toggle", label: "Toggle", description: "", params: {} },
       ];
       mockGetActionCatalog.mockReturnValue(catalog);
 
       const res = await request(app, "GET", "/api/devices/dev-1/actions");
       expect(res.status).toBe(200);
       expect(mockGetActionCatalog).toHaveBeenCalledWith("dev-1");
-      const body = res.body as any[];
+      const body = objectRows(res.body);
       expect(body).toHaveLength(1);
       expect(body[0].type).toBe("toggle");
     });
@@ -286,11 +232,11 @@ describe("device.routes", () => {
       appNoHistory.use(
         "/api/devices",
         createDeviceRoutes(
-          mockRegistry as unknown as DeviceRegistry,
-          mockCommandService as unknown as CommandService,
-          mockGetActionCatalog as unknown as (id: string) => CapabilityDescriptor[],
+          services.registry,
+          services.commands,
+          mockGetActionCatalog,
           passthroughGuard,
-          stubResolver,
+          permissiveResolver,
           undefined,
         ),
       );
@@ -305,7 +251,7 @@ describe("device.routes", () => {
     it("should return 404 when device not found", async () => {
       const res = await request(app, "GET", "/api/devices/nonexistent/history");
       expect(res.status).toBe(404);
-      expect((res.body as any).error).toContain("Device not found");
+      expect(objectBody(res.body).error).toContain("Device not found");
     });
 
     it("should return history entries for a device", async () => {
@@ -319,7 +265,7 @@ describe("device.routes", () => {
 
       const res = await request(app, "GET", "/api/devices/dev-1/history");
       expect(res.status).toBe(200);
-      const body = res.body as any[];
+      const body = objectRows(res.body);
       expect(body).toHaveLength(2);
       expect(body[0].timestamp).toBe(1000);
     });
@@ -335,7 +281,7 @@ describe("device.routes", () => {
       const res = await request(app, "GET", "/api/devices/dev-1/history?from=100&to=1000");
       expect(res.status).toBe(200);
       expect(mockStateHistory.getHistoryRange).toHaveBeenCalledWith("dev-1", 100, 1000);
-      const body = res.body as any[];
+      const body = objectRows(res.body);
       expect(body).toHaveLength(1);
     });
 
@@ -379,11 +325,11 @@ describe("device.routes", () => {
       appNoHistory.use(
         "/api/devices",
         createDeviceRoutes(
-          mockRegistry as unknown as DeviceRegistry,
-          mockCommandService as unknown as CommandService,
-          mockGetActionCatalog as unknown as (id: string) => CapabilityDescriptor[],
+          services.registry,
+          services.commands,
+          mockGetActionCatalog,
           passthroughGuard,
-          stubResolver,
+          permissiveResolver,
           undefined,
         ),
       );
@@ -397,7 +343,7 @@ describe("device.routes", () => {
     it("should return 404 when device not found", async () => {
       const res = await request(app, "DELETE", "/api/devices/nonexistent/history");
       expect(res.status).toBe(404);
-      expect((res.body as any).error).toContain("Device not found");
+      expect(objectBody(res.body).error).toContain("Device not found");
     });
 
     it("should clear history for a specific device", async () => {
@@ -419,11 +365,11 @@ describe("device.routes", () => {
       appNoHistory.use(
         "/api/devices",
         createDeviceRoutes(
-          mockRegistry as unknown as DeviceRegistry,
-          mockCommandService as unknown as CommandService,
-          mockGetActionCatalog as unknown as (id: string) => CapabilityDescriptor[],
+          services.registry,
+          services.commands,
+          mockGetActionCatalog,
           passthroughGuard,
-          stubResolver,
+          permissiveResolver,
           undefined,
         ),
       );
@@ -449,7 +395,7 @@ describe("device.routes", () => {
       // Default app setup does not pass getCompletionTierCapability
       const res = await request(app, "GET", "/api/devices/dev-1/completion-tiers");
       expect(res.status).toBe(501);
-      expect((res.body as any).error).toContain("not available");
+      expect(objectBody(res.body).error).toContain("not available");
     });
 
     it("should return 404 with resolved:false when device is not found", async () => {
@@ -459,12 +405,12 @@ describe("device.routes", () => {
       appWithTiers.use(
         "/api/devices",
         createDeviceRoutes(
-          mockRegistry as unknown as DeviceRegistry,
-          mockCommandService as unknown as CommandService,
-          mockGetActionCatalog as unknown as (id: string) => CapabilityDescriptor[],
+          services.registry,
+          services.commands,
+          mockGetActionCatalog,
           passthroughGuard,
-          stubResolver,
-          mockStateHistory as unknown as StateHistory,
+          permissiveResolver,
+          services.history,
           mockGetTierCap,
         ),
       );
@@ -472,7 +418,7 @@ describe("device.routes", () => {
 
       const res = await request(appWithTiers, "GET", "/api/devices/nonexistent/completion-tiers");
       expect(res.status).toBe(404);
-      expect((res.body as any).resolved).toBe(false);
+      expect(objectBody(res.body).resolved).toBe(false);
     });
 
     it("should return available tiers and ceiling for a valid device", async () => {
@@ -486,12 +432,12 @@ describe("device.routes", () => {
       appWithTiers.use(
         "/api/devices",
         createDeviceRoutes(
-          mockRegistry as unknown as DeviceRegistry,
-          mockCommandService as unknown as CommandService,
-          mockGetActionCatalog as unknown as (id: string) => CapabilityDescriptor[],
+          services.registry,
+          services.commands,
+          mockGetActionCatalog,
           passthroughGuard,
-          stubResolver,
-          mockStateHistory as unknown as StateHistory,
+          permissiveResolver,
+          services.history,
           mockGetTierCap,
         ),
       );
@@ -499,10 +445,11 @@ describe("device.routes", () => {
 
       const res = await request(appWithTiers, "GET", "/api/devices/dev-1/completion-tiers");
       expect(res.status).toBe(200);
-      expect((res.body as any).deviceId).toBe("dev-1");
-      expect((res.body as any).resolved).toBe(true);
-      expect((res.body as any).availableTiers).toEqual(["dispatch", "acknowledged"]);
-      expect((res.body as any).ceiling).toBe("acknowledged");
+      const body = objectBody(res.body);
+      expect(body.deviceId).toBe("dev-1");
+      expect(body.resolved).toBe(true);
+      expect(body.availableTiers).toEqual(["dispatch", "acknowledged"]);
+      expect(body.ceiling).toBe("acknowledged");
     });
   });
 
@@ -521,8 +468,9 @@ describe("device.routes", () => {
       });
       // Expressive status; body still carries the authoritative Command_Result.
       expect(res.status).toBe(404);
-      expect((res.body as any).success).toBe(false);
-      expect((res.body as any).error).toContain("not found");
+      const body = objectBody(res.body);
+      expect(body.success).toBe(false);
+      expect(body.error).toContain("not found");
     });
 
     it("should return 400 when action type is missing", async () => {
@@ -531,7 +479,7 @@ describe("device.routes", () => {
 
       const res = await request(app, "POST", "/api/devices/dev-1/action", {});
       expect(res.status).toBe(400);
-      expect((res.body as any).error).toContain("Action type is required");
+      expect(objectBody(res.body).error).toContain("Action type is required");
     });
 
     it("should route the action through the CommandService and return the Command_Result", async () => {
@@ -544,8 +492,9 @@ describe("device.routes", () => {
         params: { on: false },
       });
       expect(res.status).toBe(200);
-      expect((res.body as any).success).toBe(true);
-      expect((res.body as any).lifecycleState).toBe("DISPATCHED");
+      const body = objectBody(res.body);
+      expect(body.success).toBe(true);
+      expect(body.lifecycleState).toBe("DISPATCHED");
       expect(mockCommandService.execute).toHaveBeenCalledWith(
         { type: "device_action", target: "dev-1", params: { actionType: "toggle", on: false } },
         { kind: "rest", label: undefined },
@@ -554,7 +503,7 @@ describe("device.routes", () => {
 
     it("returns a recording warning without changing the HTTP action outcome", async () => {
       mockRegistry.getById.mockReturnValue(makeDevice("dev-1"));
-      const receipt = { success: true, lifecycleState: "DISPATCHED", commandId: "c1", commandHistoryRecorded: false };
+      const receipt = { success: true, lifecycleState: "DISPATCHED", commandId: "c1", commandHistoryRecorded: false } as const;
       mockCommandService.execute.mockResolvedValue(receipt);
       const res = await request(app, "POST", "/api/devices/dev-1/action", { type: "toggle" });
       expect(res.status).toBe(200);
@@ -592,8 +541,9 @@ describe("device.routes", () => {
       });
       // Transport unavailable → 503, never a masked 200 or a 500.
       expect(res.status).toBe(503);
-      expect((res.body as any).success).toBe(false);
-      expect((res.body as any).error).toContain("MQTT broker not connected");
+      const body = objectBody(res.body);
+      expect(body.success).toBe(false);
+      expect(body.error).toContain("MQTT broker not connected");
     });
 
     it("should return HTTP 504 with the Command_Result when the command times out", async () => {
@@ -609,7 +559,7 @@ describe("device.routes", () => {
         type: "toggle",
       });
       expect(res.status).toBe(504);
-      expect((res.body as any).lifecycleState).toBe("TIMED_OUT");
+      expect(objectBody(res.body).lifecycleState).toBe("TIMED_OUT");
     });
 
     it("should return HTTP 422 with the Command_Result for an unsupported action", async () => {
@@ -626,7 +576,7 @@ describe("device.routes", () => {
         type: "spin",
       });
       expect(res.status).toBe(422);
-      expect((res.body as any).success).toBe(false);
+      expect(objectBody(res.body).success).toBe(false);
     });
   });
 
@@ -636,28 +586,28 @@ describe("device.routes", () => {
       const a = express();
       a.use(express.json());
       if (role) {
-        a.use((req: any, _res, next) => { req.user = { userId: "u", role }; next(); });
+        a.use((req, _res, next) => { req.user = { userId: "u", username: "user", groupId: null, role }; next(); });
       }
       a.use(
         "/api/devices",
         createDeviceRoutes(
-          mockRegistry as unknown as DeviceRegistry,
-          mockCommandService as unknown as CommandService,
-          mockGetActionCatalog as unknown as (id: string) => CapabilityDescriptor[],
+          services.registry,
+          services.commands,
+          mockGetActionCatalog,
           passthroughGuard,
-          stubResolver,
-          mockStateHistory as unknown as StateHistory,
+          permissiveResolver,
+          services.history,
         ),
       );
       a.use(errorHandler);
       return a;
     }
 
-    const fullCatalog = [
+    const fullCatalog: CapabilityDescriptor[] = [
       { type: "toggle", label: "Toggle", description: "", params: {} },
       { type: "rename", label: "Rename", description: "", params: {} },
       { type: "delete", label: "Delete", description: "", params: {} },
-    ] as CapabilityDescriptor[];
+    ];
 
     it("rejects a non-admin rename with 403 and never dispatches", async () => {
       mockRegistry.getById.mockReturnValue(makeDevice("dev-1"));
@@ -686,7 +636,7 @@ describe("device.routes", () => {
       mockGetActionCatalog.mockReturnValue(fullCatalog);
       const res = await request(appWithRole("user"), "GET", "/api/devices/dev-1/actions");
       expect(res.status).toBe(200);
-      expect((res.body as any[]).map((d) => d.type)).toEqual(["toggle"]);
+      expect(objectRows(res.body).map((d) => d.type)).toEqual(["toggle"]);
     });
 
     it("includes rename/delete in the catalog served to an admin", async () => {
@@ -694,7 +644,7 @@ describe("device.routes", () => {
       mockGetActionCatalog.mockReturnValue(fullCatalog);
       const res = await request(appWithRole("admin"), "GET", "/api/devices/dev-1/actions");
       expect(res.status).toBe(200);
-      expect((res.body as any[]).map((d) => d.type)).toEqual(["toggle", "rename", "delete"]);
+      expect(objectRows(res.body).map((d) => d.type)).toEqual(["toggle", "rename", "delete"]);
     });
   });
 });

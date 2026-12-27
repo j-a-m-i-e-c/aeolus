@@ -52,7 +52,6 @@ export default tseslint.config(
     files: ["**/*.test.ts", "**/*.test.tsx", "**/*.property.test.ts", "**/*.integration.test.ts", "e2e/**/*.ts"],
     rules: {
       "@typescript-eslint/no-unused-expressions": "off",
-      "@typescript-eslint/no-explicit-any": "off",
       "@typescript-eslint/no-unused-vars": ["warn", { argsIgnorePattern: "^_", varsIgnorePattern: "^_", destructuredArrayIgnorePattern: "^_", caughtErrorsIgnorePattern: "^_" }],
       "consistent-return": "off",
     },
@@ -72,7 +71,9 @@ export default tseslint.config(
     languageOptions: {
       parserOptions: { project: "./tsconfig.tests.json", tsconfigRootDir: import.meta.dirname },
     },
-    rules: promiseRules,
+    // Legacy backend test doubles still use explicit any. Dashboard and
+    // Playwright tests follow the application rule.
+    rules: { ...promiseRules, "@typescript-eslint/no-explicit-any": "off" },
   },
   // Playwright assertions and actions return promises. Catch missing awaits
   // even when the browser suite itself runs only on the daily schedule.

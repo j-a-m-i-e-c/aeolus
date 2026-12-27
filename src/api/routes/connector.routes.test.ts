@@ -2,12 +2,14 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import express from "express";
+import { createRouteServices } from "../../__test-helpers__/route-services.js";
+import { passThrough } from "../../__test-helpers__/route-permissions.js";
+import { request, objectBody, objectRows } from "../../__test-helpers__/route-request.js";
 import { ConnectorConfigError } from "../../connectors/connector-config.js";
 import { createConnectorRoutes } from "./connector.routes.js";
 import { errorHandler } from "../middleware/error-handler.js";
-import { ConnectorClosingError, ConnectorUpdateError, type ConnectorManager } from "../../connectors/connector-manager.js";
-import type { ConnectorRegistry } from "../../connectors/connector-registry.js";
-import type { ConnectorModule, ConnectorInstanceInfo, ConnectorHealthStatus } from "../../connectors/connector.interface.js";
+import { ConnectorClosingError, ConnectorUpdateError } from "../../connectors/connector-manager.js";
+import type { Connector, ConnectorModule, ConnectorInstanceInfo, ConnectorHealthStatus } from "../../connectors/connector.interface.js";
 
 // Mock logger
 vi.mock("../../logger.js", () => ({
@@ -21,46 +23,9 @@ vi.mock("../../logger.js", () => ({
 
 // Mock auth middleware to pass through — these tests focus on connector route logic, not auth
 vi.mock("../../auth/auth-middleware.js", () => ({
-  authenticate: (_req: any, _res: any, next: any) => next(),
-  requireAdmin: (_req: any, _res: any, next: any) => next(),
+  authenticate: passThrough,
+  requireAdmin: passThrough,
 }));
-
-/** Minimal HTTP helper — sends a request to an Express app and returns status + body */
-async function request(
-  app: express.Express,
-  method: string,
-  path: string,
-  body?: unknown,
-): Promise<{ status: number; body: unknown }> {
-  return new Promise((resolve, reject) => {
-    const server = app.listen(0, () => {
-      const addr = server.address();
-      if (!addr || typeof addr === "string") {
-        server.close();
-        reject(new Error("Failed to get server address"));
-        return;
-      }
-      const url = `http://127.0.0.1:${addr.port}${path}`;
-      const options: RequestInit = {
-        method: method.toUpperCase(),
-        headers: { "Content-Type": "application/json" },
-      };
-      if (body !== undefined) {
-        options.body = JSON.stringify(body);
-      }
-      fetch(url, options)
-        .then(async (res) => {
-          const json = await res.json();
-          server.close();
-          resolve({ status: res.status, body: json });
-        })
-        .catch((err) => {
-          server.close();
-          reject(err);
-        });
-    });
-  });
-}
 
 function makeHealthStatus(overrides: Partial<ConnectorHealthStatus> = {}): ConnectorHealthStatus {
   return {
@@ -84,6 +49,14 @@ function makeInstanceInfo(id: string, overrides: Partial<ConnectorInstanceInfo> 
   };
 }
 
+function makeConnector(): Connector {
+  return {
+    connect: vi.fn(), disconnect: vi.fn(), dispose: vi.fn(),
+    discoverDevices: vi.fn(), execute: vi.fn(), onConfigUpdate: vi.fn(),
+    getHealthStatus: makeHealthStatus,
+  };
+}
+
 function makeModule(id: string): ConnectorModule {
   return {
     metadata: {
@@ -99,40 +72,31 @@ function makeModule(id: string): ConnectorModule {
       { id: "apiKey", label: "API Key", type: "password", required: true },
       { id: "timeout", label: "Timeout", type: "number", required: false, default: 5000 },
     ],
-    createConnector: () => ({}) as any,
+    createConnector: () => { throw new Error("This route should not construct a connector"); },
   };
 }
 
 describe("connector.routes", () => {
   let app: express.Express;
-  let mockManager: Record<string, any>;
-  let mockRegistry: Record<string, any>;
+  let services: ReturnType<typeof createRouteServices>;
 
   beforeEach(() => {
-    mockManager = {
-      listEnabled: vi.fn().mockReturnValue([]),
-      enable: vi.fn().mockResolvedValue("new-id-123"),
-      disable: vi.fn().mockResolvedValue(undefined),
-      updateConfig: vi.fn().mockResolvedValue(undefined),
-      getStatus: vi.fn().mockReturnValue(undefined),
-      executeSetupStep: vi.fn().mockResolvedValue({ success: true, message: "Done" }),
-      retry: vi.fn().mockResolvedValue(undefined),
-    };
-
-    mockRegistry = {
-      listAvailable: vi.fn().mockReturnValue([]),
-      getModule: vi.fn().mockReturnValue(undefined),
-    };
-
+    services = createRouteServices();
+    const { manager, modules } = services;
+    vi.spyOn(manager, "listEnabled").mockReturnValue([]);
+    vi.spyOn(manager, "enable").mockResolvedValue("new-id-123");
+    vi.spyOn(manager, "disable").mockResolvedValue(undefined);
+    vi.spyOn(manager, "updateConfig").mockResolvedValue(undefined);
+    vi.spyOn(manager, "getStatus").mockReturnValue(undefined);
+    vi.spyOn(manager, "getSetupSteps").mockReturnValue([]);
+    vi.spyOn(manager, "getConnectorInstance").mockReturnValue(undefined);
+    vi.spyOn(manager, "executeSetupStep").mockResolvedValue({ success: true, message: "Done" });
+    vi.spyOn(manager, "retry").mockResolvedValue(undefined);
+    vi.spyOn(modules, "listAvailable").mockReturnValue([]);
+    vi.spyOn(modules, "getModule").mockReturnValue(undefined);
     app = express();
     app.use(express.json());
-    app.use(
-      "/api/connectors",
-      createConnectorRoutes(
-        mockManager as unknown as ConnectorManager,
-        mockRegistry as unknown as ConnectorRegistry,
-      ),
-    );
+    app.use("/api/connectors", createConnectorRoutes(manager, modules));
     app.use(errorHandler);
   });
 
@@ -140,8 +104,8 @@ describe("connector.routes", () => {
     ["updateConfig", "PATCH", ""],
     ["retry", "POST", "/retry"],
     ["executeSetupStep", "POST", "/setup/pair"],
-  ])("reports a conflict when %s races a disable", async (method, verb, suffix) => {
-    mockManager[method].mockRejectedValue(new ConnectorClosingError());
+  ] as const)("reports a conflict when %s races a disable", async (method, verb, suffix) => {
+    vi.mocked(services.manager[method]).mockRejectedValue(new ConnectorClosingError());
     const res = await request(app, verb, `/api/connectors/inst-1${suffix}`, {});
     expect(res.status).toBe(409);
     expect(res.body).toMatchObject({ error: expect.stringContaining("retry Disable") });
@@ -156,15 +120,15 @@ describe("connector.routes", () => {
 
     it("should return discovered connector types with metadata and configSchema", async () => {
       const mod = makeModule("hue");
-      mockRegistry.listAvailable.mockReturnValue([
+      vi.mocked(services.modules.listAvailable).mockReturnValue([
         { metadata: mod.metadata, configSchema: mod.configSchema },
       ]);
 
       const res = await request(app, "GET", "/api/connectors/available");
       expect(res.status).toBe(200);
-      const body = res.body as any[];
+      const body = objectRows(res.body);
       expect(body).toHaveLength(1);
-      expect(body[0].metadata.id).toBe("hue");
+      expect(objectBody(body[0].metadata).id).toBe("hue");
       expect(body[0].configSchema).toHaveLength(3);
     });
   });
@@ -178,8 +142,8 @@ describe("connector.routes", () => {
 
     it("should redact password fields in config", async () => {
       const mod = makeModule("hue");
-      mockRegistry.getModule.mockReturnValue(mod);
-      mockManager.listEnabled.mockReturnValue([
+      vi.mocked(services.modules.getModule).mockReturnValue(mod);
+      vi.mocked(services.manager.listEnabled).mockReturnValue([
         makeInstanceInfo("inst-1", {
           connectorType: "hue",
           config: { host: "192.168.1.100", apiKey: "super-secret" },
@@ -188,10 +152,11 @@ describe("connector.routes", () => {
 
       const res = await request(app, "GET", "/api/connectors");
       expect(res.status).toBe(200);
-      const body = res.body as any[];
+      const body = objectRows(res.body);
       expect(body).toHaveLength(1);
-      expect(body[0].config.host).toBe("192.168.1.100");
-      expect(body[0].config.apiKey).toBe("********");
+      const config = objectBody(body[0].config);
+      expect(config.host).toBe("192.168.1.100");
+      expect(config.apiKey).toBe("********");
     });
 
     it("should not redact non-password fields", async () => {
@@ -200,8 +165,8 @@ describe("connector.routes", () => {
       mod.configSchema = [
         { id: "broadcastAddress", label: "Broadcast", type: "text", required: false },
       ];
-      mockRegistry.getModule.mockReturnValue(mod);
-      mockManager.listEnabled.mockReturnValue([
+      vi.mocked(services.modules.getModule).mockReturnValue(mod);
+      vi.mocked(services.manager.listEnabled).mockReturnValue([
         makeInstanceInfo("inst-2", {
           connectorType: "kasa",
           config: { broadcastAddress: "255.255.255.255" },
@@ -209,8 +174,8 @@ describe("connector.routes", () => {
       ]);
 
       const res = await request(app, "GET", "/api/connectors");
-      const body = res.body as any[];
-      expect(body[0].config.broadcastAddress).toBe("255.255.255.255");
+      const body = objectRows(res.body);
+      expect(objectBody(body[0].config).broadcastAddress).toBe("255.255.255.255");
     });
   });
 
@@ -225,30 +190,31 @@ describe("connector.routes", () => {
 
     it("should return 400 when required config fields are missing", async () => {
       const mod = makeModule("hue");
-      mockRegistry.getModule.mockReturnValue(mod);
+      vi.mocked(services.modules.getModule).mockReturnValue(mod);
 
       const res = await request(app, "POST", "/api/connectors", {
         connector_type: "hue",
         config: { timeout: 3000 },
       });
       expect(res.status).toBe(400);
-      const body = res.body as any;
+      const body = objectBody(res.body);
       expect(body.error).toContain("host");
       expect(body.error).toContain("apiKey");
     });
 
     it("should enable connector when type exists and config is valid", async () => {
       const mod = makeModule("hue");
-      mockRegistry.getModule.mockReturnValue(mod);
+      vi.mocked(services.modules.getModule).mockReturnValue(mod);
 
       const res = await request(app, "POST", "/api/connectors", {
         connector_type: "hue",
         config: { host: "192.168.1.100", apiKey: "my-key" },
       });
       expect(res.status).toBe(200);
-      expect((res.body as any).success).toBe(true);
-      expect((res.body as any).id).toBe("new-id-123");
-      expect(mockManager.enable).toHaveBeenCalledWith("hue", {
+      const body = objectBody(res.body);
+      expect(body.success).toBe(true);
+      expect(body.id).toBe("new-id-123");
+      expect(services.manager.enable).toHaveBeenCalledWith("hue", {
         host: "192.168.1.100",
         apiKey: "my-key",
       });
@@ -261,44 +227,44 @@ describe("connector.routes", () => {
         config: { timeout: 10000 },
       });
       expect(res.status).toBe(200);
-      expect(mockManager.updateConfig).toHaveBeenCalledWith("inst-1", { timeout: 10000 });
+      expect(services.manager.updateConfig).toHaveBeenCalledWith("inst-1", { timeout: 10000 });
     });
 
     it.each([true, false])("reports whether the connector was paused after a failed save (%s)", async paused => {
-      mockManager.updateConfig.mockRejectedValueOnce(new ConnectorUpdateError(paused));
+      vi.mocked(services.manager.updateConfig).mockRejectedValueOnce(new ConnectorUpdateError(paused));
       const res = await request(app, "PATCH", "/api/connectors/inst-1", { config: { host: "changed" } });
       expect(res.status).toBe(500);
       expect(res.body).toEqual({ error: expect.stringContaining(paused ? "paused" : "previous settings") });
     });
 
     it("reports a refused config as 400 with its problems", async () => {
-      mockManager.updateConfig.mockRejectedValueOnce(new ConnectorConfigError(["apiKey: no secret is stored"]));
+      vi.mocked(services.manager.updateConfig).mockRejectedValueOnce(new ConnectorConfigError(["apiKey: no secret is stored"]));
       const res = await request(app, "PATCH", "/api/connectors/inst-1", { config: { apiKey: "********" } });
       expect(res.status).toBe(400);
-      expect((res.body as any).error).toContain("apiKey: no secret is stored");
+      expect(objectBody(res.body).error).toContain("apiKey: no secret is stored");
     });
 
     it("refuses a config that is not an object", async () => {
       const res = await request(app, "PATCH", "/api/connectors/inst-1", { config: ["x"] });
       expect(res.status).toBe(400);
-      expect(mockManager.updateConfig).not.toHaveBeenCalled();
+      expect(services.manager.updateConfig).not.toHaveBeenCalled();
     });
   });
 
   describe("POST /api/connectors config errors", () => {
     it("reports a module's refusal as 400, and a non-object config too", async () => {
-      mockRegistry.getModule.mockReturnValue(makeModule("hue"));
-      mockManager.enable.mockRejectedValueOnce(new ConnectorConfigError(["baseUrl must use https or http"]));
+      vi.mocked(services.modules.getModule).mockReturnValue(makeModule("hue"));
+      vi.mocked(services.manager.enable).mockRejectedValueOnce(new ConnectorConfigError(["baseUrl must use https or http"]));
       const res = await request(app, "POST", "/api/connectors", { connector_type: "hue", config: { host: "h", apiKey: "k" } });
       expect(res.status).toBe(400);
-      expect((res.body as any).error).toContain("baseUrl must use https or http");
+      expect(objectBody(res.body).error).toContain("baseUrl must use https or http");
       const bad = await request(app, "POST", "/api/connectors", { connector_type: "hue", config: "x" });
       expect(bad.status).toBe(400);
     });
 
     it("still reports other failures as server errors", async () => {
-      mockRegistry.getModule.mockReturnValue(makeModule("hue"));
-      mockManager.enable.mockRejectedValueOnce(new Error("disk full"));
+      vi.mocked(services.modules.getModule).mockReturnValue(makeModule("hue"));
+      vi.mocked(services.manager.enable).mockRejectedValueOnce(new Error("disk full"));
       const res = await request(app, "POST", "/api/connectors", { connector_type: "hue", config: { host: "h", apiKey: "k" } });
       expect(res.status).toBe(500);
     });
@@ -308,7 +274,7 @@ describe("connector.routes", () => {
     it("should call disable on the manager", async () => {
       const res = await request(app, "DELETE", "/api/connectors/inst-1");
       expect(res.status).toBe(200);
-      expect(mockManager.disable).toHaveBeenCalledWith("inst-1");
+      expect(services.manager.disable).toHaveBeenCalledWith("inst-1");
     });
   });
 
@@ -320,17 +286,17 @@ describe("connector.routes", () => {
 
     it("should return status when instance exists", async () => {
       const info = makeInstanceInfo("inst-1");
-      mockManager.getStatus.mockReturnValue(info);
+      vi.mocked(services.manager.getStatus).mockReturnValue(info);
 
       const res = await request(app, "GET", "/api/connectors/inst-1/status");
       expect(res.status).toBe(200);
-      expect((res.body as any).id).toBe("inst-1");
+      expect(objectBody(res.body).id).toBe("inst-1");
     });
 
     it("should redact password fields in the status config", async () => {
       const mod = makeModule("hue");
-      mockRegistry.getModule.mockReturnValue(mod);
-      mockManager.getStatus.mockReturnValue(
+      vi.mocked(services.modules.getModule).mockReturnValue(mod);
+      vi.mocked(services.manager.getStatus).mockReturnValue(
         makeInstanceInfo("inst-1", {
           connectorType: "hue",
           config: { host: "192.168.1.100", apiKey: "super-secret-bridge-key" },
@@ -339,9 +305,10 @@ describe("connector.routes", () => {
 
       const res = await request(app, "GET", "/api/connectors/inst-1/status");
       expect(res.status).toBe(200);
-      const body = res.body as any;
-      expect(body.config.host).toBe("192.168.1.100");
-      expect(body.config.apiKey).toBe("********");
+      const body = objectBody(res.body);
+      const config = objectBody(body.config);
+      expect(config.host).toBe("192.168.1.100");
+      expect(config.apiKey).toBe("********");
       // The raw secret must never appear anywhere in the serialized payload.
       expect(JSON.stringify(body)).not.toContain("super-secret-bridge-key");
     });
@@ -353,8 +320,8 @@ describe("connector.routes", () => {
         bridgeIp: "192.168.1.100",
       });
       expect(res.status).toBe(200);
-      expect((res.body as any).success).toBe(true);
-      expect(mockManager.executeSetupStep).toHaveBeenCalledWith(
+      expect(objectBody(res.body).success).toBe(true);
+      expect(services.manager.executeSetupStep).toHaveBeenCalledWith(
         "inst-1",
         "discover-bridges",
         { bridgeIp: "192.168.1.100" },
@@ -366,78 +333,79 @@ describe("connector.routes", () => {
     it("should delegate to retry", async () => {
       const res = await request(app, "POST", "/api/connectors/inst-1/retry");
       expect(res.status).toBe(200);
-      expect(mockManager.retry).toHaveBeenCalledWith("inst-1");
+      expect(services.manager.retry).toHaveBeenCalledWith("inst-1");
     });
   });
 
   describe("GET /api/connectors/:id/setup-steps", () => {
     it("should return 404 when instance not found", async () => {
-      mockManager.getStatus.mockReturnValue(undefined);
+      vi.mocked(services.manager.getStatus).mockReturnValue(undefined);
       const res = await request(app, "GET", "/api/connectors/unknown/setup-steps");
       expect(res.status).toBe(404);
     });
 
     it("should return setup steps when instance exists", async () => {
-      mockManager.getStatus.mockReturnValue(makeInstanceInfo("inst-1"));
-      mockManager.getSetupSteps = vi.fn().mockReturnValue([{ id: "step-1", title: "Configure" }]);
+      vi.mocked(services.manager.getStatus).mockReturnValue(makeInstanceInfo("inst-1"));
+      vi.mocked(services.manager.getSetupSteps).mockReturnValue([{ id: "step-1", title: "Configure", description: "Begin setup" }]);
       const res = await request(app, "GET", "/api/connectors/inst-1/setup-steps");
       expect(res.status).toBe(200);
-      expect((res.body as any[])[0].id).toBe("step-1");
+      expect(objectRows(res.body)[0].id).toBe("step-1");
     });
   });
 
   describe("POST /api/connectors/:id/search-lights", () => {
     it("should return 404 when instance not found", async () => {
-      mockManager.getStatus.mockReturnValue(undefined);
-      mockManager.getConnectorInstance = vi.fn().mockReturnValue(undefined);
+      vi.mocked(services.manager.getStatus).mockReturnValue(undefined);
+      vi.mocked(services.manager.getConnectorInstance).mockReturnValue(undefined);
       const res = await request(app, "POST", "/api/connectors/unknown/search-lights");
       expect(res.status).toBe(404);
     });
 
     it("should return 400 when connector does not support light search", async () => {
-      mockManager.getStatus.mockReturnValue(makeInstanceInfo("inst-1"));
-      mockManager.getConnectorInstance = vi.fn().mockReturnValue({});
+      vi.mocked(services.manager.getStatus).mockReturnValue(makeInstanceInfo("inst-1"));
+      vi.mocked(services.manager.getConnectorInstance).mockReturnValue(makeConnector());
       const res = await request(app, "POST", "/api/connectors/inst-1/search-lights");
       expect(res.status).toBe(400);
-      expect((res.body as any).error).toContain("does not support");
+      expect(objectBody(res.body).error).toContain("does not support");
     });
 
     it("should call searchForNewLights and return result", async () => {
-      mockManager.getStatus.mockReturnValue(makeInstanceInfo("inst-1"));
-      mockManager.getConnectorInstance = vi.fn().mockReturnValue({
+      vi.mocked(services.manager.getStatus).mockReturnValue(makeInstanceInfo("inst-1"));
+      vi.mocked(services.manager.getConnectorInstance).mockReturnValue(Object.assign(makeConnector(), {
         searchForNewLights: vi.fn().mockResolvedValue({ active: true, startedAt: 1000, newLights: [] }),
-      });
+      }));
       const res = await request(app, "POST", "/api/connectors/inst-1/search-lights");
       expect(res.status).toBe(200);
-      expect((res.body as any).active).toBe(true);
+      expect(objectBody(res.body).active).toBe(true);
     });
   });
 
   describe("GET /api/connectors/:id/search-lights/status", () => {
     it("should return 404 when instance not found", async () => {
-      mockManager.getStatus.mockReturnValue(undefined);
-      mockManager.getConnectorInstance = vi.fn().mockReturnValue(undefined);
+      vi.mocked(services.manager.getStatus).mockReturnValue(undefined);
+      vi.mocked(services.manager.getConnectorInstance).mockReturnValue(undefined);
       const res = await request(app, "GET", "/api/connectors/unknown/search-lights/status");
       expect(res.status).toBe(404);
     });
 
     it("should return 400 when connector does not support getSearchStatus", async () => {
-      mockManager.getStatus.mockReturnValue(makeInstanceInfo("inst-1"));
-      mockManager.getConnectorInstance = vi.fn().mockReturnValue({});
+      vi.mocked(services.manager.getStatus).mockReturnValue(makeInstanceInfo("inst-1"));
+      vi.mocked(services.manager.getConnectorInstance).mockReturnValue(makeConnector());
       const res = await request(app, "GET", "/api/connectors/inst-1/search-lights/status");
       expect(res.status).toBe(400);
-      expect((res.body as any).error).toContain("does not support");
+      expect(objectBody(res.body).error).toContain("does not support");
     });
 
     it("should return search status when supported", async () => {
-      mockManager.getStatus.mockReturnValue(makeInstanceInfo("inst-1"));
-      mockManager.getConnectorInstance = vi.fn().mockReturnValue({
+      vi.mocked(services.manager.getStatus).mockReturnValue(makeInstanceInfo("inst-1"));
+      vi.mocked(services.manager.getConnectorInstance).mockReturnValue(Object.assign(makeConnector(), {
         getSearchStatus: vi.fn().mockReturnValue({ active: false, newLights: [{ id: "1", name: "New Light" }] }),
-      });
+      }));
       const res = await request(app, "GET", "/api/connectors/inst-1/search-lights/status");
       expect(res.status).toBe(200);
-      expect((res.body as any).active).toBe(false);
-      expect((res.body as any).newLights).toHaveLength(1);
+      const body = objectBody(res.body);
+      expect(body.active).toBe(false);
+      expect(body.newLights).toHaveLength(1);
     });
   });
 });

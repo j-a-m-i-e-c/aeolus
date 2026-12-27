@@ -2,6 +2,8 @@
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import type { MqttMessage } from "../store/device-store";
+import type { AuthUser } from "../store/auth-store";
 
 const {
   deviceState,
@@ -11,8 +13,8 @@ const {
   mockAddPrivateTopic,
   mockRemovePrivateTopic,
 } = vi.hoisted(() => ({
-  deviceState: {} as any,
-  authState: { user: null as null | { role: string } },
+  deviceState: { mqttMessages: [] as MqttMessage[], clearMqttMessages: vi.fn() },
+  authState: { user: null as null | Pick<AuthUser, "role"> },
   mockPublishMqtt: vi.fn(),
   mockFetchPrivateTopics: vi.fn(),
   mockAddPrivateTopic: vi.fn(),
@@ -20,11 +22,11 @@ const {
 }));
 
 vi.mock("../store/device-store", () => ({
-  useDeviceStore: (selector: (s: any) => unknown) => selector(deviceState),
+  useDeviceStore: (selector: (s: typeof deviceState) => unknown) => selector(deviceState),
 }));
 
 vi.mock("../store/auth-store", () => ({
-  useAuthStore: (selector: (s: any) => unknown) => selector(authState),
+  useAuthStore: (selector: (s: typeof authState) => unknown) => selector(authState),
 }));
 
 vi.mock("../lib/api-client", () => ({
@@ -36,7 +38,7 @@ vi.mock("../lib/api-client", () => ({
 
 import { MqttInspector } from "./MqttInspector";
 
-function msg(overrides: Record<string, unknown> = {}) {
+function msg(overrides: Partial<MqttMessage> = {}): MqttMessage {
   return { topic: "sensor/kitchen/temp", payload: "22.5", timestamp: 1_700_000_000_000, ...overrides };
 }
 
@@ -47,10 +49,8 @@ async function renderWithFilters() {
 
 describe("MqttInspector", () => {
   beforeEach(() => {
-    Object.assign(deviceState, {
-      mqttMessages: [],
-      clearMqttMessages: vi.fn(),
-    });
+    deviceState.mqttMessages = [];
+    deviceState.clearMqttMessages.mockClear();
     authState.user = null;
     mockPublishMqtt.mockReset();
     mockFetchPrivateTopics.mockReset().mockResolvedValue([]);

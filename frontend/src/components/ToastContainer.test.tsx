@@ -2,13 +2,15 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, act } from "@testing-library/react";
+import type { MotionProps } from "framer-motion";
+import type { AutomationEvent } from "../store/device-store";
 
 vi.mock("../lib/auth-fetch", () => ({ authFetch: vi.fn() }));
 
-const { deviceState } = vi.hoisted(() => ({ deviceState: {} as any }));
+const deviceState = vi.hoisted(() => ({ automationEvents: [] as AutomationEvent[] }));
 
 vi.mock("../store/device-store", () => ({
-  useDeviceStore: (selector: (s: any) => unknown) => selector(deviceState),
+  useDeviceStore: (selector: (s: typeof deviceState) => unknown) => selector(deviceState),
 }));
 
 vi.mock("framer-motion", () => ({
@@ -24,14 +26,14 @@ vi.mock("framer-motion", () => ({
           exit: _e,
           transition: _t,
           ...rest
-        }: any) {
+        }: React.HTMLAttributes<HTMLDivElement> & MotionProps) {
           return <div {...rest}>{children}</div>;
         },
     },
   ),
 }));
 
-function event(overrides: Record<string, unknown> = {}) {
+function event(overrides: Partial<AutomationEvent> = {}): AutomationEvent {
   return {
     ruleId: "r1",
     ruleName: "Water Management",
@@ -50,7 +52,7 @@ async function loadContainer() {
 
 describe("ToastContainer", () => {
   beforeEach(() => {
-    Object.assign(deviceState, { automationEvents: [] });
+    deviceState.automationEvents = [];
   });
 
   afterEach(() => {
