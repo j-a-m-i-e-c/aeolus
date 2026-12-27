@@ -1,7 +1,7 @@
 // src/api/routes/auth.routes.ts — Authentication, user, group, and MQTT credential endpoints
 
 import { Router } from "express";
-import cookieParser from "cookie-parser";
+import { parse as parseCookies } from "cookie";
 import { requireSessionOrigin } from "../middleware/cors-config.js";
 import { rateLimit } from "express-rate-limit";
 import { validate } from "../middleware/validate.js";
@@ -64,6 +64,12 @@ const demoSessionRateLimiter = rateLimit({
 });
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+// The origin check runs first. Keep the token opaque and local to the two
+// session handlers. No route needs parsed JSON cookies on the request.
+function readRefreshCookie(req: import("express").Request): string | undefined {
+  return parseCookies(req.headers.cookie ?? "")[REFRESH_COOKIE_NAME];
+}
 
 /**
  * Set the refresh token as an HttpOnly cookie.
@@ -181,8 +187,8 @@ export function createAuthRoutes(): Router {
   );
 
   /** POST /api/auth/refresh — Exchange refresh cookie for new access token */
-  router.post("/refresh", requireSessionOrigin, cookieParser(), asyncHandler((req, res) => {
-    const refreshToken = req.cookies?.[REFRESH_COOKIE_NAME];
+  router.post("/refresh", requireSessionOrigin, asyncHandler((req, res) => {
+    const refreshToken = readRefreshCookie(req);
     if (!refreshToken) {
       res.status(401).json({ error: "No refresh token provided" });
       return;
@@ -192,8 +198,8 @@ export function createAuthRoutes(): Router {
   }));
 
   /** POST /api/auth/logout — Revoke refresh token and clear cookie */
-  router.post("/logout", requireSessionOrigin, cookieParser(), asyncHandler((req, res) => {
-    const refreshToken = req.cookies?.[REFRESH_COOKIE_NAME];
+  router.post("/logout", requireSessionOrigin, asyncHandler((req, res) => {
+    const refreshToken = readRefreshCookie(req);
     if (refreshToken) {
       authService.logout(refreshToken);
     }

@@ -452,6 +452,16 @@ describe("auth.routes", () => {
       expect(mocks.refresh).toHaveBeenCalledWith("valid-refresh-token", false, undefined);
     });
 
+    it("passes only the named cookie to validation as an opaque string", async () => {
+      const { UnauthorizedError } = await import("../middleware/error-handler.js");
+      mocks.refresh.mockImplementationOnce(() => { throw new UnauthorizedError("Invalid refresh token"); });
+      const res = await requestWithCookie(
+        app, "POST", "/api/auth/refresh", "oldrefreshToken=ignored; refreshToken=j%3A123; layout=grid",
+      );
+      expect(res.status).toBe(401);
+      expect(mocks.refresh).toHaveBeenCalledWith("j:123", false, undefined);
+    });
+
     it("returns 401 when no refresh cookie is present", async () => {
       const res = await request(app, "POST", "/api/auth/refresh");
       expect(res.status).toBe(401);
@@ -482,7 +492,7 @@ describe("auth.routes", () => {
         app,
         "POST",
         "/api/auth/logout",
-        "refreshToken=some-token",
+        "layout=grid; refreshToken=some-token; other=ignored",
       );
       expect(res.status).toBe(200);
       const body = res.body as any;
