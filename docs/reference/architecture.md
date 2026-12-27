@@ -76,6 +76,21 @@ flowchart TB
 6. The dashboard reads through the REST API and receives live changes over WebSocket.
 7. Custom automation UI runs in a sandboxed iframe and communicates with the host through a restricted message-based SDK.
 
+## Where to start in the backend
+
+[The entry point](../../src/index.ts) shows the order of startup, HTTP middleware and route mounts. It connects the broker after restoring the connectors and registering the rules. To follow one part of startup, use the map below.
+
+| Question | Start here |
+| --- | --- |
+| When can a connector read its credentials? | [Installation](../../src/bootstrap/installation.ts) opens the keyring. The entry point then verifies the access journal before loading devices. |
+| What happens to a command interrupted by a restart? | [Messaging](../../src/bootstrap/messaging.ts) reconciles unfinished records without replaying commands. It wires the same tracker into MQTT and command dispatch. |
+| Where does a device action go? | [Commands](../../src/bootstrap/commands.ts) connects the device registry, connectors, action handlers and permission checks. |
+| Who owns current values and recorded history? | [Storage](../../src/bootstrap/storage.ts) creates Shared State and passes it to the historical Data Store. |
+| When can projects exchange events? | [Automation runtime](../../src/bootstrap/automation-runtime.ts) constructs the engine and dispatcher. The entry point reconciles subscriptions and loads projects before enabling delivery. |
+| What closes first? | [Shutdown](../../src/bootstrap/shutdown.ts) stops new automation work and drains HTTP. The entry point lists cleanup in order, ending with SQLite. |
+
+The [startup test](../../src/__integration__/server-startup-order.integration.test.ts) exercises the real entry point against a temporary installation, with the broker connection replaced.
+
 ## Main process boundaries
 
 ### Mosquitto

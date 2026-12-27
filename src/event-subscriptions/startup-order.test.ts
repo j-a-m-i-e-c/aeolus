@@ -7,6 +7,8 @@ import path from "node:path";
 
 const index = readFileSync(path.resolve(import.meta.dirname, "..", "index.ts"), "utf8")
   .replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+const runtime = readFileSync(path.resolve(import.meta.dirname, "..", "bootstrap", "automation-runtime.ts"), "utf8")
+  .replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 const at = (pattern: RegExp) => {
   const match = pattern.exec(index);
   expect(match, String(pattern)).not.toBeNull();
@@ -17,11 +19,13 @@ describe("startup order", () => {
   it("journal first, then subscription reconciliation, then registration", () => {
     const journal = at(/startMachineAccess\(db,/);
     const installed = at(/installMachineAccess\(machineAccessService\)/);
+    const construct = at(/= createAutomationRuntime\(\{/);
     const reconcile = at(/reconcileEventSubscriptions\(db\)/);
     const register = at(/loadUiRules\(engine,/);
     const dispatch = at(/trustedEventDispatcher\.enable\(\)/);
     expect(journal).toBeLessThan(installed);
-    expect(installed).toBeLessThan(reconcile);
+    expect(installed).toBeLessThan(construct);
+    expect(construct).toBeLessThan(reconcile);
     expect(reconcile).toBeLessThan(register);
     // F3-E2-C3 (§6a step 5): trusted dispatch is enabled last.
     expect(register).toBeLessThan(dispatch);
@@ -29,8 +33,11 @@ describe("startup order", () => {
 
   it("reaches the dispatcher only through the event service (broker isolation)", () => {
     // The dispatcher is constructed once and handed only to the AutomationEventService.
-    expect(index.match(/trustedEventDispatcher\b/g)!.length).toBe(4);
-    expect(index).toMatch(/new AutomationEventService\(\{[\s\S]*?dispatcher: trustedEventDispatcher,/);
+    // Runtime uses it for construction, event service and return. The entry
+    // point receives it, enables it and reads diagnostics only.
+    expect(runtime.match(/trustedEventDispatcher\b/g)).toHaveLength(3);
+    expect(index.match(/trustedEventDispatcher\b/g)).toHaveLength(3);
+    expect(runtime).toMatch(/new AutomationEventService\(\{[\s\S]*?dispatcher: trustedEventDispatcher,/);
   });
 
   it("mounts the admin event subscription API with the public-demo flag", () => {

@@ -196,7 +196,7 @@ describe("broker isolation, from the source", () => {
     const users = sources.filter((s) => s.text.includes("trusted-event-dispatcher.js")).map((s) => s.file).sort();
     // The load-test worker (F3-E2-C4) composes the test app and times the dispatcher it built.
     expect(users).toEqual([
-      "__test-helpers__/app-factory.ts", "__test-helpers__/event-load-worker.ts", "api/routes/event-subscription.routes.ts", "automations/automation-event-service.ts", "index.ts",
+      "__test-helpers__/app-factory.ts", "__test-helpers__/event-load-worker.ts", "api/routes/event-subscription.routes.ts", "automations/automation-event-service.ts", "bootstrap/automation-runtime.ts",
     ]);
     // The routes, the event service and the load-test worker import types only.
     for (const file of ["__test-helpers__/event-load-worker.ts", "api/routes/event-subscription.routes.ts", "automations/automation-event-service.ts"]) {
@@ -207,7 +207,7 @@ describe("broker isolation, from the source", () => {
 
   it("only the dispatcher and the composition roots call the engine's trusted entry point", () => {
     const callers = sources.filter((s) => /submitTrustedDelivery\(/.test(s.text)).map((s) => s.file).sort();
-    expect(callers).toEqual(["__test-helpers__/app-factory.ts", "automations/automation-engine.ts", "automations/trusted-event-dispatcher.ts", "index.ts"]);
+    expect(callers).toEqual(["__test-helpers__/app-factory.ts", "automations/automation-engine.ts", "automations/trusted-event-dispatcher.ts", "bootstrap/automation-runtime.ts"]);
     const engine = sources.find((s) => s.file === "automations/automation-engine.ts")!.text;
     // The engine defines it, and no topic path calls it.
     expect(engine.match(/submitTrustedDelivery\(/g)).toHaveLength(1);

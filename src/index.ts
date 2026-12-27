@@ -6,28 +6,9 @@ import path from "node:path";
 import { config } from "./config.js";
 import logger from "./logger.js";
 import { getDatabase, closeDatabase } from "./db/database.js";
-import { eventBus, DECLARED_EVENT_OUTCOME, EVENT_DISPATCH_OUTCOME, EVENT_BROKER_COPY_FAILED, DEVICE_STATE_CHANGE, AUTOMATION_STATE_CHANGE, COMMAND_LIFECYCLE_TRANSITION } from "./core/event-bus.js";
+import { eventBus, DEVICE_STATE_CHANGE } from "./core/event-bus.js";
 import { DeviceRegistry } from "./core/device-registry.js";
-import { ACK_TOPIC_FILTER } from "./mqtt/command-routing.js";
-import { MqttService } from "./mqtt/mqtt-service.js";
 import { createPrivateTopicStore } from "./mqtt/private-topic-store.js";
-import { AutomationEngine } from "./automations/automation-engine.js";
-import { ConnectorRegistry } from "./connectors/connector-registry.js";
-import { ConnectorManager } from "./connectors/connector-manager.js";
-import { ConnectorStore } from "./connectors/connector-store.js";
-import { BUNDLED_CONNECTOR_MODULES, secretFieldLookup } from "./connectors/bundled.js";
-import { migrateLegacyHueCredentials } from "./connectors/migrate-legacy-hue.js";
-import { CommandService, handlePublish, handleToggle, handleDeviceAction, handleLog, handleDelay, handleWebhook } from "./automations/command-service.js";
-import { createBuiltinConditionRegistry } from "./automations/condition-registry.js";
-import { ExecutionLog } from "./automations/execution-log.js";
-import { ExecutionRecorder } from "./automations/execution-recorder.js";
-import { CommandResultCollector } from "./automations/command-result-collector.js";
-import { PendingCommandTracker } from "./automations/pending-command-tracker.js";
-import { CommandHistoryStore } from "./automations/command-history-store.js";
-import { currentExecutionContext } from "./automations/execution-context.js";
-import { AutomationEventService } from "./automations/automation-event-service.js";
-import { Sandbox } from "./automations/sandbox.js";
-import { AutomationStateStore } from "./automations/automation-state-store.js";
 import { WsServer } from "./websocket/ws-server.js";
 import { createDashboardMappings } from "./websocket/dashboard-mappings.js";
 import { createDeviceRoutes } from "./api/routes/device.routes.js";
@@ -35,22 +16,15 @@ import { createCommandRoutes } from "./api/routes/command.routes.js";
 import { createStateRoutes } from "./api/routes/state.routes.js";
 import { createHealthRoutes } from "./api/routes/health.routes.js";
 import { createProxyTrust, untrustedForwardingNotice } from "./api/proxy-trust.js";
-import { SecretsUnavailableError } from "./secrets/errors.js";
-import { startSecrets } from "./secrets/startup.js";
 import { installMachineAccess, startMachineAccess } from "./access/service.js";
 import { createMqttRoutes } from "./api/routes/mqtt.routes.js";
 import { createAutomationRoutes, automationExists } from "./api/routes/automation.routes.js";
-import { createStoredRuleActivation, loadUiRules } from "./automations/stored-rule-registration.js";
-import type { EmissionEligibility, EmittingRun } from "./project-deployments/activation-service.js";
+import { loadUiRules } from "./automations/stored-rule-registration.js";
 import { createConnectorRoutes } from "./api/routes/connector.routes.js";
 import { createResourceOwnershipStore } from "./auth/resource-ownership-store.js";
-import { createCollectionOwnershipStore } from "./auth/collection-ownership-store.js";
-import { createDeviceExposureResolver } from "./auth/device-exposure-resolver.js";
-import { createAutomationScopeResolver } from "./automations/automation-scope-resolver.js";
 import { createPermissionResolver } from "./auth/permission-resolver.js";
 import { requireDevicePermission, requireAutomationPermission } from "./auth/auth-middleware.js";
 import type { PermissionLevel } from "./auth/permission-service.js";
-
 import { requestLogger } from "./api/middleware/request-logger.js";
 import { urlCredentialGuard } from "./api/middleware/url-credential-guard.js";
 import { errorHandler } from "./api/middleware/error-handler.js";
@@ -61,9 +35,7 @@ import { createPublicDemoGuard } from "./demo/public-demo-guard.js";
 import { createDemoScrubMiddleware } from "./demo/demo-scrub.js";
 import { createDemoRuleAccessReader } from "./demo/demo-rule-access.js";
 import { createAuthRoutes } from "./api/routes/auth.routes.js";
-import { ensureBackendCredential, regeneratePasswordFile } from "./auth/mqtt-credential-service.js";
-
-import { createAutomationNetworking } from "./security/automation-networking.js";
+import { ensureBackendCredential } from "./auth/mqtt-credential-service.js";
 import { createSystemRoutes } from "./api/routes/system.routes.js";
 import { createProjectApiRoutes } from "./api/routes/project-api.routes.js";
 import { createProjectApiStore } from "./project-api/publication-store.js";
@@ -72,102 +44,36 @@ import { automationStateReader, createDisabledExposedApiRouter, createExposedApi
 import { createRequestLimiter } from "./project-api/request-limits.js";
 import { resolveTryTarget } from "./project-api/try-request.js";
 import { createAutomationPackageRoutes, createProjectPackageRoutes } from "./api/routes/project-package.routes.js";
-import { createRoleBindings } from "./project-package/role-bindings.js";
-import { createDeploymentStore } from "./project-deployments/deployment-store.js";
 import { createDeploymentRoutes } from "./api/routes/deployment.routes.js";
 import { createEventSubscriptionRoutes } from "./api/routes/event-subscription.routes.js";
 import { createEventContractsRoutes } from "./api/routes/event-contracts.routes.js";
-import type { AdmitResult } from "./automations/execution-gate.js";
-import type { Rule } from "./core/types.js";
-import { TrustedEventDispatcher } from "./automations/trusted-event-dispatcher.js";
-import { EventRateLimiter } from "./automations/event-rate-limiter.js";
 import { reconcileEventSubscriptions } from "./event-subscriptions/re-evaluation.js";
 import { createLayoutRoutes } from "./api/routes/layout.routes.js";
 import { createDataStoreRoutes } from "./api/routes/data-store.routes.js";
 import { createSharedStateRoutes } from "./api/routes/shared-state.routes.js";
 import { createProvisioningRoutes } from "./api/routes/provisioning.routes.js";
 import { StateHistory } from "./core/state-history.js";
-import { createHousekeeping } from "./core/housekeeping.js";
-import { createRetentionSettings } from "./core/retention-settings.js";
-import { DataStore } from "./data-store/data-store.js";
-import { SharedStateStore } from "./shared-state/shared-state-store.js";
-import { MosquittoConfigWriter } from "./mqtt/mosquitto-config-writer.js";
-import { MosquittoReloader } from "./mqtt/mosquitto-reloader.js";
-import { BrokerVerifier } from "./mqtt/broker-verifier.js";
-import { MqttProvisioningService } from "./mqtt/mqtt-provisioning-service.js";
 import { metricsService } from "./metrics/metrics-service.js";
 import { metricsMiddleware } from "./metrics/metrics-middleware.js";
 import { createPrometheusMetricsRoute, createMetricsSummaryRoute } from "./api/routes/metrics.routes.js";
 import { configuredMetricsToken } from "./metrics/metrics-auth.js";
 import { MetricsHistoryService } from "./metrics/metrics-history-service.js";
-
+import { openInstallationSecrets, reportMachineAccess } from "./bootstrap/installation.js";
+import { createMessaging, createProvisioning, applyRestoredRevocations } from "./bootstrap/messaging.js";
+import { createCommandPipeline } from "./bootstrap/commands.js";
+import { createStorage } from "./bootstrap/storage.js";
+import { createAutomationRuntime } from "./bootstrap/automation-runtime.js";
+import { installShutdown } from "./bootstrap/shutdown.js";
 
 const startTime = Date.now();
-
-// Once HTTP has drained, a failed close must not skip the remaining services.
-// Keep each attempt inside the same shutdown deadline and never retry it.
-async function cleanupStep(step: string, close: () => void | Promise<void>): Promise<void> {
-  try {
-    await close();
-  } catch {
-    logger.error({ step }, "Error during shutdown cleanup");
-  }
-}
 
 async function main(): Promise<void> {
   logger.info("Starting Aeolus...");
 
-  // 1. Database
+  // Database
   const db = getDatabase();
-
-  // 1b. Keyring and stored secrets (H2): find the keyring, or create one only for a
-  // database that has never had one; encrypt any plaintext secrets; then every secret
-  // read and write goes through the keyring. A database bound to a missing or different
-  // keyring, or holding plaintext after encryption, must not start (fail closed).
-  const connectorSecretFields = secretFieldLookup(BUNDLED_CONNECTOR_MODULES);
-  let secrets: ReturnType<typeof startSecrets>;
-  try {
-    secrets = startSecrets(db, config.dbPath, connectorSecretFields);
-    logger.info(
-      { keyring: secrets.paths.keyringFile, installationId: secrets.keyring.installationId, keys: secrets.keyring.keys.map((key) => key.id), outcome: secrets.outcome },
-      secrets.outcome === "create-keyring-and-bind"
-        ? "Created a new keyring for this installation. Back it up separately from the database: aeolus-secrets backup"
-        : "Keyring loaded",
-    );
-    if (secrets.rotation.action === "completed") {
-      logger.warn(
-        { fromKeyId: secrets.rotation.fromKeyId, toKeyId: secrets.rotation.toKeyId },
-        "Completed an interrupted key rotation after verifying every stored secret under the new key. Back up the keyring: aeolus-secrets backup",
-      );
-    } else if (secrets.rotation.action === "pending-unused") {
-      logger.warn(
-        { pendingKeyId: secrets.rotation.pendingKeyId },
-        "A key rotation was interrupted before re-encryption; the previous key stays active. Stop the backend and run aeolus-secrets rotate to finish it",
-      );
-    }
-    const { migration } = secrets;
-    if (migration.outcome === "migrated") {
-      logger.warn(
-        { settings: migration.encrypted.settings, connectorFields: migration.encrypted.connectorFields, cleaned: migration.cleaned },
-        "Encrypted the stored secrets. Older database backups, snapshots and copies still hold them in plaintext; see docs/reference/operations.md (Secrets at rest)",
-      );
-      if (migration.plaintextCopies.length > 0) {
-        logger.warn({ files: migration.plaintextCopies }, "These older copies beside the database predate encryption and may hold plaintext secrets. They were not deleted");
-      }
-    }
-    if (migration.clearedPlaceholders.length > 0) {
-      logger.warn({ locations: migration.clearedPlaceholders }, "A connector stored the placeholder ******** instead of its secret; it was cleared. Enter the secret again in the dashboard");
-    }
-    if (!migration.cleaned) logger.warn("The post-encryption VACUUM and WAL truncation did not complete; it is retried at the next start");
-    if (migration.unknownConnectorTypes > 0) {
-      logger.warn({ count: migration.unknownConnectorTypes }, "Connector instances of unregistered types were not examined for secrets");
-    }
-  } catch (error) {
-    if (error instanceof SecretsUnavailableError) logger.fatal({ error: error.message }, "Refusing to start: stored secrets are unavailable");
-    throw error;
-  }
-
-  // 1c. Machine-access journal (H3a), after H2 has settled the keyring and before any
+  const { connectorSecretFields, secrets } = openInstallationSecrets(db);
+  // Machine-access journal, after settling the keyring and before any
   // route is mounted: verify the journal against the database, replay withdrawals the
   // database missed, and suspend machine access if it cannot be trusted. Project API
   // requests are served only after this has decided.
@@ -177,295 +83,51 @@ async function main(): Promise<void> {
     keyring: secrets.keyring,
   });
   installMachineAccess(machineAccessService);
-  {
-    const status = machineAccessService.status();
-    if (status.suspended) {
-      logger.error(
-        { reason: status.reason, credentials: status.invalidates.credentials, grants: status.invalidates.grants, eventApprovals: status.invalidates.eventApprovals },
-        "Machine access is suspended: Project API callers get 503 until an admin runs access recovery (Endpoints, or aeolus-secrets access-recovery)",
-      );
-    } else {
-      logger.info("Machine-access journal verified");
-    }
-    if (machineAccessService.startupOutcome().restoreDetected) {
-      logger.error("A restored database was detected: account, password, session and credential withdrawals made after the backup were applied again (H3b)");
-    }
-  }
+  reportMachineAccess(machineAccessService);
 
-  // 2. Device Registry
   const registry = new DeviceRegistry(db, eventBus);
   registry.loadFromDb();
-
-  // 2b. State History
   const stateHistory = new StateHistory(db, config.stateHistoryMax, config.historyRecordInterval);
 
-  // 2c. Ensure backend MQTT credential exists (for future use when anonymous is disabled)
   await ensureBackendCredential();
-
-  // 3. MQTT Service
-  // Single source for the acknowledgement response-topic space. The raw-publish
-  // policy derives its reserved system prefix from this same value so the denied
-  // namespace cannot drift from the forged-ack surface the ingestion path trusts.
-  const ackTopicFilter = ACK_TOPIC_FILTER;
-
-  // Durable command history (phase-1). Sole owner of command_records /
-  // command_transitions. The tracker below stays DB-free and reports transitions
-  // through the composition adapter, which owns the store write.
-  const commandHistoryStore = new CommandHistoryStore(db, (event) => {
-    // Forwarded only after the durable write commits (Req 7.5); the WS server
-    // maps it to the "command-lifecycle" client message.
-    eventBus.emit(COMMAND_LIFECYCLE_TRANSITION, event);
-  });
-
-  // Restart reconciliation: a command still non-terminal in durable history
-  // cannot have a live in-memory tracker entry after a restart. Mark such
-  // records terminally FAILED/interrupted — never replay a physical command.
-  // Runs after migrations (already applied by getDatabase) and before serving.
-  // Idempotent across repeated startups.
-  const reconciledInterrupted = commandHistoryStore.reconcileInterrupted(Date.now());
-  if (reconciledInterrupted > 0) {
-    logger.warn(
-      { reconciledInterrupted },
-      "Reconciled interrupted commands from a prior run (no physical replay)",
-    );
-  }
-
-  // Per-execution Command_Result sink; also the source of the active execution
-  // context that stamps command provenance. Created early so CommandService can
-  // read it through the narrow ExecutionContextProvider boundary (design §2.3).
-  const collector = new CommandResultCollector();
-
-  // Tracker correlates MQTT acknowledgements/observations back to dispatched
-  // commands; injected into both the CommandService (register) and the MQTT
-  // ingestion path (route/observeState). Its intermediate ACKNOWLEDGED milestone
-  // is persisted via this composition adapter (the tracker never touches SQLite).
-  const pendingCommandTracker = new PendingCommandTracker({
-    onTransition: (ev) => commandHistoryStore.recordIntermediate(ev),
-  });
-
-  const mqttService = new MqttService(
-    {
-      brokerUrl: config.mqttBrokerUrl,
-      topics: config.mqttTopics,
-      ackTopicFilter,
-      discoveryIgnoredTopicSuffixes: config.mqttDiscoveryIgnoredTopicSuffixes,
-      // Reserved Automation Event namespace (phase-1 Req 6.1, 6.7). Ingested as
-      // versioned envelopes, never device discovery.
-      automationEventTopicFilter: "aeolus/events/#",
-    },
-    eventBus,
-    { deviceRegistry: registry, ackRouter: pendingCommandTracker },
-  );
-
-  // 3b. MQTT Provisioning Service
-  // In a shared-volume deployment the broker config lives on a volume mounted
-  // into both the backend and the broker at the same path; MQTT_CONFIG_FILE
-  // points the writer at it (and MQTT_PASSWORD_FILE at the shared password file).
-  const projectDir = process.env.AEOLUS_PROJECT_DIR || process.cwd();
-  const configWriter = new MosquittoConfigWriter({
-    configPath:
-      process.env.MQTT_CONFIG_FILE || path.resolve(projectDir, "mosquitto", "mosquitto.conf"),
-  });
-  const reloader = new MosquittoReloader();
-  const brokerVerifier = new BrokerVerifier({
-    brokerUrl: config.mqttBrokerUrl,
-    budgetMs: config.mqttProvisioningVerify.budgetMs,
-    pollIntervalMs: config.mqttProvisioningVerify.pollIntervalMs,
-    connectTimeoutMs: config.mqttProvisioningVerify.connectTimeoutMs,
-  });
-  // Managed MQTT security is a supported capability, not a feature flag. The
-  // standard Compose deployment always supplies both live broker paths. A raw
-  // source-run intentionally does not: without a shared broker config/password
-  // path there is nothing safe or useful for Aeolus to manage.
-  const brokerManagementAvailable = Boolean(
-    process.env.MQTT_CONFIG_FILE && process.env.MQTT_PASSWORD_FILE,
-  );
-  const provisioningService = new MqttProvisioningService(mqttService, configWriter, reloader, {
-    verifier: brokerVerifier,
-    enabled: brokerManagementAvailable,
-  });
+  const messaging = createMessaging(db, registry);
+  const { mqttService, ackTopicFilter, commandHistoryStore } = messaging;
+  const provisioning = createProvisioning(mqttService);
+  const { provisioningService, brokerManagementAvailable } = provisioning;
   if (brokerManagementAvailable) {
     await provisioningService.initialize();
   } else {
     logger.info("MQTT broker management unavailable in this runtime (live broker paths not configured)");
   }
-  // H3b: device credentials the journal removed again from a restored database. The
-  // password file was rebuilt above from the replayed database; the broker refuses them
-  // only once it has reloaded it, which this does not confirm.
-  {
-    const revoked = machineAccessService.startupOutcome().revokedMqttUsernames;
-    if (revoked.length > 0) {
-      if (!brokerManagementAvailable) regeneratePasswordFile();
-      const level = provisioningService.getStatus().level;
-      logger.warn(
-        { usernames: revoked, level, reloadStrategy: process.env.MQTT_RELOAD_STRATEGY ?? "none" },
-        level === "open"
-          ? "MQTT device credentials revoked after the database backup were removed again, but the broker is in open mode and checks no password"
-          : "MQTT device credentials revoked after the database backup were removed again and the broker password file rewritten without them; the broker refuses them once it has reloaded the file",
-      );
-    }
-  }
+  applyRestoredRevocations(provisioning, machineAccessService.startupOutcome().revokedMqttUsernames);
 
-  // 4. Connector Framework (needed before CommandService)
-  const connectorStore = new ConnectorStore(db, connectorSecretFields);
-  const connectorRegistry = new ConnectorRegistry();
-  const connectorManager = new ConnectorManager(connectorRegistry, connectorStore, registry, eventBus);
-
-  for (const mod of BUNDLED_CONNECTOR_MODULES) connectorRegistry.register(mod);
-
-  migrateLegacyHueCredentials(connectorStore);
-
-  // Automation authorization scope. Resolves each automation's runtime authority
-  // (unrestricted for admin-authored rules; scoped to the owning tab's devices
-  // and collections for non-admin-authored rules). Shared by the CommandService
-  // (dispatch enforcement) and the Sandbox (device/Data Store injection). The
-  // device-exposure resolver and collection-ownership store are also reused by
-  // the resource-level authorization wiring below.
-  const collectionOwnershipStore = createCollectionOwnershipStore();
-  const deviceExposureResolver = createDeviceExposureResolver(registry);
-  const automationScopeResolver = createAutomationScopeResolver(
-    deviceExposureResolver,
-    collectionOwnershipStore,
-  );
-
-  // 5. Command Service, Execution Log, and Sandbox
-  const commandService = new CommandService({
-    mqttService,
-    connectorManager,
-    logger,
-    deviceRegistry: registry,
-    pendingCommandTracker,
-    scopeResolver: automationScopeResolver,
-    commandHistoryStore,
-    // Narrow, read-only view of the active automation execution (design §2.3).
-    // Reads the execution-context ALS set by the AutomationEngine; commands
-    // outside an automation see undefined. CommandService never couples to the
-    // automation runtime.
-    executionContext: { current: () => currentExecutionContext() },
-  });
-
-  // Register built-in action handlers
-  commandService.registerHandler("publish", handlePublish);
-  commandService.registerHandler("toggle", handleToggle);
-  commandService.registerHandler("device_action", handleDeviceAction);
-  commandService.registerHandler("log", handleLog);
-  commandService.registerHandler("delay", handleDelay);
-  commandService.registerHandler("webhook", handleWebhook);
-
-  // Condition Registry — register built-in condition factories
-  const conditionRegistry = createBuiltinConditionRegistry();
-
-  // Wire registries into ConnectorManager so contributed handlers are registered on restore
-  connectorManager.setRegistries(commandService, conditionRegistry);
-  // Wire the live MqttService into ConnectorManager so ActionRouter can publish MQTT
-  // device commands. Without this, generic MQTT device dispatch reports "broker not
-  // connected" even while mqttService is connected (pre-promotion-release-gates gate 3).
-  connectorManager.setMqttService(mqttService);
+  const commands = createCommandPipeline(db, registry, connectorSecretFields, messaging);
+  const {
+    connectorRegistry, connectorManager, commandService, conditionRegistry,
+    deviceExposureResolver, collectionOwnershipStore, automationScopeResolver,
+  } = commands;
   await connectorManager.restoreFromStore();
 
-  const executionLog = new ExecutionLog(200, db);
-
-  const stateStore = new AutomationStateStore(db);
-  stateStore.loadFromDb();
-
-  // 6b. Shared State — durable current values shared between automations
-  // (ADR-0016). Constructed BEFORE the Data Store and independently of it: Shared
-  // State is a core state facility, so it must be available whether or not the
-  // operator has enabled historical Collections.
-  const sharedStateStore = new SharedStateStore(db, eventBus);
-
-  // 6c. Data Store — optional historical Collections. Receives the Shared State
-  // store so its deprecated bucket aliases delegate to the one authoritative
-  // implementation instead of holding a second copy.
-  const dataStore = new DataStore(db, eventBus, undefined, sharedStateStore);
-  if (dataStore.isEnabled()) {
-    dataStore.startRetentionTimer();
-  }
-
-  // History retention (src/core/housekeeping.ts), using the periods an admin sets on
-  // the System page (execution logs default to 7 days). Command evidence is never
-  // pruned. Runs at startup, every six hours, and on an admin retention change.
-  // It also covers Data Store retention if the store was enabled after boot.
-  const retentionSettings = createRetentionSettings(db);
-  const housekeeping = createHousekeeping({
-    executionLog,
-    retention: () => retentionSettings.get(),
-    dataStore,
-    logger,
+  const storage = createStorage(db);
+  const { executionLog, stateStore, sharedStateStore, dataStore, retentionSettings, housekeeping } = storage;
+  const { engine, activation, deployments, roleBindings, networking, trustedEventDispatcher } = createAutomationRuntime({
+    db, registry, machineAccessService, commands, messaging, storage,
   });
 
-  // 7. Automation Engine (with sandbox, command service, collector, and the
-  // single Execution_Owner that records history/metrics/completion/audit).
-  // `collector` is created earlier (it also backs the execution-context provider).
-
-  // Safe automation-to-automation event emitter over the reserved MQTT namespace
-  // (phase-1 Req 6). Publishes only inside aeolus/events/<ruleId>/...; never a
-  // Verified Command. Declared events (F3-E1) may be emitted only by the active,
-  // running generation; the activation service below decides that. It is called only
-  // while Logic runs, after `activation` is initialised.
-  // F3-E2-C3: the trusted path. Only events.emit reaches the dispatcher; it delivers a declared
-  // event to approved subscriptions in-process, never through the broker. It is enabled after
-  // the journal, subscription reconciliation and registration below.
-  const trustedEventDispatcher: TrustedEventDispatcher = new TrustedEventDispatcher({
-    db,
-    engine: {
-      getRule: (id: string): Rule | undefined => engine.getRule(id),
-      submitTrustedDelivery: (...args: Parameters<AutomationEngine["submitTrustedDelivery"]>): AdmitResult => engine.submitTrustedDelivery(...args),
-    },
-    // A restore lease holds the consumer from its start, before its drain pauses it.
-    consumerState: (id) => (activation.restoring(id) ? "restoring" : activation.status(id)?.state ?? null),
-    suspended: () => machineAccessService.suspended(),
-    reevaluate: () => { reconcileEventSubscriptions(db); },
-    count: (outcome) => eventBus.emit(EVENT_DISPATCH_OUTCOME, { outcome }),
-  });
-  const automationEventService = new AutomationEventService({
-    mqttService, logger,
-    emissionEligibility: (automationId: string, run: EmittingRun): EmissionEligibility =>
-        activation.eventEmissionEligibility(automationId, run),
-    dispatcher: trustedEventDispatcher,
-    rateLimiter: new EventRateLimiter(),
-    count: (outcome) => eventBus.emit(DECLARED_EVENT_OUTCOME, { outcome }),
-    countBrokerFailure: (kind) => eventBus.emit(EVENT_BROKER_COPY_FAILED, { kind }),
-  });
-
-  // Package device-role bindings (F1): read by roles.device() and the enable guard.
-  const roleBindings = createRoleBindings(db, (id) => registry.getById(id));
-  // Deployment history (F2-D1, ADR-0028): every deployable save records its content.
-  const deployments = createDeploymentStore(db);
-  const networking = createAutomationNetworking(db, config.publicDemo.enabled);
-  const sandbox = new Sandbox({ networking, commandService, deviceRegistry: registry, stateStore, dataStore, sharedStateStore, collector, scopeResolver: automationScopeResolver, automationEventService, commandHistoryStore, roleBindings, onStateChange: (ruleId, key, value) => {
-    eventBus.emit(AUTOMATION_STATE_CHANGE, value === undefined
-      ? { ruleId, key, deleted: true }
-      : { ruleId, key, value });
-  } });
-
-  const executionRecorder = new ExecutionRecorder({ eventBus, executionLog, logger });
-  const engine = new AutomationEngine(eventBus, {
-    sandbox,
-    commandService: commandService,
-    scopeResolver: automationScopeResolver,
-    executionRecorder,
-    collector,
-  });
-  // The one activation authority (F2-D2): startup and every route share it, so runtime
-  // status is one view. Startup registers each enabled automation from its verified
-  // active deployment; it fires nothing and replays nothing.
-  const activation = createStoredRuleActivation({ db, engine, deployments, commandService, conditionRegistry });
   // F3-E2 (§6a step 3): the journal was verified and replayed above; end every event approval
   // that no longer matches the active deployments, journaled, before anything registers.
   reconcileEventSubscriptions(db);
   loadUiRules(engine, db, registry, commandService, conditionRegistry, deployments, activation);
   trustedEventDispatcher.enable();
 
-
-  // 7b. Initialize MetricsService
+  // Initialize MetricsService
   metricsService.initialize({
     eventBus,
     getDeviceCount: () => registry.getAll().length,
     getRuleCount: () => engine.ruleCount,
   });
 
-  // 7c. Initialize MetricsHistoryService (after DataStore and MetricsService)
+  // Initialize MetricsHistoryService (after DataStore and MetricsService)
   const metricsHistoryService = new MetricsHistoryService({
     dataStore,
     registry: metricsService.getRegistry(),
@@ -474,19 +136,19 @@ async function main(): Promise<void> {
   // Snapshot pending measurements, prune expired rows, then write the history.
   metricsHistoryService.start(housekeeping.start);
 
-  // 7d. Wire MQTT events to device registry
+  // Wire MQTT events to device registry
   eventBus.on(DEVICE_STATE_CHANGE, (event) => {
     const device = registry.upsert(event);
     stateHistory.record(device.id, event.state, event.timestamp);
   });
 
-  // 8. Connect MQTT — never blocks startup. If the broker is unavailable at boot
+  // Connect MQTT — never blocks startup. If the broker is unavailable at boot
   // (a common Compose/boot race), the service enters a background reconnection
   // loop and recovers automatically once the broker is reachable, rather than
   // leaving a healthy-looking backend permanently MQTT-disconnected.
   await mqttService.connectWithRetry();
 
-  // 9. Express app
+  // Express app
   const app = express();
   app.disable("x-powered-by"); // Don't advertise the framework
 
@@ -592,7 +254,7 @@ async function main(): Promise<void> {
   // ConnectorManager reference. The action catalog is served through a bound,
   // read-only getActionCatalog accessor only (unified-command-boundary, Req
   // 1.1, 2.2, 2.6, 2.7, 2.8). The ConnectorManager.executeAction() reference is
-  // granted to exactly one collaborator — the CommandService deps object above.
+  // granted to exactly one collaborator — the CommandService in createCommandPipeline.
   app.use(
     "/api/devices",
     createDeviceRoutes(
@@ -672,8 +334,7 @@ async function main(): Promise<void> {
 
   app.use(errorHandler);
 
-
-  // 10. HTTP + WebSocket server
+  // HTTP + WebSocket server
   const server = createServer(app);
 
   const mappings = createDashboardMappings({
@@ -688,58 +349,23 @@ async function main(): Promise<void> {
     );
   });
 
-  // 11. Graceful shutdown
-  let shuttingDown = false;
-
-  const shutdown = async () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-
-    logger.info("Shutting down Aeolus...");
-
-    // Force exit after 5 seconds if cleanup hangs
-    const forceExitTimeout = setTimeout(() => {
-      logger.warn("Shutdown timeout reached (5s), forcing exit");
-      process.exit(0);
-    }, 5000);
-    forceExitTimeout.unref();
-
-    try {
-      // 1. Stop automation admission before waiting for open HTTP requests.
-      // Queued manual runs settle now, including callers waiting on those requests.
-      engine.dispose();
-      // Release history readers and paused downloads before waiting for HTTP shutdown.
-      storageShutdown.abort();
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-      });
-
-      // Shut down producers before flushing the registry. SQLite closes last.
-      await cleanupStep("WebSocket", () => wsServer.closeAll());
-      await cleanupStep("metrics history", () => metricsHistoryService.dispose());
-      await cleanupStep("data store", () => dataStore.dispose());
-      await cleanupStep("housekeeping", () => housekeeping.stop());
-      await cleanupStep("connectors", () => connectorManager.disposeAll());
-      await cleanupStep("device registry", () => registry.dispose());
-      await cleanupStep("metrics", () => metricsService.dispose());
-      await cleanupStep("MQTT", () => mqttService.disconnect());
-      await cleanupStep("database", closeDatabase);
-    } catch {
-      logger.error({ step: "admission and HTTP drain" }, "Error during shutdown cleanup");
-    } finally {
-      clearTimeout(forceExitTimeout);
-      process.exit(0);
-    }
-  };
-
-  const onSignal = () => {
-    shutdown().catch(err => {
-      logger.error(err, "Failed to initiate shutdown");
-      process.exit(1);
-    });
-  };
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
+  installShutdown({
+    server,
+    stopAdmission: () => engine.dispose(),
+    storageShutdown,
+    // Shut down producers before flushing the registry. SQLite closes last.
+    cleanup: [
+      ["WebSocket", () => wsServer.closeAll()],
+      ["metrics history", () => metricsHistoryService.dispose()],
+      ["data store", () => dataStore.dispose()],
+      ["housekeeping", () => housekeeping.stop()],
+      ["connectors", () => connectorManager.disposeAll()],
+      ["device registry", () => registry.dispose()],
+      ["metrics", () => metricsService.dispose()],
+      ["MQTT", () => mqttService.disconnect()],
+      ["database", closeDatabase],
+    ],
+  });
 }
 
 main().catch((err) => {
