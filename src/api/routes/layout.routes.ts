@@ -35,6 +35,13 @@ interface PaneRow {
   created_at: number;
 }
 
+// Wire names differ from the SQLite rows. Keep the input array checks below
+// and leave individual row constraints to the existing transaction.
+interface LayoutUpdate {
+  tabs: Array<Pick<TabRow, "id" | "name" | "icon" | "order"> & { pinned?: boolean; createdAt: number }>;
+  panes: Array<PaneRef & Pick<PaneRow, "id" | "x" | "y" | "w" | "h"> & { createdAt: number }>;
+}
+
 export function createLayoutRoutes(
   db: DatabaseType,
   resolver: PermissionResolver,
@@ -123,7 +130,7 @@ export function createLayoutRoutes(
   });
 
   /** PUT /api/layout ← { tabs, panes } → { success: true } */
-  router.put("/", requireAdmin, asyncHandler((req, res) => {
+  router.put("/", requireAdmin, asyncHandler<LayoutUpdate>((req, res) => {
     const { tabs, panes } = req.body;
 
     if (!Array.isArray(tabs) || !Array.isArray(panes)) {
@@ -131,7 +138,7 @@ export function createLayoutRoutes(
     }
     // Reinserting every tab used to reject a repeated id through the primary key.
     // An upsert would let the last copy win instead, so refuse it explicitly.
-    const tabIds = tabs.map((tab: { id?: unknown }) => tab?.id);
+    const tabIds = tabs.map(tab => tab?.id);
     if (new Set(tabIds).size !== tabIds.length) {
       throw new BadRequestError("Invalid layout payload: tab ids must be unique");
     }
@@ -157,7 +164,7 @@ export function createLayoutRoutes(
       const keep = new Set(tabsData.map((tab) => String(tab.id)));
       if (inventory) {
         const configured = db.prepare("SELECT tab_id FROM tab_resource_sets").all() as { tab_id: string }[];
-        const custom = new Set(tabsData.filter((tab: TabRow) => !tab.pinned).map((tab: TabRow) => tab.id));
+        const custom = new Set(tabsData.filter(tab => !tab.pinned).map(tab => tab.id));
         if (configured.some(row => !custom.has(row.tab_id))) {
           throw new ConflictError("Review Tab resources and reset the selection before removing a configured tab.");
         }
@@ -198,7 +205,7 @@ export function createLayoutRoutes(
       const paneRefs: PaneRef[] = panesData.map((pane) => ({
         tabId: pane.tabId,
         paneType: pane.paneType,
-        config: (pane.config ?? {}) as Record<string, unknown>,
+        config: pane.config ?? {},
       }));
       const desiredByTab = extractAutomationAssignments(paneRefs, existingAutomationIds);
 

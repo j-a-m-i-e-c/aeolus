@@ -108,8 +108,8 @@ export function ShimHost({ sdk, entityType, Component }: ShimHostProps): ReactEl
 
   const props =
     entityType === "automation"
-      ? (buildAutomationProps(sdk) as unknown as Record<string, unknown>)
-      : (buildPanelProps(sdk) as unknown as Record<string, unknown>);
+      ? buildAutomationProps(sdk)
+      : buildPanelProps(sdk);
 
-  return createElement(Component, props);
+  return createElement(Component, { ...props });
 }

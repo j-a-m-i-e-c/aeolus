@@ -63,10 +63,9 @@ const ERROR_FIELDS = ["type", "message", "stack", "code", "status", "statusCode"
 export function serializeError(error: unknown): Record<string, unknown> {
   if (!(error instanceof Error)) return { type: typeof error, message: String(error) };
   const out: Record<string, unknown> = { type: error.constructor?.name ?? "Error" };
-  const fields = error as unknown as Record<string, unknown>;
   for (const field of ERROR_FIELDS) {
     if (field === "type") continue;
-    const value = fields[field];
+    const value: unknown = Reflect.get(error, field);
     if (typeof value === "string" || typeof value === "number") out[field] = value;
   }
   if (error.cause instanceof Error) out.cause = serializeError(error.cause);

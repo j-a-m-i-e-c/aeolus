@@ -40,13 +40,16 @@ function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status });
 }
 
+const tank = { id: "dev-1", name: "Tank", type: "water-level", capabilities: ["level"],
+  state: { level: 3 }, integration: "custom", lastSeen: 60_000 };
+
 describe("api-client", () => {
   beforeEach(() => {
     mockAuthFetch.mockReset();
   });
 
-  it("prefixes requests with API_URL and returns parsed JSON", async () => {
-    mockAuthFetch.mockResolvedValue(jsonResponse([{ id: "dev-1" }]));
+  it("prefixes requests with API_URL and preserves connector-defined device types", async () => {
+    mockAuthFetch.mockResolvedValue(jsonResponse([tank]));
 
     const devices = await fetchDevices();
 
@@ -54,7 +57,7 @@ describe("api-client", () => {
       "http://test.local:3001/api/devices",
       expect.objectContaining({ headers: { "Content-Type": "application/json" } }),
     );
-    expect(devices).toEqual([{ id: "dev-1" }]);
+    expect(devices).toEqual([tank]);
   });
 
   it("throws with the server-provided error message on a non-ok response", async () => {
@@ -64,9 +67,14 @@ describe("api-client", () => {
   });
 
   it("keeps the live report inputs and discards point-in-time status before storing device props", async () => {
-    const sensor = { id: "tank", lastReportAt: 75_000, reportTimeoutSeconds: 60 };
+    const sensor = { ...tank, id: "tank", lastReportAt: 75_000, reportTimeoutSeconds: 60 };
     mockAuthFetch.mockResolvedValueOnce(jsonResponse([{ ...sensor, reportingStatus: "reporting" }]));
     expect(await fetchDevices()).toEqual([sensor]);
+  });
+
+  it("rejects a malformed device list before a partial snapshot can replace live readings", async () => {
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse([tank, { ...tank, state: null }]));
+    await expect(fetchDevices()).rejects.toThrow("Invalid device list");
   });
 
   it("sends both timeout values including explicit nulls and escapes the literal device ID", async () => {

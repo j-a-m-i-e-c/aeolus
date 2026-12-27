@@ -116,7 +116,7 @@ export function createDeviceRoutes(
     const device = registry.getById(id);
     if (!device) throw new NotFoundError(`Device not found: ${id}`);
 
-    const { timeoutSeconds, expectedTimeoutSeconds } = req.body ?? {};
+    const { timeoutSeconds, expectedTimeoutSeconds }: Record<string, unknown> = req.body ?? {};
     if (timeoutSeconds !== null && !isReportTimeout(timeoutSeconds)) {
       throw new BadRequestError("Set timeoutSeconds to a whole number from 1 to 31536000, or null to turn the timeout off.");
     }

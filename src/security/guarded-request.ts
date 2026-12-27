@@ -107,7 +107,7 @@ export function guardedLookup(policy: AddressPolicy, resolve: Resolver = systemR
         return;
       }
       if (typeof options === "object" && options?.all) {
-        (callback as unknown as (error: null, addresses: LookupAddress[]) => void)(null, wanted);
+        callback(null, wanted);
         return;
       }
       callback(null, wanted[0]!.address, wanted[0]!.family);

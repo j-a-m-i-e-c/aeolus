@@ -52,6 +52,9 @@ export function resolveScriptTier(perCallTier: unknown): ScriptTierResolution {
   return { ok: true, chosen: perCallTier as ConfirmationTier | undefined };
 }
 
+// JSON cloning can remove fields or replace the whole value via toJSON.
+type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+
 /**
  * Reduce a host value to structured-clone-safe plain JSON.
  *
@@ -69,18 +72,18 @@ export function resolveScriptTier(perCallTier: unknown): ScriptTierResolution {
  * the script. JSON drops functions and symbols, but cannot represent a
  * cycle or BigInt. Command receipts need the fallback below in that case.
  */
-export function toPlainJson<T>(value: T): T {
+export function toPlainJson(value: unknown): JsonValue {
   try {
-    return JSON.parse(JSON.stringify(value ?? null)) as T;
+    return JSON.parse(JSON.stringify(value ?? null));
   } catch {
-    return null as unknown as T;
+    return null;
   }
 }
 
 // Serialize each receipt independently. A connector payload that JSON cannot
 // encode must not erase the failure flag, command identity or sibling results.
 // The collector keeps the original object, including the connector data.
-export function transferableReceipt<T extends ActionResult>(result: T) {
+export function transferableReceipt(result: ActionResult) {
   const copy = toPlainJson(result);
   if (copy !== null) return copy;
   const { data: _data, ...report } = result;

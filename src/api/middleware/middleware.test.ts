@@ -1,7 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, expectTypeOf, vi, beforeEach } from "vitest";
 import express, { type Request, type Response } from "express";
 import request from "supertest";
 import { validate } from "./validate.js";
+import { asyncHandler } from "./async-handler.js";
 import { errorHandler, AppError } from "./error-handler.js";
 import { z } from "zod";
 
@@ -98,6 +99,20 @@ describe("Middleware Integration Tests", () => {
 
       expect(res.status).toBe(200);
       expect(res.body).toEqual({ ok: true });
+    });
+
+    it("passes parsed body and query types through async handlers", async () => {
+      const body = z.object({ level: z.string().transform(Number) });
+      const query = z.object({ limit: z.coerce.number() });
+      app.post("/test", validate({ body, query }), asyncHandler((req, res) => {
+        expectTypeOf(req.body).toEqualTypeOf<{ level: number }>();
+        expectTypeOf(req.query).toEqualTypeOf<{ limit: number }>();
+        res.json({ level: req.body.level, limit: req.query.limit });
+      }));
+
+      const result = await request(app).post("/test?limit=4").send({ level: "7" });
+      expect(result.status).toBe(200);
+      expect(result.body).toEqual({ level: 7, limit: 4 });
     });
 
     it("strips unknown fields from validated body", async () => {

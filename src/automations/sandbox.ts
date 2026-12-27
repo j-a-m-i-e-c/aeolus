@@ -466,21 +466,17 @@ export class Sandbox {
         perCallTier?: unknown,
         intentLabel?: unknown,
         observedLabel?: unknown,
-      ): Promise<ActionResult> {
+      ) {
         // Resolve with a TRANSFERABLE copy, exactly as http.get/state.get do.
         // Returning the bare ActionResult made the isolate receive a Reference to
         // it (Reference.apply falls back to reference semantics), so the script
         // saw `success`/`error`/`lifecycleState` as undefined and could never act
         // on a command outcome. See toPlainJson().
-        // copyInto() yields a `Copy<ActionResult>` transferable, which isolated-vm
-        // internalises into the isolate AS an ActionResult — so the declared return
-        // type is what the SCRIPT sees, and the cast bridges host and isolate views.
-        const copyOut = (result: ActionResult): ActionResult =>
-          (ivm
-            ? (new ivm.ExternalCopy(transferableReceipt(result)).copyInto() as unknown as ActionResult)
-            : result);
+        // The host returns a transfer handle. Only the script gets the plain receipt.
+        const copyOut = (result: ActionResult) =>
+          ivm ? new ivm.ExternalCopy(transferableReceipt(result)).copyInto() : result;
         const record = reserve();
-        const run = (async (): Promise<ActionResult> => {
+        const run = (async () => {
           try {
             // params and the confirm condition cross the isolate boundary as JSON
             // strings (isolated-vm transfers only primitives as call arguments);
@@ -489,7 +485,7 @@ export class Sandbox {
               typeof paramsJson === "string"
                 ? (JSON.parse(paramsJson) as Record<string, unknown>)
                 : undefined;
-            const conditionSpec = typeof conditionJson === "string" ? JSON.parse(conditionJson) : undefined;
+            const conditionSpec: unknown = typeof conditionJson === "string" ? JSON.parse(conditionJson) : undefined;
             const confirm = buildConfirmOptions(conditionSpec, confirmDeviceId, confirmTimeoutMs);
             // Completion-tier gate (Req 5.1–5.5): fail-on-invalid before dispatch,
             // otherwise dispatch with this call's tier (undefined ⇒ the highest
@@ -542,15 +538,15 @@ export class Sandbox {
         confirmTimeoutMs?: number,
         perCallTier?: unknown,
         preflightError?: string,
-      ): Promise<BulkActionResult> {
-        const copyOut = (bulk: BulkActionResult): BulkActionResult => {
+      ) {
+        const copyOut = (bulk: BulkActionResult) => {
           const copy = { ...bulk, results: bulk.results.map(transferableReceipt) };
-          return ivm ? new ivm.ExternalCopy(copy).copyInto() as unknown as BulkActionResult : bulk;
+          return ivm ? new ivm.ExternalCopy(copy).copyInto() : bulk;
         };
         const fail = (
           error: string,
           failureKind: ActionResult["failureKind"] = "invalid_params",
-        ): BulkActionResult => {
+        ) => {
           // A whole-call actionAll failure has no per-device result array, but it
           // is still a genuine command failure for the Automation execution.
           // Push one synthetic CommandResult so assembleExecutionResult() cannot
@@ -559,7 +555,7 @@ export class Sandbox {
           return copyOut({ total: 0, succeeded: 0, failed: 0, results: [], error });
         };
 
-        const run = (async (): Promise<BulkActionResult> => {
+        const run = (async () => {
           if (preflightError !== undefined) {
             return fail(preflightError || "Bulk command preparation failed", "execution");
           }
@@ -570,7 +566,7 @@ export class Sandbox {
           let params: Record<string, unknown> | undefined;
           let conditionSpec: unknown;
           try {
-            const parsedIds = JSON.parse(matchedIdsJson);
+            const parsedIds: unknown = JSON.parse(matchedIdsJson);
             if (!Array.isArray(parsedIds) || !parsedIds.every((id) => typeof id === "string")) {
               return fail("Invalid devices.actionAll() matched device list");
             }
@@ -666,7 +662,7 @@ export class Sandbox {
         }
         // The payload crosses the boundary as a JSON string (isolated-vm transfers
         // only primitives as call arguments); parse it back before emitting.
-        const payload = typeof payloadJson === "string" ? JSON.parse(payloadJson) : payloadJson;
+        const payload: unknown = typeof payloadJson === "string" ? JSON.parse(payloadJson) : payloadJson;
         // Re-establish the execution context captured on the host stack: this
         // callback is invoked synchronously from inside the isolate, where the
         // ambient AsyncLocalStorage context is not preserved. Without this,
@@ -1021,7 +1017,7 @@ export class Sandbox {
           return false;
         }
         try {
-          const value = JSON.parse(valueJson);
+          const value: unknown = JSON.parse(valueJson);
           // Returns whether anything changed, so authored Logic can tell a real
           // update from a no-op rewrite of the value already held.
           return sharedState.set(bucket, key, value, writeContext());
@@ -1161,7 +1157,7 @@ export class Sandbox {
         }
         if (!alive()) return false;
         try {
-          const value = JSON.parse(valueJson);
+          const value: unknown = JSON.parse(valueJson);
           return dataStore.set(bucket, key, value);
         } catch (err) {
           logger.error({ ruleId, bucket, key, error: (err as Error).message }, "[sandbox] db.set failed");

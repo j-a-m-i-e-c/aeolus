@@ -110,7 +110,7 @@ function mergeEvidence(history: EvidenceRecord[], live: CommandActivity[]): Evid
         ...(activity.error !== undefined ? { error: activity.error } : {}),
       });
     } else {
-      byId.set(activity.commandId, activity as unknown as EvidenceRecord);
+      byId.set(activity.commandId, activity);
     }
   }
 

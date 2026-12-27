@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { CommandService } from "./command-service.js";
-import { dispatchScriptAction, rejectedDispatch, transferableReceipt } from "./sandbox-commands.js";
+import { dispatchScriptAction, rejectedDispatch, toPlainJson, transferableReceipt } from "./sandbox-commands.js";
 
 it("forwards confirmation and intent once and keeps the original receipt available to the host", async () => {
   const result = { success: true, commandId: "cmd-1" };
@@ -44,4 +44,10 @@ it.each(["single", "bulk"] as const)("records exactly one failure before rethrow
   expect(record).toHaveBeenCalledExactlyOnceWith({
     success: false, failureKind: "execution", error: "Command execution failed",
   });
+});
+
+it("returns the serialised value even when toJSON changes the input shape", () => {
+  const data = { level: 5, toJSON: () => ["tank", 5] };
+  expect(toPlainJson(data)).toEqual(["tank", 5]);
+  expect(toPlainJson({ toJSON: () => { throw new Error("unavailable"); } })).toBeNull();
 });

@@ -155,8 +155,7 @@ export function createProjectApiRoutes(db: DatabaseType, store: ProjectApiStore,
 
   /** GET /api/project-apis/audit — publication history, newest first, with storage use. */
   router.get("/audit", validate({ query: auditQuerySchema }), (req, res) => {
-    const query = req.query as unknown as { apiId?: string; before?: number; limit?: number };
-    res.json({ ...store.listAudit(query), storage: store.storageStats() });
+    res.json({ ...store.listAudit(req.query), storage: store.storageStats() });
   });
 
   /**
@@ -223,7 +222,7 @@ export function createProjectApiRoutes(db: DatabaseType, store: ProjectApiStore,
       error.details = { reason: target.reason };
       throw error;
     }
-    const body = req.body as { routeId: string; params?: Record<string, string>; key: string };
+    const body = req.body;
     const published = store.published(String(req.params.automationId));
     if (!published) throw new ConflictError("Publish the API before testing it");
     const route = published.routes.find((candidate) => candidate.id === body.routeId);
@@ -266,7 +265,7 @@ export function createProjectApiRoutes(db: DatabaseType, store: ProjectApiStore,
 
   /** PUT /api/project-apis/:automationId/slug — create the API or change its slug. */
   router.put("/:automationId/slug", validate({ body: slugBodySchema }), (req, res) => {
-    const body = req.body as { slug: string; reclaim?: boolean };
+    const body = req.body;
     try {
       res.json(store.setSlug(String(req.params.automationId), body.slug, auditContext(req), body.reclaim === true));
     } catch (error) {
@@ -285,7 +284,7 @@ export function createProjectApiRoutes(db: DatabaseType, store: ProjectApiStore,
     if (current.errors) throw new BadRequestError("The project does not compile; fix it before publishing");
     if (!current.api) throw new BadRequestError("The project declares no API (api/routes.json)");
     try {
-      const snapshot = store.publish(automationId, current.api, current.revision, (req.body as { contentHash: string }).contentHash, auditContext(req));
+      const snapshot = store.publish(automationId, current.api, current.revision, req.body.contentHash, auditContext(req));
       res.status(201).json(snapshot);
     } catch (error) {
       rethrow(error);
@@ -308,7 +307,7 @@ export function createProjectApiRoutes(db: DatabaseType, store: ProjectApiStore,
   /** POST /api/project-apis/:automationId/grants — grant a client one published route. */
   router.post("/:automationId/grants", validate({ body: grantBodySchema }), (req, res) => {
     if (!access) throw new NotFoundError("Not found");
-    const body = req.body as { clientId: string; routeId: string };
+    const body = req.body;
     try {
       res.status(201).json(access.grant(body.clientId, String(req.params.automationId), body.routeId, auditContext(req)));
     } catch (error) {
@@ -319,7 +318,7 @@ export function createProjectApiRoutes(db: DatabaseType, store: ProjectApiStore,
   /** POST /api/project-apis/:automationId/grants/revoke — withdraw one grant; the next request is refused. */
   router.post("/:automationId/grants/revoke", validate({ body: grantBodySchema }), (req, res) => {
     if (!access) throw new NotFoundError("Not found");
-    const body = req.body as { clientId: string; routeId: string };
+    const body = req.body;
     try {
       res.json({ revoked: access.revokeGrant(body.clientId, String(req.params.automationId), body.routeId, auditContext(req)) });
     } catch (error) {
@@ -348,7 +347,7 @@ function mountMachineAccessRoutes(router: Router, machineAccess: Pick<MachineAcc
    * `discardUntrustedJournal`. The offline CLI (aeolus-secrets access-recovery) does the same.
    */
   router.post("/access/recovery", validate({ body: accessRecoveryBodySchema }), (req, res) => {
-    const body = req.body as { discardUntrustedJournal?: boolean };
+    const body = req.body;
     try {
       const report = machineAccess.recover({ discardUntrustedJournal: body.discardUntrustedJournal === true, actor: auditContext(req) });
       res.json({
@@ -367,7 +366,8 @@ function mountMachineAccessRoutes(router: Router, machineAccess: Pick<MachineAcc
 
 /** Clients and keys. Registered before /:automationId so /clients is never read as an id. */
 function mountAccessRoutes(router: Router, access: ApiAccessStore): void {
-  const handle = (fn: (req: Request) => unknown, status = 200) => (req: Request, res: Response) => {
+  type ClientRequest<Body> = Request<Request["params"], unknown, Body>;
+  const handle = <Body>(fn: (req: ClientRequest<Body>) => unknown, status = 200) => (req: ClientRequest<Body>, res: Response) => {
     try {
       res.status(status).json(fn(req));
     } catch (error) {
@@ -376,18 +376,18 @@ function mountAccessRoutes(router: Router, access: ApiAccessStore): void {
   };
 
   router.get("/clients", handle(() => ({ clients: access.listClients() })));
-  router.post("/clients", validate({ body: clientBodySchema }), handle((req) => access.createClient((req.body as { name: string }).name, auditContext(req)), 201));
+  router.post("/clients", validate({ body: clientBodySchema }), handle((req) => access.createClient(req.body.name, auditContext(req)), 201));
   router.get("/clients/:clientId", handle((req) => access.getClient(String(req.params.clientId))));
   router.post("/clients/:clientId/disable", handle((req) => access.setClientStatus(String(req.params.clientId), "disabled", auditContext(req))));
   router.post("/clients/:clientId/enable", handle((req) => access.setClientStatus(String(req.params.clientId), "active", auditContext(req))));
 
   /** The response carries the full key once. It is not stored and cannot be shown again. */
   router.post("/clients/:clientId/keys", validate({ body: issueKeyBodySchema }), handle((req) =>
-    access.issueKey(String(req.params.clientId), (req.body as { expiresAt?: number | null }).expiresAt ?? null, auditContext(req)), 201));
+    access.issueKey(String(req.params.clientId), req.body.expiresAt ?? null, auditContext(req)), 201));
   router.post("/clients/:clientId/keys/:credentialId/rotate", validate({ body: rotateKeyBodySchema }), handle((req) =>
     access.rotateKey(String(req.params.clientId), String(req.params.credentialId), {
-      expiresAt: (req.body as { expiresAt: number | null }).expiresAt,
-      overlapSeconds: (req.body as { overlapSeconds?: number }).overlapSeconds ?? 0,
+      expiresAt: req.body.expiresAt,
+      overlapSeconds: req.body.overlapSeconds ?? 0,
     }, auditContext(req)), 201));
   router.post("/clients/:clientId/keys/:credentialId/revoke", handle((req) =>
     access.revokeKey(String(req.params.clientId), String(req.params.credentialId), auditContext(req))));
