@@ -32,7 +32,7 @@ export class ActionRouter {
     private readonly instances: Map<string, ManagedInstance>,
     private readonly deviceRegistry: DeviceRegistry,
     private readonly registry: ConnectorRegistry,
-    private readonly emitDeviceEvent: (device: Device, source: "inventory" | "optimistic") => void,
+    private readonly emitDeviceEvent: (device: Device, optimisticFields?: string[]) => void,
   ) {}
 
   /**
@@ -82,7 +82,7 @@ export class ActionRouter {
         // Keep legacy registrations stable, including the rename target. A
         // newly discovered device must be attributed to the discovering owner.
         const connectorInstanceId = current ? current.connectorInstanceId : instance.record.id;
-        this.emitDeviceEvent({ ...device, connectorInstanceId }, "inventory");
+        this.emitDeviceEvent({ ...device, connectorInstanceId });
       }
     } catch {
       // Optional inventory refresh cannot undo a successful rename.
@@ -199,18 +199,15 @@ export class ActionRouter {
           // Emit immediate synthetic event with optimistic state update
           const current = this.deviceRegistry.getById(deviceId);
           if (!current) return result;
-          const updatedState = { ...current.state };
-          if (action.type === "toggle") {
-            updatedState.on = !device.state.on;
-          } else if (action.params) {
-            Object.assign(updatedState, action.params);
-          }
+          // Emit the full snapshot as before, but identify precisely what this
+          // action wrote. A command can write the same value that was already there.
+          const patch = action.type === "toggle" ? { on: !device.state.on } : action.params ?? {};
 
           this.emitDeviceEvent({
             ...current,
-            state: updatedState,
+            state: { ...current.state, ...patch },
             lastSeen: Date.now(),
-          }, "optimistic");
+          }, Object.keys(patch));
 
           logger.debug(
             { deviceId, actionType: action.type, integration: device.integration },

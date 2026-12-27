@@ -9,6 +9,7 @@ type Command =
   | [action: "rename", params: { name: string }]
   | [action: "delete", params: Record<string, never>];
 type Action = Command[0];
+const controlLabels: Record<string, string> = { on: "on/off", ct: "color temperature" };
 type Attempt = {
   deviceId: string;
   action: Action;
@@ -87,5 +88,23 @@ export function useDeviceActions() {
     };
   }
 
-  return { send, pending, feedback, stateFor, forget };
+  function previewNotice(device: Device, controls: string[]) {
+    // A local preview can be followed by a server echo of the requested
+    // value. Ignore unrelated fields such as actionType that may persist
+    // long after a connector has reported all the displayed values.
+    const fields = new Set(controls.filter(key => device.stateProvenance?.[key]?.origin === "optimistic"));
+    for (const action of ["toggle", "color"]) {
+      const preview = attempts.get(action + ":" + device.id)?.preview;
+      if (preview?.observation === device.state) {
+        for (const key of controls) if (Object.hasOwn(preview.values, key)) fields.add(key);
+      }
+    }
+    return fields.size ? (
+      <p className="break-words text-xs text-amber-200">
+        Unconfirmed preview · {[...fields].map(field => controlLabels[field] ?? field).join(", ")}
+      </p>
+    ) : null;
+  }
+
+  return { send, pending, feedback, stateFor, previewNotice, forget };
 }

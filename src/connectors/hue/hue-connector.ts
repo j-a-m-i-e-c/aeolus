@@ -3,11 +3,12 @@
 import type {
   Connector,
   ConnectorHealthStatus,
+  DiscoveredDevice,
   SetupStepDescriptor,
   SetupStepResult,
   CapabilityDescriptor,
 } from "../connector.interface.js";
-import type { Device, Action } from "../../core/types.js";
+import { DERIVED_FIELDS, type Action } from "../../core/types.js";
 import logger from "../../logger.js";
 import {
   mapTypeToCapabilities,
@@ -197,12 +198,12 @@ export class HueConnector implements Connector {
     logger.info("Hue connector disconnected");
   }
 
-  async discoverDevices(): Promise<Device[]> {
+  async discoverDevices(): Promise<DiscoveredDevice[]> {
     // Polls, post-search refreshes and renames can overlap. Only the latest
     // request may publish an inventory or change discovery health.
     const version = ++this.discoveryVersion;
     const next = new Map<string, HueDevice>();
-    const devices: Device[] = [];
+    const devices: DiscoveredDevice[] = [];
     try {
       const res = await this.localFetch(`${this.baseUrl}/lights`);
       const lights = await this.readHueResponse<Record<string, RawHueLight>>(res, "discover lights");
@@ -220,7 +221,7 @@ export class HueConnector implements Connector {
         }
         const deviceId = hueDeviceId(light.uniqueid, index);
         const capabilitySet = mapTypeToCapabilities(light.type);
-        const state = extractDeviceState(light, capabilitySet);
+        const { state, derivedFields } = extractDeviceState(light, capabilitySet);
         next.set(deviceId, { index, capabilitySet, state });
         devices.push({
           id: deviceId,
@@ -228,6 +229,7 @@ export class HueConnector implements Connector {
           type: "light",
           capabilities: capabilitySet.capabilities,
           state,
+          [DERIVED_FIELDS]: derivedFields,
           integration: "hue",
           lastSeen: Date.now(),
         });

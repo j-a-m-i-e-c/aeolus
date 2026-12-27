@@ -6,6 +6,7 @@ import { ConnectorClosingError, ConnectorManager } from "./connector-manager.js"
 import { CommandService } from "../automations/command-service.js";
 import { ConditionRegistry } from "../automations/condition-registry.js";
 import { MqttService } from "../mqtt/mqtt-service.js";
+import { DERIVED_FIELDS, OPTIMISTIC_ECHO, OPTIMISTIC_FIELDS, type NormalizedEvent } from "../core/types.js";
 import logger from "../logger.js";
 import type { Connector } from "./connector.interface.js";
 import { DEVICE_STATE_CHANGE, CONNECTOR_POLL, CONNECTOR_ERROR } from "../core/event-bus.js";
@@ -513,6 +514,32 @@ describe("ConnectorManager", () => {
       await expect(action).resolves.toEqual({ success: true });
       expect(mockConnector.execute).toHaveBeenCalledTimes(1);
       expect(emit).not.toHaveBeenCalled();
+    });
+
+    it("distinguishes derived inventory fields from the exact fields written by an optimistic echo", async () => {
+      const device = {
+        id: "device-1", name: "Fan", integration: "mock", type: "fan",
+        lastSeen: Date.now(), state: { temperature: 24, on: true, online: true }, capabilities: [],
+      };
+      mockConnector.discoverDevices.mockResolvedValueOnce([{ ...device, [DERIVED_FIELDS]: ["online"] }]);
+      const events: NormalizedEvent[] = [];
+      eventBus.on(DEVICE_STATE_CHANGE, event => events.push(event));
+      await manager.enable("mock", {});
+      expect(events[0][DERIVED_FIELDS]).toEqual(["online"]);
+      expect(events[0][OPTIMISTIC_ECHO]).toBeUndefined();
+
+      mockDeviceRegistry.getById.mockReturnValue(device);
+      // A repeated value is still a write to "on". Other fields are carried forward.
+      await manager.executeAction(device.id, { type: "on", deviceId: device.id, params: { on: true } });
+      expect(events[1].state).toEqual(device.state);
+      expect(events[1][OPTIMISTIC_ECHO]).toBe(true);
+      expect(events[1][OPTIMISTIC_FIELDS]).toEqual(["on"]);
+      expect(events[1][DERIVED_FIELDS]).toBeUndefined();
+
+      // No supplied fields means the optimistic echo updates no field provenance.
+      await manager.executeAction(device.id, { type: "on", deviceId: device.id, params: {} });
+      expect(events[2][OPTIMISTIC_ECHO]).toBe(true);
+      expect(events[2][OPTIMISTIC_FIELDS]).toEqual([]);
     });
 
     it("routes action to correct connector and returns success", async () => {

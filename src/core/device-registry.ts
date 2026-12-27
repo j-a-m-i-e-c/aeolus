@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { OPTIMISTIC_ECHO, type Device, type NormalizedEvent, type MqttCommandProfile } from "./types.js";
 import { WS_STATE_CHANGE } from "./event-bus.js";
 import logger from "../logger.js";
+import { isTimestamp, readProvenance, updateProvenance } from "./device-provenance.js";
 
 interface DeviceRow {
   id: string;
@@ -15,6 +16,8 @@ interface DeviceRow {
   state: string;
   integration: string;
   last_seen: number;
+  state_provenance?: string | null;
+  last_report_at?: number | null;
   topic?: string | null;
   command_topic?: string | null;
   connector_instance_id?: string | null;
@@ -31,6 +34,8 @@ export function serializeDevice(device: Device): Record<string, unknown> {
     state: JSON.stringify(device.state),
     integration: device.integration,
     last_seen: device.lastSeen,
+    state_provenance: device.stateProvenance ? JSON.stringify(device.stateProvenance) : null,
+    last_report_at: device.lastReportAt ?? null,
     topic: device.topic ?? null,
     command_topic: device.commandTopic ?? null,
     connector_instance_id: device.connectorInstanceId ?? null,
@@ -46,12 +51,16 @@ export function deserializeDevice(row: Record<string, unknown>): Device | null {
     if (!row || typeof row.id !== "string" || typeof row.name !== "string") {
       return null;
     }
+    const state = JSON.parse(row.state as string);
+    const stateProvenance = readProvenance(row.state_provenance, state);
     return {
       id: row.id as string,
       name: row.name as string,
       type: row.type as Device["type"],
       capabilities: JSON.parse(row.capabilities as string),
-      state: JSON.parse(row.state as string),
+      state,
+      ...(stateProvenance && { stateProvenance }),
+      ...(isTimestamp(row.last_report_at) && { lastReportAt: row.last_report_at }),
       integration: (row.integration as string) || "mqtt",
       lastSeen: row.last_seen as number,
       ...(typeof row.topic === "string" ? { topic: row.topic } : {}),
@@ -101,6 +110,7 @@ export class DeviceRegistry {
         // A persisted Remote snapshot predates this process and its grant check.
         // Keep identity and ownership, but expose no cached payload before discovery.
         if (device.integration === "aeolus-remote") {
+          delete device.stateProvenance;
           device.state = {
             data: null, fetchedAt: null, sourceTime: null, lastKnown: null,
             stale: true, staleReason: "never-fetched", displayFields: [],
@@ -220,6 +230,11 @@ export class DeviceRegistry {
           ...(event.connectorInstanceId ? { connectorInstanceId: event.connectorInstanceId } : {}),
         };
 
+    if (existing && (existing.integration !== device.integration || existing.connectorInstanceId !== device.connectorInstanceId)) {
+      delete device.stateProvenance;
+      delete device.lastReportAt;
+    }
+    updateProvenance(device, event, Date.now());
     this.devices.set(device.id, device);
     if (!existing || existing.connectorInstanceId !== device.connectorInstanceId) {
       this.changeRegistration(device.id, true);
@@ -240,6 +255,8 @@ export class DeviceRegistry {
       deviceId: device.id,
       state: device.state,
       timestamp: device.lastSeen,
+      stateProvenance: device.stateProvenance,
+      ...(device.lastReportAt !== undefined && { lastReportAt: device.lastReportAt }),
       ...(existing && existing.name !== device.name ? { name: device.name } : {}),
       // Include full device info for new devices so the frontend can add them
       ...(!existing && { device }),
@@ -331,14 +348,15 @@ export class DeviceRegistry {
 
   private writeSnapshots(devices: Device[]): void {
     const upsert = this.db.prepare(
-      `INSERT INTO devices (id, name, type, capabilities, state, integration, last_seen, topic, command_topic, connector_instance_id, mqtt_command_profile)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO devices (id, name, type, capabilities, state, integration, last_seen, topic, command_topic, connector_instance_id, mqtt_command_profile, state_provenance, last_report_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          name=excluded.name, type=excluded.type, capabilities=excluded.capabilities,
          state=excluded.state, integration=excluded.integration, last_seen=excluded.last_seen,
          topic=excluded.topic, command_topic=excluded.command_topic,
          connector_instance_id=excluded.connector_instance_id,
-         mqtt_command_profile=excluded.mqtt_command_profile`,
+         mqtt_command_profile=excluded.mqtt_command_profile,
+         state_provenance=excluded.state_provenance, last_report_at=excluded.last_report_at`,
     );
 
     this.db.transaction(() => {
@@ -347,6 +365,7 @@ export class DeviceRegistry {
         const result = upsert.run(
           s.id, s.name, s.type, s.capabilities, s.state, s.integration, s.last_seen,
           s.topic, s.command_topic, s.connector_instance_id, s.mqtt_command_profile,
+          s.state_provenance, s.last_report_at,
         );
         if (result.changes !== 1) throw new Error("Device write did not take effect");
       }

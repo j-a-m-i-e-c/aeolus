@@ -31,6 +31,14 @@ export interface MqttCommandProfile {
   };
 }
 
+/** Origin of the current value of one top-level state field. Times are Unix ms. */
+export interface StateProvenance {
+  origin: "mqtt" | "connector" | "retained" | "optimistic" | "derived";
+  receivedAt: number;
+  /** Provided by the connector, never guessed from arbitrary MQTT payload keys. */
+  sourceAt?: number;
+}
+
 /** Core domain entity representing any IoT device */
 export interface Device {
   id: string;
@@ -48,6 +56,10 @@ export interface Device {
    */
   connectorInstanceId?: string;
   lastSeen: number;
+  /** Omitted fields have unknown provenance, including pre-migration values. */
+  stateProvenance?: Record<string, StateProvenance>;
+  /** Last live report received here, independent of updates to the registry. */
+  lastReportAt?: number;
   /** MQTT state topic, present for MQTT-sourced devices. */
   topic?: string;
   /** MQTT command topic used to send commands to the device. */
@@ -119,6 +131,9 @@ export interface EventMetadata {
 
 /** In-process only. Symbol keys stay out of JSON and structured clones. */
 export const OPTIMISTIC_ECHO = Symbol("optimistic device echo");
+export const OPTIMISTIC_FIELDS = Symbol("fields written by the optimistic update");
+export const RETAINED_REPLAY = Symbol("retained MQTT delivery");
+export const DERIVED_FIELDS = Symbol("derived connector fields");
 
 /** Internal event emitted after MQTT message normalization */
 export interface NormalizedEvent {
@@ -130,6 +145,9 @@ export interface NormalizedEvent {
   /** Internal clock time for a missing observation time or an optimistic echo. */
   timestampInferred?: true;
   [OPTIMISTIC_ECHO]?: true;
+  [OPTIMISTIC_FIELDS]?: string[];
+  [RETAINED_REPLAY]?: true;
+  [DERIVED_FIELDS]?: string[];
   /** Source integration identifier. Defaults to "mqtt" if not provided. */
   integration?: string;
   /** Owning connector instance id, carried from discovery to the registry. */

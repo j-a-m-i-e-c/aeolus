@@ -153,6 +153,10 @@ export function HueControlPane({ config: _config }: Props) {
           const hueVal = Number(state.hue ?? 0);
           const satVal = Number(state.saturation ?? 0);
           const capabilities = (light.capabilities ?? []) as string[];
+          const controls = ["on"];
+          if (capabilities.includes("brightness")) controls.push("brightness");
+          if (capabilities.includes("color-temperature")) controls.push("ct");
+          if (capabilities.includes("color")) controls.push("hue", "saturation");
           const badge = getTypeBadge(capabilities);
           const modelId = (light.state.modelId as string) ?? "";
           const manufacturer = (light.state.manufacturer as string) ?? "";
@@ -316,6 +320,7 @@ export function HueControlPane({ config: _config }: Props) {
                   </AnimatePresence>
                 </div>
               )}
+              {actions.previewNotice(light, controls)}
               {actions.feedback(light.id)}
             </div>
           );
@@ -350,7 +355,7 @@ function BrightnessSlider({ brightness, disabled, onCommit }: {
     <div>
       <div className="flex items-center justify-between mb-1">
         <span className="text-[10px] text-[#6B7785] flex items-center gap-1">
-          <Sun size={10} /> Brightness
+          <Sun size={10} /> Brightness {draft !== null && <span className="text-amber-200">Preview</span>}
         </span>
         <span className="text-[10px] text-[#9AA6B2] font-mono">
           {Math.round(draft ?? brightness)}%

@@ -3,11 +3,12 @@
 import crypto from "node:crypto";
 import type { EventEmitter } from "node:events";
 import type { DeviceRegistry } from "../core/device-registry.js";
-import { OPTIMISTIC_ECHO, type Device, type Action, type NormalizedEvent, type ActionResult } from "../core/types.js";
+import { DERIVED_FIELDS, OPTIMISTIC_ECHO, OPTIMISTIC_FIELDS, type Action, type NormalizedEvent, type ActionResult } from "../core/types.js";
 import { DEVICE_STATE_CHANGE, CONNECTOR_POLL, CONNECTOR_ERROR } from "../core/event-bus.js";
 import type {
   Connector,
   ConnectorModule,
+  DiscoveredDevice,
   ConnectorInstanceInfo,
   ConnectorRecord,
   SetupStepDescriptor,
@@ -119,7 +120,7 @@ export class ConnectorManager {
       this.instances,
       this.deviceRegistry,
       this.registry,
-      (device, source) => this.emitDeviceEvent(device, undefined, source),
+      (device, optimisticFields) => this.emitDeviceEvent(device, undefined, optimisticFields),
     );
   }
 
@@ -750,7 +751,7 @@ export class ConnectorManager {
    * Uses a synthetic topic `connector/{integration}/{deviceId}` so automations
    * can match on connector device events using the standard topic pattern system.
    */
-  private emitDeviceEvent(device: Device, instanceId?: string, source: "inventory" | "optimistic" = "inventory"): void {
+  private emitDeviceEvent(device: DiscoveredDevice, instanceId?: string, optimisticFields?: string[]): void {
     // The owning instance is the one that discovered the device. The optimistic
     // re-emit path (ActionRouter) passes no id, so fall back to the ownership
     // already recorded on the device, preserving it across state updates.
@@ -762,8 +763,9 @@ export class ConnectorManager {
       topic: `connector/${device.integration}/${device.id}`,
       name: device.name,
       timestamp: device.lastSeen || Date.now(),
-      ...((!device.lastSeen || source === "optimistic") && { timestampInferred: true as const }),
-      ...(source === "optimistic" && { [OPTIMISTIC_ECHO]: true as const }),
+      ...((!device.lastSeen || optimisticFields) && { timestampInferred: true as const }),
+      ...(optimisticFields && { [OPTIMISTIC_ECHO]: true as const, [OPTIMISTIC_FIELDS]: optimisticFields }),
+      ...(device[DERIVED_FIELDS] && { [DERIVED_FIELDS]: device[DERIVED_FIELDS] }),
       integration: device.integration,
       capabilities: device.capabilities,
       ...(connectorInstanceId ? { connectorInstanceId } : {}),

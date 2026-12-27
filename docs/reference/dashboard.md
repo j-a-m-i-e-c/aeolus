@@ -129,7 +129,7 @@ Custom tabs contain draggable and resizable panes. Layout is persisted through `
 
 If a save fails, the dashboard keeps your edits in the current browser tab across reconnects. **Retry save** uses the revision you started from. If someone else saved a newer layout, **Reload latest layout** discards your unsaved edits and loads theirs. Refreshing or closing the tab also loses unsaved layout changes.
 
-**Last seen** shows the latest device registry update. This can include an optimistic state change. Check command history for device acknowledgement.
+In device details, each value shows its [origin and timing](data-and-storage.md#device-state-provenance) when available. **Last registry update** can include a local preview. A retained MQTT message may have been measured long before Aeolus received it. Check command history for acknowledgement.
 
 Common pane types include:
 

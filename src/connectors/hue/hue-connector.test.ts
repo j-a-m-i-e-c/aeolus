@@ -1,6 +1,7 @@
 // src/connectors/hue/hue-connector.test.ts — Comprehensive unit tests for Hue connector
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { DERIVED_FIELDS } from "../../core/types.js";
 import { HueConnector, hueDeviceId } from "./hue-connector.js";
 
 vi.mock("../../logger.js", () => ({
@@ -260,6 +261,7 @@ describe("HueConnector", () => {
       expect(devices[0].integration).toBe("hue");
       expect(devices[0].name).toBe("Living Room");
       expect(devices[0].id).toBe(ID1);
+      expect(devices[0][DERIVED_FIELDS]).toEqual(["archetype", "brightness", "gamutType", "ctMin", "ctMax"]);
       expect(devices[0].state.on).toBe(true);
       expect(devices[0].type).toBe("light");
       expect(devices[1].name).toBe("Kitchen");

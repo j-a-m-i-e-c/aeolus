@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { DEVICE_STATE_CHANGE, MQTT_RAW_MESSAGE, MQTT_CONNECTION_STATE, MQTT_MESSAGE_PUBLISHED } from "../core/event-bus.js";
 import { PendingCommandTracker } from "../automations/pending-command-tracker.js";
-import type { NormalizedEvent } from "../core/types.js";
+import { RETAINED_REPLAY, type NormalizedEvent } from "../core/types.js";
 
 // Mock logger
 vi.mock("../logger.js", () => ({
@@ -1071,8 +1071,11 @@ describe("MqttService ack-topic routing", () => {
       requiredTier: "observed", timeoutMs: 1000, condition: (s) => s.flow === 12,
     });
     mockClient.emit("message", "sensor/flow", Buffer.from('{"flow":12}'), { retain: true });
-    expect(state).toHaveBeenCalledWith(expect.objectContaining({ deviceId: "sensor-flow", state: { flow: 12 } }));
+    expect(state).toHaveBeenCalledWith(expect.objectContaining({
+      deviceId: "sensor-flow", state: { flow: 12 }, [RETAINED_REPLAY]: true,
+    }));
     mockClient.emit("message", "sensor/flow", Buffer.from('{"flow":0}'), { retain: false });
+    expect(state.mock.calls.at(-1)![0][RETAINED_REPLAY]).toBeUndefined();
     expect(tracker.has("c1")).toBe(true);
     mockClient.emit("message", "sensor/flow", Buffer.from('{"flow":12}'), { retain: false });
     await expect(pending).resolves.toEqual({ lifecycleState: "OBSERVED", success: true });

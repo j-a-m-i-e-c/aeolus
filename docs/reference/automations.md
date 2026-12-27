@@ -142,6 +142,20 @@ If Logic or any tracked device command is still pending when that shared budget 
 
 Inside a normal `run(context)` function, `devices.action()` returns an `ActionResult`; author code decides whether to throw/return after a failed result before executing later statements. For the compatibility `automation({ actions: [...] })` helper, separate action callbacks are awaited in order and fail-fast after a logical command failure unless `continueOnFailure: true` is set.
 
+### Checking the source of a reading
+
+`devices.get(id)` and `devices.list()` include the [field origins and times](data-and-storage.md#device-state-provenance) visible to this project. Use the field you depend on. A recent update to a fan does not tell you when the controller last reported the temperature.
+
+```ts
+const sensor = devices.get("workshop");
+const temperature = sensor?.stateProvenance?.temperature;
+if (temperature?.origin === "mqtt") {
+  log.info("Live temperature report received at " + new Date(temperature.receivedAt).toISOString());
+}
+```
+
+An absent field origin means unknown. The device snapshot is taken for the run. These fields do not change command confirmation rules or start new runs.
+
 ## Local HTTP for Automation Projects
 
 An Automation Project is one saved script automation with its own Logic, UI and Files. An admin can grant its server-side Logic access to devices on the local network. The permission covers every approved network on this installation. Devices can change address within a range without needing a new approval.

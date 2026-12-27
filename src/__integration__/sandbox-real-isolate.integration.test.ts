@@ -85,6 +85,27 @@ describe("real isolated-vm automation boundary", () => {
     expect(collector.close(executionId)).toEqual([{ success: false, failureKind, error }]);
   });
 
+  realIt("exposes field origins only for devices visible to Logic", async () => {
+    const deviceRegistry = { getAll: () => devices.map(device => ({
+      ...device, lastReportAt: 101,
+      stateProvenance: { value: { origin: "connector", receivedAt: 101, sourceAt: 99 } },
+    })) };
+    const sandbox = new Sandbox({
+      commandService: { execute: vi.fn() } as never, deviceRegistry: deviceRegistry as never,
+      scopeResolver: { resolve: () => ({
+        kind: "scoped", tabId: "tab-1", deviceIds: new Set(["sensor-1"]), collections: new Set(),
+      }) },
+    });
+    const result = await sandbox.execute(`
+      const sample = devices.get("sensor-1");
+      const field = sample.stateProvenance.value;
+      if (devices.list().length !== 1 || devices.get("light-1")) throw new Error("wrong scope");
+      if (field.origin !== "connector" || field.sourceAt !== 99 ||
+          field.receivedAt !== 101 || sample.lastReportAt !== 101) throw new Error("lost origin");
+    `, { topic: "manual/test", deviceId: "", state: {}, timestamp: 200 }, "read-provenance");
+    expect(result).toEqual({ success: true });
+  });
+
   realIt("hides Node globals and boots without optional db/events capabilities", async () => {
     const sandbox = makeSandbox();
     const result = await sandbox.execute(`
