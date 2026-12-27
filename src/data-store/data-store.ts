@@ -141,6 +141,19 @@ function bucketWidthMs(rangeFrom: number, rangeTo: number, maxPoints: number): n
   return Math.max(1, Math.ceil(span / Math.max(1, maxPoints)));
 }
 
+// Logic passes runtime JSON. SQL function names cannot be bound as values,
+// so only return literals for the supported operations.
+function aggregateFunction(value: unknown): string {
+  switch (typeof value === "string" ? value.toUpperCase() : undefined) {
+    case "SUM": return "SUM";
+    case "AVG": return "AVG";
+    case "MIN": return "MIN";
+    case "MAX": return "MAX";
+    case "COUNT": return "COUNT";
+    default: throw new Error("Unsupported aggregate");
+  }
+}
+
 // ─── DataStore Class ─────────────────────────────────────────────────────────
 
 export class DataStore {
@@ -469,7 +482,7 @@ export class DataStore {
         throw new Error("Aggregation requires a 'field' parameter");
       }
 
-      const aggFn = options.aggregate.toUpperCase();
+      const aggFn = aggregateFunction(options.aggregate);
       const whereClauses: string[] = ["collection = ?"];
       const params: unknown[] = [collection];
 
