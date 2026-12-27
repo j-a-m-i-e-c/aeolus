@@ -1,7 +1,9 @@
 // src/api/routes/automation.routes.ts — Automation rules CRUD
 
-import { watchTabUnlink } from "../../tabs/tab-unlink.js";
-import { Router } from "express";
+import { Router, type Request, type RequestHandler } from "express";
+import { createAutomationInteractions } from "../automations/interactions.js";
+import { createAutomationLifecycle } from "../automations/lifecycle.js";
+import { createAutomationQueries, queryRuleById } from "../automations/queries.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { demoWriteRateLimiter, demoFireRateLimiter } from "../middleware/rate-limiter.js";
@@ -11,7 +13,6 @@ import type { DeviceRegistry } from "../../core/device-registry.js";
 import type { CommandService } from "../../automations/command-service.js";
 import type { ExecutionLog } from "../../automations/execution-log.js";
 import type { CommandHistoryStore } from "../../automations/command-history-store.js";
-import type { EventContext, NormalizedEvent } from "../../core/types.js";
 import type { ConditionRegistry } from "../../automations/condition-registry.js";
 import { createStoredRuleActivation, type StoredRule } from "../../automations/stored-rule-registration.js";
 import { readAutomationProject } from "../../automations/automation-project.js";
@@ -23,18 +24,15 @@ import type { ConnectorRegistry } from "../../connectors/connector-registry.js";
 import { BadRequestError, NotFoundError, ForbiddenError, ConflictError } from "../middleware/error-handler.js";
 import { validate } from "../middleware/validate.js";
 import { asyncHandler } from "../middleware/async-handler.js";
-import { mutationIdFromRequest, PreconditionRequiredError, requireIfMatchRevision } from "../middleware/revision-precondition.js";
-import { createAutomationBodySchema, updateAutomationBodySchema, automationProjectSchema, automationIdParamsSchema, toggleAutomationBodySchema, automationStateBodySchema, demoAccessBodySchema, AUTOMATION_STATE_KEY_MAX_LENGTH } from "../schemas/automation.schemas.js";
+import { mutationIdFromRequest, requireIfMatchRevision } from "../middleware/revision-precondition.js";
+import { createAutomationBodySchema, updateAutomationBodySchema, automationProjectSchema, automationIdParamsSchema, toggleAutomationBodySchema, automationStateBodySchema, demoAccessBodySchema } from "../schemas/automation.schemas.js";
 import { requireTabPermission, requireAdmin } from "../../auth/auth-middleware.js";
-import type { RequestHandler } from "express";
 import type { PermissionLevel } from "../../auth/permission-service.js";
 import type { PermissionResolver } from "../../auth/permission-resolver.js";
-import { eventBus, AUTOMATION_STATE_CHANGE, CONFIGURATION_INVALIDATED, DEVICE_STATE_CHANGE } from "../../core/event-bus.js";
+import { eventBus, CONFIGURATION_INVALIDATED } from "../../core/event-bus.js";
 import type { AutomationStateStore } from "../../automations/automation-state-store.js";
 import type { ProjectApiStore } from "../../project-api/publication-store.js";
 import logger from "../../logger.js";
-import { deletionReductions } from "../../event-subscriptions/event-authority.js";
-import { withEventReduction } from "../../event-subscriptions/subscription-store.js";
 import { compileProjectForSave, resolveUiSource } from "./automation-compilation.js";
 import { resolveTriggerConfig } from "./automation-trigger.js";
 import { insertScriptAutomation } from "./script-create.js";
@@ -89,13 +87,9 @@ export function createAutomationRoutes(
     db, engine, deployments, commandService, conditionRegistry,
   });
 
-  /** True when the requesting user may read the automation without a resource check. */
-  function canReadAutomation(req: import("express").Request, id: string): boolean {
-    if (req.user?.role === "admin") {
-      return true;
-    }
-    return resolver.hasResourcePermission(req.user?.userId ?? "", "automation", id, "read");
-  }
+  const queries = createAutomationQueries({ db, resolver, executionLog, roleBindings, activation });
+  const interactions = createAutomationInteractions({ engine, stateStore, bus: eventBus });
+  const lifecycle = createAutomationLifecycle({ db, activation, stateStore, roleBindings, projectApis, bus: eventBus });
 
   /**
    * Guard mutation of an automation by its *authoring authority*, not just its
@@ -106,19 +100,17 @@ export function createAutomationRoutes(
    * outbound HTTP). Scoped automations carry `authored_unrestricted = 0` and
    * remain editable by a user with resource `write` on their owning/exposing tab.
    */
-  function assertMayMutateAuthority(
-    req: import("express").Request,
-    existing: { authored_unrestricted?: number },
-  ): void {
+  function editableRule(req: Request, id: string): StoredRule {
+    const existing = queryRuleById(db, id);
+    if (!existing) throw new NotFoundError(`Automation rule ${id} not found`);
     if (existing.authored_unrestricted === 1 && req.user?.role !== "admin") {
       throw new ForbiddenError();
     }
+    return existing;
   }
 
-  function assertEditableProject(req: import("express").Request, id: string): void {
-    const existing = queryRuleById(db, id);
-    if (!existing) throw new NotFoundError(`Automation rule ${id} not found`);
-    assertMayMutateAuthority(req, existing);
+  function assertEditableProject(req: Request, id: string): void {
+    const existing = editableRule(req, id);
     if (existing.rule_type !== "script") throw new BadRequestError("Only script automations can use Automation Projects");
   }
 
@@ -161,7 +153,7 @@ export function createAutomationRoutes(
       res.status(404).json({ error: "Automation rule not found" });
       return;
     }
-    if (!canReadAutomation(req, id)) {
+    if (!queries.canRead(req.user, id)) {
       res.status(403).json({ error: "Forbidden" });
       return;
     }
@@ -215,35 +207,10 @@ export function createAutomationRoutes(
   router.get("/history", (req, res) => {
     const limit = req.query.limit !== undefined ? Number(req.query.limit) : undefined;
     const ruleId = req.query.ruleId as string | undefined;
-    const isAdmin = req.user?.role === "admin";
-
-    if (ruleId) {
-      if (!canReadAutomation(req, ruleId)) {
-        res.status(403).json({ error: "Forbidden" });
-        return;
-      }
-      let entries = executionLog.getByRuleId(ruleId);
-      if (limit !== undefined && limit >= 0) {
-        entries = entries.slice(0, limit);
-      }
-      res.json(entries);
+    const entries = queries.history(req.user, ruleId, limit);
+    if (entries === null) {
+      res.status(403).json({ error: "Forbidden" });
       return;
-    }
-
-    if (isAdmin) {
-      res.json(executionLog.list(limit));
-      return;
-    }
-
-    // Non-admin global list: filter to readable automations, then apply limit.
-    const all = executionLog.list();
-    const ruleIds = [...new Set(all.map((e) => e.ruleId))];
-    const readable = new Set(
-      resolver.filterByPermission(req.user?.userId ?? "", "automation", ruleIds, "read"),
-    );
-    let entries = all.filter((e) => readable.has(e.ruleId));
-    if (limit !== undefined && limit >= 0) {
-      entries = entries.slice(0, limit);
     }
     res.json(entries);
   });
@@ -263,7 +230,7 @@ export function createAutomationRoutes(
     if (!queryRuleById(db, id)) {
       return next(new NotFoundError(`Automation rule ${id} not found`));
     }
-    if (!canReadAutomation(req, id)) {
+    if (!queries.canRead(req.user, id)) {
       return next(new ForbiddenError());
     }
 
@@ -288,25 +255,7 @@ export function createAutomationRoutes(
    */
   router.post("/trigger/:name", requireAdmin, (req, res) => {
     const { name } = req.params;
-    const body = req.body ?? {};
-    const firedAt = Date.now();
-
-    const event: NormalizedEvent = {
-      deviceId: "service-trigger",
-      deviceType: "sensor",
-      state: {
-        triggerName: name,
-        payload: body,
-        firedAt,
-      },
-      topic: `service/trigger/${name}`,
-      timestamp: firedAt,
-      integration: "service",
-    };
-
-    eventBus.emit(DEVICE_STATE_CHANGE, event);
-
-    logger.info({ triggerName: name }, "API trigger fired");
+    interactions.trigger(name as string, req.body ?? {});
     res.json({ success: true, trigger: name });
   });
 
@@ -319,7 +268,7 @@ export function createAutomationRoutes(
       return;
     }
     // Existence checked above (404); resource read permission checked here (403).
-    if (!canReadAutomation(req, id)) {
+    if (!queries.canRead(req.user, id)) {
       res.status(403).json({ error: "Forbidden" });
       return;
     }
@@ -351,69 +300,7 @@ export function createAutomationRoutes(
 
   /** GET /api/automations — list all UI rules (form + script) */
   router.get("/", (req, res) => {
-    // UI-created rules from DB
-    const rows = db.prepare("SELECT * FROM automation_rules ORDER BY created_at DESC").all() as StoredRule[];
-    // With package support wired: which automations carry package metadata, and whether
-    // they were installed from the Library, so the dashboard sends those to activation review.
-    const packages = roleBindings?.packageKinds();
-    // F2-D2: which deployment each runs, and whether its active source is running.
-    const generations = activation.activeGenerations();
-    const dbRules: Record<string, unknown>[] = [];
-    for (const row of rows) {
-      const ruleType = row.rule_type || "form";
-      const triggerType = row.trigger_type || "mqtt";
-      const cronExpression = row.cron_expression;
-      const entry: Record<string, unknown> = {
-        id: row.id,
-        name: row.name,
-        topic: row.trigger_topic,
-        hasCondition: !!row.condition_type,
-        source: "ui",
-        ruleType,
-        enabled: row.enabled === 1,
-        triggerType,
-        cronExpression: cronExpression || null,
-        ownerTabId: row.owner_tab_id ?? null,
-        authoredUnrestricted: row.authored_unrestricted === 1,
-        hasUi: row.compiled_ui != null,
-        // Required by every caller that mutates from the list: the dashboard's
-        // delete/toggle and the showcase seeder both send it as If-Match. Omit
-        // it and those requests present "undefined" and are refused.
-        revision: row.revision,
-      };
-      if (packages) entry.package = packages.get(row.id) ?? null;
-      entry.activeGeneration = generations.get(row.id) ?? null;
-      entry.runtime = activation.status(row.id);
-      if (ruleType === "form") {
-        entry.actionType = row.action_type;
-        entry.actionTarget = row.action_target;
-        entry.actionParams = JSON.parse(row.action_params);
-        entry.conditionType = row.condition_type;
-        entry.conditionValue = row.condition_value;
-      } else if (ruleType === "script") {
-        entry.conditionType = row.condition_type;
-        entry.conditionValue = row.condition_value;
-        const rawMeta = row.structured_metadata;
-        entry.structured = rawMeta ? JSON.parse(rawMeta) : null;
-      }
-      dbRules.push(entry);
-    }
-
-    // Admins see every rule; non-admins see only rules exposed by a tab their
-    // group can reach at >= read.
-    if (req.user?.role === "admin") {
-      res.json(dbRules);
-      return;
-    }
-    const readable = new Set(
-      resolver.filterByPermission(
-        req.user?.userId ?? "",
-        "automation",
-        dbRules.map((r) => r.id as string),
-        "read",
-      ),
-    );
-    res.json(dbRules.filter((r) => readable.has(r.id as string)));
+    res.json(queries.list(req.user));
   });
 
   /** POST /api/automations — create a new UI rule (form or script) */
@@ -493,15 +380,7 @@ export function createAutomationRoutes(
   /** PUT /api/automations/:id — update an existing UI rule */
   router.put("/:id", requireAutomation("write"), validate({ body: updateAutomationBodySchema, params: automationIdParamsSchema }), asyncHandler(async (req, res) => {
     const id = req.params.id as string;
-
-    // Check rule exists
-    const existing = queryRuleById(db, id);
-    if (!existing) {
-      throw new NotFoundError(`Automation rule ${id} not found`);
-    }
-    // A non-admin cannot edit an unrestricted automation's Logic/config and thereby
-    // inherit its system-wide authority (audit Critical 1).
-    assertMayMutateAuthority(req, existing);
+    const existing = editableRule(req, id);
 
     const { name, triggerTopic, conditionType, conditionValue, actionType, actionTarget, actionParams, project, uiSource, triggerType: rawTriggerType, cronExpression } = req.body;
     const expectedRevision = requireIfMatchRevision(req);
@@ -570,57 +449,10 @@ export function createAutomationRoutes(
   /** DELETE /api/automations/:id — delete a UI rule */
   router.delete("/:id", requireAutomation("write"), asyncHandler((req, res) => {
     const id = req.params.id as string;
-    const existing = queryRuleById(db, id);
-    if (!existing) {
-      throw new NotFoundError(`Automation rule ${id} not found`);
-    }
-    // A non-admin cannot delete an unrestricted automation (audit Critical 1).
-    assertMayMutateAuthority(req, existing);
-    const expectedRevision = requireIfMatchRevision(req);
-    const tombstoneTabIds = new Set(
-      (db.prepare(
-        "SELECT tab_id AS tabId FROM automation_tab_assignments WHERE automation_id = ?",
-      ).all(id) as Array<{ tabId: string }>).map((row) => row.tabId),
-    );
-    if (existing.owner_tab_id) tombstoneTabIds.add(existing.owner_tab_id);
-
-    const notifyUnlink = watchTabUnlink(db, eventBus);
-    const deleteAutomation = () => {
-      const deleted = db.prepare(
-        "DELETE FROM automation_rules WHERE id = ? AND revision = ?",
-      ).run(id, expectedRevision);
-      if (deleted.changes !== 1) {
-        throw new ConflictError("This automation changed on the server before it could be deleted");
-      }
-      // F2-T2: its state goes in the same commit as the automation.
-      stateStore?.deleteRows(id);
-    };
-    // A published API goes with its automation, audited and journaled in this one
-    // transaction; the foreign-key cascade alone would remove it without a record. Event
-    // approvals it ends, as producer or subscriber, are in the same single intent (F3-E2):
-    // the database refuses to delete an approved subscription without one.
-    const events = deletionReductions(db, id, Date.now(), req.user?.userId ?? "unknown");
-    if (projectApis) {
-      projectApis.deleteWithAutomation(id, {
-        actor: { userId: req.user?.userId ?? "unknown", username: req.user?.username ?? "unknown" },
-        requestId: mutationIdFromRequest(req) ?? randomUUID(),
-      }, deleteAutomation, events);
-    } else {
-      withEventReduction(db, events, () => deleteAutomation());
-    }
-
-    // After the commit, synchronously: no later write may recreate its state, and its
-    // queued requests are dropped. A running execution finishes, refused every action
-    // and write (F2-T1).
-    stateStore?.forgetDeleted(id);
-    activation.reconcile(id);
-    notifyUnlink();
-    eventBus.emit(CONFIGURATION_INVALIDATED, {
-      resource: "automation", id, revision: null, deleted: true,
-      tabIds: [...tombstoneTabIds],
-      mutationId: mutationIdFromRequest(req),
+    const existing = editableRule(req, id);
+    lifecycle.remove(existing, requireIfMatchRevision(req), {
+      user: req.user, mutationId: mutationIdFromRequest(req),
     });
-    logger.info({ ruleId: id, ruleType: existing.rule_type }, "Automation rule deleted");
     res.json({ success: true });
   }));
 
@@ -628,152 +460,22 @@ export function createAutomationRoutes(
   router.patch("/:id/toggle", requireAutomation("write"), validate({ body: toggleAutomationBodySchema, params: automationIdParamsSchema }), asyncHandler((req, res) => {
     const id = req.params.id as string;
     const { enabled } = req.body;
-
-    const existing = queryRuleById(db, id);
-    if (!existing) {
-      throw new NotFoundError(`Automation rule ${id} not found`);
-    }
-    // A non-admin cannot enable/disable an unrestricted automation (audit Critical 1).
-    assertMayMutateAuthority(req, existing);
+    const existing = editableRule(req, id);
     // F2-D3: a restore holds it until it has drained, committed and reconciled.
     if (activation.restoring(id)) throw new RestoreInProgressError();
 
-    if (!enabled && projectApis) {
-      // Disabling stops a published API serving: journaled (H3a) when it has one.
-      projectApis.disableAutomation(id, {
-        actor: { userId: req.user?.userId ?? "unknown", username: req.user?.username ?? "unknown" },
-        requestId: mutationIdFromRequest(req) ?? randomUUID(),
-      });
-    } else if (enabled) {
-      // Enabling is a decision about one reviewed revision. If-Match is required to enable
-      // an automation installed from a package, optional for every other automation (the
-      // dashboard's list toggle sends none), and checked whenever it is sent. Disabling
-      // never takes it.
-      const expectedRevision = req.header("if-match") !== undefined ? requireIfMatchRevision(req) : undefined;
-      if (expectedRevision === undefined && roleBindings?.isInstalledPackage(id)) {
-        throw new PreconditionRequiredError("Enabling an installed package needs the reviewed revision as If-Match");
-      }
-      // The guard and the update run in one synchronous step: the revision, bindings and
-      // package requirements are re-read from the database inside the transaction, and
-      // the registry, which is in memory, cannot change between the check and the update.
-      db.transaction(() => {
-        if (expectedRevision !== undefined) {
-          const current = (db.prepare("SELECT revision FROM automation_rules WHERE id = ?").get(id) as { revision: number }).revision;
-          if (current !== expectedRevision) {
-            const stale = new ConflictError("This automation changed after it was reviewed; review it again before enabling it");
-            stale.details = { reason: "revision-changed", revision: current };
-            throw stale;
-          }
-        }
-        const problems = roleBindings?.activationProblems(id) ?? [];
-        if (problems.length) {
-          const refused = new ConflictError("This automation cannot be enabled until every required device role is bound to a device that can fill it");
-          refused.details = { reason: "bindings-incomplete", problems };
-          throw refused;
-        }
-        db.prepare("UPDATE automation_rules SET enabled = 1 WHERE id = ?").run(id);
-      })();
-      logger.info({ ruleId: id, actor: req.user?.userId }, "Automation enabled");
-    } else {
-      db.prepare("UPDATE automation_rules SET enabled = 0 WHERE id = ?").run(id);
-    }
-
-    // Enabling registers the verified active deployment; disabling unregisters and drops
-    // queued requests. Running executions finish on their own source either way.
-    const runtime = activation.reconcile(id);
-
-    eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "automation", id, revision: existing.revision, mutationId: mutationIdFromRequest(req) });
+    // Only enabling accepts a reviewed revision. Disabling never needs it.
+    const expectedRevision = enabled && req.header("if-match") !== undefined ? requireIfMatchRevision(req) : undefined;
+    const runtime = lifecycle.setEnabled(existing, enabled, expectedRevision, {
+      user: req.user, mutationId: mutationIdFromRequest(req),
+    });
     res.json({ success: true, enabled: !!enabled, runtime });
   }));
 
   /** POST /api/automations/:id/fire — manually fire a specific automation rule */
   router.post("/:id/fire", demoFireRateLimiter, requireAutomation("interact"), asyncHandler(async (req, res) => {
     const id = req.params.id as string;
-    const rule = engine.getRule(id);
-    if (!rule) {
-      throw new NotFoundError(`Automation rule ${id} not found or not enabled`);
-    }
-
-    // Build context from constrained interaction primitives. An interact user may
-    // fire a named UI event or persist+fire a single state key, but cannot forge an
-    // arbitrary topic/state envelope. Full context injection is reserved for admins
-    // as an authoring/debug tool.
-    const body = req.body ?? {};
-
-    let context: EventContext;
-
-    if (body.stateSet && typeof body.stateSet === "object") {
-      const stateSet = body.stateSet as Record<string, unknown>;
-      const key = stateSet.key;
-      if (typeof key !== "string" || key.trim() === "") {
-        throw new BadRequestError("stateSet.key is required and must be a string");
-      }
-      // Same bound as PUT /:id/state (automationStateBodySchema): the atomic
-      // primitive must not be a looser way into the same store.
-      if (key.length > AUTOMATION_STATE_KEY_MAX_LENGTH) {
-        throw new BadRequestError(
-          `stateSet.key exceeds the ${AUTOMATION_STATE_KEY_MAX_LENGTH}-character limit`,
-        );
-      }
-      if (!Object.prototype.hasOwnProperty.call(stateSet, "value")) {
-        throw new BadRequestError("stateSet.value is required");
-      }
-      if (!stateStore) {
-        throw new BadRequestError("State store not available");
-      }
-      const value = stateSet.value;
-      const changed = stateStore.set(id, key, value);
-      if (changed) {
-        eventBus.emit(AUTOMATION_STATE_CHANGE, { ruleId: id, key, value });
-      }
-      context = {
-        topic: `ui/${id}/state-set`,
-        deviceId: `ui-${id}`,
-        state: { key, value },
-        timestamp: Date.now(),
-      };
-    } else {
-      const eventName = typeof body.eventName === "string" ? body.eventName.trim() : "";
-      if (eventName) {
-        // A named UI event is the normal interact-user primitive. Any field named
-        // `context` here is ordinary payload data, never a trigger-context override.
-        const { eventName: _discarded, ...statePayload } = body;
-        context = {
-          topic: `ui/${id}/${eventName}`,
-          deviceId: `ui-${id}`,
-          state: statePayload,
-          timestamp: Date.now(),
-        };
-      } else if (body.context && typeof body.context === "object") {
-        if (req.user?.role !== "admin") {
-          throw new ForbiddenError("Arbitrary automation fire context requires admin access");
-        }
-        if (typeof body.context.topic !== "string" || body.context.topic.trim() === "") {
-          throw new BadRequestError("context.topic is required for an admin context override");
-        }
-        context = {
-          topic: body.context.topic,
-          deviceId: `ui-${id}`,
-          state: body.context.state ?? {},
-          timestamp: Date.now(),
-        };
-      } else {
-        if (req.user?.role !== "admin") {
-          throw new ForbiddenError("Manual automation fire without a named UI event requires admin access");
-        }
-        context = {
-          topic: rule.topic,
-          deviceId: "manual-fire",
-          state: body,
-          timestamp: Date.now(),
-        };
-      }
-    }
-
-    // Fire through the engine (routes script rules through sandbox)
-    const result = await engine.fire(id, context);
-
-    logger.info({ ruleId: id, ruleName: rule.name }, "Automation rule manually fired");
+    const result = await interactions.fire(id, req.body ?? {}, req.user?.role === "admin");
     res.json({
       success: result.success,
       ruleId: id,
@@ -791,11 +493,10 @@ export function createAutomationRoutes(
     if (!queryRuleById(db, id)) {
       return next(new NotFoundError(`Automation rule ${id} not found`));
     }
-    if (!canReadAutomation(req, id)) {
+    if (!queries.canRead(req.user, id)) {
       return next(new ForbiddenError());
     }
-    const state = stateStore ? stateStore.getAll(id) : {};
-    return res.json(state);
+    return res.json(interactions.getState(id));
   });
 
   /** PUT /api/automations/:id/state — upsert a key-value pair, persist + broadcast */
@@ -805,15 +506,7 @@ export function createAutomationRoutes(
     if (!key || typeof key !== "string") {
       throw new BadRequestError("key is required and must be a string");
     }
-    if (!stateStore) {
-      throw new BadRequestError("State store not available");
-    }
-    // Broadcast only a real change, matching the sandbox `state.set()` path. A
-    // UI that re-submits the value it is already showing is not a state change.
-    const changed = stateStore.set(id, key, value);
-    if (changed) {
-      eventBus.emit(AUTOMATION_STATE_CHANGE, { ruleId: id, key, value });
-    }
+    const changed = interactions.setState(id, key, value);
     res.json({ success: true, changed });
   }));
 
@@ -821,9 +514,7 @@ export function createAutomationRoutes(
   router.delete("/:id/state/:key", requireAutomation("interact"), asyncHandler((req, res) => {
     const id = req.params.id as string;
     const key = req.params.key as string;
-    if (stateStore?.delete(id, key)) {
-      eventBus.emit(AUTOMATION_STATE_CHANGE, { ruleId: id, key, deleted: true });
-    }
+    interactions.deleteState(id, key);
     res.json({ success: true });
   }));
 
@@ -847,12 +538,6 @@ export function createAutomationRoutes(
   }));
 
   return router;
-}
-
-/** Query a single rule from the DB by ID */
-function queryRuleById(db: DatabaseType, id: string): StoredRule | null {
-  const row = db.prepare("SELECT * FROM automation_rules WHERE id = ?").get(id) as StoredRule | undefined;
-  return row ?? null;
 }
 
 /**
