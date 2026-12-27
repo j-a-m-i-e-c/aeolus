@@ -83,12 +83,15 @@ cannot exceed the authority of whoever wrote it. Scope is two columns on
 
 - **Admin-authored automations are unrestricted** (`authored_unrestricted = 1`):
   they run with system-wide authority — all devices, any MQTT topic, all Data
-  Store collections, all Shared State, HTTP per the sandbox SSRF policy.
+  Store collections and all Shared State. HTTP defaults to public destinations.
+  In **Security → Automation networking**, an admin can [grant a saved script
+  project access to approved private IPv4 networks](../reference/automations.md#local-http-for-automation-projects).
+  This permission applies to server-side Logic only and stays with the installed project.
 - **Non-admin-authored automations are scoped** (`authored_unrestricted = 0`) to
   a single owning tab chosen at creation. The author must hold `write` on that
   tab. At runtime the automation may act only on the devices that tab exposes and
   the Data Store collections it surfaces; it may not publish raw MQTT, may not use
-  Shared State, and its outbound HTTP is limited to the SSRF policy.
+  Shared State, and its outbound HTTP is limited to public destinations.
 
   Shared State is withheld in both directions: `shared` is `undefined` in a scoped
   automation's sandbox, **and** a scoped automation is never woken by a `shared-state`
@@ -113,10 +116,7 @@ automation through the resource guards above without needing an admin to place a
 pane. Pre-existing automations are marked unrestricted on upgrade so nothing
 that worked before breaks.
 
-Deferred (tracked in the backlog): per-automation MQTT publish namespaces that
-would let scoped automations publish safely, and consolidating outbound HTTP
-(script `http` and form-rule webhooks) behind one bounded, SSRF-checked host
-service.
+Per-automation MQTT publish namespaces for scoped automations remain in the backlog.
 
 ## Admin role
 

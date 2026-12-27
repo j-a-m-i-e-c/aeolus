@@ -1,4 +1,4 @@
-// src/api/routes/system.routes.ts — Read-only host system diagnostics
+// src/api/routes/system.routes.ts — Host diagnostics and admin-managed settings
 
 import { Router } from "express";
 import { asyncHandler } from "../middleware/async-handler.js";
@@ -8,9 +8,11 @@ import path from "node:path";
 import { execSync } from "node:child_process";
 import { getRecentLogs } from "../../log-buffer.js";
 import { requireAdmin } from "../../auth/auth-middleware.js";
-import { ConflictError } from "../middleware/error-handler.js";
+import { BadRequestError, ConflictError, ForbiddenError } from "../middleware/error-handler.js";
 import { validate } from "../middleware/validate.js";
 import { retentionSettingsBodySchema } from "../schemas/system.schemas.js";
+import { networkingUpdate, type AutomationNetworking } from "../../security/automation-networking.js";
+import logger from "../../logger.js";
 import type { RetentionSettingsStore } from "../../core/retention-settings.js";
 
 const VALID_LOG_LEVELS = ["trace", "debug", "info", "warn", "error", "fatal"];
@@ -117,6 +119,7 @@ function isNewerSemver(latest: string, current: string): boolean | null {
 }
 
 export interface SystemRouteDeps {
+  networking?: Pick<AutomationNetworking, "get" | "set">;
   /** History retention, edited on the System page. Routes are omitted when absent. */
   retention?: {
     settings: RetentionSettingsStore;
@@ -127,6 +130,29 @@ export interface SystemRouteDeps {
 
 export function createSystemRoutes(deps: SystemRouteDeps = {}): Router {
   const router = Router();
+
+  if (deps.networking) {
+    const { networking } = deps;
+    const path = "/automation-networking";
+    router.use(path, requireAdmin, (req, res, next) => {
+      // Demo readers have access to some host diagnostics, never LAN settings.
+      if (req.user?.sessionType === "public-demo") throw new ForbiddenError();
+      res.set("Cache-Control", "no-store");
+      next();
+    });
+    router.get(path, (_req, res) => { res.json(networking.get()); });
+    router.put(path, validate({ body: networkingUpdate }), (req, res) => {
+      const result = networking.set(req.body);
+      if ("conflict" in result) throw new ConflictError("Automation networking or project availability changed. Reload and review your choices.");
+      if ("error" in result) throw new BadRequestError(result.error);
+      const { settings } = result;
+      logger.info({
+        actor: req.user?.userId, revision: settings.revision, enabled: settings.enabled,
+        networks: settings.networks.length, projects: settings.projects.filter(project => project.allowed).length,
+      }, "Automation networking updated");
+      res.json(settings);
+    });
+  }
 
   if (deps.retention) {
     const { settings, applyNow } = deps.retention;

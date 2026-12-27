@@ -245,7 +245,7 @@ The main sandbox APIs are:
 | `shared` | Durable current values intentionally shared between automations |
 | `events` | Emit a discrete occurrence other automations can trigger on |
 | `db` | Historical time series Collections when enabled |
-| `http` | Bounded HTTP(S) requests to public services |
+| `http` | Bounded HTTP(S) requests to public services and [approved local networks](docs/reference/automations.md#local-http-for-automation-projects) |
 | `log` | Structured application logs |
 | `automation()` | Optional condition/action helper used for simple rules and flow visualisation |
 

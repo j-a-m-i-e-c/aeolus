@@ -22,7 +22,8 @@ import type {
 } from "../shared-state/shared-state-types.js";
 import type { Device, ActionResult, BulkActionResult, ConfirmOptions, EventMetadata, TrustedEventDelivery } from "../core/types.js";
 import logger from "../logger.js";
-import { requestPublicHttp, resolveOutboundTimeoutMs } from "../security/outbound-http.js";
+import type { AutomationNetworking } from "../security/automation-networking.js";
+import { OutboundAddressError, requestPublicHttp, resolveOutboundTimeoutMs } from "../security/outbound-http.js";
 import { loggableUrl } from "../log-safety.js";
 
 // isolated-vm is a native addon that requires C++ compilation.
@@ -394,6 +395,8 @@ export interface SandboxDeps {
    * and Data Store surface are exposed as before.
    */
   scopeResolver?: AutomationScopeResolver;
+  /** Only the host can resolve a project’s current LAN permission. */
+  networking?: Pick<AutomationNetworking, "request">;
   /**
    * Durable command history, backing `devices.commandEvidence()` and
    * `devices.executionEvidence()` (ADR-0011).
@@ -861,6 +864,7 @@ export class Sandbox {
   private collector?: CommandResultCollector;
   private onStateChange?: (ruleId: string, key: string, value: unknown) => void;
   private scopeResolver?: AutomationScopeResolver;
+  private networking?: SandboxDeps["networking"];
   private automationEventService?: AutomationEventService;
   private commandHistoryStore?: Pick<CommandHistoryStore, "getForRule" | "listForExecution">;
   private roleBindings?: SandboxDeps["roleBindings"];
@@ -875,6 +879,7 @@ export class Sandbox {
     this.collector = deps.collector;
     this.onStateChange = deps.onStateChange;
     this.scopeResolver = deps.scopeResolver;
+    this.networking = deps.networking;
     this.automationEventService = deps.automationEventService;
     this.commandHistoryStore = deps.commandHistoryStore;
   }
@@ -975,7 +980,7 @@ export class Sandbox {
       await this.setLogRefs(jail, ruleId);
       await this.setContextData(jail, context);
       await this.setRolesRefs(jail, ruleId, scope);
-      await this.setHttpRefs(jail, ruleId);
+      await this.setHttpRefs(jail, ruleId, scope);
       await this.setStateRefs(jail, ruleId, executionContext);
       await this.setSharedStateRefs(jail, ruleId, scope, executionContext);
       await this.setDataStoreRefs(jail, ruleId, scope, refuseWrite);
@@ -1378,11 +1383,6 @@ export class Sandbox {
   }
 
   /**
-   * Set HTTP references on the jail. Both authored HTTP and generic webhook
-   * actions use the shared public-outbound policy in security/outbound-http.ts:
-   * public HTTP(S) only, checked at connection time, no redirects, timeout and body limits.
-   */
-  /**
    * F2-T1/T2: a check that the automation still exists, evaluated at each host write.
    * An execution still running when its automation is deleted keeps no authority: its
    * state, Shared State, Data Store, event and HTTP writes are refused. Device actions
@@ -1393,7 +1393,7 @@ export class Sandbox {
     return () => !resolver?.exists || resolver.exists(ruleId);
   }
 
-  private async setHttpRefs(jail: IvmGlobal, ruleId: string): Promise<void> {
+  private async setHttpRefs(jail: IvmGlobal, ruleId: string, scope: AuthorizationScope): Promise<void> {
     const runtime = ivm;
     if (!runtime) return;
     const alive = this.aliveCheck(ruleId);
@@ -1411,21 +1411,31 @@ export class Sandbox {
       }
       try {
         const headers = JSON.parse(headersJson) as Record<string, string>;
-        const response = await requestPublicHttp(url, {
+        const options = {
           method,
           headers,
           body: method === "POST" && body ? body : undefined,
           // Author-requested, so bounded here: default 10 s, clamped to 1–25 s.
           timeoutMs: resolveOutboundTimeoutMs(timeoutMs),
-        });
+        };
+        // The isolate supplies neither the rule identity nor any destination policy.
+        const response = this.networking && scope.kind === "unrestricted"
+          ? await this.networking.request(ruleId, url, options)
+          : await requestPublicHttp(url, options);
         return new runtime.ExternalCopy({ status: response.status, body: response.body }).copyInto();
       } catch (err) {
+        let message = (err as Error).message;
+        if (err instanceof OutboundAddressError) {
+          message = this.networking
+            ? "Request blocked. Only saved, admin-controlled projects can use local HTTP. Use a public HTTP or HTTPS address here."
+            : "Request blocked. Local HTTP is unavailable on this installation, including in the public demo. Use a public HTTP or HTTPS address.";
+        }
         logger.warn(
           // Origin and path only: an author may put a token in the query string.
-          { ruleId, method, url: loggableUrl(url), error: (err as Error).message },
+          { ruleId, method, url: loggableUrl(url), error: message },
           "[sandbox] outbound HTTP request refused or failed",
         );
-        return new runtime.ExternalCopy({ status: 0, body: (err as Error).message }).copyInto();
+        return new runtime.ExternalCopy({ status: 0, body: message }).copyInto();
       }
     };
 

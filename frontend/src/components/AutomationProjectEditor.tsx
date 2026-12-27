@@ -95,8 +95,8 @@ const LOGIC_API = [
   ["state.get(key)", "Read automation state"],
   ["state.set(key, value)", "Persist automation state"],
   ["state.getAll()", "Read all automation state"],
-  ["http.get(url, opts?)", "Call a public HTTP/HTTPS endpoint"],
-  ["http.post(url, opts?)", "POST to a public HTTP/HTTPS endpoint"],
+  ["http.get(url, opts?)", "Read a public or approved LAN endpoint"],
+  ["http.post(url, opts?)", "POST to a public or approved LAN endpoint"],
   ["events.emit(name, payload?)", "Emit a scoped Automation event"],
   ["db.*", "Optional Data Store API when enabled"],
   ["log.info / warn / error", "Write to the Aeolus event log"],
@@ -209,6 +209,11 @@ function ApiReference({ mode, liveState }: { mode: AuthoringSurface; liveState: 
         </div>
       </div>
       <div className="flex-1 overflow-auto p-3 space-y-4">
+        {mode === "logic" && (
+          <p className="text-[11px] leading-relaxed text-secondary">
+            Admins can grant local HTTP access to saved, admin-controlled projects in Security → Automation networking.
+          </p>
+        )}
         {mode === "ui" && stateEntries.length > 0 && (
           <div>
             <div className="text-[9px] uppercase tracking-[0.14em] text-[#6B7785] mb-2">Live state</div>

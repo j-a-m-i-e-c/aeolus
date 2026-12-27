@@ -353,6 +353,8 @@ Before changing a production installation:
 
 The migration runner creates its own pre-migration database checkpoint, but this does not replace an off-host deployment backup. Back up the keyring as well as the database ([Secrets at rest](#secrets-at-rest)), and keep the secrets volume's backups separate from the database's: it holds the machine-access journal ([Machine access after a restore](#machine-access-after-a-restore)).
 
+Migration 32 adds local HTTP permissions for Automation Projects. Older backends refuse this schema. Keep a verified pre-upgrade backup for rollback. Restoring a full database also restores the saved networks, site switch and project approvals from that backup. The machine-access journal does not track these permissions. Review **Security → Automation networking** before reconnecting a restored installation to device networks.
+
 See [Production deployment](../production-deployment.md).
 
 ## Secrets at rest

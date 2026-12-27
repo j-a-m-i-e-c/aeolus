@@ -1,15 +1,9 @@
 // src/security/outbound-http.ts — shared policy for user/configured outbound HTTP
 //
-// This boundary is intentionally stricter than connector networking. Authored
-// automations and generic webhook actions may only reach public HTTP(S)
-// destinations; connector implementations remain free to talk to explicitly
-// configured LAN devices such as Hue bridges.
-//
-// The connection goes through src/security/guarded-request.ts with the public-only
-// policy below. The destination is enforced where the connection is made: every DNS
-// answer is checked inside the connection's own lookup and the connected address is
-// checked again, so a rebinding DNS answer cannot reach a private address between a
-// check and the connection.
+// Generic webhooks and ordinary Logic requests are public only. The host can
+// extend this for one project's Logic via security/automation-networking.ts.
+// All paths use src/security/guarded-request.ts. It checks every DNS answer in
+// the connection's own lookup and verifies the connected address again.
 
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
@@ -37,6 +31,9 @@ export class OutboundHttpPolicyError extends Error {
     this.name = "OutboundHttpPolicyError";
   }
 }
+
+/** Distinguish a destination denial from timeouts, TLS failures and malformed requests. */
+export class OutboundAddressError extends OutboundHttpPolicyError {}
 
 function parseIpv4(address: string): number[] | null {
   const parts = address.split(".");
@@ -207,7 +204,7 @@ function parseOutboundUrl(rawUrl: string, policy: AddressPolicy): URL {
     throw new OutboundHttpPolicyError("Invalid outbound URL");
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new OutboundHttpPolicyError("Only public HTTP and HTTPS URLs are allowed");
+    throw new OutboundHttpPolicyError("Only HTTP and HTTPS URLs are allowed");
   }
   if (url.username || url.password) {
     throw new OutboundHttpPolicyError("Credentials in outbound URLs are not allowed");
@@ -215,7 +212,7 @@ function parseOutboundUrl(rawUrl: string, policy: AddressPolicy): URL {
   const hostname = url.hostname.replace(/^\[|\]$/g, "");
   if (!hostname) throw new OutboundHttpPolicyError("Outbound URL has no hostname");
   if (isIP(hostname) && !policy.allowLiteral(hostname)) {
-    throw new OutboundHttpPolicyError("Private, local, link-local, or reserved destinations are blocked");
+    throw new OutboundAddressError("Private, local, link-local, or reserved destinations are blocked");
   }
   return url;
 }
@@ -275,7 +272,7 @@ function resolverFrom(lookup: OutboundLookup): Resolver {
 function failureError(reason: GuardedFailure, timeoutMs: number, connectMs: number, maxResponseBytes: number): Error {
   switch (reason) {
     case "address-refused":
-      return new OutboundHttpPolicyError("Outbound hostname resolves to a private, local, link-local, or reserved address");
+      return new OutboundAddressError("Outbound hostname resolves to a private, local, link-local, or reserved address");
     case "dns":
       return new OutboundHttpPolicyError("DNS lookup failed for outbound host");
     case "timeout":
@@ -341,9 +338,8 @@ export async function requestPublicHttp(
 }
 
 /**
- * Internal: `requestPublicHttp` with an explicit policy, so tests can reach local
- * servers. Authored code and webhooks must call `requestPublicHttp`; a static test
- * enforces that.
+ * Internal transport used by the public client and the host's per-project
+ * networking service. Neither Logic nor webhook configuration supplies a policy.
  */
 export async function requestHttpWithPolicy(
   rawUrl: string,

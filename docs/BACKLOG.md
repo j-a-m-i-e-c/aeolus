@@ -162,11 +162,10 @@ now enforces the limit like explicit `createCollection()`.)
 Not promotion blockers under the documented mostly-trusted single-site threat
 model, but should remain visible:
 
-- Authored `http.*` and form-rule webhooks now share one bounded public-HTTP(S)
-  policy: literal/private/link-local destinations are rejected, every DNS answer is
-  checked at connection time (the preflight-to-connect TOCTOU window was closed in
-  hardening H1, see ADR-0020), redirects are disabled, and request/response sizes
-  and execution time are bounded.
+- Logic and webhooks share a bounded HTTP(S) transport. Webhooks stay public-only.
+  Only explicitly approved projects may reach approved private IPv4 ranges.
+  Preserve connection-time DNS checks and the redirect, size and timeout limits
+  described in [ADR-0020](adr/0020-authored-http-egress-boundary.md).
 - Keep the fix for GHSA-864f-rcv7-6rh4 when updating `isolated-vm`.
   An `isolated-vm` major is a runtime migration.
   First adopt a line that supports both the old and new Node versions, then
