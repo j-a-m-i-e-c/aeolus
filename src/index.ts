@@ -1,7 +1,6 @@
 // src/index.ts — Aeolus backend entry point
 
 import express from "express";
-import cookieParser from "cookie-parser";
 import { createServer } from "node:http";
 import path from "node:path";
 import { config } from "./config.js";
@@ -514,7 +513,6 @@ async function main(): Promise<void> {
   // CORS approval, preflight included (ADR-0027).
   app.use((req, res, next) => (req.path.startsWith("/api/exposed") ? next() : corsMiddleware(req, res, next)));
   app.use(express.json({ limit: "1mb" }));
-  app.use(cookieParser());
   app.use(requestLogger);
   // After the logger, so a refused request is still logged (by path only).
   app.use(urlCredentialGuard);

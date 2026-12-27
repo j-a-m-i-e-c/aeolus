@@ -1,28 +1,55 @@
 import cors from "cors";
+import type { Request, RequestHandler } from "express";
 import { config } from "../../config.js";
 
-/**
- * CORS configuration for a self-hosted local-first platform.
- * 
- * Allows: localhost, 127.0.0.1, any .local hostname, any private IP (192.168.x, 10.x, 172.16-31.x),
- * plus any additional origins from the CORS_ORIGINS env var.
- */
-function buildAllowedOrigins(): (string | RegExp)[] {
-  const origins: (string | RegExp)[] = [
-    /^https?:\/\/localhost(:\d+)?$/,
-    /^https?:\/\/127\.0\.0\.1(:\d+)?$/,
-    /^https?:\/\/[a-zA-Z0-9-]+\.local(:\d+)?$/,           // mDNS .local hostnames
-    /^https?:\/\/192\.168\.\d+\.\d+(:\d+)?$/,             // 192.168.x.x
-    /^https?:\/\/10\.\d+\.\d+\.\d+(:\d+)?$/,             // 10.x.x.x
-    /^https?:\/\/172\.(1[6-9]|2\d|3[01])\.\d+\.\d+(:\d+)?$/, // 172.16-31.x.x
-  ];
-  for (const origin of config.corsOrigins) {
-    if (origin) origins.push(origin);
+// Cookies can cross ports. Require an exact origin for credentialed browser
+// access. Express uses its configured proxy trust when deriving the scheme.
+function trustedOrigin(req: Request, origin: string): boolean {
+  try {
+    const source = new URL(origin);
+    if (source.origin !== origin || !["http:", "https:"].includes(source.protocol)) return false;
+    if (config.corsOrigins.includes(origin)) return true;
+
+    const host = req.get("host");
+    if (!host) return false;
+    const api = new URL(`${req.protocol}://${host}`);
+    if (origin === api.origin) return true;
+    if (config.frontendPort === null) return false;
+    api.port = String(config.frontendPort);
+    return origin === api.origin;
+  } catch {
+    return false;
   }
-  return origins;
 }
 
-export const corsMiddleware = cors({
-  origin: buildAllowedOrigins(),
-  credentials: true,
+export const corsMiddleware: RequestHandler = cors<Request>((req, done) => {
+  const origin = req.get("origin");
+  done(null, { origin: origin !== undefined && trustedOrigin(req, origin), credentials: true });
 });
+
+// CORS governs which responses a browser can read. Check the request itself
+// before any session handler can change state or read a refresh cookie.
+export const requireSessionOrigin: RequestHandler = (req, res, next) => {
+  let origin = req.get("origin");
+  if (origin === undefined) {
+    const referer = req.get("referer");
+    if (referer === undefined) {
+      // CLI clients and the seeder have no browser source headers.
+      if (req.get("sec-fetch-site") === undefined) {
+        next();
+        return;
+      }
+    } else {
+      try {
+        origin = new URL(referer).origin;
+      } catch {
+        // A malformed browser source is refused below.
+      }
+    }
+  }
+  if (origin === undefined || !trustedOrigin(req, origin)) {
+    res.status(403).json({ error: "Untrusted session origin" });
+    return;
+  }
+  next();
+};

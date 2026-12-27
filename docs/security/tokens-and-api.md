@@ -127,6 +127,12 @@ Credentials go in the `Authorization` header, or, for the refresh token, its htt
 - Request logs record the path only, never the query string. An API key or JWT pasted into the path itself is masked in request logs and in Prometheus metrics labels. Headers, cookies and request bodies are never logged.
 ## CORS and rate limits
 
-CORS accepts configured origins and local development/LAN origins according to `src/api/middleware/cors-config.ts`.
+**Before upgrading**, check the URL you use to sign in. Aeolus accepts the API’s own origin and a dashboard on the same scheme and host at `FRONTEND_PORT` (default 3000). Setting a different port in Compose replaces the default grant. An invalid port grants no additional origin.
+
+Other hosts and ports need explicit approval. For an additional dashboard at `https://panel.example.org`, set `CORS_ORIGINS=https://panel.example.org` on the backend and recreate the backend container. Separate multiple exact origins with commas. Include the scheme and any non-default port. Omit paths and trailing slashes. Behind a reverse proxy, preserve the original Host and configure [trusted proxy hops](../production-deployment.md#7-environment-variables).
+
+Allowing an origin does not override the refresh cookie’s `SameSite=Strict` policy. Use a single HTTPS origin for the dashboard and API when they would otherwise be on different sites.
+
+Credentialed CORS and the session endpoints use the same origin policy. Before setup, login, demo sign-in, refresh or logout, the server checks the browser’s Origin or, if absent, the origin of its Referer. A disallowed or opaque origin returns 403. A request with browser fetch metadata but no verifiable source is also refused. API clients and seeders that send none of these browser headers continue to work. Only refresh and logout parse cookies. This check is independent of bearer authentication and tab permissions.
 
 The global API limiter defaults to 1000 requests per minute per IP. Login has its own stricter limiter.

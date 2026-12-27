@@ -31,6 +31,8 @@ export interface Config {
   historyRecordInterval: number;
   rateLimitRpm: number;
   corsOrigins: string[];
+  /** Same-host dashboard port. An invalid setting grants no additional origin. */
+  frontendPort: number | null;
   /** Number of trusted reverse-proxy hops in front of Aeolus. 0 disables trust proxy. */
   trustedProxyHops: number;
   /**
@@ -111,6 +113,11 @@ function boundedInt(raw: string | undefined, fallback: number, min: number, max:
   return Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback;
 }
 
+function dashboardPort(raw = "3000"): number | null {
+  const port = Number(raw);
+  return /^\d+$/.test(raw) && port > 0 && port <= 65535 ? port : null;
+}
+
 export const config: Config = {
   mqttBrokerUrl: process.env.MQTT_BROKER_URL || "mqtt://localhost:1883",
   mqttTopics: (process.env.MQTT_TOPICS || "#")
@@ -133,6 +140,7 @@ export const config: Config = {
   stateHistoryMax: parseInt(process.env.STATE_HISTORY_MAX || "100", 10),
   historyRecordInterval: parseInt(process.env.HISTORY_RECORD_INTERVAL || "5000", 10),
   rateLimitRpm: parseInt(process.env.RATE_LIMIT_RPM || "1000", 10),
+  frontendPort: dashboardPort(process.env.FRONTEND_PORT),
   corsOrigins: process.env.CORS_ORIGINS?.split(",").map((s) => s.trim()).filter(Boolean) || [],
   trustedProxyHops: Math.max(0, parseInt(process.env.TRUST_PROXY_HOPS || "0", 10) || 0),
   trustedProxyAddresses: process.env.TRUSTED_PROXY_ADDRESSES?.trim() || "loopback",

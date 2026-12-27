@@ -32,8 +32,8 @@
 # 3001 *inside the Docker VM* even on Docker Desktop where it is unreachable from
 # the developer's machine, so binding 3001 here fails with "address already in
 # use". The SPA would default to http://<hostname>:3001, so VITE_API_URL and
-# VITE_WS_URL are baked in to point at 3011 (frontend/src/lib/env.ts). CORS
-# already allows localhost on any port (api/middleware/cors-config.ts).
+# VITE_WS_URL are baked in to point at 3011 (frontend/src/lib/env.ts). Only the
+# disposable backend adds the dashboard origin on port 3100.
 #
 # Public-demo mode defaults to off, so automation-project-demo.spec.ts skips itself
 # on an ordinary run. Full CI switches just the disposable backend for a
@@ -73,6 +73,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: "3001"
+      FRONTEND_PORT: "3100"
       # Service name, not localhost: this stack is on a bridge network.
       MQTT_BROKER_URL: mqtt://mosquitto:1883
       MQTT_TOPICS: "#"

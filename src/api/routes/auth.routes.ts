@@ -1,6 +1,8 @@
 // src/api/routes/auth.routes.ts — Authentication, user, group, and MQTT credential endpoints
 
 import { Router } from "express";
+import cookieParser from "cookie-parser";
+import { requireSessionOrigin } from "../middleware/cors-config.js";
 import { rateLimit } from "express-rate-limit";
 import { validate } from "../middleware/validate.js";
 import { asyncHandler } from "../middleware/async-handler.js";
@@ -127,6 +129,7 @@ export function createAuthRoutes(): Router {
   /** POST /api/auth/setup — First-run admin creation */
   router.post(
     "/setup",
+    requireSessionOrigin,
     setupGuard as import("express").RequestHandler,
     validate({ body: setupSchema }),
     asyncHandler(async (req, res) => {
@@ -143,6 +146,7 @@ export function createAuthRoutes(): Router {
   /** POST /api/auth/login — Login with credentials */
   router.post(
     "/login",
+    requireSessionOrigin,
     loginRateLimiter,
     validate({ body: loginSchema }),
     asyncHandler(async (req, res) => {
@@ -165,6 +169,7 @@ export function createAuthRoutes(): Router {
    */
   router.post(
     "/demo-session",
+    requireSessionOrigin,
     demoSessionRateLimiter,
     asyncHandler((_req, res) => {
       if (!config.publicDemo.enabled) {
@@ -176,7 +181,7 @@ export function createAuthRoutes(): Router {
   );
 
   /** POST /api/auth/refresh — Exchange refresh cookie for new access token */
-  router.post("/refresh", asyncHandler((req, res) => {
+  router.post("/refresh", requireSessionOrigin, cookieParser(), asyncHandler((req, res) => {
     const refreshToken = req.cookies?.[REFRESH_COOKIE_NAME];
     if (!refreshToken) {
       res.status(401).json({ error: "No refresh token provided" });
@@ -187,7 +192,7 @@ export function createAuthRoutes(): Router {
   }));
 
   /** POST /api/auth/logout — Revoke refresh token and clear cookie */
-  router.post("/logout", asyncHandler((req, res) => {
+  router.post("/logout", requireSessionOrigin, cookieParser(), asyncHandler((req, res) => {
     const refreshToken = req.cookies?.[REFRESH_COOKIE_NAME];
     if (refreshToken) {
       authService.logout(refreshToken);

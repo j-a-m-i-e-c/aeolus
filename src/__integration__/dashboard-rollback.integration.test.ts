@@ -16,7 +16,6 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
 import bcrypt from "bcrypt";
-import cookieParser from "cookie-parser";
 import express from "express";
 import mqtt from "mqtt";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -97,7 +96,6 @@ const canLogIn = async (username: string, password: string) => authService.login
 async function http(method: string, url: string, init: { token?: string; cookie?: string; body?: unknown } = {}) {
   const app = express();
   app.use(express.json());
-  app.use(cookieParser());
   app.use(authenticate);
   app.use("/api/auth", createAuthRoutes());
   app.use(errorHandler);
