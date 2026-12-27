@@ -540,7 +540,7 @@ federation (no remote commands, events, peer discovery or shared users). The fol
 federation work is specified separately and builds on this connector rather than replacing it.
 
 **Delivered**
-- **`src/connectors/aeolus-remote/`**, registered in `src/index.ts`. One instance per remote
+- **`src/connectors/aeolus-remote/`**. [Command setup](../../src/bootstrap/commands.ts) registers it with the other [bundled connectors](../../src/connectors/bundled.ts). One instance per remote
   route; several may be enabled. Configuration, transport, observation fields and status
   mapping are documented in [connectors reference](../reference/connectors.md#aeolus-remote).
   - Own transport: configured origin only; **no redirects at all** (any 3xx is an error and

@@ -67,9 +67,9 @@ Public-demo sessions accept the same two forms inside a tighter envelope. A name
 
 ### Sensor Panel access
 
-A standard Sensor Panel exposes all devices of type `sensor` on the installation. A group with at least `read` on any tab containing that panel can read local sensors and every Aeolus Remote sensor, including ones added later. An automation scoped to that tab also includes those sensors in its device inventory. A Remote sensor has no commands.
+A standard Sensor Panel gives access to all devices of type `sensor` on the installation. A group with at least `read` on any tab containing that panel can read local sensors and every Aeolus Remote sensor, including ones added later. An automation scoped to that tab also includes those sensors in its device inventory. A Remote sensor has no commands.
 
-For example, if a tab already shows a North tank and an administrator connects a South tank, both appear under the same access rule. Separate panels, site labels and dashboard field mappings do not isolate the two sites.
+Suppose the Water tab shows the North tank and you connect a South tank. Hiding the South tank in [Tab resources](../reference/dashboard.md#tab-resources) removes it from the panel. The group can still read both tanks. An admin can [compare access by tab](../reference/dashboard.md#reviewing-access) to see the difference. Separate panels, site labels and dashboard field mappings do not isolate the two sites.
 
 The publisher grants a route to the consumer installation. The consumer controls local access to the resulting device. A reader can retrieve the full response in `state.data` through `GET /api/state`, including fields omitted from the dashboard. After a route refusal, current data and the preview clear, but `state.lastKnown` can still contain the earlier response for diagnostics. Withdrawing a grant stops future reads from the publisher. It does not erase data already delivered.
 

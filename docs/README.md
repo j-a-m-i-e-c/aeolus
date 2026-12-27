@@ -10,7 +10,8 @@
 | [Why Aeolus?](WHY_AEOLUS.md) | Developers and technical reviewers evaluating the platform model |
 | [Project README](../README.md) | Setup, feature overview and repository navigation |
 | [Changelog](../CHANGELOG.md) | Release and upgrade notes |
-| [Roadmap](ROADMAP.md) | Current priorities and longer term directions |
+| [Roadmap](ROADMAP.md) | Available features, outstanding release checks and ideas under discussion |
+| [Known limitations](BACKLOG.md) | What to check when a reading, command or integration behaves differently than expected |
 
 ## Guides
 

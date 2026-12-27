@@ -5,8 +5,8 @@ Aeolus uses several test layers because no single style catches the full range o
 ## Test tools
 
 - **Vitest** for backend and frontend tests
-- **fast-check** for property-based testing (randomised inputs proving invariants)
-- **supertest** for in-process HTTP integration tests (real Express middleware chain without a listening port)
+- **fast-check** for property-based testing (checking invariants across generated inputs)
+- **Supertest** and the [loopback request helper](../src/__test-helpers__/route-request.ts) exercise real Express middleware on temporary ports
 - **Testing Library** and jsdom for React behaviour
 - **Playwright** for browser and full-stack end-to-end tests
 
@@ -35,7 +35,7 @@ src/connectors/connector-manager.test.ts
 - `src/__integration__/server-command-restart.integration.test.ts` stops a child process after dispatch with confirmation pending. On the next startup the server must record an interruption before accepting traffic, preserve the completed command and replay neither action.
 - `src/connectors/hue/hue-local-transport.network.test.ts` uses local sockets to check timeouts when a bridge stops responding. `src/data-store/data-store-retention.test.ts` covers expiry, rollback, eviction order and the SQLite query plan at capacity.
 
-Run `npm run test:integration` with Docker for the broker and restart cases. Run `npm test -- hue-local-transport.network data-store-retention` for the socket and storage checks. The burst checks correctness at a fixed workload. Measure sustained throughput separately on the target hardware.
+Run `npm run test:integration` with Docker for the broker and restart cases. Run `npm test -- hue-local-transport.network data-store-retention` for the socket and storage checks. The burst checks correctness at a fixed workload. For before-and-after timings of Logic runs, command dispatch, WebSocket delivery and SQLite access, use the [local runtime benchmark](../scripts/bench/README.md#local-runtime-benchmark). Measure sustained throughput separately on the target hardware.
 
 The demo operations regression suite also checks the golden/checksum contract. A non-root functional regression runs the real golden creator twice with prior sidecars made `0444`; structural tests remain active everywhere so checksum-required reset and timer/release-gate safety do not silently regress.
 
@@ -131,6 +131,8 @@ Choose the smallest test that exercises the boundary in question. Test names alo
 | Full browser checks | [Full workflow](../.github/workflows/e2e.yml) runs all ordinary specs and a separate demo check | Every PR targeting `main`, manual dispatch and scheduled runs with recent changes. Use a disposable stack. |
 
 [Vitest configuration](../vitest.config.ts) selects the mode. The [Docker probe](../src/__test-helpers__/docker-available.ts) applies it to individual groups. A passing broker-free run gives no result for a skipped broker case.
+
+The job totals overlap. For example, the [startup check](../src/__integration__/server-startup-order.integration.test.ts) starts a real server with a temporary database and substitutes the broker connection. Both backend jobs run it. The selected browser specs also run in the full suite. Report results by job to avoid counting the same checks twice.
 
 ## What is tested where
 

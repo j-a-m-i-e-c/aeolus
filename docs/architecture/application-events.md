@@ -1,5 +1,7 @@
 # Declared application events (F3)
 
+To pass a tank reading from one project to another, follow [Connect two automations with a declared event](../how-to/connect-automation-events.md). This record covers the design and validation.
+
 **Status:** design approved for staged implementation; **E1 is implemented and accepted** at `62596f9` ([E1 as built](#e1-as-built)). **E2 is implemented** (§6 to §9, the [test plan](#e2-test-plan), the [checkpoints](#e2-checkpoints-and-acceptance-gates) and the [open decisions](#open-decisions-for-the-e2-review)). **E2-C1 is accepted** at `d85874c` ([E2-C1 as built](#e2-c1-as-built)). **E2-C2 is accepted** at `3ffa9f1` ([E2-C2 as built](#e2-c2-as-built)). **E2-C3 is accepted** at `91e50fe` ([E2-C3 as built](#e2-c3-as-built)). **E2-C4 (Pi validation) is accepted and closed** (21 December 2026, owner decision under a revised evidence scope; [the decision](#decision-c4-accepted-and-closed-21-december-2026)). The original 200-per-second × 32 target failed on the x86-64 baseline and is not a release requirement. The formal Pi run was not made, and the harness's formal result stays NOT ASSESSED. **E3 is implemented and awaiting [two-app validation on a Pi with a real broker](../TESTING.md#declared-events-on-a-raspberry-pi).** The D0 inventory was taken at `03762cb`, when the latest migration was 028; E1 adds no migration. The decision record is [ADR-0029](../adr/0029-declared-application-events.md).
 
 Decisions 1 to 9 were provisionally approved on 19 December 2026. The E1 review approved decisions 10 to 12, approved decision 13 provisionally, and added two amendments:
@@ -17,7 +19,7 @@ Events are occurrences, not current truth. "Latest tank level" stays in Shared S
 
 ## How it worked at D0 (code-path inventory)
 
-This is the behaviour before F3. E1 changed the size bounds noted below and added declared events ([E1 as built](#e1-as-built)); the rest still holds.
+The behaviour and file paths below describe the system before F3. [E1](#e1-as-built) changed the size bounds and added declared events. [E2-C3](#e2-c3-as-built) added local delivery for approved subscriptions. Today [messaging setup](../../src/bootstrap/messaging.ts) sets the broker filters and the [automation runtime](../../src/bootstrap/automation-runtime.ts) connects the event service.
 
 ### Emission
 
@@ -568,7 +570,7 @@ E1 implements declarations, host validation, eligibility, byte limits and bounde
 | `contracts/events.json` parser, limits and contract digest | `src/automations/event-contracts.ts` |
 | Save-time validation: an invalid file is a compile error on `contracts/events.json` (400), and nothing is saved | `compileAutomationProject` in `src/automations/automation-project.ts` |
 | Contracts read from the verified active deployment at registration, carried by the rule into each execution context | `src/project-deployments/activation-service.ts`, `src/automations/automation-engine.ts`, `src/automations/execution-context.ts` |
-| Eligibility (§4a) | `eventEmissionEligibility` in the activation service, wired in `src/index.ts` |
+| Eligibility (§4a) | `eventEmissionEligibility` in the activation service, wired in the [automation runtime](../../src/bootstrap/automation-runtime.ts) |
 | Strict mode, payload validation, byte limits and refusal reasons at emit | `src/automations/automation-event-service.ts` |
 | Ingest bound before decoding, with `droppedOversizeEvents` | `MqttService.handleMessage` in `src/mqtt/mqtt-service.ts` |
 | Editor types for the extended `events.emit` result | `src/automations/sandbox-types.d.ts` |
@@ -595,7 +597,7 @@ C1 adds storage and the journal foundations only. Nothing binds or approves thro
 | The journal operation, `api.delete` with optional `events`, `access.recovery` withdrawing approvals | `src/access/journal.ts`, `src/access/reductions.ts` |
 | The intent's sequence passed to every reduction (`reduce(plan, apply(seq))`), in replay and both recovery modes; `eventApprovals` in `liveMachineAuthority`, `AccessStatus` and `RecoveryReport`; `withAuthorityReduction` never falls back for an event plan or `access.recovery` | `src/access/service.ts` |
 | The store: bind, approve (refused while suspended), withdraw, and rebind (the journaled end of the old approval, then a decision for the new binding, in one transaction) | `src/event-subscriptions/subscription-store.ts` |
-| Deleting an automation: one intent for its API and its event approvals | `src/project-api/publication-store.ts`, `src/api/routes/automation.routes.ts` |
+| Deleting an automation: one intent for its API and its event approvals | The [route](../../src/api/routes/automation.routes.ts) checks access and passes the required revision. The [lifecycle service](../../src/api/automations/lifecycle.ts) collects the affected approvals and calls the [publication store](../../src/project-api/publication-store.ts). |
 
 **Delete is wired in C1.** §6.3 placed the delete path in C2. Because the database now refuses to delete an approved row, the DELETE route has to end approvals through the journal for a delete to work at all, and the composite `api.delete` needs the same plan, so both are in C1. Save and restore re-evaluation stay in C2.
 
@@ -617,7 +619,7 @@ C2 adds the approval API, re-evaluation in every path that activates a deploymen
 |---|---|
 | The admin API (§6.4): listing, discovery, bind, approve, withdraw; `If-Match`, or `If-None-Match: *` for a first binding; public demo refused; invalidations only after a commit | `src/api/routes/event-subscription.routes.ts` |
 | `activeEventContracts`, `planEventReductions`, `withDeploymentReevaluation`, `reconcileEventSubscriptions` | `src/event-subscriptions/re-evaluation.ts` |
-| Project save, rule update with a project, and F2 restore: the plan is computed before the transaction and journaled with it as one intent | `src/api/routes/automation.routes.ts`, `src/api/routes/deployment.routes.ts` |
+| Project save, rule update with a project, and F2 restore: the plan is computed before the transaction and journaled with it as one intent | [Script edits](../../src/api/routes/script-edit.ts) and the [restore route](../../src/api/routes/deployment.routes.ts) |
 | Startup: journal verified and replayed, then reconciliation, then registration | `src/index.ts` |
 | Store: revision preconditions; approval refused from `withdrawn` | `src/event-subscriptions/subscription-store.ts` |
 | Migration 030: `withdrawn` → `approved` refused to direct SQL | `src/db/migrations/030-event-subscriptions-rebind-after-withdrawal.ts` |
@@ -645,14 +647,14 @@ C3 adds the `events` trigger, the trusted dispatcher, `context.event`, verified 
 
 | Part | Where |
 |---|---|
-| `events` in the one trigger list; no topic or cron; packages and deployments carry it; minimal editor option | `src/core/types.ts`, `src/api/routes/automation.routes.ts`, `src/project-package/package-codec.ts`, `frontend/src/components/TriggerSelector.tsx`, `automation-authoring.ts`, `lib/package-api.ts`, `lib/deployment-api.ts` |
+| `events` in the one trigger list; no topic or cron; packages and deployments carry it; minimal editor option | `src/core/types.ts`, `src/api/routes/automation-trigger.ts`, `src/project-package/package-codec.ts`, `frontend/src/components/TriggerSelector.tsx`, `automation-authoring.ts`, `lib/package-api.ts`, `lib/deployment-api.ts` |
 | `events` rules never wake on device state, broker events or Shared State; every execution records its trigger origin; the one trusted entry point `submitTrustedDelivery` | `src/automations/automation-engine.ts` |
 | The dispatcher: admission at dispatch, the dequeue recheck, per-subscription diagnostics, outcome counters, the stale-digest backstop | `src/automations/trusted-event-dispatcher.ts` |
 | `emit`: the trusted depth for declared events, the rate limits after every check, dispatch before the broker copy, `dispatched` and `dropped` in the result | `src/automations/automation-event-service.ts` |
 | Atomic buckets, 20/s burst 40 per producer event and 200/s burst 400 for the installation | `src/automations/event-rate-limiter.ts` |
 | `triggerOrigin` and `trustedEvent` in the execution context; the four evidence columns written | `src/automations/execution-context.ts`, `command-service.ts`, `command-history-store.ts` |
 | Counters `aeolus_declared_events_total`, `aeolus_event_dispatch_total`, `aeolus_event_ingest_oversize_dropped_total` | `src/metrics/metrics-service.ts`, `src/core/event-bus.ts`, `src/mqtt/mqtt-service.ts` |
-| Composition: dispatcher handed only to the event service, enabled after registration; diagnostics in the subscription API | `src/index.ts`, `src/api/routes/event-subscription.routes.ts` |
+| Composition: dispatcher handed only to the event service, enabled after registration; diagnostics in the subscription API | The [automation runtime](../../src/bootstrap/automation-runtime.ts) supplies the dispatcher. [Startup](../../src/index.ts) enables it and passes diagnostics to the [subscription routes](../../src/api/routes/event-subscription.routes.ts). |
 
 Decisions made while building it:
 
@@ -736,8 +738,8 @@ Every security, approval, queue and rate-limit guarantee is unchanged. The limit
 | H6: the E2 suites (none may be skipped), and the validation natively with a broker of the run's own | `scripts/h6/pi-validation.mjs`, [the Pi guide](../how-to/validate-on-raspberry-pi.md) |
 | Bucket memory: full buckets never stored, a strict bound, a sweep per refill window | `src/automations/event-rate-limiter.ts` |
 | Log volume: rate-limit warnings once a minute per bucket; the gate does not log a trusted delivery's drop | `src/automations/automation-event-service.ts`, `execution-gate.ts`, `automation-engine.ts` |
-| `aeolus_event_broker_copy_failures_total{kind}`, and the broker-failure error once a minute | `src/automations/automation-event-service.ts`, `src/metrics/metrics-service.ts`, `src/core/event-bus.ts`, `src/index.ts` |
-| The test app counts outcomes on its bus as `src/index.ts` does, and can take a real publisher and logger | `src/__test-helpers__/app-factory.ts` |
+| `aeolus_event_broker_copy_failures_total{kind}`, and the broker-failure error once a minute | `src/automations/automation-event-service.ts`, `src/bootstrap/automation-runtime.ts`, `src/core/event-bus.ts`, `src/metrics/metrics-service.ts`, `src/index.ts` |
+| The test app counts outcomes on its bus as the production runtime does, and can take a real publisher and logger | `src/__test-helpers__/app-factory.ts` |
 
 ### Method
 
@@ -746,7 +748,7 @@ Each run is a fresh Node process composing the real app:
 - `createTestApp` with real isolates and the dashboard routes;
 - the H3a journal on disk, and SQLite in WAL mode with `synchronous=FULL`, as machine access requires;
 - the dispatcher, buckets and gate;
-- Prometheus counters fed as in `src/index.ts`;
+- Prometheus counters fed from the event bus as in production;
 - the production logger at `info`, writing to a pipe whose lines are counted.
 
 Nothing in the harness changes the app's durability settings.
