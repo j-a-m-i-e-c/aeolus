@@ -152,6 +152,8 @@ If you tick **Water Management**, its Logic can use `await http.get("http://192.
 
 Local access starts off. Only saved, admin-controlled projects appear here. New projects, including fresh imports, start unchecked. An approval stays with the installed project across edits and restarts. Deleting the project removes its approval. Turn off the switch and save to pause access while keeping your selections. Changes apply to the next request, including during a run. They cannot recall a request already sent.
 
+If a request returns `status: 0`, check `body` for the reason. An admin can also open **System → Application Logs** and filter by **Warn**. A permission error tells you whether to turn on local HTTP, select the named project or approve the device's network. Changing these settings cannot fix a certificate error or a timeout.
+
 The Aeolus server's own interface addresses, loopback and link-local addresses remain blocked. A hostname must resolve entirely to public addresses or entirely to approved private IPv4 addresses. The public demo has no local HTTP access. This setting leaves incoming Project APIs, browser UI, connectors and webhooks unchanged.
 
 ## Logic and UI state

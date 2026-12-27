@@ -22,6 +22,8 @@ const path = "/api/system/automation-networking";
 const approve = { enabled: true, networks: ["192.168.2.0/24"], projectIds: ["pump"], revision: 0 };
 const local = "http://192.168.2.50/status";
 const ok = { kind: "response" as const, status: 200, statusText: "OK", body: Buffer.from("ready"), headers: {} };
+const panel = "Security → Automation networking";
+const switchLabel = "Allow local HTTP requests";
 
 let db: Database.Database;
 let networking: AutomationNetworking;
@@ -48,6 +50,12 @@ const read = () => request(app).get(path).set("x-test-user", "admin").expect("Ca
 function add(id: string, name: string, type = "script", unrestricted = 1) {
   db.prepare(`INSERT INTO automation_rules (id, name, trigger_topic, rule_type, authored_unrestricted, created_at)
     VALUES (?, ?, '', ?, ?, 1)`).run(id, name, type, unrestricted);
+}
+
+async function blockedReason(url: string, project = "pump") {
+  const reason = await networking.request(project, url, {}).then(() => "", (error: Error) => error.message);
+  expect(reason).toMatch(/blocked/);
+  return reason;
 }
 
 beforeEach(() => {
@@ -126,13 +134,69 @@ describe("automation networking settings", () => {
     expect(transport).toHaveBeenCalledOnce();
   });
 
+  it("explains the missing LAN permissions without asking to turn on an enabled switch", async () => {
+    const off = await blockedReason(local);
+    expect(off).toContain(panel);
+    expect(off).toContain(switchLabel);
+    expect(off).toContain("Water Management");
+    expect(off).toMatch(/(?:select|choose|check) .*project/i);
+    expect(off).toMatch(/(?:approve|add|select) .*network/i);
+    expect(off).toMatch(/save/i);
+
+    networking.set(approve);
+    const project = await blockedReason(local, "other");
+    expect(project).toContain(panel);
+    expect(project).toContain("Lighting");
+    expect(project).toMatch(/(?:select|choose|check) .*project/i);
+    expect(project).not.toContain(switchLabel);
+
+    const network = await blockedReason("http://192.168.9.50/status");
+    expect(network).toContain(panel);
+    expect(network).toMatch(/(?:approve|add|select) .*network/i);
+    expect(network).not.toContain(switchLabel);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it("explains a denied hostname without disclosing DNS answers or mistaking a TLS failure for a permission issue", async () => {
+    const url = "https://gauge.test/status?token=secret";
+    const denied = (addresses: string[]) => transport.mockImplementationOnce(async ({ policy }) => {
+      expect(policy.allowResolved(addresses)).toBe(false);
+      return { kind: "failure", reason: "address-refused" };
+    });
+    denied(["192.168.2.50"]);
+    const off = await blockedReason(url);
+    expect(off).toContain(switchLabel);
+    expect(off).not.toMatch(/192\.168|gauge|secret/);
+    denied(["192.168.2.50", "8.8.8.8"]);
+    const mixed = await blockedReason(url);
+    expect(mixed).toContain("hostname");
+    expect(mixed).not.toContain(panel);
+    networking.set(approve);
+    transport.mockResolvedValueOnce({ kind: "failure", reason: "tls" });
+    await expect(networking.request("pump", url, {})).rejects.toThrow(/TLS certificate/);
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not suggest enabling LAN access for the host, loopback or invalid settings", async () => {
+    const host = "http://192.168.2.3/";
+    const loopback = "http://127.0.0.1/";
+    for (const url of [host, loopback]) expect(await blockedReason(url)).not.toContain(switchLabel);
+    networking.set(approve);
+    for (const url of [host, loopback]) expect(await blockedReason(url)).not.toContain(switchLabel);
+    db.prepare("UPDATE system_settings SET value = '{}' WHERE key = 'automation.networking'").run();
+    expect(await blockedReason(local)).not.toContain(switchLabel);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
   it("applies changes to networks and the site switch to the next call", async () => {
     await expect(networking.request("pump", local, {})).rejects.toThrow(/blocked/);
     await put(approve).expect(200);
     await expect(networking.request("pump", local, {})).resolves.toMatchObject({ status: 200 });
     await expect(networking.request("pump", "http://192.168.2.3/", {})).rejects.toThrow(/blocked/);
     await put({ ...approve, enabled: false, revision: 1 }).expect(200);
-    await expect(networking.request("pump", local, {})).rejects.toThrow(/blocked/);
+    const paused = await blockedReason(local);
+    expect(paused).toContain(switchLabel);
+    expect(paused).toContain("confirm");
     expect(networking.get().projects.find(p => p.id === "pump")?.allowed).toBe(true);
     await put({ ...approve, networks: ["10.0.0.0/24"], revision: 2 }).expect(200);
     await expect(networking.request("pump", local, {})).rejects.toThrow(/blocked/);
@@ -144,14 +208,53 @@ describe("automation networking settings", () => {
   });
 });
 
+function makeSandbox(mode: "normal" | "scoped" | "demo" = "normal") {
+  return new Sandbox({
+    networking: mode === "demo" ? undefined : networking, commandService: { execute: vi.fn() } as never,
+    deviceRegistry: { getAll: () => [] } as never,
+    scopeResolver: {
+      resolve: () => mode === "scoped"
+        ? { kind: "scoped", tabId: "tab", collections: new Set(), deviceIds: new Set() }
+        : { kind: "unrestricted" },
+      exists: () => true,
+    },
+  });
+}
+
 const realIt = await import("isolated-vm").then(() => it, () => it.skip);
+realIt("returns project selection guidance to Logic in the status 0 response", async () => {
+  networking.set(approve);
+  const result = await makeSandbox().execute(`
+    automation({ actions: async () => {
+      const { status, body } = await http.get("${local}");
+      if (status !== 0 || !body.includes("${panel}") || !body.includes("Lighting") || !/(?:select|choose|check) .*project/i.test(body)) {
+        throw Error("Missing project guidance");
+      }
+      if (body.includes("${switchLabel}")) throw Error("Switch already enabled");
+    } });
+  `, { topic: "", deviceId: "", state: {}, timestamp: Date.now() }, "other");
+  expect(result).toEqual({ success: true });
+  expect(transport).not.toHaveBeenCalled();
+});
+
+realIt("explains public-only access for scoped and demo projects without offering an admin switch", async () => {
+  networking.set(approve);
+  for (const mode of ["scoped", "demo"] as const) {
+    const reason = mode === "scoped" ? "admin-controlled" : "public demo";
+    const result = await makeSandbox(mode).execute(`
+      automation({ actions: async () => {
+        const { status, body } = await http.post("${local}");
+        if (status !== 0 || !body.includes("${reason}") || body.includes("${panel}")) throw Error("Incorrect guidance");
+      } });
+    `, { topic: "", deviceId: "", state: {}, timestamp: Date.now() }, "pump");
+    expect(result).toEqual({ success: true });
+  }
+  expect(transport).not.toHaveBeenCalled();
+});
+
 realIt("keeps the Logic API and checks the executing project on every GET and POST", async () => {
   await put(approve).expect(200);
-  const sandbox = new Sandbox({
-    networking, commandService: { execute: vi.fn() } as never,
-    deviceRegistry: { getAll: () => [] } as never,
-    scopeResolver: { resolve: () => ({ kind: "unrestricted" }), exists: () => true },
-  });
+  const sandbox = makeSandbox();
   const context = { topic: "", deviceId: "", state: {}, timestamp: Date.now() };
   const logic = (body: string) => `automation({ actions: async () => { ${body} } });`;
   const blocked = `if ((await http.get("${local}")).status !== 0) throw Error("unexpected LAN access");`;

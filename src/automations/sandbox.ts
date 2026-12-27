@@ -23,7 +23,7 @@ import type {
 import type { Device, ActionResult, BulkActionResult, ConfirmOptions, EventMetadata, TrustedEventDelivery } from "../core/types.js";
 import logger from "../logger.js";
 import type { AutomationNetworking } from "../security/automation-networking.js";
-import { requestPublicHttp, resolveOutboundTimeoutMs } from "../security/outbound-http.js";
+import { OutboundAddressError, requestPublicHttp, resolveOutboundTimeoutMs } from "../security/outbound-http.js";
 import { loggableUrl } from "../log-safety.js";
 
 // isolated-vm is a native addon that requires C++ compilation.
@@ -1424,12 +1424,18 @@ export class Sandbox {
           : await requestPublicHttp(url, options);
         return new runtime.ExternalCopy({ status: response.status, body: response.body }).copyInto();
       } catch (err) {
+        let message = (err as Error).message;
+        if (err instanceof OutboundAddressError) {
+          message = this.networking
+            ? "Request blocked. Only saved, admin-controlled projects can use local HTTP. Use a public HTTP or HTTPS address here."
+            : "Request blocked. Local HTTP is unavailable on this installation, including in the public demo. Use a public HTTP or HTTPS address.";
+        }
         logger.warn(
           // Origin and path only: an author may put a token in the query string.
-          { ruleId, method, url: loggableUrl(url), error: (err as Error).message },
+          { ruleId, method, url: loggableUrl(url), error: message },
           "[sandbox] outbound HTTP request refused or failed",
         );
-        return new runtime.ExternalCopy({ status: 0, body: (err as Error).message }).copyInto();
+        return new runtime.ExternalCopy({ status: 0, body: message }).copyInto();
       }
     };
 

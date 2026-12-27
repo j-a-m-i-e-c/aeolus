@@ -32,6 +32,9 @@ export class OutboundHttpPolicyError extends Error {
   }
 }
 
+/** Distinguish a destination denial from timeouts, TLS failures and malformed requests. */
+export class OutboundAddressError extends OutboundHttpPolicyError {}
+
 function parseIpv4(address: string): number[] | null {
   const parts = address.split(".");
   if (parts.length !== 4) return null;
@@ -201,7 +204,7 @@ function parseOutboundUrl(rawUrl: string, policy: AddressPolicy): URL {
     throw new OutboundHttpPolicyError("Invalid outbound URL");
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new OutboundHttpPolicyError("Only public HTTP and HTTPS URLs are allowed");
+    throw new OutboundHttpPolicyError("Only HTTP and HTTPS URLs are allowed");
   }
   if (url.username || url.password) {
     throw new OutboundHttpPolicyError("Credentials in outbound URLs are not allowed");
@@ -209,7 +212,7 @@ function parseOutboundUrl(rawUrl: string, policy: AddressPolicy): URL {
   const hostname = url.hostname.replace(/^\[|\]$/g, "");
   if (!hostname) throw new OutboundHttpPolicyError("Outbound URL has no hostname");
   if (isIP(hostname) && !policy.allowLiteral(hostname)) {
-    throw new OutboundHttpPolicyError("Private, local, link-local, or reserved destinations are blocked");
+    throw new OutboundAddressError("Private, local, link-local, or reserved destinations are blocked");
   }
   return url;
 }
@@ -269,7 +272,7 @@ function resolverFrom(lookup: OutboundLookup): Resolver {
 function failureError(reason: GuardedFailure, timeoutMs: number, connectMs: number, maxResponseBytes: number): Error {
   switch (reason) {
     case "address-refused":
-      return new OutboundHttpPolicyError("Outbound hostname resolves to a private, local, link-local, or reserved address");
+      return new OutboundAddressError("Outbound hostname resolves to a private, local, link-local, or reserved address");
     case "dns":
       return new OutboundHttpPolicyError("DNS lookup failed for outbound host");
     case "timeout":

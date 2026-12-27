@@ -57,14 +57,8 @@ export function suggestedAutomationNetworks(): string[] {
   return [...result].slice(0, MAX_NETWORKS);
 }
 
-/** Build for one authorised Logic request. Check every interface, including hidden suggestions. */
-export function automationNetworkPolicy(networks: readonly string[]): AddressPolicy {
-  if (!networks.length) return PUBLIC_ONLY_POLICY;
-  const lan = new BlockList();
-  for (const cidr of parseAutomationNetworks(networks)) {
-    const [address, bits] = cidr.split("/");
-    lan.addSubnet(address, Number(bits));
-  }
+/** Include every interface, even those omitted from the suggested networks. */
+function hostAddresses() {
   const host = new BlockList();
   let hasExternalIPv4 = false;
   for (const entries of Object.values(interfaces())) {
@@ -74,12 +68,37 @@ export function automationNetworkPolicy(networks: readonly string[]): AddressPol
     }
   }
 
+  return { hasExternalIPv4, isHost: (ip: string) => host.check(ip, isIPv4(ip) ? "ipv4" : "ipv6") };
+}
+
+/** Build for one authorised Logic request. */
+export function automationNetworkPolicy(networks: readonly string[]): AddressPolicy {
+  if (!networks.length) return PUBLIC_ONLY_POLICY;
+  const lan = new BlockList();
+  for (const cidr of parseAutomationNetworks(networks)) {
+    const [address, bits] = cidr.split("/");
+    lan.addSubnet(address, Number(bits));
+  }
+  const { hasExternalIPv4, isHost } = hostAddresses();
   function allowResolved(addresses: readonly string[]): boolean {
-    if (!addresses.length) return false;
-    if (addresses.some(ip => host.check(ip, isIPv4(ip) ? "ipv4" : "ipv6"))) return false;
+    if (!addresses.length || addresses.some(isHost)) return false;
     // A single name must be entirely public or entirely on approved private networks.
     return PUBLIC_ONLY_POLICY.allowResolved(addresses)
       || (hasExternalIPv4 && addresses.every(ip => isIPv4(ip) && lan.check(ip)));
   }
   return { allowLiteral: ip => allowResolved([ip]), allowResolved };
+}
+
+// Only suggest changing permissions when every refused address could be approved.
+// Do not repeat a DNS lookup or echo its answers, the URL or any headers.
+export function explainNetworkBlock(addresses: readonly string[], advice: string): string {
+  const { hasExternalIPv4, isHost } = hostAddresses();
+  if (addresses.some(isHost)) return "Request blocked. Use the device's address. Logic cannot call the Aeolus host itself.";
+  if (addresses.length && addresses.every(ip => privateNetwork(ip, 32))) {
+    return hasExternalIPv4 ? advice : "Local HTTP blocked. Check the Aeolus server's IPv4 network connection.";
+  }
+  if (addresses.length > 1) {
+    return "Request blocked. Use a hostname that resolves only to public addresses or only to approved private IPv4 addresses.";
+  }
+  return "Request blocked. Use a public address or a private IPv4 device address. Loopback, link-local and reserved addresses cannot be approved.";
 }

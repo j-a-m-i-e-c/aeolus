@@ -2,8 +2,8 @@
 // switch pauses grants without deleting them. Neither piece travels with source.
 import type { Database as DatabaseType } from "better-sqlite3";
 import { z } from "zod";
-import { automationNetworkPolicy, parseAutomationNetworks, suggestedAutomationNetworks } from "./automation-networks.js";
-import { requestHttpWithPolicy, requestPublicHttp, type PublicHttpRequestOptions } from "./outbound-http.js";
+import { automationNetworkPolicy, explainNetworkBlock, parseAutomationNetworks, suggestedAutomationNetworks } from "./automation-networks.js";
+import { OutboundAddressError, OutboundHttpPolicyError, requestHttpWithPolicy, requestPublicHttp, type PublicHttpRequestOptions } from "./outbound-http.js";
 
 const KEY = "automation.networking";
 const site = z.object({
@@ -18,6 +18,21 @@ function readSettings(row: { value: string } | undefined): Settings {
   if (!row) return { enabled: false, networks: [], revision: 0 };
   const settings = site.parse(JSON.parse(row.value));
   return { ...settings, networks: parseAutomationNetworks(settings.networks) };
+}
+
+function localHttpAdvice(settings: Settings | undefined, selected: boolean, name: string): string {
+  const admin = "Sign in as an admin and open Security → Automation networking.";
+  if (!settings) return "Local HTTP blocked. Aeolus could not read the saved networking settings. Ask an admin to check the server.";
+  if (!settings.enabled) {
+    const choices = selected
+      ? `confirm the device's network and the ${JSON.stringify(name)} project are selected`
+      : `approve the device's network and select the ${JSON.stringify(name)} project`;
+    return `Local HTTP is blocked because it is off for this installation. ${admin} Turn on “Allow local HTTP requests”, ${choices}, then save changes.`;
+  }
+  if (!selected) {
+    return `Local HTTP blocked for this project. ${admin} Check that the device's network is approved, select the ${JSON.stringify(name)} project and save changes.`;
+  }
+  return `Local HTTP blocked. The device is outside the approved networks. ${admin} Add the device's network under “Approved networks” and save changes.`;
 }
 
 export function createAutomationNetworking(db: DatabaseType, publicDemo: boolean) {
@@ -63,27 +78,43 @@ export function createAutomationNetworking(db: DatabaseType, publicDemo: boolean
 
   // Resolve both halves of the permission in one snapshot for each new call,
   // even for an execution which began before the administrator changed access.
-  const permission = db.prepare<[string, string], { value: string }>(`
-    SELECT s.value FROM automation_network_grants g
-    JOIN automation_rules r ON r.id = g.automation_id
-    JOIN system_settings s ON s.key = ?
-    WHERE g.automation_id = ? AND r.rule_type = 'script' AND r.authored_unrestricted = 1
+  const permission = db.prepare<[string, string], { value: string | null; allowed: number; name: string }>(`
+    SELECT s.value, r.name, g.automation_id IS NOT NULL AS allowed FROM automation_rules r
+    LEFT JOIN automation_network_grants g ON g.automation_id = r.id
+    LEFT JOIN system_settings s ON s.key = ?
+    WHERE r.id = ? AND r.rule_type = 'script' AND r.authored_unrestricted = 1
   `);
-  function request(ruleId: string, url: string, options: PublicHttpRequestOptions) {
+  async function request(ruleId: string, url: string, options: PublicHttpRequestOptions) {
     const row = permission.get(KEY, ruleId);
-    if (row) {
-      let current: Settings;
-      try {
-        current = readSettings(row);
-      } catch {
-        // Never extend network reach from malformed settings.
-        return requestPublicHttp(url, options);
-      }
-      if (current.enabled && current.networks.length) {
-        return requestHttpWithPolicy(url, options, automationNetworkPolicy(current.networks));
-      }
+    if (!row) return requestPublicHttp(url, options);
+    let current: Settings | undefined;
+    try {
+      current = readSettings(row.value === null ? undefined : { value: row.value });
+    } catch {
+      // Never extend network reach from malformed settings.
     }
-    return requestPublicHttp(url, options);
+    const approved = current?.enabled && row.allowed === 1 ? current.networks : [];
+    const policy = automationNetworkPolicy(approved);
+    // Capture the actual decision for this call, including DNS refusals. The
+    // message cannot change the decision or trigger another request.
+    let denied: readonly string[] = [];
+    try {
+      return await requestHttpWithPolicy(url, options, {
+        allowLiteral(ip) {
+          const allowed = policy.allowLiteral(ip);
+          if (!allowed) denied = [ip];
+          return allowed;
+        },
+        allowResolved(ips) {
+          const allowed = policy.allowResolved(ips);
+          if (!allowed) denied = ips;
+          return allowed;
+        },
+      });
+    } catch (error) {
+      if (!(error instanceof OutboundAddressError)) throw error;
+      throw new OutboundHttpPolicyError(explainNetworkBlock(denied, localHttpAdvice(current, row.allowed === 1, row.name)));
+    }
   }
   return { get: get.deferred, set: set.immediate, request };
 }
