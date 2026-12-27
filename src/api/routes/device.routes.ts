@@ -10,6 +10,7 @@
 
 import { Router } from "express";
 import type { Request, RequestHandler } from "express";
+import { isReportTimeout, reportingSnapshot } from "../../core/device-reporting.js";
 import type { DeviceRegistry } from "../../core/device-registry.js";
 import type { CommandService } from "../../automations/command-service.js";
 import { restSource } from "../../automations/command-service.js";
@@ -17,7 +18,7 @@ import type { CapabilityDescriptor } from "../../connectors/connector.interface.
 import type { StateHistory } from "../../core/state-history.js";
 import type { ActionResult } from "../../core/types.js";
 import { config } from "../../config.js";
-import { BadRequestError, NotFoundError, ForbiddenError } from "../middleware/error-handler.js";
+import { BadRequestError, ConflictError, NotFoundError, ForbiddenError } from "../middleware/error-handler.js";
 import { asyncHandler } from "../middleware/async-handler.js";
 import { httpStatusForCommandResult } from "./command-status.js";
 import { validateAction } from "../middleware/validators.js";
@@ -86,7 +87,8 @@ export function createDeviceRoutes(
   }
 
   router.get("/", (req, res) => {
-    res.json(visibleDevices(req));
+    const now = Date.now();
+    res.json(visibleDevices(req).map(device => reportingSnapshot(device, now)));
   });
 
   /**
@@ -106,7 +108,27 @@ export function createDeviceRoutes(
     ) {
       return next(new ForbiddenError());
     }
-    return res.json(device);
+    return res.json(reportingSnapshot(device, Date.now()));
+  });
+
+  router.put("/:id/reporting-timeout", requireAdmin, (req, res) => {
+    const id = req.params.id as string;
+    const device = registry.getById(id);
+    if (!device) throw new NotFoundError(`Device not found: ${id}`);
+
+    const { timeoutSeconds, expectedTimeoutSeconds } = req.body ?? {};
+    if (timeoutSeconds !== null && !isReportTimeout(timeoutSeconds)) {
+      throw new BadRequestError("Set timeoutSeconds to a whole number from 1 to 31536000, or null to turn the timeout off.");
+    }
+    if (expectedTimeoutSeconds !== null && !isReportTimeout(expectedTimeoutSeconds)) {
+      throw new BadRequestError("Include the previous timeout as expectedTimeoutSeconds, or null if it was off.");
+    }
+    if ((device.reportTimeoutSeconds ?? null) !== expectedTimeoutSeconds) {
+      throw new ConflictError("The reporting timeout changed. Review the current setting before saving again.");
+    }
+
+    registry.setReportingTimeout(id, timeoutSeconds);
+    res.json({ deviceId: id, reportTimeoutSeconds: timeoutSeconds });
   });
 
   /** GET /api/devices/:id/actions — return the action catalog for a device (requires device read) */

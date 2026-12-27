@@ -4,7 +4,8 @@ import type { Database as DatabaseType } from "better-sqlite3";
 import type { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
 import { OPTIMISTIC_ECHO, type Device, type NormalizedEvent, type MqttCommandProfile } from "./types.js";
-import { WS_STATE_CHANGE } from "./event-bus.js";
+import { isReportTimeout } from "./device-reporting.js";
+import { WS_DEVICE_REPORTING_CHANGED, WS_STATE_CHANGE } from "./event-bus.js";
 import logger from "../logger.js";
 import { isTimestamp, readProvenance, updateProvenance } from "./device-provenance.js";
 
@@ -18,6 +19,7 @@ interface DeviceRow {
   last_seen: number;
   state_provenance?: string | null;
   last_report_at?: number | null;
+  report_timeout_seconds?: number | null;
   topic?: string | null;
   command_topic?: string | null;
   connector_instance_id?: string | null;
@@ -36,6 +38,7 @@ export function serializeDevice(device: Device): Record<string, unknown> {
     last_seen: device.lastSeen,
     state_provenance: device.stateProvenance ? JSON.stringify(device.stateProvenance) : null,
     last_report_at: device.lastReportAt ?? null,
+    report_timeout_seconds: device.reportTimeoutSeconds ?? null,
     topic: device.topic ?? null,
     command_topic: device.commandTopic ?? null,
     connector_instance_id: device.connectorInstanceId ?? null,
@@ -61,6 +64,7 @@ export function deserializeDevice(row: Record<string, unknown>): Device | null {
       state,
       ...(stateProvenance && { stateProvenance }),
       ...(isTimestamp(row.last_report_at) && { lastReportAt: row.last_report_at }),
+      ...(isReportTimeout(row.report_timeout_seconds) && { reportTimeoutSeconds: row.report_timeout_seconds }),
       integration: (row.integration as string) || "mqtt",
       lastSeen: row.last_seen as number,
       ...(typeof row.topic === "string" ? { topic: row.topic } : {}),
@@ -318,6 +322,23 @@ export class DeviceRegistry {
     return updated;
   }
 
+  /** Changing this setting never constitutes a reading or wakes a rule. */
+  setReportingTimeout(id: string, timeoutSeconds: number | null): Device | undefined {
+    const current = this.devices.get(id);
+    if (!current) return undefined;
+    if (timeoutSeconds !== null && !isReportTimeout(timeoutSeconds)) throw new RangeError("Invalid reporting timeout");
+    if ((current.reportTimeoutSeconds ?? null) === timeoutSeconds) return current;
+
+    const updated = { ...current };
+    if (timeoutSeconds === null) delete updated.reportTimeoutSeconds;
+    else updated.reportTimeoutSeconds = timeoutSeconds;
+
+    this.persistNow(updated);
+    this.devices.set(id, updated);
+    this.eventBus.emit(WS_DEVICE_REPORTING_CHANGED, { deviceId: id, reportTimeoutSeconds: timeoutSeconds });
+    return updated;
+  }
+
   private schedulePersist(device: Device): void {
     if (this.disposed) return;
     this.pendingWrites.set(device.id, device);
@@ -348,15 +369,16 @@ export class DeviceRegistry {
 
   private writeSnapshots(devices: Device[]): void {
     const upsert = this.db.prepare(
-      `INSERT INTO devices (id, name, type, capabilities, state, integration, last_seen, topic, command_topic, connector_instance_id, mqtt_command_profile, state_provenance, last_report_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO devices (id, name, type, capabilities, state, integration, last_seen, topic, command_topic, connector_instance_id, mqtt_command_profile, state_provenance, last_report_at, report_timeout_seconds)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          name=excluded.name, type=excluded.type, capabilities=excluded.capabilities,
          state=excluded.state, integration=excluded.integration, last_seen=excluded.last_seen,
          topic=excluded.topic, command_topic=excluded.command_topic,
          connector_instance_id=excluded.connector_instance_id,
          mqtt_command_profile=excluded.mqtt_command_profile,
-         state_provenance=excluded.state_provenance, last_report_at=excluded.last_report_at`,
+         state_provenance=excluded.state_provenance, last_report_at=excluded.last_report_at,
+         report_timeout_seconds=excluded.report_timeout_seconds`,
     );
 
     this.db.transaction(() => {
@@ -365,7 +387,7 @@ export class DeviceRegistry {
         const result = upsert.run(
           s.id, s.name, s.type, s.capabilities, s.state, s.integration, s.last_seen,
           s.topic, s.command_topic, s.connector_instance_id, s.mqtt_command_profile,
-          s.state_provenance, s.last_report_at,
+          s.state_provenance, s.last_report_at, s.report_timeout_seconds,
         );
         if (result.changes !== 1) throw new Error("Device write did not take effect");
       }

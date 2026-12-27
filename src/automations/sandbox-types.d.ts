@@ -62,6 +62,10 @@ interface Device {
   lastSeen: number;
   /** Time of the last live report received by Aeolus, in Unix ms. Absent until known. */
   lastReportAt?: number;
+  /** Allowed silence in whole seconds. Absent when the admin has left the timeout off. */
+  reportTimeoutSeconds?: number;
+  /** Snapshot at the start of this run. Absent when the timeout is off. */
+  reportingStatus?: "no-report" | "reporting" | "overdue";
   /** One entry per known top-level state field. A missing entry means unknown origin. */
   stateProvenance?: Record<string, {
     origin: "mqtt" | "connector" | "retained" | "optimistic" | "derived";

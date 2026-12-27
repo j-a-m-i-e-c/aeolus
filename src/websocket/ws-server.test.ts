@@ -19,8 +19,10 @@ vi.mock("../db/database.js", async (importOriginal) => {
 const { WsServer } = await import("./ws-server.js");
 const { generateAccessToken, _resetSecretCache } = await import("../auth/token-service.js");
 const { createDeviceExposureResolver } = await import("../auth/device-exposure-resolver.js");
-const { USER_AUTHORITY_REDUCED, COMMAND_LIFECYCLE_TRANSITION, CONFIGURATION_INVALIDATED, SHARED_STATE_CHANGE } =
-  await import("../core/event-bus.js");
+const {
+  USER_AUTHORITY_REDUCED, COMMAND_LIFECYCLE_TRANSITION, CONFIGURATION_INVALIDATED,
+  SHARED_STATE_CHANGE, WS_DEVICE_REPORTING_CHANGED,
+} = await import("../core/event-bus.js");
 const { createDashboardMappings } = await import("./dashboard-mappings.js");
 
 // Minimal DeviceRegistry mock
@@ -468,7 +470,7 @@ describe("WsServer Authentication", () => {
 
 // ─── Initial snapshot is scoped to the client's observable devices ────────────
 
-describe("WsServer initial snapshot scoping", () => {
+describe("WsServer device scoping", () => {
   let httpServer: Server;
   let wsServer: InstanceType<typeof WsServer>;
   let eventBus: EventEmitter;
@@ -512,7 +514,13 @@ describe("WsServer initial snapshot scoping", () => {
     httpServer = createServer();
     await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", () => resolve()));
     port = (httpServer.address() as any).port;
-    wsServer = new WsServer(httpServer, registry, eventBus, [], exposureResolver);
+    const mappings = createDashboardMappings({
+      deviceExposureResolver: exposureResolver,
+      ownershipStore: { getExposingTabs: () => [] },
+      collectionOwnershipStore: { getExposingTabs: () => [] },
+      privateTopicStore: { isPrivate: () => false },
+    });
+    wsServer = new WsServer(httpServer, registry, eventBus, mappings, exposureResolver);
   });
 
   afterEach(async () => {
@@ -534,6 +542,32 @@ describe("WsServer initial snapshot scoping", () => {
     expect(snapshot.type).toBe("snapshot");
     expect(Object.keys(snapshot.data)).toEqual(["dev-hue"]);
     ws.close();
+  });
+
+  it("stops sending reporting settings as soon as the device's exposing pane is removed", async () => {
+    const token = generateAccessToken({ userId: "user-1", username: "user1", role: "user", groupId: "group-1" });
+    const ws = authenticatedWebSocket(port, token);
+    const reader = collectMessages(ws);
+    try {
+      await reader.waitForCount(1);
+      const enabled = { deviceId: "dev-hue", reportTimeoutSeconds: 120 };
+      const disabled = { deviceId: "dev-hue", reportTimeoutSeconds: null };
+      eventBus.emit(WS_DEVICE_REPORTING_CHANGED, { deviceId: "dev-kasa", reportTimeoutSeconds: 60 });
+      eventBus.emit(WS_DEVICE_REPORTING_CHANGED, enabled);
+      eventBus.emit(WS_DEVICE_REPORTING_CHANGED, disabled);
+      testDb.prepare("DELETE FROM panes WHERE id = 'pane-1'").run();
+      eventBus.emit(WS_DEVICE_REPORTING_CHANGED, enabled);
+      // The layout frame marks the end of the ordered stream under test.
+      eventBus.emit(CONFIGURATION_INVALIDATED, { resource: "layout", revision: 2 });
+      const frames = await reader.waitForCount(4);
+      expect(frames.slice(1)).toEqual([
+        { type: "device-reporting-changed", data: enabled },
+        { type: "device-reporting-changed", data: disabled },
+        { type: "configuration-invalidated", data: { resource: "layout", revision: 2 } },
+      ]);
+    } finally {
+      ws.close();
+    }
   });
 
   it("sends every device to an admin", async () => {

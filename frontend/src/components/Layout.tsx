@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { fetchHealth } from "../lib/api-client";
-import { Menu, TriangleAlert, X } from "lucide-react";
+import { Menu, Search, TriangleAlert, X } from "lucide-react";
 import { Sidebar } from "./Sidebar";
 import { DemoBanner } from "./DemoBanner";
 import { MachineAccessBanner } from "./MachineAccessBanner";
@@ -11,7 +11,13 @@ import { AeolusWordmark } from "./AeolusWordmark";
 import { useDeviceStore } from "../store/device-store";
 import { useDashboardStore } from "../store/dashboard-store";
 
-export function Layout({ children }: { children: React.ReactNode }) {
+export function Layout({ children, onSearchDevices }: { children: React.ReactNode; onSearchDevices?: () => void }) {
+  const deviceSearch = onSearchDevices && (
+    <button type="button" aria-label="Search devices" title="Search devices (Ctrl+K or ⌘K)" onClick={onSearchDevices}
+      className="ml-auto shrink-0 inline-flex items-center justify-center w-10 h-10 rounded-lg text-secondary hover:text-primary hover:bg-elevated">
+      <Search size={19} aria-hidden="true" />
+    </button>
+  );
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const setHealth = useDeviceStore((s) => s.setHealth);
 
@@ -84,10 +90,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
         </button>
         <AeolusLogo size={30} />
         <AeolusWordmark compact />
+        {deviceSearch}
       </div>
 
       <div className="flex flex-1 min-h-0">
-        <Sidebar mobileOpen={mobileNavOpen} onClose={() => setMobileNavOpen(false)} />
+        <Sidebar deviceSearch={deviceSearch} mobileOpen={mobileNavOpen} onClose={() => setMobileNavOpen(false)} />
         {mobileNavOpen && <button type="button" className="md:hidden fixed inset-0 z-40 bg-black/60" onClick={() => setMobileNavOpen(false)} aria-label="Close navigation" />}
         <main className="flex-1 min-w-0 p-2.5 sm:p-4 md:p-6 overflow-auto">{children}</main>
       </div>

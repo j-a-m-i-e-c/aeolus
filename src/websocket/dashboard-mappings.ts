@@ -5,7 +5,7 @@ import type { PrivateTopicStore } from "../mqtt/private-topic-store.js";
 import {
   AUTOMATION_COMPLETED, AUTOMATION_EVENT, AUTOMATION_FIRED, AUTOMATION_STATE_CHANGE,
   COMMAND_LIFECYCLE_TRANSITION, CONFIGURATION_INVALIDATED, DATA_STORE_COLLECTION_DELETED,
-  DATA_STORE_WRITE, MQTT_RAW_MESSAGE, SHARED_STATE_CHANGE, WS_STATE_CHANGE,
+  DATA_STORE_WRITE, MQTT_RAW_MESSAGE, SHARED_STATE_CHANGE, WS_DEVICE_REPORTING_CHANGED, WS_STATE_CHANGE,
 } from "../core/event-bus.js";
 import { createDataStoreVisibility } from "./data-store-visibility.js";
 import type { BroadcastEnvelope, WsEventMapping } from "./ws-server.js";
@@ -90,6 +90,7 @@ export function createDashboardMappings({
   return [
     { eventName: CONFIGURATION_INVALIDATED, messageType: "configuration-invalidated", visibility: configurationVisibility, payload: configurationPayload },
     { eventName: WS_STATE_CHANGE, messageType: "state-change", visibility: deviceVisibility },
+    { eventName: WS_DEVICE_REPORTING_CHANGED, messageType: "device-reporting-changed", visibility: deviceVisibility },
     // The raw MQTT feed is a discovery firehose — visible to all authenticated
     // clients so it stays useful for building automations and onboarding.
     { eventName: MQTT_RAW_MESSAGE, messageType: "mqtt-message", visibility: mqttVisibility },

@@ -87,7 +87,7 @@ describe("real isolated-vm automation boundary", () => {
 
   realIt("exposes field origins only for devices visible to Logic", async () => {
     const deviceRegistry = { getAll: () => devices.map(device => ({
-      ...device, lastReportAt: 101,
+      ...device, lastReportAt: 101, reportTimeoutSeconds: 30,
       stateProvenance: { value: { origin: "connector", receivedAt: 101, sourceAt: 99 } },
     })) };
     const sandbox = new Sandbox({
@@ -99,6 +99,8 @@ describe("real isolated-vm automation boundary", () => {
     const result = await sandbox.execute(`
       const sample = devices.get("sensor-1");
       const field = sample.stateProvenance.value;
+      if (sample.reportTimeoutSeconds !== 30 || sample.reportingStatus !== "overdue" ||
+          devices.filter(d => d.reportingStatus === "overdue").length !== 1) throw new Error("lost reporting status");
       if (devices.list().length !== 1 || devices.get("light-1")) throw new Error("wrong scope");
       if (field.origin !== "connector" || field.sourceAt !== 99 ||
           field.receivedAt !== 101 || sample.lastReportAt !== 101) throw new Error("lost origin");

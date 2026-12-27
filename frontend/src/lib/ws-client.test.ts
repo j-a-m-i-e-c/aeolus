@@ -83,6 +83,40 @@ describe("ws-client", () => {
     vi.useRealTimers();
   });
 
+  it("updates only the report timeout and reconciles it with the next socket snapshot", () => {
+    connectWebSocket();
+    const first = latest();
+    first.open();
+    const tank = { ...device("tank"), state: { value: 21 }, lastSeen: 130, lastReportAt: 110,
+      stateProvenance: { value: { origin: "mqtt", receivedAt: 110 } } };
+    first.message({ type: "snapshot", data: { tank } });
+    const read = () => useDeviceStore.getState().devices.tank;
+    const reading = read().state;
+    const change = (reportTimeoutSeconds: unknown, deviceId = "tank") => ({
+      type: "device-reporting-changed", data: { deviceId, reportTimeoutSeconds },
+    });
+    first.message(change(30));
+    expect(read()).toEqual({ ...tank, reportTimeoutSeconds: 30 });
+    expect(read().state).toBe(reading);
+    first.message(change(90, "unknown"));
+    for (const invalid of [undefined, false, 0, "20", 1.5, 31_536_001]) first.message(change(invalid));
+    expect(Object.keys(useDeviceStore.getState().devices)).toEqual(["tank"]);
+    expect(read().reportTimeoutSeconds).toBe(30);
+    first.message({ type: "state-change", data: { deviceId: "tank", state: { value: 23 }, lastReportAt: 170 } });
+    expect(read().reportTimeoutSeconds).toBe(30);
+    first.message(change(null));
+    expect(read()).not.toHaveProperty("reportTimeoutSeconds");
+    expect(read().lastReportAt).toBe(170);
+    expect(useDeviceStore.getState().deviceHistory.tank).toEqual([23]);
+
+    first.fireClose();
+    vi.advanceTimersByTime(3000);
+    latest().open();
+    latest().message({ type: "snapshot", data: { tank: { ...tank, reportTimeoutSeconds: 60 } } });
+    first.message(change(90));
+    expect(read()).toEqual({ ...tank, reportTimeoutSeconds: 60 });
+  });
+
   it("does not connect when no token is present", () => {
     authMock.token = null;
     connectWebSocket();

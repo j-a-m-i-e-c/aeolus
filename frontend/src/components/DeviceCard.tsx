@@ -1,6 +1,7 @@
 // frontend/src/components/DeviceCard.tsx — Individual device card
 
 import { RemoteReading } from "./RemoteReading";
+import { ReportAge } from "./ReportAge";
 import { m as motion } from "framer-motion";
 import { Lightbulb, Thermometer, ToggleLeft, Wind } from "lucide-react";
 import { useDeviceActions } from "../hooks/useDeviceActions";
@@ -59,6 +60,8 @@ export function DeviceCard({ device, onClick }: DeviceCardProps) {
           {primaryLabel === "brightness" && <span className="text-xs text-[#6B7785] ml-1">bri</span>}
         </div>
       )}
+
+      <ReportAge device={device} />
 
       {/* Toggle control */}
       {showToggle && (

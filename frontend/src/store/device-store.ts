@@ -16,6 +16,7 @@ export interface Device {
   state: Record<string, unknown>;
   stateProvenance?: Record<string, FieldProvenance>;
   lastReportAt?: number;
+  reportTimeoutSeconds?: number;
   integration: string;
   /** Owning connector for bridge-scoped device IDs, when reported. */
   connectorInstanceId?: string;
@@ -63,6 +64,7 @@ interface DeviceState {
   setDevices: (devices: Record<string, Device>, source?: { initialVersion: number } | "snapshot") => void;
   updateDevice: (deviceId: string, state: Record<string, unknown>,
     reading?: Pick<Device, "stateProvenance" | "lastReportAt"> & { timestamp?: number; name?: string }) => void;
+  setReportTimeout: (deviceId: string, seconds: number | null, expected?: number | null) => void;
   removeDevice: (deviceId: string) => void;
   setHealth: (health: HealthStatus) => void;
   setWsConnected: (connected: boolean) => void;
@@ -110,6 +112,18 @@ export const useDeviceStore = create<DeviceState>((set) => ({
           },
         },
       };
+    }),
+  setReportTimeout: (deviceId, seconds, expected) =>
+    set(prev => {
+      if (!Object.hasOwn(prev.devices, deviceId)) return prev;
+      const device = prev.devices[deviceId];
+      const current = device.reportTimeoutSeconds ?? null;
+      // A later socket update may already have arrived before the HTTP reply.
+      if (current === seconds || (expected !== undefined && current !== expected)) return prev;
+      const updated = { ...device };
+      if (seconds === null) delete updated.reportTimeoutSeconds;
+      else updated.reportTimeoutSeconds = seconds;
+      return { devices: { ...prev.devices, [deviceId]: updated } };
     }),
   removeDevice: (deviceId) =>
     set((prev) => {

@@ -28,6 +28,7 @@ Exact request schemas are defined under `src/api/schemas/` and tested with the r
 |---|---|---|
 | `GET` | `/api/devices` | List devices |
 | `GET` | `/api/devices/:id` | Read one device |
+| `PUT` | `/api/devices/:id/reporting-timeout` | Set or disable the reporting timeout (admin only) |
 | `GET` | `/api/devices/:id/actions` | Read its action catalog |
 | `GET` | `/api/devices/:id/completion-tiers` | Read the dispatch/acknowledgement/observation tiers this device can prove |
 | `POST` | `/api/devices/:id/action` | Execute a device action |
@@ -45,6 +46,18 @@ optional QoS (see [Microcontrollers](../MICROCONTROLLERS.md)). The body is
 validated and sanitized: QoS must be `0`/`1`/`2`, the acknowledgement response
 topic must be a concrete topic (no `+`/`#`), and unknown fields are dropped. A
 non-MQTT device returns `400`.
+
+### Device reporting timeout
+
+`GET /api/devices`, `GET /api/devices/:id` and `GET /api/state` include `lastReportAt` in Unix milliseconds once Aeolus receives a [live report](data-and-storage.md#device-state-provenance). When a timeout is enabled, the snapshot also includes `reportTimeoutSeconds` and `reportingStatus`. The status is `no-report` until the first live report, `reporting` while the latest report is within the timeout, and `overdue` once its age reaches the timeout. With the timeout off, both fields are absent.
+
+An admin can send the following body to `PUT /api/devices/:id/reporting-timeout` to turn on a five-minute timeout for a device that has it off.
+
+```json
+{ "timeoutSeconds": 300, "expectedTimeoutSeconds": null }
+```
+
+Use 1 to 31,536,000 whole seconds, or `null` to turn it off. Always include the previous setting in `expectedTimeoutSeconds`. A `409` means the setting changed. Read the device again and review that change before saving. Success returns `deviceId` and `reportTimeoutSeconds` (nullable), leaving the last report and device state untouched.
 
 ### Device history reads
 
@@ -440,6 +453,7 @@ The WebSocket server shares the HTTP server and authenticates the connection wit
 
 On connection, the server sends an initial device snapshot. Live message types include:
 
+- `device-reporting-changed` carries `deviceId` and `reportTimeoutSeconds` (or `null` when disabled) to readers of that device. Calculate elapsed time from `lastReportAt`. Crossing a timeout causes no WebSocket event.
 - `state-change` carries the device ID, state and registry timestamp. As with the REST device snapshot, `stateProvenance` and `lastReportAt` describe [where the values came from](data-and-storage.md#device-state-provenance). Replace the entire metadata map on each update. The first update for a new device includes `device`. A connector rename includes `name` on the update that changes it.
 - `mqtt-message`
 - `automation-fired`

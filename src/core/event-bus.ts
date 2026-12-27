@@ -5,6 +5,8 @@ import { EventEmitter } from "node:events";
 /** Event type constants */
 export const DEVICE_STATE_CHANGE = "device:state-change" as const;
 export const WS_STATE_CHANGE = "ws:state-change" as const;
+/** Dashboard-only timeout change. No new device observation or automation trigger. */
+export const WS_DEVICE_REPORTING_CHANGED = "ws:device-reporting-changed" as const;
 export const MQTT_RAW_MESSAGE = "mqtt:raw-message" as const;
 export const AUTOMATION_FIRED = "automation:fired" as const;
 /** Emitted when an Automation_Execution reaches an outcome, carrying its result (Req 6.2). */

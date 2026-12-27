@@ -14,6 +14,7 @@ import {
   type ActiveExecutionContext,
 } from "./execution-context.js";
 import type { AutomationStateStore } from "./automation-state-store.js";
+import { reportingSnapshot } from "../core/device-reporting.js";
 import type { DeviceRegistry } from "../core/device-registry.js";
 import type { DataStore } from "../data-store/data-store.js";
 import type {
@@ -1078,7 +1079,8 @@ export class Sandbox {
       scope.kind === "scoped"
         ? this.deviceRegistry.getAll().filter((d) => scope.deviceIds.has(d.id))
         : this.deviceRegistry.getAll();
-    const serialized = JSON.parse(JSON.stringify(allDevices)) as Device[];
+    const now = Date.now();
+    const serialized = JSON.parse(JSON.stringify(allDevices.map(d => reportingSnapshot(d, now)))) as Device[];
 
     // Copy device list into isolate
     await jail.set("__devicesData", new ivm.ExternalCopy(serialized).copyInto());

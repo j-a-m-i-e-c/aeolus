@@ -1,6 +1,6 @@
 // frontend/src/App.tsx — Main application component with client-side routing and auth guard
 
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Routes, Route, Navigate, useParams } from "react-router-dom";
 import { Layout } from "./components/Layout";
 import { DeviceDetail } from "./components/DeviceDetail";
@@ -92,6 +92,7 @@ function AuthenticatedApp() {
   const authUser = useAuthStore((s) => s.user);
   const accountChanged = useAuthStore((s) => s.accountChanged);
   const connectionInterrupted = useAuthStore((s) => s.connectionInterrupted);
+  const openDeviceSearch = useRef<() => void>(null);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
 
   useEffect(() => { void initialize(); }, [initialize]);
@@ -128,7 +129,7 @@ function AuthenticatedApp() {
   }
 
   return (
-    <Layout>
+    <Layout onSearchDevices={() => openDeviceSearch.current?.()}>
       {accountChanged && <div role="alert" className="mx-4 mt-2 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
         The account in this browser has changed. Save a local copy of your work before reloading to use the new account.
         Signing out here also signs out the current browser session.
@@ -160,7 +161,7 @@ function AuthenticatedApp() {
       </AnimatePresence>
 
       <ToastContainer />
-      <CommandPalette onSelectDevice={setSelectedDeviceId} />
+      <CommandPalette ref={openDeviceSearch} onSelectDevice={setSelectedDeviceId} />
     </Layout>
   );
 }

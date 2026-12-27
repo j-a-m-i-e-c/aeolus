@@ -1,6 +1,7 @@
 // frontend/src/components/SensorPanel.tsx — Live sensor data display
 
 import { RemoteReading } from "./RemoteReading";
+import { ReportAge } from "./ReportAge";
 import { useDeviceStore } from "../store/device-store";
 import { Sparkline } from "./Sparkline";
 
@@ -20,11 +21,15 @@ export function SensorPanel() {
         {sensors.map((sensor) => sensor.integration === "aeolus-remote" ? (
           <div key={sensor.id} className="space-y-1.5 border-b border-[#2A3441] py-2 last:border-0">
             <h3 className="truncate text-sm font-medium text-[#E6EDF3]">{sensor.name}</h3>
+            <ReportAge device={sensor} />
             <RemoteReading device={sensor} />
           </div>
         ) : (
           <div key={sensor.id} className="flex items-center justify-between py-1.5 border-b border-[#2A3441] last:border-0">
-            <span className="text-sm text-[#E6EDF3]">{sensor.name}</span>
+            <div className="min-w-0">
+              <span className="text-sm text-[#E6EDF3]">{sensor.name}</span>
+              <ReportAge device={sensor} />
+            </div>
             <div className="flex items-center gap-3">
               <Sparkline values={deviceHistory[sensor.id] || []} />
               {Object.entries(sensor.state).map(([key, value]) => (
@@ -32,9 +37,6 @@ export function SensorPanel() {
                   {String(value)}
                 </span>
               ))}
-              <span className="text-[10px] text-[#6B7785]">
-                {new Date(sensor.lastSeen).toLocaleTimeString()}
-              </span>
             </div>
           </div>
         ))}

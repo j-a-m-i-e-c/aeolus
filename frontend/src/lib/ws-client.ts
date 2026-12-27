@@ -8,6 +8,7 @@ import { useAuthStore } from "../store/auth-store";
 import { useDashboardStore } from "../store/dashboard-store";
 import { useConfigurationInvalidationStore } from "../store/configuration-invalidation-store";
 import { consumeLocalMutation } from "./mutation-id";
+import { isReportTimeout } from "./device-reporting";
 import { WS_URL } from "./env";
 
 const RECONNECT_DELAY = 3000;
@@ -53,6 +54,11 @@ export function connectWebSocket(): void {
         const val = msg.data.state?.value;
         if (typeof val === "number") {
           store.addDeviceValue(msg.data.deviceId, val);
+        }
+      } else if (msg.type === "device-reporting-changed") {
+        const { deviceId, reportTimeoutSeconds } = msg.data ?? {};
+        if (typeof deviceId === "string" && (reportTimeoutSeconds === null || isReportTimeout(reportTimeoutSeconds))) {
+          useDeviceStore.getState().setReportTimeout(deviceId, reportTimeoutSeconds);
         }
       } else if (msg.type === "mqtt-message") {
         useDeviceStore.getState().addMqttMessage(msg.data);

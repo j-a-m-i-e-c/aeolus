@@ -105,12 +105,15 @@ describe("state.routes", () => {
         timestamp: Date.now(),
         name: "Kitchen Light",
       });
+      registry.setReportingTimeout("sensor-1", 60);
 
       const res = await request(app, "GET", "/api/state");
       expect(res.status).toBe(200);
       expect(res.body["sensor-1"]).toBeDefined();
       expect(res.body["sensor-1"].name).toBe("Living Room Sensor");
       expect(res.body["sensor-1"].state.temperature).toBe(22);
+      expect(res.body["sensor-1"].reportingStatus).toBe("reporting");
+      expect(res.body["light-1"]).not.toHaveProperty("reportingStatus");
       expect(res.body["light-1"]).toBeDefined();
       expect(res.body["light-1"].state.on).toBe(true);
     });

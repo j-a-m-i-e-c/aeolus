@@ -89,6 +89,8 @@ The device snapshot includes `stateProvenance`, keyed by the same top-level fiel
 | `optimistic` | A local action updated the displayed value before observation. |
 | `derived` | The connector calculated the value or supplied a default, such as brightness converted to a percentage. |
 
+The optional `reportTimeoutSeconds` setting survives a restart with the device. Aeolus calculates the [reporting status](dashboard.md#device-reporting-timeouts) from the current time whenever a client requests a snapshot or Logic starts. It stores no status transitions.
+
 `lastReportAt` records the latest live report for the device as a whole. An optimistic update, retained replay or failed Remote poll cannot advance it. A successful Remote fetch can still contain an old measurement. Check the [Remote freshness fields](connectors.md#aeolus-remote) as well. A live report describes the information Aeolus received. For example, a Hue bridge can report that a lamp is unreachable. For the outcome of a specific action, inspect [command evidence](automations.md#command-evidence).
 
 The registry saves the current metadata and state together in its normal telemetry batch. There is no backfill for existing readings and no change to historical snapshots. Later reports replace metadata only for the fields they include.
