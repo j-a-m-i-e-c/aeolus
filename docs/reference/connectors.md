@@ -8,7 +8,7 @@ Use the [connector developer guide](../../src/connectors/README.md) for bundled 
 
 A native module exports `metadata`, `configSchema` and `createConnector(config, context)`. The manager supplies `context.instanceId` on enable and restore. A module can add `validateConfig`, editor snippets, action handlers, legacy condition factories and an action catalogue. The [private polling SDK](../../examples/polling-connector/README.md) uses its own definition and a host adapter.
 
-Bundled production connectors are listed in `src/connectors/bundled.ts`, which `src/index.ts` registers and the offline `aeolus-secrets` CLI reads to know which fields are secrets. `ConnectorRegistry.discoverFromDirectory()` is available for development and testing, but adding a folder alone does not place a connector in the production bundle.
+Bundled production connectors are listed in `src/connectors/bundled.ts`, which [the command pipeline](../../src/bootstrap/commands.ts) registers and the offline `aeolus-secrets` CLI reads to know which fields are secrets. `ConnectorRegistry.discoverFromDirectory()` is available for development and testing, but adding a folder alone does not place a connector in the production bundle.
 
 ## Runtime lifecycle
 
