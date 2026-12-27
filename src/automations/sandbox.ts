@@ -590,8 +590,11 @@ const BOOTSTRAP_SCRIPT = `
       } catch (err) {
         var preflightError;
         try {
-          var message = err == null ? "" : err.message;
-          preflightError = String(message === undefined ? err : message);
+          // Preserve the original conversion, even for an empty message.
+          // A custom conversion can throw and stop the caller's next statement.
+          var message = err && err.message;
+          preflightError = String(message ? err.message : err);
+          if (message === "" || err == null) preflightError = "";
         } catch (diagnosticError) {
           // Keep the synchronous throw. If Logic catches it, the failure still
           // counts in history without changing which subsequent actions run.

@@ -425,7 +425,11 @@ describe("ActionRouter", () => {
       expect(result.failureKind).toBe("transport");
     });
 
-    it("catches publish error and returns failure", async () => {
+    it.each([
+      [new Error("publish failed"), "publish failed"],
+      [{ message: 42n }, "Command execution failed"],
+      [{ get message() { throw new Error("private diagnostic"); } }, "Command execution failed"],
+    ] as const)("returns a failed publish with a readable message (case %#)", async (reason, expected) => {
       const device = createMockDevice({
         integration: "mqtt",
         state: { on: false, topic: "home/light/status" },
@@ -434,7 +438,7 @@ describe("ActionRouter", () => {
 
       const mqttService = {
         isConnected: vi.fn().mockReturnValue(true),
-        publish: vi.fn().mockImplementation(() => { throw new Error("publish failed"); }),
+        publish: vi.fn().mockImplementation(() => { throw reason; }),
       } as unknown as MqttService;
       router.setMqttService(mqttService);
 
@@ -442,7 +446,8 @@ describe("ActionRouter", () => {
         type: "on", deviceId: "test-device-1", params: { payload: "ON" },
       });
       expect(result.success).toBe(false);
-      expect(result.error).toBe("publish failed");
+      expect(result.error).toBe(expected);
+      expect(result.failureKind).toBe("execution");
     });
   });
 

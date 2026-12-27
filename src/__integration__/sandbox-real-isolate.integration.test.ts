@@ -5,7 +5,8 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { AutomationEngine } from "../automations/automation-engine.js";
-import type { CommandService } from "../automations/command-service.js";
+import { CommandService, handleDeviceAction } from "../automations/command-service.js";
+import { ActionRouter } from "../connectors/action-router.js";
 import { ExecutionLog } from "../automations/execution-log.js";
 import { Sandbox } from "../automations/sandbox.js";
 import type { ActionResult, Device } from "../core/types.js";
@@ -165,6 +166,40 @@ describe("real isolated-vm automation boundary", () => {
     expect(receipts).toHaveLength(execute.mock.calls.length);
   });
 
+  realIt.each(["BigInt", "cycle"])("stops the next action when a connector throws a %s message", async (kind) => {
+    const cycle: Record<string, unknown> = {};
+    cycle.self = cycle;
+    const execute = vi.fn().mockRejectedValue({ message: kind === "cycle" ? cycle : 42n });
+    const registry = {
+      getAll: () => devices,
+      getById: (id: string) => devices.find(device => device.id === id),
+      getRegistration: () => 1,
+    };
+    const owner = { record: { connectorType: "test" }, connector: { execute } };
+    const router = new ActionRouter(
+      new Map([["test", owner as never]]), registry as never, { getModule: () => undefined } as never, () => {},
+    );
+    const commandService = new CommandService({
+      connectorManager: router as never, mqttService: {} as never, logger: { error: vi.fn() } as never,
+    });
+    commandService.registerHandler("device_action", handleDeviceAction);
+    const collector = new CommandResultCollector();
+    const sandbox = new Sandbox({ commandService, deviceRegistry: registry as never, collector });
+    collector.open("connector");
+    const result = await collector.context.run("connector", () => sandbox.execute(`
+      automation({ actions: [
+        () => devices.action("light-1", "on"),
+        () => devices.action("light-1", "off")
+      ] });
+    `, { topic: "manual", deviceId: "", state: {}, timestamp: 1 }, "rule"));
+    expect(result).toEqual({ success: true });
+    expect(execute.mock.calls.map(([action]) => action.type)).toEqual(["on"]);
+    expect(collector.close("connector")).toEqual([{
+      success: false, commandId: expect.any(String), error: "Command execution failed",
+      lifecycleState: "FAILED", failureKind: "execution",
+    }]);
+  });
+
   realIt("preserves successful bulk receipts and serializes each connector payload once", async () => {
     const valid = vi.fn(() => null);
     const unreadable = vi.fn(() => { throw new Error("private connector data"); });
@@ -270,6 +305,7 @@ describe("real isolated-vm automation boundary", () => {
   realIt.each([
     ["empty diagnostic", 'throw ""', false],
     ["empty Error message", 'throw new Error("")', false],
+    ["empty message and throwing conversion", 'throw { message: "", toString() { throw new Error("unreadable"); } }', true],
     ["unreadable string conversion", 'throw { toString() { throw new Error("unreadable"); } }', true],
     ["unreadable diagnostic", 'throw { get message() { throw new Error("unreadable"); } }', true],
   ] as const)("records one failure and preserves caller control flow for a predicate with an %s", async (_, source, throws) => {
