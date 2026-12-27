@@ -1,8 +1,10 @@
 # Portable Automation Projects (F1)
 
-Status: **accepted at `458406e` (10 December 2026).** Checkpoints 1 and 2 delivered the codec, export, metadata, inspect and the inert Library. Checkpoint 3 added migration 025, `src/project-package/role-bindings.ts`, the install and bindings routes, the `roles` sandbox global and the guard on enabling. Checkpoint 4 added the reviewed revision on enable, the activation review route, the dashboard (Export, the Library, the install form and the activation screen), the two-installation Playwright walkthrough and a package compile measurement: see "Checkpoint 4 as built". Package compilation has since been measured natively on a Raspberry Pi 5 at `458406e` (see "Raspberry Pi validation"). F2 is designed in [Project deployment history](project-deployments.md).
+To export a project and install it elsewhere, follow [Move a project](../how-to/manage-projects.md#move-a-project). The conflicts below describe the starting point before F1. The checkpoints record what shipped.
 
-Roadmap: "Reusable Aeolus applications" ([ROADMAP](../ROADMAP.md)), issue #141, and the backlog item "Export and import individual automations".
+Status: **accepted at `458406e` (10 December 2026).** Checkpoints 1 and 2 delivered the codec, export, metadata, inspect and the inert Library. Checkpoint 3 added migration 025, `src/project-package/role-bindings.ts`, the install and bindings routes, the `roles` sandbox global and the guard on enabling. Checkpoint 4 added the reviewed revision on enable, the activation review route, the dashboard (Export, the Library, the install form and the activation screen), the two-installation Playwright walkthrough and a package compile measurement: see "Checkpoint 4 as built". Package compilation has since been measured natively on a Raspberry Pi 5 at `458406e` (see "Raspberry Pi validation"). [Project deployment history](project-deployments.md) shipped in F2.
+
+The original brief drew on [issue #141](https://github.com/j-a-m-i-e-c/aeolus/issues/141), the former roadmap entry "Reusable Aeolus applications" and the former backlog item "Export and import individual automations".
 
 ## Goal
 
@@ -15,9 +17,9 @@ Importing never enables an automation, starts a trigger, runs user code, sends a
 - **The blueprint.** The November blueprint was not available when checkpoint 1 was written. Its successor, the v3 programme of 7 December 2026, was reconciled at checkpoint 2; see "Reconciliation with the v3 programme". The design below follows the brief's nine boundaries, #141, the roadmap and backlog items, and the Feature 05 spec. That spec says a package may name `aeolus-remote` as a dependency but never copies remote keys, grants, endpoints or peer links. Where the blueprint differs, the merged code wins, as agreed.
 - **The merged code.** Automation Projects (`src/automations/automation-project.ts`, migrations 015 and 016), automation routes (`src/api/routes/automation.routes.ts`), Project APIs (`src/project-api/`, migrations 021 and 022), the access journal (023) and the sandbox globals (`src/automations/sandbox-types.d.ts`).
 
-## Conflicts with the current implementation
+## Conflicts at the F1 design baseline
 
-These are real, found in the code; each shapes the design.
+These constraints shaped the original design. The checkpoints below explain how the implementation addressed them.
 
 1. **Creating an automation enables it and starts its trigger at once.**
    - `POST /api/automations` inserts `enabled = 1` and calls `registerUiRule` straight away; the schema's `enabled` field is accepted and ignored. A cron rule starts its timer; an MQTT or shared-state rule starts matching events.
@@ -260,7 +262,7 @@ The response carries the trust notice, which checkpoint 4 shows before the opera
 - **Create** (`POST /api/automations`, which always enables) is unchanged for ordinary automations. Install does not use it.
 - **`PUT /:id` and `PUT /:id/project`** re-register only an already-enabled automation. A test shows a disabled installation stays unregistered after both.
 - **Toggle** is the only path that sets `enabled = 1`. Enabling an installed package needs the reviewed revision as `If-Match` (`428` without it, `409 revision-changed` if the source, metadata or bindings changed since review); ordinary automations may send it and the dashboard list toggle sends none. Enabling does not advance the revision, and disabling takes none. The revision check and then the guard run before the update in one synchronous transaction: the revision, bindings and requirements are read inside it, and the in-memory registry cannot change between the check and the update. That is atomic within the process, not a transaction over the registry.
-- **Startup** (`loadUiRules`) loads `enabled = 1` rows only, so a disabled installation is not loaded. A restart test shows this.
+- **Startup** ([`loadUiRules`](../../src/automations/stored-rule-registration.ts)) registers only enabled automations, so a disabled installation stays stopped. A restart test shows this.
 
 Other paths, each tested or checked in code:
 
@@ -305,7 +307,7 @@ Startup does not disable automations whose required device is missing, because c
 
 ## Checkpoint 4 as built
 
-**Enabling takes the reviewed revision.** `PATCH /api/automations/:id/toggle` reads `If-Match` when enabling. It is required (`428` without it) for an automation installed from a package, and optional but checked for every other automation, because the dashboard's list toggle sends none. The revision is compared inside the existing enable transaction, before the binding guard, and a stale one is `409` with `details: { reason: "revision-changed", revision }`. Enabling does not advance the revision. Disabling takes none and is never refused.
+**Enabling takes the reviewed revision.** The [`PATCH /api/automations/:id/toggle` route](../../src/api/routes/automation.routes.ts) reads `If-Match` when enabling. It is required (`428` without it) for an automation installed from a package, and optional but checked for every other automation, because the dashboard's list toggle sends none. The [lifecycle service](../../src/api/automations/lifecycle.ts) compares the revision inside the enable transaction before checking bindings. A stale revision returns `409` with `details: { reason: "revision-changed", revision }`. Enabling does not advance the revision. Disabling needs no revision and skips the binding check.
 
 **The activation review** (`GET /api/automations/:id/activation`, read on the automation, writes nothing) returns, from one synchronous read: the current revision, the package identity, the digest the automation was installed from, each role's binding and status with candidate devices chosen by the guard's own rule, readiness, and `trustNotice`, the server's exact text for an installed package. The screen shows the notice from here rather than a copy in the frontend. Candidates for a scoped automation are limited to its tab's devices, and only admins are offered devices for an unrestricted automation. `GET /api/automations` now marks each automation with package metadata as `package: { installed }`, and `GET /api/project-packages/library/:id` adds the same `roles` and `connectors` report as inspect, for the install form.
 

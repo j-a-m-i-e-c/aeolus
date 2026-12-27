@@ -3,6 +3,8 @@
 Status: **H0a, H1, F5 and H2 (H2a–H2c) implemented; H3 (H3a and H3b) and H4 implemented and on `main`; H5 validation complete; H6 validated on a Raspberry Pi 5 and closed. The H0–H6 programme is complete.** Baseline `ad5155e`
 (Project APIs Phases 0–5).
 
+The findings below describe that baseline. For current procedures, see [Secrets at rest](../reference/operations.md#secrets-at-rest), [Backups and upgrades](../reference/operations.md#backups-and-upgrades) and [Machine access after a restore](../reference/operations.md#machine-access-after-a-restore).
+
 | Commit | Phase | Finding |
 |---|---|---|
 | `141c209` | H0a: credentials out of logs and error responses | F4 (raised to High), F10, F12 |

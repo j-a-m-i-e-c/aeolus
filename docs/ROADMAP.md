@@ -8,15 +8,16 @@ Aeolus targets one trusted site. Start with [what you can use today](#available-
 |---|---|
 | [Automation Projects](../README.md#automation-projects) | Run TypeScript on the server, build a React panel, keep private and shared state, and record history in optional Collections. Existing form rules still run. |
 | [Command evidence](reference/automations.md#command-result-model) | Inspect dispatch, acknowledgements and matching observations where supported. An interrupted command keeps its earlier evidence and is never replayed at startup. |
-| [Portable projects](architecture/portable-automation-projects.md) | Export source and requirements, inspect a package in Library, install it disabled, bind devices and review the source before enabling it. |
-| [Deployment history](architecture/project-deployments.md#d3-as-built) | Compare a retained version and restore its source as a new deployment. Current state, command records and the published API remain in place. |
+| [Portable projects](how-to/manage-projects.md#move-a-project) | Export source and requirements, inspect a package in Library, install it disabled, bind devices and review the source before enabling it. |
+| [Deployment history](how-to/manage-projects.md#restore-a-retained-version) | Compare a retained version and restore its source as a new deployment. Current state, command records and the published API remain in place. |
 | [Declared events](how-to/connect-automation-events.md) | Declare a payload schema, bind and approve an event source and receive local deliveries with verified provenance. Inspect bindings and delivery counts in the editor. |
 | [Project APIs](reference/project-apis.md) | Publish a read-only endpoint from the editor, download its OpenAPI description and grant individual routes to a client. [Aeolus Remote](reference/connectors.md#aeolus-remote) reads a granted route from another installation. |
 | [Local HTTP](reference/automations.md#local-http-for-automation-projects) | An admin approves private IPv4 networks once and chooses which saved projects can call devices there. |
+| [Tab resources](reference/dashboard.md#tab-resources) | Choose the devices, projects and collections that belong together on a dashboard tab. An admin can compare that selection with actual access. Saving the list leaves permissions alone. |
 | [Device reporting](reference/dashboard.md#device-reporting-timeouts) | Check the [origin and time](reference/data-and-storage.md#device-state-provenance) of each field and set an optional timeout to spot late reports in the dashboard and Logic. |
 | [Device integration](reference/connectors.md) | Connect MQTT hardware, Hue, Kasa and Aeolus Remote. Build a [private connector](../scripts/connector-sdk/README.md) into a local image without an upstream merge. |
 
-The [standard installation](reference/operations.md) includes a managed MQTT broker, local accounts and groups, SQLite migrations and checkpoints, logs, metrics and health views. See the [changelog](../CHANGELOG.md) for upgrade notes and the [backlog](BACKLOG.md) for narrower limitations.
+The [standard installation](reference/operations.md) includes a managed MQTT broker, local accounts and groups, SQLite migrations and checkpoints, logs, metrics and health views. See the [changelog](../CHANGELOG.md) for upgrade notes and [known limitations](BACKLOG.md) for cases to watch on a running site.
 
 ## Now
 
@@ -42,89 +43,14 @@ Follow the [first project](how-to/README.md) through to a live reading. Identify
 
 Validate upgrades, migration checkpoints and restarts. Rehearse recovery from a genuine off-host backup, including the database, keyring and access journal. The [disposable recovery checks](TESTING.md) cover only part of that procedure.
 
-## Next
+Compare [runtime measurements](../scripts/bench/README.md#local-runtime-benchmark) on the same machine when changing busy paths. Follow the [load and failure checks](TESTING.md#load-and-failure-checks) with sustained workloads on the target hardware.
 
-### Modbus and distributed energy
+## Open product questions
 
-Add a practical Modbus path for inverters, meters, VFDs, PLCs and building equipment.
+These are ideas to test with a real project. The [issue tracker](https://github.com/j-a-m-i-e-c/aeolus/issues) has the details. None has a committed release date.
 
-A Deye or compatible energy integration is the likely first proving case. Read only telemetry should come before control writes.
-
-### Possible write access through Project APIs
-
-Consider carefully scoped write actions only after reviewing the authority they would give external clients. Any device command would need to go through the normal Command Service and record evidence. Today's published routes are read-only.
-
-### Better device provisioning
-
-Keep low friction discovery for development, while adding optional stricter operation:
-
-* pending-device approval;
-* allowlists;
-* tags and groups;
-* credential assignment;
-* visible firmware and version metadata.
-
-### Explore a power-user role
-
-Investigate whether a middle tier between `user` and `admin` is worth its cost.
-
-Today the two roles split cleanly into "governs the system" (admin) and "uses the system" (user). A power user would sit between them: elevated *operational and visibility* reach for building dashboards and automations, publishing more freely, removing private topic filters and gaining broader real time visibility, without any authority over *identity, access grants or MQTT credentials*, which must stay with admins so the tab boundary keeps meaning.
-
-Points to weigh before committing:
-
-* whether a fixed tier or per-group capability grants (e.g. manage layout, publish anywhere) fit a small, mostly trusted deployment better;
-* the migration and middleware cost of a role hierarchy (`admin > power > user`) versus flat admin checks;
-* keeping the single node, few users experience simple rather than modelling a permission system the deployments do not need.
-
-### Load and failure testing
-
-The [existing tests](TESTING.md#backend-integration-tests) cover bursts of sensor messages, broker disconnection, connector timeouts and storage pressure. Extend those checks with sustained workloads on the target hardware. Record resource use and how the site recovers from interrupted commands.
-
-## Later
-
-### Aeolus federation and multi-site systems
-
-Allow independent Aeolus installations to cooperate without making a central service part of their runtime dependency. Each site should remain authoritative for its own devices, automations and safety behaviour.
-
-A future federation layer can build on the same secure transport and capability model as Published APIs, but should remain a distinct Aeolus-to-Aeolus protocol rather than raw MQTT bridging or shared administrator credentials. Possible capabilities include:
-
-* stable installation identity, health and version discovery;
-* machine credentials with explicit cross-site capabilities rather than full admin authority;
-* selective publication of current state, discrete events and callable operations;
-* remote state caching with latest-value semantics while occurrence events retain their event semantics;
-* cross-site commands that preserve causation and Command Evidence across both nodes;
-* multiple-site views, diagnostics, backups and staged application deployment;
-* graceful offline behaviour where loss of the WAN link removes coordination but never stops local control.
-
-The intended model is federation, not one cloud controller owning every node. A pump station, shed, laboratory or remote instrument should continue operating correctly when every other Aeolus deployment is unreachable.
-
-### More connectors and transports
-
-Potential integrations include:
-
-* Shelly and Tasmota;
-* Zigbee through a local coordinator or zigbee2mqtt;
-* Z-Wave;
-* Art-Net, sACN or OLA for stage control;
-* BLE and LoRa gateways;
-* local camera and inference services.
-
-New connectors should be driven by real deployments rather than connector count.
-
-### Visual helpers alongside code
-
-Improve flow views, trigger builders and reusable snippets without making a generated diagram the only editable source.
-
-Code remains available for the cases that need it.
-
-### Local inference
-
-Treat local computer vision and small on device models as normal event sources.
-
-Possible uses include workshop safety, wildlife observation, equipment monitoring and visual inspection. Inference should remain optional and should not redefine Aeolus as an AI product.
-
-### High availability and larger deployments
-
-Clustering, external queues and larger time series systems only make sense when installations exceed the current single node edge model.
-
-The Raspberry Pi and small site experience should not be made worse to solve a scale problem that has not appeared.
+* **Writing an automation.** Could a [local assistant](https://github.com/j-a-m-i-e-c/aeolus/issues/19) help you write both the TypeScript Logic that controls a pump and the React panel that shows what happened? How would you [check a project in your own editor](https://github.com/j-a-m-i-e-c/aeolus/issues/23)?
+* **Moving a project.** Which [setup defaults](https://github.com/j-a-m-i-e-c/aeolus/issues/404) would you want to keep when you take a working project to another site?
+* **Connecting equipment.** Can we read useful [inverter telemetry over Modbus](https://github.com/j-a-m-i-e-c/aeolus/issues/140) with one Deye profile? What would a [Zigbee sensor](https://github.com/j-a-m-i-e-c/aeolus/issues/3) need beyond an MQTT gateway?
+* **Sharing a site.** Which tasks would an [operator](https://github.com/j-a-m-i-e-c/aeolus/issues/143) need beyond today's user role? When should someone [review a newly discovered device](https://github.com/j-a-m-i-e-c/aeolus/issues/142)?
+* **Working across sites.** What would you want to do that [Aeolus Remote can't do today](https://github.com/j-a-m-i-e-c/aeolus/issues/139)? Published Project APIs are read-only. A [request for write access](https://github.com/j-a-m-i-e-c/aeolus/issues/405) needs a concrete use case and a separate permissions review.
