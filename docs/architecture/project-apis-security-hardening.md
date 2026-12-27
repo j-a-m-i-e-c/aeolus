@@ -96,7 +96,7 @@ users.
    - `PUBLIC_ONLY` (authored HTTP, webhooks): the existing `isPublicIpAddress`, plus 192.88.99.0/24. Every answer must pass, and IP literals are checked before connecting.
    - `CONFIGURED_PEER` (Aeolus Remote, unchanged): private allowed, loopback only as a literal.
 
-   The sandbox imports only the public-only entry point (`requestPublicHttp`). The peer policy is never reachable from authored code, and a static test asserts that.
+   The sandbox uses `requestPublicHttp` by default. The host can now grant a project's Logic access to approved private IPv4 ranges under [ADR-0020](../adr/0020-authored-http-egress-boundary.md). The peer policy remains inaccessible to authored code.
 3. **Defence in depth.** On the socket's `connect` event, check `socket.remoteAddress` against the same policy and destroy the socket if it fails. This catches any future code path that skips `lookup`. The `lookup` hook stays the primary control: it refuses before connecting. A test will establish whether the post-connect check runs before Node writes the first request byte; until it does, the check is not counted as preventing that byte.
 4. **TLS:** Node's default verification; `servername` is the URL host name. There is no option to disable it.
 5. **No redirects:** `node:http` never follows them; a 3xx is returned to the author as a status, and `Location` is never followed.
@@ -145,7 +145,7 @@ There are no database changes. The sandbox and webhook callers are unchanged.
 - **TLS:** self-signed and wrong host name refused, with no option to skip verification.
 - **Deadlines:** a slow header, a slow body, and a server that never answers; the socket is destroyed and the error message is unchanged.
 - **Limits:** declared, streamed and decompressed response caps; the request body cap; header filtering.
-- **Isolation:** a static test that `sandbox.ts` and `command-service.ts` import only the public-only entry point. A test that a private target is refused for authored HTTP while the Remote connector reaches the same private test server.
+- **Isolation:** a static test keeps policy selection out of authored code and generic webhooks public-only. Tests cover private destinations refused by default, explicit project grants and the Remote connector's separate peer policy.
 - **Existing tests:** the existing `outbound-http` and sandbox HTTP tests are kept and adapted. The remote transport tests are kept unchanged.
 
 **Decision needed (F14).** Should scoped (non-admin) automations keep `http.get`/`http.post`? Today they may call them while the `webhook` action is refused for them. Options:

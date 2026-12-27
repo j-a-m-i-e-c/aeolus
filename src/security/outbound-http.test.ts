@@ -247,12 +247,17 @@ describe("requestPublicHttp destination enforcement", () => {
     expect(peer.connections()).toBe(1);
   });
 
-  it("exposes only the public-only policy to authored code and webhooks", () => {
+  it("keeps policy selection on the host and generic webhooks public only", () => {
     const here = path.dirname(fileURLToPath(import.meta.url));
     for (const file of ["../automations/sandbox.ts", "../automations/command-service.ts"]) {
       const source = readFileSync(path.join(here, file), "utf8");
       expect(source, file).not.toMatch(/requestHttpWithPolicy|guarded-request|aeolus-remote|CONFIGURED_PEER_POLICY/);
       expect(source, file).toMatch(/requestPublicHttp\(/);
+      if (file.endsWith("command-service.ts")) {
+        expect(source).not.toMatch(/automation-network|networking\.request/);
+      } else {
+        expect(source).toContain("this.networking.request(ruleId, url, options)");
+      }
     }
     expect(PUBLIC_ONLY_POLICY.allowResolved([])).toBe(false);
     expect(PUBLIC_ONLY_POLICY.allowLiteral("192.88.99.1")).toBe(false);

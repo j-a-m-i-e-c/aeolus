@@ -63,6 +63,7 @@ import { createDemoRuleAccessReader } from "./demo/demo-rule-access.js";
 import { createAuthRoutes } from "./api/routes/auth.routes.js";
 import { ensureBackendCredential, regeneratePasswordFile } from "./auth/mqtt-credential-service.js";
 
+import { createAutomationNetworking } from "./security/automation-networking.js";
 import { createSystemRoutes } from "./api/routes/system.routes.js";
 import { createProjectApiRoutes } from "./api/routes/project-api.routes.js";
 import { createProjectApiStore } from "./project-api/publication-store.js";
@@ -431,7 +432,8 @@ async function main(): Promise<void> {
   const roleBindings = createRoleBindings(db, (id) => registry.getById(id));
   // Deployment history (F2-D1, ADR-0028): every deployable save records its content.
   const deployments = createDeploymentStore(db);
-  const sandbox = new Sandbox({ commandService, deviceRegistry: registry, stateStore, dataStore, sharedStateStore, collector, scopeResolver: automationScopeResolver, automationEventService, commandHistoryStore, roleBindings, onStateChange: (ruleId, key, value) => {
+  const networking = createAutomationNetworking(db, config.publicDemo.enabled);
+  const sandbox = new Sandbox({ networking, commandService, deviceRegistry: registry, stateStore, dataStore, sharedStateStore, collector, scopeResolver: automationScopeResolver, automationEventService, commandHistoryStore, roleBindings, onStateChange: (ruleId, key, value) => {
     eventBus.emit(AUTOMATION_STATE_CHANGE, value === undefined
       ? { ruleId, key, deleted: true }
       : { ruleId, key, value });
@@ -655,6 +657,7 @@ async function main(): Promise<void> {
   app.use("/api/metrics", createMetricsSummaryRoute(metricsService));
   app.use("/api/commands", createCommandRoutes(commandHistoryStore));
   app.use("/api/system", createSystemRoutes({
+    networking,
     retention: { settings: retentionSettings, applyNow: () => { housekeeping.runOnce(); } },
   }));
   app.use("/api/layout", createLayoutRoutes(db, permissionResolver));

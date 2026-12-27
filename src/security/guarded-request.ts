@@ -1,7 +1,7 @@
 // src/security/guarded-request.ts — one HTTP(S) request whose connected destination
 // is checked against an address policy.
 //
-// Shared by authored HTTP (public addresses only, src/security/outbound-http.ts) and the
+// Shared by authored HTTP (public by default, src/security/outbound-http.ts) and the
 // Aeolus Remote connector (a configured LAN peer, src/connectors/aeolus-remote/). Each
 // passes its own policy, which is required, so neither can inherit the other's reach.
 //

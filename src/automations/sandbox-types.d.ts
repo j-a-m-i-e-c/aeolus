@@ -607,10 +607,11 @@ declare function automation(config: {
  * Make HTTP requests to external APIs from your automation scripts.
  *
  * Both methods return a promise that resolves to a simplified response object.
- * Requests are limited to public HTTP/HTTPS destinations, do not follow
- * redirects, and have bounded request/response bodies (256 KiB / 1 MiB).
- * Localhost, private/LAN, link-local, metadata and reserved destinations are
- * rejected by the host policy.
+ * HTTP/HTTPS requests are public by default. In Security → Automation networking
+ * an admin can grant this project's Logic access to approved private IPv4 networks.
+ * The host itself, loopback, link-local, metadata and reserved addresses stay blocked
+ * for local access. Requests never follow redirects. Request/response bodies are
+ * limited to 256 KiB / 1 MiB.
  *
  * Requests time out after 10 seconds unless `timeoutMs` asks otherwise. It is
  * clamped to 1–25 seconds: a run has a 30-second completion budget, and a

@@ -128,13 +128,31 @@ Optional capabilities are omitted when their backing service is unavailable; the
 `roles.device(name)` returns the device id an admin bound to that role, or `undefined` when the role is not declared, not bound (an optional role may stay unbound), or its device has been removed or no longer reports the role's declared type and capabilities. It is checked on every call and never substitutes another device, so Logic should act only on a defined result. For a scoped automation it is also `undefined` for a device the owning tab does not expose. A binding chooses hardware; it is not a permission: commands still go through the automation's own authority, and an admin-authored automation can still address any device through `devices.*`, MQTT, HTTP and events.
 The sandbox returns an explicit result for success, runtime failure, timeout, memory failure or runtime unavailability.
 
-Authored `http.get/post` uses the same outbound policy as runtime webhook actions: only public HTTP(S) destinations are allowed; localhost, LAN/private, link-local and reserved addresses are rejected, with every DNS answer checked at the moment the connection is made (so a rebinding answer cannot reach them); redirects are disabled and a 3xx is returned to the author; TLS certificates are verified; and request/response bodies are bounded (256 KiB / 1 MiB). Requests time out after 10 seconds by default. Authored code can pass `timeoutMs` for a slow public service; it is clamped to 1–25 seconds so one request still finishes inside the run's 30-second completion budget, and several slow requests should run together (`Promise.all`) rather than in sequence. Webhook actions always use the default. Neither method rejects: a refused, failed or timed-out request resolves with `status: 0` and the reason in `body`, for example `Outbound request timed out after 25000 ms`. Requests are sent with `Accept-Encoding: identity`; a server that compresses anyway is decoded within the 1 MiB limit. Transport headers (`Host`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Accept-Encoding`, `Proxy-*` and similar) are set by Aeolus and an author's values for them are ignored. Scoped (non-admin) automations may use `http.*` under the same public-only policy; the generic `webhook` action is still refused for scoped automations.
+Logic can use `http.get` and `http.post` to call public HTTP(S) services. An admin can also [allow a project to contact local devices](#local-http-for-automation-projects). Generic webhook actions remain public-only and are unavailable to scoped automations.
+
+Aeolus checks every DNS answer when connecting, verifies TLS certificates and returns 3xx responses without following redirects. Requests are limited to 256 KiB and responses to 1 MiB. Aeolus sets transport headers (`Host`, `Connection`, `Content-Length`, `Transfer-Encoding`, `Accept-Encoding`, `Proxy-*` and similar) and ignores any values the author supplies for them. Aeolus requests `Accept-Encoding: identity` and decodes compressed responses within the same size limit.
+
+Requests time out after 10 seconds by default. Logic can pass `timeoutMs`, clamped to 1–25 seconds. Consider `Promise.all` for independent slow requests to stay within the 30-second run budget. Webhooks always use the default. A refused, failed or timed-out Logic request resolves with `status: 0` and the reason in `body`, such as `Outbound request timed out after 25000 ms`.
 
 For module-style Automation Projects, the compiler routes the exported Logic function through the same internal completion machinery used by `automation()`. The host waits for the exported function and drains in-flight device-command promises before resolving, bounded by a 30-second completion budget separate from the 5-second CPU timeout.
 
 If Logic or any tracked device command is still pending when that shared budget expires, Aeolus records the run as unsuccessful. History shows the timeout and only the command results received before the run closed, in issue order. A late result cannot change the recorded run. Aeolus does not retry the run or cancel commands already sent. **Check the device state before retrying** because a device may still act.
 
 Inside a normal `run(context)` function, `devices.action()` returns an `ActionResult`; author code decides whether to throw/return after a failed result before executing later statements. For the compatibility `automation({ actions: [...] })` helper, separate action callbacks are awaited in order and fail-fast after a logical command failure unless `continueOnFailure: true` is set.
+
+## Local HTTP for Automation Projects
+
+An Automation Project is one saved script automation with its own Logic, UI and Files. An admin can grant its server-side Logic access to devices on the local network. The permission covers every approved network on this installation. Devices can change address within a range without needing a new approval.
+
+1. Open **Security → Automation networking** and turn on **Allow local HTTP requests**.
+2. Select a detected network or enter one private IPv4 range per line in **Approved networks**. For example, `192.168.1.0/24` covers devices from `192.168.1.1` to `192.168.1.254`. Aeolus accepts up to 32 ranges within `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`.
+3. Tick the projects you trust under **Automation Projects** and choose **Save changes**.
+
+If you tick **Water Management**, its Logic can use `await http.get("http://192.168.1.42/status")` or the existing `http.post` method. Leave other projects unchecked to keep their HTTP requests public-only. A range can include routers and other services as well as devices. Review the Logic you approve, including how it handles input from outside the project.
+
+Local access starts off. Only saved, admin-controlled projects appear here. New projects, including fresh imports, start unchecked. An approval stays with the installed project across edits and restarts. Deleting the project removes its approval. Turn off the switch and save to pause access while keeping your selections. Changes apply to the next request, including during a run. They cannot recall a request already sent.
+
+The Aeolus server's own interface addresses, loopback and link-local addresses remain blocked. A hostname must resolve entirely to public addresses or entirely to approved private IPv4 addresses. The public demo has no local HTTP access. This setting leaves incoming Project APIs, browser UI, connectors and webhooks unchanged.
 
 ## Logic and UI state
 

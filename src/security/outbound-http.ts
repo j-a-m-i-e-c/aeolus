@@ -1,15 +1,9 @@
 // src/security/outbound-http.ts — shared policy for user/configured outbound HTTP
 //
-// This boundary is intentionally stricter than connector networking. Authored
-// automations and generic webhook actions may only reach public HTTP(S)
-// destinations; connector implementations remain free to talk to explicitly
-// configured LAN devices such as Hue bridges.
-//
-// The connection goes through src/security/guarded-request.ts with the public-only
-// policy below. The destination is enforced where the connection is made: every DNS
-// answer is checked inside the connection's own lookup and the connected address is
-// checked again, so a rebinding DNS answer cannot reach a private address between a
-// check and the connection.
+// Generic webhooks and ordinary Logic requests are public only. The host can
+// extend this for one project's Logic via security/automation-networking.ts.
+// All paths use src/security/guarded-request.ts. It checks every DNS answer in
+// the connection's own lookup and verifies the connected address again.
 
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP } from "node:net";
@@ -341,9 +335,8 @@ export async function requestPublicHttp(
 }
 
 /**
- * Internal: `requestPublicHttp` with an explicit policy, so tests can reach local
- * servers. Authored code and webhooks must call `requestPublicHttp`; a static test
- * enforces that.
+ * Internal transport used by the public client and the host's per-project
+ * networking service. Neither Logic nor webhook configuration supplies a policy.
  */
 export async function requestHttpWithPolicy(
   rawUrl: string,

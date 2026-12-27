@@ -69,6 +69,7 @@ import { deploymentNotes } from "./028-deployment-notes.js";
 import { eventSubscriptions } from "./029-event-subscriptions.js";
 import { eventSubscriptionsRebindAfterWithdrawal } from "./030-event-subscriptions-rebind-after-withdrawal.js";
 import { libraryInstallReceipts } from "./031-library-install-receipts.js";
+import { automationNetworkGrants } from "./032-automation-network-grants.js";
 
 export const migrations: Migration[] = [
   baseline,                      // id 1
@@ -102,4 +103,5 @@ export const migrations: Migration[] = [
   eventSubscriptions,               // id 29
   eventSubscriptionsRebindAfterWithdrawal, // id 30
   libraryInstallReceipts,            // id 31
+  automationNetworkGrants,           // id 32
 ];
