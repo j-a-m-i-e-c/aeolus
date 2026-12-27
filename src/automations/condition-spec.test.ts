@@ -8,7 +8,25 @@
 // tests need no isolate and run on any platform.
 
 import { describe, it, expect } from "vitest";
-import { evaluateConditionSpec, isConditionSpec } from "./sandbox.js";
+import { buildConfirmOptions, evaluateConditionSpec, isConditionSpec } from "./condition-spec.js";
+
+describe("buildConfirmOptions", () => {
+  it("uses the same nested condition for host evaluation and recorded evidence", () => {
+    const spec = { all: [{ field: "on", op: "eq", value: true }, { field: "flow", op: "gt", value: 0 }] };
+    const confirmation = buildConfirmOptions(spec, "meter", 750);
+    expect(confirmation?.conditionSpec).toBe(spec);
+    expect(confirmation).toMatchObject({ deviceId: "meter", timeoutMs: 750 });
+    expect(confirmation?.condition({ on: true, flow: "12" })).toBe(true);
+    expect(confirmation?.condition({ on: true, flow: null })).toBe(false);
+  });
+
+  it("omits optional overrides and leaves a malformed condition unconfirmed", () => {
+    const spec = { field: "on", op: "eq", value: false };
+    expect(buildConfirmOptions(spec)).toStrictEqual({ condition: expect.any(Function), conditionSpec: spec });
+    expect(buildConfirmOptions({ any: [spec, {}] }, "meter", 750)).toBeUndefined();
+    expect(buildConfirmOptions(undefined)).toBeUndefined();
+  });
+});
 
 describe("evaluateConditionSpec", () => {
   it("evaluates each numeric comparator against the observed field", () => {
