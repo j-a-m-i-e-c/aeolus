@@ -1,4 +1,4 @@
-.PHONY: deploy deploy-demo public-demo-preflight public-demo-build public-demo-up public-demo-seed public-demo-golden public-demo-reset up showcase showcase-reset showcase-seed public-demo-local public-demo-local-seed simulator-republish down restart logs logs-backend status clean dev sim seed-image seed reset test test-integration e2e e2e-fresh e2e-up e2e-down lint check verify verify-all bench-project-api help
+.PHONY: deploy deploy-demo public-demo-preflight public-demo-build public-demo-up public-demo-seed public-demo-golden public-demo-reset up showcase showcase-reset showcase-seed public-demo-local public-demo-local-seed simulator-republish down restart logs logs-backend status clean dev sim seed-image seed reset test test-integration e2e e2e-fresh e2e-up e2e-down lint check docs-check verify verify-all bench-project-api help
 
 # `USER` is normally set by the shell (your login name), which would leak into
 # the seed command. Ignore the environment value and default to "admin" unless
@@ -267,7 +267,11 @@ check: ## Type-check backend, tests, Playwright and frontend (no emit)
 	npm run typecheck
 	cd frontend && npx tsc --noEmit -p tsconfig.json
 
-verify: check lint test ## Full local gate — type check + lint + tests with coverage (mirrors CI: lint, backend, frontend)
+docs-check: ## Validate local documentation links, headings and route tables
+	node --test scripts/docs/check.test.mjs
+	node scripts/docs/check.mjs
+
+verify: docs-check check lint test ## Full local gate — type check + lint + tests with coverage (mirrors CI: lint, backend, frontend)
 verify-all: verify test-integration ## verify + broker-backed integration tests — requires Docker, browser tests run separately
 
 # Builds a throwaway image (scripts/bench/Dockerfile.project-api) and runs the Project

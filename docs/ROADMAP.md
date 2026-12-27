@@ -1,66 +1,45 @@
 # Aeolus roadmap
 
-The roadmap is organised by horizon rather than by every idea that has ever come up. This file is for work that may still shape the product, not a record of everything already delivered.
+Aeolus targets one trusted site. Start with [what you can use today](#available-today), then check the remaining work for the environment you plan to run.
+
+## Available today
+
+| Capability | What an operator or developer can do |
+|---|---|
+| [Automation Projects](../README.md#automation-projects) | Run TypeScript on the server, build a React panel, keep private and shared state, and record history in optional Collections. Existing form rules still run. |
+| [Command evidence](reference/automations.md#command-result-model) | Inspect dispatch, acknowledgements and matching observations where supported. An interrupted command keeps its earlier evidence and is never replayed at startup. |
+| [Portable projects](architecture/portable-automation-projects.md) | Export source and requirements, inspect a package in Library, install it disabled, bind devices and review the source before enabling it. |
+| [Deployment history](architecture/project-deployments.md#d3-as-built) | Compare a retained version and restore its source as a new deployment. Current state, command records and the published API remain in place. |
+| [Declared events](how-to/connect-automation-events.md) | Declare a payload schema, bind and approve an event source and receive local deliveries with verified provenance. Inspect bindings and delivery counts in the editor. |
+| [Project APIs](reference/project-apis.md) | Publish a read-only endpoint from the editor, download its OpenAPI description and grant individual routes to a client. [Aeolus Remote](reference/connectors.md#aeolus-remote) reads a granted route from another installation. |
+| [Local HTTP](reference/automations.md#local-http-for-automation-projects) | An admin approves private IPv4 networks once and chooses which saved projects can call devices there. |
+| [Device integration](reference/connectors.md) | Connect MQTT hardware, Hue, Kasa and Aeolus Remote. Build a [private connector](../scripts/connector-sdk/README.md) into a local image without an upstream merge. |
+
+The [standard installation](reference/operations.md) includes a managed MQTT broker, local accounts and groups, SQLite migrations and checkpoints, logs, metrics and health views. See the [changelog](../CHANGELOG.md) for upgrade notes and the [backlog](BACKLOG.md) for narrower limitations.
 
 ## Now
 
-### Make the common command path boring and dependable
+### Verify the release candidate
 
-Finish converging dashboard controls, custom UI, REST calls and automation actions on the same result-aware command service.
+Keep previous measurements tied to their revisions. An automated test with simulated equipment and a field trial answer different questions.
 
-The goal is consistent behaviour regardless of where a command starts:
-
-* one result model;
-* clear dispatch, acknowledgement and observation semantics;
-* useful audit history;
-* sensible handling of conflicting or overlapping commands.
-
-An earlier 2 Aug 2026 review found the command composition itself was mis-routing
-REST/dashboard/custom-UI device actions (source tags read as automation IDs,
-native actions with no generic handler, MQTT dispatch never wired in, a divergent
-brightness contract). That breakage is now fixed. The command source is an
-explicit discriminated union, MQTT dispatch is wired at composition, and
-brightness has one canonical contract. The convergence goal here builds on that
-fixed foundation.
-
-A follow-up review then found the remaining pre-promotion risk had moved into the
-bundled Hue and Kasa connectors, which had drifted from the newer, stricter
-Action Catalog and multi-instance contracts (advertised controls that were
-rejected or executed incorrectly, a Kasa discovery listener leak, and non-unique
-device IDs). That connector-correctness work is now complete. The remaining
-convergence work here builds on those fixed connectors.
+* **Project lifecycle.** Package compilation was measured on a Pi 5 at `458406e`. Deployment activation and restore were validated on a Pi 5 at [their respective revisions](architecture/project-deployments.md#stage-boundaries).
+* **Declared events.** The [load decision](architecture/application-events.md#decision-c4-accepted-and-closed-21-december-2026) accepted practical workloads with limited Pi measurements. The formal Pi load run remains unassessed. Record the separate [two-project browser and broker check](TESTING.md#declared-events-on-a-raspberry-pi) against the candidate.
+* **Connectivity.** Record the [private connector and read-only multi-site checks](reference/connector-validation.md) separately. Keep hardware measurements distinct from emulation and from the [earlier Project API hardening run](architecture/project-apis-security-hardening.md#raspberry-pi-5-run).
 
 ### Prove Aeolus on real equipment
 
 Turn the Koonorigan installation into a strong reference deployment using real sensors, water, energy and shed infrastructure.
 
-The important output is not another simulated dashboard. It is a documented system that runs every day, survives restarts and makes failures easy to understand.
+Exercise the command path on the actual equipment. Compare the result recorded for a requested change with what the device did, including after a disconnect or restart. Document how the operator distinguishes a missing observation from a failed command.
 
-### Improve first run and authoring experience
+### Improve first run and authoring
 
-Reduce the distance between:
-
-```text
-clone repository
-```
-
-and:
-
-```text
-working local application with live data
-```
-
-This includes better examples, clearer connector setup, useful snippets and finished screenshots/GIFs.
+Follow the [first project](how-to/README.md) through to a live reading. Identify where a new operator needs extra steps for the device, a connector or the dashboard. Keep examples and screenshots aligned with those steps.
 
 ### Keep operations repeatable
 
-Continue improving:
-
-* backup and restore checks;
-* migration and upgrade tests;
-* process restart behaviour;
-* production packaging;
-* documentation that matches the code.
+Validate upgrades, migration checkpoints and restarts. Rehearse recovery from a genuine off-host backup, including the database, keyring and access journal. The [disposable recovery checks](TESTING.md) cover only part of that procedure.
 
 ## Next
 
@@ -70,23 +49,9 @@ Add a practical Modbus path for inverters, meters, VFDs, PLCs and building equip
 
 A Deye or compatible energy integration is the likely first proving case. Read only telemetry should come before control writes.
 
-### Reusable Aeolus applications
+### Possible write access through Project APIs
 
-Package a Logic/UI pair, metadata, required capabilities and setup information as an exportable application unit.
-
-This should make it possible to move an application between installations without turning the project into a marketplace before the trust and permission model is ready.
-
-Delivered as Portable Automation Projects (F1): export, an inert Library, installing as a disabled automation, device role bindings and a reviewed activation, in [portable-automation-projects.md](architecture/portable-automation-projects.md). Package compilation was measured on a Raspberry Pi 5.
-
-Delivered as deployment history and rollback as a new deployment (F2): immutable history, one active deployment that fails closed, and restore with preview, diff and drain, validated on a Raspberry Pi 5, in [project-deployments.md](architecture/project-deployments.md).
-
-Declared application events (F3) now support local delivery between explicitly approved projects. The editor shows contracts, bindings and typed event hints. [Connect two automations](how-to/connect-automation-events.md) walks through the flow. The [E3 hardware check](TESTING.md#declared-events-on-a-raspberry-pi) is still outstanding.
-
-### Published APIs
-
-[Project APIs](reference/project-apis.md) already serve read-only HTTP endpoints. Administrators publish a reviewed snapshot, generate its OpenAPI 3.1 description and grant clients access per route. The [Aeolus Remote pilot](reference/connector-validation.md) reads these endpoints across installations.
-
-Future work could include carefully scoped write actions. Any device command would need to use the normal Command Service and record command evidence.
+Consider carefully scoped write actions only after reviewing the authority they would give external clients. Any device command would need to go through the normal Command Service and record evidence. Today's published routes are read-only.
 
 ### Better device provisioning
 
@@ -124,13 +89,7 @@ This improves both automations and operator trust.
 
 ### Load and failure testing
 
-Extend the existing unit, property, integration and Playwright coverage with repeatable scenarios such as:
-
-* many devices publishing together;
-* broker disconnection during execution;
-* connector timeouts;
-* restart during a pending action;
-* storage pressure and retention cleanup.
+The [existing tests](TESTING.md#backend-integration-tests) cover bursts of sensor messages, broker disconnection, connector timeouts and storage pressure. Extend those checks with sustained workloads on the target hardware. Record resource use and how the site recovers from interrupted commands.
 
 ## Later
 
@@ -180,22 +139,3 @@ Possible uses include workshop safety, wildlife observation, equipment monitorin
 Clustering, external queues and larger time series systems only make sense when installations exceed the current single node edge model.
 
 The Raspberry Pi and small site experience should not be made worse to solve a scale problem that has not appeared.
-
-## Completed foundations
-
-The platform already includes:
-
-* local MQTT ingestion and device discovery;
-* Hue and Kasa connectors;
-* Automation Project Logic plus retained form-rule runtime compatibility;
-* paired sandboxed React UI;
-* persistent automation state;
-* reactive Shared State and optional Data Store collections;
-* authentication, groups and the MQTT provisioning framework;
-* versioned SQLite migrations and checkpoints;
-* logs, metrics, history and health views;
-* backend, frontend, integration and Playwright testing;
-* Docker Compose and Raspberry Pi deployment support;
-* command lifecycle framework for dispatch, acknowledgement and observation.
-
-Completed does not mean finished forever. It means future work should build on these foundations rather than describe them as missing.

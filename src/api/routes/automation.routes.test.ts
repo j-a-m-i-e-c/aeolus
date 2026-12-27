@@ -966,6 +966,22 @@ describe("automation.routes", () => {
       }));
     });
 
+    it("keeps a saved setting when the subsequent Logic run cannot start", async () => {
+      mockEngine.getRule.mockReturnValue({ id: "fire-rule", topic: "sensors/temp", action: vi.fn() });
+      mockEngine.fire.mockImplementationOnce(async () => {
+        expect(mockStateStore.getAll("fire-rule")).toEqual({ mode: "auto" });
+        return { executionId: "", success: false, commandResults: [], failureReason: "Queue full" };
+      });
+
+      const res = await request(app, "POST", "/api/automations/fire-rule/fire", {
+        stateSet: { key: "mode", value: "auto" },
+      });
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ success: false, failureReason: "Queue full" });
+      expect(mockStateStore.getAll("fire-rule")).toEqual({ mode: "auto" });
+    });
+
     it("rejects an unqualified manual fire for a non-admin interact caller", async () => {
       mockEngine.getRule.mockReturnValue({
         id: "fire-rule", topic: "sensors/temp", name: "Fire Me", action: vi.fn(),

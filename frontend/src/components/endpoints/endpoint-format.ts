@@ -143,10 +143,13 @@ export const RESPONSE_STATUSES: Array<[string, string]> = [
   ["200", "The handler's JSON, checked against the route's response schema."],
   ["400", "A query string was sent (none are supported), or the handler refused the request."],
   ["401", "No key, or a malformed, unknown, expired or revoked key, or a disabled client. One body for every case."],
-  ["404", "No such route, or a route this key is not granted. One body for both, so keys cannot probe for APIs."],
-  ["429", "Over 60 requests a minute per key, or more than 2 at once per client. Wait for Retry-After."],
+  ["403", "The server requires HTTPS. Check the URL and proxy settings."],
+  ["404", "No such route or no grant. A granted route may also return its own 404, such as a missing reading."],
+  ["405", "Only GET and HEAD requests are supported."],
+  ["414", "The request URL exceeds 2,048 characters."],
+  ["429", "Wait for Retry-After. The default limits are 60 requests a minute per key and per client and 2 at once per client. Your server may use different limits."],
   ["500", "The handler threw, or returned something that breaks its schema. No details are sent."],
-  ["503", "A granted route whose API is temporarily unavailable, or every handler sandbox is busy. Retry later."],
+  ["503", "Suspended machine access needs admin review (Retry-After 300 seconds). Busy handlers ask for 1 second. Otherwise check the API status."],
   ["504", "The handler did not finish within 5 seconds."],
 ];
 
@@ -173,13 +176,28 @@ export const EXAMPLE_MANIFEST = `{
 }
 `;
 
-export const EXAMPLE_HANDLER = `// api/handlers.ts: read-only. \`state\` is this automation's own state.
+export const EXAMPLE_HANDLER = `// In this project's Logic, save each new reading as one record. For a test run:
+// state.set("mainTank", { levelPercent: 55, pumpRunning: false, observedAt: Date.now() });
+
+// These types describe the read-only handler environment.
+declare const state: { get(key: string): unknown; getAll(): Record<string, unknown> };
+declare const api: { response(status: 200 | 400 | 404, body: unknown): unknown };
+
 export function getTank(req: { params: { id: string } }) {
   if (req.params.id !== "main") return api.response(404, { error: "Tank not found" });
-  return {
-    levelPercent: Number(state.get("mainTankLevel") ?? 0),
-    pumpRunning: state.get("mainPumpRunning") === true,
-  };
+
+  const reading = state.get("mainTank") as Record<string, unknown> | undefined;
+  const { levelPercent, pumpRunning, observedAt } = reading ?? {};
+  const now = Date.now();
+  if (
+    typeof levelPercent !== "number" || !Number.isFinite(levelPercent) ||
+    levelPercent < 0 || levelPercent > 100 || typeof pumpRunning !== "boolean" ||
+    typeof observedAt !== "number" || !Number.isFinite(observedAt) ||
+    observedAt > now || now - observedAt > 5 * 60_000
+  ) {
+    return api.response(404, { error: "Reading unavailable" });
+  }
+  return { levelPercent, pumpRunning };
 }
 `;
 

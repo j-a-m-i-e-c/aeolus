@@ -68,8 +68,8 @@ export class TemplateConnector implements Connector {
    *   - Authenticate with the external system
    *   - Verify the system is reachable
    *
-   * If this method throws, the ConnectorManager sets health to "disconnected"
-   * and the user can retry via the dashboard.
+   * Set health to "disconnected" on failure before throwing. Discovery can
+   * still run after a failed connection. The user can retry via the dashboard.
    */
   async connect(): Promise<void> {
     // TODO: Initialize your client and verify connectivity
@@ -103,7 +103,7 @@ export class TemplateConnector implements Connector {
    * Each returned device MUST include:
    *   - `id`          — unique, stable identifier (prefix with your connector name)
    *   - `name`        — human-readable display name
-   *   - `type`        — one of: "light", "sensor", "switch", "climate", "plug"
+   *   - `type`        — device type string, e.g. "sensor" for a Sensor Panel
    *   - `capabilities`— array of capability strings (e.g. ["on/off", "brightness"])
    *   - `state`       — current device state as key-value pairs
    *   - `integration` — MUST match your metadata.id (e.g. "my-connector")
@@ -131,8 +131,8 @@ export class TemplateConnector implements Connector {
   /**
    * Execute a control action on a device managed by this connector.
    *
-   * The ConnectorManager routes actions here when a device's `integration`
-   * field matches this connector's `metadata.id`. Common action types:
+   * The manager routes commands to the instance that discovered this device.
+   * Common action types include
    *   - "toggle" — flip the current on/off state
    *   - "on" / "off" — set explicit power state
    *   - "brightness" — set brightness level (params.brightness)
@@ -149,6 +149,7 @@ export class TemplateConnector implements Connector {
     //     case "toggle": await device.toggle(); break;
     //     case "on":     await device.setPower(true); break;
     //     case "off":    await device.setPower(false); break;
+    //     default: throw new Error("Unsupported device action");
     //   }
 
     this.lastSeen = Date.now();
@@ -174,8 +175,9 @@ export class TemplateConnector implements Connector {
    * Handle runtime configuration updates.
    *
    * Called when the user updates config via `PATCH /api/connectors/:id`.
-   * Apply changes without a full disconnect/reconnect where possible.
-   * If reconnection is required, throw and the manager handles it.
+   * Apply the resolved settings synchronously, without issuing commands.
+   * Reject invalid settings in the module’s validateConfig before this hook.
+   * A failure after the hook starts can pause and close this instance.
    *
    * @param config - The updated configuration object.
    */
@@ -189,9 +191,8 @@ export class TemplateConnector implements Connector {
   /**
    * Release all resources held by this connector.
    *
-   * Called after `disconnect()` when the connector is permanently disabled
-   * or the system is shutting down. Clean up timers, event listeners,
-   * caches, and any allocated memory.
+   * Called after `disconnect()` on disable, pause or shutdown.
+   * Clean up timers, event listeners, caches and allocated memory.
    */
   async dispose(): Promise<void> {
     this.client = null;

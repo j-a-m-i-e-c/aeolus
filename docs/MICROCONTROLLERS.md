@@ -204,6 +204,7 @@ Use this example in `logic/index.ts`, targeting the registered device by ID. Wit
 firmware and no acknowledgement profile, success means that Aeolus handed the message to
 its MQTT client.
 
+<!-- example: extractor logic/index.ts -->
 ```ts
 export default async function run() {
   const result = await devices.action(

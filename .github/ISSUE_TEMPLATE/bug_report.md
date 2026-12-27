@@ -6,6 +6,8 @@ labels: bug
 assignees: j-a-m-i-e-c
 ---
 
+For a possible vulnerability, use the [private reporting instructions](https://github.com/j-a-m-i-e-c/aeolus/blob/main/SECURITY.md#reporting-a-vulnerability). Keep security details out of public issues.
+
 ## Describe the bug
 A clear description of what the bug is.
 
@@ -27,4 +29,4 @@ What actually happened.
 - Browser: Chrome / Firefox / Safari
 
 ## Screenshots or logs
-If applicable, add screenshots or paste relevant log entries from the System page.
+Include only the relevant lines or cropped image. Remove credentials, tokens, cookies, device identifiers, addresses and private site data before posting.

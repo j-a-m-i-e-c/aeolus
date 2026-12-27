@@ -35,6 +35,8 @@ jobs:
         run: npm ci --prefix frontend
       - name: Audit backend and dashboard npm dependencies
         run: bash scripts/ci/audit-dependencies.sh
+      - name: Check documentation links and HTTP routes
+        run: make docs-check
       - name: Lint
         run: npx eslint . --max-warnings 0
       - name: Check backend, test fixtures and Playwright types

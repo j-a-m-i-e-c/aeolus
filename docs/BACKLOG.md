@@ -1,5 +1,7 @@
 # Aeolus — In Progress Backlog
 
+For the current capabilities and release checks, see the [roadmap](ROADMAP.md). Dated reviews below describe their own baselines.
+
 ## Threat model
 
 Aeolus targets small, local-first deployments — a household, farm, or single
@@ -68,10 +70,7 @@ simultaneous saves yielding one commit plus one retained conflicting editor, con
 layout writes yielding one `200` and one `409`, and a stale delete refused. What it does
 not cover is a multi-operator field trial on a Pi.
 
-Remaining work is scope rather than correctness. The wider mutable-endpoint
-classification is recorded in `architecture/multi-user-mutation-audit.md`; administrative
-connector/user/Data Store/MQTT configuration should be reviewed per resource rather than
-inheriting document revisions indiscriminately.
+The dashboard also checks Data Store settings, collection metadata edits and deletions against the revision the administrator reviewed. The System page checks the previous execution history retention value before applying a change. Older clients can still omit those checks. See the [mutation audit](architecture/multi-user-mutation-audit.md) for resources that need their own concurrency decisions.
 
 ---
 
@@ -105,9 +104,7 @@ Scoped (non-admin) automations are currently denied raw MQTT publish by the
 `AutomationScopeResolver` (a deliberate fail-closed default from the
 `scoped-automation-authoring` work). Give them a safe, bounded per-automation
 publish namespace (e.g. `aeolus/automations/{ruleId}/...`) so they can publish
-within their own prefix instead of being denied outright. Authored HTTP/webhook
-egress now has a shared public-destination policy; any future scoped-webhook
-permission should build on that boundary rather than reintroducing ad-hoc egress.
+within their own prefix. [Scoped Logic can use public HTTP destinations](security/permissions.md). Webhook actions remain unavailable to scoped automations. Only an admin can grant an eligible project access to approved local networks.
 
 ### Automation deletion is unrecoverable 📋
 Deleting an automation is an immediate hard delete (`DELETE FROM automation_rules`)
@@ -125,19 +122,9 @@ build valuable applications in Aeolus.
 > also recoverable.
 
 ### Custom UI capability manifest to close the confused-deputy boundary 📋
-The custom-UI iframe isolation is strong in the browser sense (opaque origin,
-MessageChannel RPC, no token, no generic network bridge), but the host broker's
-device-control/MQTT operations execute under the *viewer's* authenticated
-authority, and the immutable `FrameGrant` carries the automation/panel identity
-rather than a manifest of allowed device/topic capabilities. If untrusted users
-are ever allowed to author UI that a more privileged user opens, this is a
-confused-deputy risk. `docs/WHY_AEOLUS.md` already documents custom UI as
-administrator-authored / explicitly-trusted code and calls out future
-manifest-level permissions, so this is an acceptable documented boundary today —
-**provided the custom UI sandbox is not marketed as safe third-party plugin
-isolation.** Track the manifest/capability work here so the boundary is visible
-outside the architecture narrative: a `FrameGrant` should eventually declare an
-explicit allow-list of device/topic capabilities enforced by the host broker.
+Custom UI runs in an opaque iframe and sends requests through the dashboard. The [host](../frontend/src/sandbox/sandbox-host.ts) sends device controls and MQTT publish requests under the viewer's account. A viewer with broader privileges than the UI author can therefore grant the panel more reach by opening it. Review the UI code before sharing it with such users. The [scope of server-side Logic](security/permissions.md) is a separate boundary.
+
+A future design could constrain device and topic access explicitly in the host's frame grant. This remains open.
 
 ### Portable project export and installation ✅
 
@@ -175,11 +162,7 @@ model, but should remain visible:
   policy — acceptable for admin-authored code; scoped (non-admin) automations are
   already denied raw publish by the `AutomationScopeResolver`. A per-automation
   publish namespace (see Planned above) would let them publish safely.
-- The Mosquitto healthcheck probes anonymously, so it reports the broker
-  unhealthy once managed provisioning switches it to `allow_anonymous false`.
-  It is observability-only (the backend does not gate startup on it), but the
-  probe strategy should adapt (authenticated probe, or a config-marker check)
-  when managed provisioning is enabled by default.
+- The bundled broker's [anonymous health probe](security/mqtt.md) can fail when authentication is required. Verify access with the intended client before diagnosing an outage. A mode-aware probe remains an improvement.
 - [HTTP authentication](../src/auth/auth-middleware.ts) and [WebSocket authentication](../src/websocket/ws-server.ts) look up the current account when accepting an access token. A deleted account is refused and a demoted administrator uses the current role.
 
 - Single-segment MQTT state topics derive an unexpected command topic: the
@@ -220,7 +203,7 @@ authorization, and Data Store access control are shipped with unit and
 integration coverage (see the `__integration__` suites). A full Playwright
 end-to-end pass with a real non-admin user is still worth adding: prove that a
 non-admin attempting to act on or read a device/automation/collection outside
-their tab scope is rejected (403) through the actual UI, while legitimate
+their tab scope is refused through the actual UI (including 404 for hidden resources), while legitimate
 in-scope actions succeed.
 
 ---
@@ -233,11 +216,9 @@ These can ship as documented early-alpha limitations:
   across all connectors; origin = device | optimistic | synthetic; only
   device-origin satisfies physical confirmation. The connector path still emits
   optimistic/synthetic state after a successful execute.
-- Pending commands lost on restart — in-memory tracker cannot reconcile commands
-  interrupted by a process restart (documented limitation).
-- Managed MQTT provisioning remaining opt-in.
-- Limited connector catalogue (Hue, Kasa, MQTT); a Modbus TCP/RTU connector is
-  the strategically useful next one for edge/industrial credibility.
+- Live command waits end on restart. [Startup reconciliation](reference/automations.md#restart-semantics-no-physical-replay) marks unfinished commands as interrupted, preserves earlier evidence and sends no command again. The final physical outcome may be unknown.
+- The [standard Compose broker](security/mqtt.md) starts in Open mode. Shared Password and Per-Device are available in **Security → MQTT**. These modes authenticate clients without assigning per-topic ACLs.
+- [Bundled connectors](reference/connectors.md) cover Hue, Kasa and read-only Aeolus Remote. MQTT is the native device transport. Modbus remains proposed, and a [private connector](../scripts/connector-sdk/README.md) can be built into a local backend.
 - No HA/fleet/industrial-safety guarantees.
 
 ---

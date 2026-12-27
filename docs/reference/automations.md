@@ -10,9 +10,9 @@ Form rules store a trigger, optional condition and action configuration instead 
 
 ### Script rules
 
-Script rules contain an Automation Project. `logic/index.ts` is the default backend entrypoint and `ui/index.tsx` is the optional UI entrypoint. Relative imports resolve only within the project (with React provided externally to the UI sandbox). The project is bundled with esbuild in memory when saved, then the compiled Logic is executed in an isolated V8 context when triggered.
+Script rules contain an Automation Project. `logic/index.ts` is the default backend entrypoint and `ui/index.tsx` is the optional UI entrypoint. Relative imports resolve only within the project (with React and `@aeolus/ui` provided by the UI sandbox). The project is bundled with esbuild in memory when saved, then the compiled Logic is executed in an isolated V8 context when triggered.
 
-The editor presents one consistent project surface: **Logic**, optional **UI**, and **Files** are primary navigation, with the file tree available when an automation needs additional local modules. Admins also see **Endpoints**, where a project's read-only HTTP endpoints are published and their client access managed ([Project APIs](project-apis.md#publishing-and-access-in-the-editor)).
+The editor presents one consistent project surface: **Logic**, optional **UI**, and **Files** are primary navigation, with the file tree available when an automation needs additional local modules. The **Events** view checks the project’s [event declarations](#declared-events-contractseventsjson). On saved projects outside the public demo, admins also see **Endpoints**, where a project's read-only HTTP endpoints are published and their client access managed ([Project APIs](project-apis.md#publishing-and-access-in-the-editor)).
 
 For non-trivial projects, **Logic and UI should be readable orchestration entry points rather than implementation buckets**. They are also not meant to be empty forwarding shims. `logic/index.ts` should expose the important trigger routing and control flow; `ui/index.tsx` should expose state selection, operator intents and high-level composition. Policy internals, device/command plumbing, data projection, demo scaffolding, SVGs and substantial visual components belong in named local modules. The goal is that a reader can understand the project before opening Files, then use Files to inspect how it is implemented.
 
@@ -28,16 +28,16 @@ The compiler registers the exported function with Aeolus' completion wrapper int
 
 ## Triggers
 
-A rule can use:
+Choose one automatic trigger or select **None** for manual operation.
 
 - an MQTT topic pattern, including `+` and `#` wildcards;
 - a Shared State path pattern (`shared-state`);
 - a five-field cron schedule;
-- manual-only mode;
-- a UI event fired by its paired custom component;
 - `events`: a declared event delivered by Aeolus to one of the automation's approved
   subscriptions (see [Trusted delivery](#trusted-delivery-the-events-trigger)). No MQTT
   message, device state or Shared State change wakes it.
+
+An enabled automation can also receive a manual fire or a named event from its own UI. A UI event is independent of the **Events** trigger. Only an approved delivery supplies `context.event`.
 
 Cron rules are managed by `CronTimerManager`. The engine creates a normal event context when the schedule fires, so scheduled and MQTT rules use the same execution pipeline.
 
@@ -75,7 +75,9 @@ Three behaviours follow from Shared State being current truth rather than an occ
 export default async function run(context: EventContext) {
   const changed = context.meta?.sharedState;
   if (changed?.deleted) return;          // `null` is a legitimate value, so check this
+  if (typeof shared === "undefined") throw new Error("Shared State unavailable");
   const power = shared.get("bunker-summary", "power");
+  if (power !== undefined) state.set("latestPower", power);
 }
 ```
 
@@ -115,7 +117,7 @@ The exposed API includes:
 - `devices`
 - `mqtt`
 - `state` — this automation's own durable state
-- `shared` — durable current values shared between automations
+- `shared` — durable current values shared between unrestricted, admin-authored automations
 - `db` for historical Collections, when the Data Store is enabled
 - `events` when the automation-event service is available
 - `roles` — `roles.device(name)`, the local device bound to a role the automation's [package](../architecture/portable-automation-projects.md) declares
@@ -150,7 +152,7 @@ An Automation Project is one saved script automation with its own Logic, UI and 
 
 If you tick **Water Management**, its Logic can use `await http.get("http://192.168.1.42/status")` or the existing `http.post` method. Leave other projects unchecked to keep their HTTP requests public-only. A range can include routers and other services as well as devices. Review the Logic you approve, including how it handles input from outside the project.
 
-Local access starts off. Only saved, admin-controlled projects appear here. New projects, including fresh imports, start unchecked. An approval stays with the installed project across edits and restarts. Deleting the project removes its approval. Turn off the switch and save to pause access while keeping your selections. Changes apply to the next request, including during a run. They cannot recall a request already sent.
+Local access starts off. Only saved, admin-controlled projects appear here. New projects, including fresh imports, start unchecked. An approval stays with the installed project across edits, deployment restores and restarts. Review the restored Logic against every approved range. Installing another copy creates a new ID that needs its own approval. Deleting the project removes its approval. Turn off the switch and save to pause access while keeping your selections. Changes apply to the next request, including during a run. They cannot recall a request already sent.
 
 If a request returns `status: 0`, check `body` for the reason. An admin can also open **System → Application Logs** and filter by **Warn**. A permission error tells you whether to turn on local HTTP, select the named project or approve the device's network. Changing these settings cannot fix a certificate error or a timeout.
 
@@ -171,22 +173,24 @@ For the UI-side mental model behind `read()`, `save()`, `fire()` and `saveAndFir
 When the Data Store is enabled, `db.write()` returns `true` for a saved record. The default is best effort. If the store rejects a write, Logic receives `false` and can continue. Existing scripts that ignore the return value can keep running. A script that tested the previous `undefined` return value should check the boolean instead.
 
 ```typescript
-const saved = db.write("tank-levels", { litres: 420 });
-if (!saved) log.warn("Skipped a tank reading");
+if (typeof db !== "undefined" && !db.write("tank-levels", { litres: 420 })) {
+  log.warn("Skipped a tank reading");
+}
 ```
 
 When later steps depend on the record, request a required write before those steps.
 
 ```typescript
+if (typeof db === "undefined") throw new Error("Enable the Data Store before starting a batch");
 db.write("batch-starts", { batch: 42 }, { required: true });
 state.set("activeBatch", 42);
 ```
 
 If the second example cannot save the record, it throws and skips the state update. An uncaught error fails the run. The author can catch the error to handle it explicitly. Earlier writes and device actions stay in effect. Aeolus never replays them to repair a missed sample.
 
-Both modes flag the run with `dataWriteFailed: true` in the completion event and manual fire response. The flag survives a caught error or a later successful write. Viewers connected to that automation see a dismissible warning. The sandbox logs one write warning per affected run. Storage diagnostics can also log individual refusals, including the collection name when the collection limit is reached. This live warning is separate from `historyRecorded: false`, which means the engine could not save its own execution history. No warning is replayed when a dashboard reconnects.
+A refused `db.write` in either mode flags the run with `dataWriteFailed: true` in the completion event and manual fire response. The flag survives a caught error or a later successful write. Viewers connected to that automation see a dismissible warning. The sandbox logs one write warning per affected run. Storage diagnostics can also log individual refusals, including the collection name when the collection limit is reached. This live warning is separate from `historyRecorded: false`, which means the engine could not save its own execution history. No warning is replayed when a dashboard reconnects.
 
-If the Data Store is disabled at startup, `db` is absent. A script that can run without storage should check `typeof db !== "undefined"` first.
+When a run starts with recording disabled the sandbox omits `db`. Checking `typeof db` works even then. Optional chaining on an absent global can throw. Skipping the call or throwing your own availability error never sets the write-refusal flag by itself.
 
 ### Logic to UI
 
@@ -197,16 +201,16 @@ state.set("mode", "armed");
 The value is written to SQLite and emitted over WebSocket. The paired UI can read it with:
 
 ```javascript
-await aeolus.read("mode");
+const mode = aeolus.read("mode");
 ```
 
 ### UI to Logic, passive
 
 ```javascript
-await aeolus.save("target", 25);
+aeolus.save("target", 25);
 ```
 
-This stores the value. Logic reads it on a later trigger:
+This requests a change without starting Logic. Once the server saves it, a later run can read the setting.
 
 ```javascript
 const target = state.get("target");
@@ -215,12 +219,21 @@ const target = state.get("target");
 ### UI to Logic, immediate
 
 ```javascript
-await aeolus.fire("target-changed", { value: 25 });
+aeolus.fire("target-changed", { value: 25 });
 ```
 
-This runs the Logic immediately with the payload in `context.state`.
+This requests a run with the payload in `context.state`.
 
-`saveAndFire()` uses one constrained server operation that persists the key and immediately fires `ui/<ruleId>/state-set` with `{ key, value }`. Logic handling the immediate event should use `context.state`; persisted state is available to later runs.
+For a setting that should also trigger Logic, `saveAndFire(key, value)` sends
+one request. The server checks the enabled automation and input, saves the
+value, then requests a run on `ui/<ruleId>/state-set` with `{ key, value }`.
+The setting can persist even if the run never starts or fails.
+
+`read` returns the local snapshot synchronously. The component methods
+`save`, `fire`, `saveAndFire` and `publish` return `void`. Awaiting them cannot
+confirm persistence or execution. A local read can reflect an optimistic
+edit immediately. Use a separate result written by Logic, execution history
+or command evidence to display an outcome. See the [UI SDK](custom-ui-sdk.md).
 
 ## Custom UI sandbox
 
@@ -297,28 +310,38 @@ This keeps authored UIs about their physical system. A water automation should s
 its space on tanks, pumps and operator controls rather than recreating the platform's
 audit UI.
 
-The author still supplies semantic context at command time:
+This excerpt from the [simulated transfer](../../demo/seed/projects/farm-water/logic/transfer.ts)
+assumes the project has already checked the pump and flow meter, the source
+and destination levels, the available power and the requested volume. Use the
+complete project on a disposable simulator. The excerpt alone has no stop logic.
 
 ```ts
 const result = await devices.action(
   pump.id,
   "command",
-  { payload: { on: true } },
+  { payload: { on: true, litres } },
   {
     tier: "observed",
     deviceId: flow.id,
     condition: { field: "litresPerMinute", op: "gt", value: 0 },
+    timeoutMs: 5000,
     evidence: {
-      intent: "Transfer 500 L",
-      observedLabel: "Flow detected",
+      intent: "Transfer " + litres + " L",
+      observedLabel: "flow detected",
     },
   },
 );
+if (!result.success) {
+  log.warn(result.error ?? "Pump start unconfirmed. Check actual flow before retrying.");
+  return;
+}
 ```
 
-Everything that decides whether the command was proven remains platform-owned.
-`intent` and `observedLabel` explain the operation; they cannot change lifecycle
-states, capability ceilings or observed conditions.
+Here `OBSERVED` means the meter reported flow. It takes separate readings
+to establish the volume delivered and to confirm that flow stopped. The labels
+`intent` and `observedLabel` explain the operation without changing the
+required evidence. The failure branch above shows how to stop the rest of
+this function. The complete project also updates its transfer state.
 
 The inspector is authorized like the automation itself. A user with read access to an
 automation can inspect commands issued by that automation and cannot use the endpoint
@@ -561,11 +584,13 @@ not caller-selectable, so an event can never escape the reserved namespace.
 `mqtt.publish()` remains forbidden for them — it is not a verified command,
 creates no command record, and only ever publishes inside `aeolus/events`.
 
-Another automation subscribes with an ordinary MQTT topic trigger (for example
-`aeolus/events/#`); the user payload arrives as `context.state` and causal
-metadata as `context.meta`. Automation events never create Device Registry
-entries. A bounded causal depth stops an `A → B → A` cycle from publishing
-forever.
+Another automation can subscribe with an ordinary MQTT topic trigger such as
+`aeolus/events/#`. For an object payload, `context.state` is that object.
+Arrays, scalars and `null` arrive as `{ value: payload }`. For example, a
+reading of `18` is in `context.state.value`. The broker path carries causal
+metadata in `context.meta` and leaves `context.event` absent. Automation
+events never create Device Registry entries. A bounded causal depth stops
+an `A → B → A` cycle from publishing forever.
 
 Provenance metadata (`context.meta`: `eventId`, `causationId`, `traceId`,
 `source`, …) is **not verified**. Any broker client can publish an envelope on
@@ -693,21 +718,28 @@ it. One that has started runs to the end. Nothing is retried or replayed,
 including after a restart, and nothing is delivered while machine access is
 suspended.
 
-The consumer receives the payload as `context.state` and the delivery as
-`context.event`: `alias`, `name`, `version`, `payload`, `eventId`, `emittedAt`,
-`receivedAt`, `producer: { automationId, deploymentGeneration }`,
-`causationId`, `traceId`, `depth`, `cause` and `trusted: true`. Every field is
-generated by Aeolus. `cause.provenance` says how the producer's own trigger
-arrived: `host` (a schedule, Shared State, a manual fire, a connector, another
-trusted delivery) or `mqtt` (an MQTT message, which Aeolus cannot verify). A
-trusted event caused by an MQTT message has a verified producer and an
-unverified cause.
+The consumer gets the original, schema-checked value in `context.event.payload`.
+The same normalisation as the broker path applies to `context.state`.
+An object such as `{ level: 18 }` is available as `context.state.level`.
+For a scalar `18`, both `context.event.payload` and `context.state.value` are `18`.
+
+Aeolus supplies the delivery details in `context.event`, including `alias`,
+`name`, `version`, `eventId`, `emittedAt`, `receivedAt`, `producer` (automation
+ID and deployment generation when available), optional `causationId`, `traceId`,
+`depth`, `cause` and `trusted: true`. The producer supplies the payload.
+`cause.provenance` describes how the producer itself was triggered. A schedule,
+Shared State change, manual fire, connector or another trusted delivery has
+`host` provenance. A broker message has `mqtt` provenance. In that case the
+producer is verified and its cause is unverified.
 
 A chain of trusted deliveries has its own causal depth, kept by the host and
 limited to 16; the depth in a legacy broker event can neither reset nor exhaust
-it. Its commands record `trigger_provenance: "host"`, the producer's
-generation, the subscription and the cause's provenance; commands after an MQTT
-trigger record `"mqtt"`. See
+it. On a consumer's command evidence, `deploymentGeneration` is the version
+of the Logic that issued the command. `triggerDeploymentGeneration` is the
+producer's version. A trusted delivery records `triggerProvenance: "host"`,
+`triggerSubscriptionId` and `triggerCauseProvenance`. A direct MQTT trigger
+records `triggerProvenance: "mqtt"`. Older records can omit these fields.
+See
 [Declared application events](../architecture/application-events.md#8-trusted-dispatch-and-consumer-admission-e2-design-for-review).
 
 #### Capacity

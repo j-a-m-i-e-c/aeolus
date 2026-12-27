@@ -8,25 +8,51 @@ const source = readFileSync(
   "utf8",
 );
 
+function checkEditorExample(editor: "sandbox" | "ui", example: string, strict = true): void {
+  const filename = fileURLToPath(new URL("./author-example.ts", import.meta.url));
+  const declarations = fileURLToPath(new URL(`./${editor}-types.d.ts`, import.meta.url));
+  const options: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2022, strict, types: [], lib: ["lib.es2022.d.ts"], skipLibCheck: true, noEmit: true,
+  };
+  const host = ts.createCompilerHost(options);
+  const read = host.readFile;
+  host.readFile = file => file === filename ? example : read(file);
+  const program = ts.createProgram([filename, declarations], options, host);
+  const diagnostics = ts.getPreEmitDiagnostics(program);
+  expect(diagnostics.map(d => ts.flattenDiagnosticMessageText(d.messageText, " "))).toEqual([]);
+}
+
 describe("automation sandbox authoring types", () => {
   it("accepts existing expression-bodied writes and typed results in the Logic editor", () => {
-    const filename = fileURLToPath(new URL("./write-example.ts", import.meta.url));
-    const declarations = fileURLToPath(new URL("./sandbox-types.d.ts", import.meta.url));
     const example = `
       automation({ actions: () => db.write("tank", {}) });
       automation({ actions: async () => db.write("tank", {}) });
       automation({ actions: [() => db.write("tank", {}), async () => db.write("tank", {})] });
       const saved: boolean = db.write("tank", {}, { required: true });
     `;
-    const options: ts.CompilerOptions = {
-      target: ts.ScriptTarget.ES2022, strict: false, types: [], lib: ["lib.es2022.d.ts"], skipLibCheck: true, noEmit: true,
-    };
-    const host = ts.createCompilerHost(options);
-    const read = host.readFile;
-    host.readFile = file => file === filename ? example : read(file);
-    const program = ts.createProgram([filename, declarations], options, host);
-    const diagnostics = ts.getPreEmitDiagnostics(program);
-    expect(diagnostics.map(d => ts.flattenDiagnosticMessageText(d.messageText, " "))).toEqual([]);
+    checkEditorExample("sandbox", example, false);
+  });
+
+  it("distinguishes stored interruptions and both command generations in Logic", () => {
+    checkEditorExample("sandbox", `
+      const receipt = devices.commandEvidence("cmd");
+      if (receipt?.failureKind === "interrupted") {
+        const issuer: number | undefined = receipt.deploymentGeneration;
+        const producer: number | undefined = receipt.triggerDeploymentGeneration;
+        const origin: "host" | "mqtt" | undefined = receipt.triggerProvenance;
+        const cause: "host" | "mqtt" | undefined = receipt.triggerCauseProvenance;
+        const subscription: string | undefined = receipt.triggerSubscriptionId;
+      }
+    `);
+  });
+
+  it("exposes a failed command-history write in the custom UI editor", () => {
+    checkEditorExample("ui", `
+      async function stop(aeolus: CustomComponentProps) {
+        const receipt = await aeolus.control("pump", "off");
+        const recorded: false | undefined = receipt.commandHistoryRecorded;
+      }
+    `);
   });
 
   it("exposes EventContext for Automation Project entry functions", () => {

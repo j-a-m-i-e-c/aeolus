@@ -13,6 +13,8 @@ import { Sandbox } from "../automations/sandbox.js";
 import { CommandHistoryStore, type CommandRecord } from "../automations/command-history-store.js";
 import { runInExecutionContext } from "../automations/execution-context.js";
 import { initSchema } from "../db/database.js";
+import { runMigrations } from "../db/migration-runner.js";
+import { migrations } from "../db/migrations/index.js";
 import type { ActionResult, Device } from "../core/types.js";
 
 let isolatedVmAvailable = true;
@@ -162,6 +164,35 @@ describe("command and execution evidence across the real isolate boundary", () =
     // Oldest first, and with the transitions the proof model needs.
     expect(group.commands.map((entry) => entry.commandId)).toEqual(["cmd-dmx", "cmd-fx"]);
     expect(group.commands[0]!.transitions).toHaveLength(1);
+  });
+
+  realIt("returns both generations and restart interruption on a trusted delivery's command", async () => {
+    const db = new Database(":memory:");
+    onTestFinished(() => { db.close(); });
+    runMigrations(db, migrations, { skipCheckpoint: true });
+    const store = new CommandHistoryStore(db);
+    const provenance = {
+      deploymentGeneration: 9, triggerDeploymentGeneration: 3,
+      triggerProvenance: "host", triggerCauseProvenance: "mqtt", triggerSubscriptionId: "sub-1",
+    } as const;
+    store.create(record({
+      commandId: "cmd-event", ruleId: "rule-show", executionId: "X3", ...provenance,
+    }));
+    expect(store.reconcileInterrupted(2_000)).toBe(1);
+
+    const projected: Record<string, unknown> = {};
+    const result = await makeSandbox(store, projected).execute(`
+      automation({ actions: () => {
+        state.set("receipt", devices.commandEvidence("cmd-event"));
+        state.set("group", devices.executionEvidence("X3"));
+      } });
+    `, context, "rule-show");
+
+    expect(result).toEqual({ success: true });
+    const expected = { ...provenance, failureKind: "interrupted", lifecycleState: "FAILED" };
+    expect(projected.receipt).toMatchObject(expected);
+    expect(projected.group).toMatchObject({ commands: [expected] });
+    expect(projected.group).not.toHaveProperty("triggerDeploymentGeneration");
   });
 
   realIt("reads a previous execution's trigger without borrowing the current topic", async () => {

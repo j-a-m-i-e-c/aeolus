@@ -1,8 +1,12 @@
 # Project deployment history and safe rollback (F2)
 
-Status: **D0 approved on 10 December 2026, with the decisions recorded below. D1 is implemented, for review: see "D1 as built".** D0 delivered this design, [ADR-0028](../adr/0028-project-deployment-history.md) and the characterization tests in `src/__integration__/f2-d0-baseline.integration.test.ts`. D1 is immutable history, the baseline migration, capture, bounded retention, reading history and pure preview; Save behaves as before. D2 (the active pointer and activation service) and D3 (restore) need separate approval.
+**F2 is accepted and implemented.** [ADR-0028](../adr/0028-project-deployment-history.md) records the decision. For the current workflow, see [Restore a retained version](../how-to/manage-projects.md#restore-a-retained-version).
 
-Baseline: `main` at `458406e` (F1 accepted). Latest migration: 025. Planning reference: the v3 programme, F2 (`docs/temp/AEOLUS_FIVE_PLATFORM_FEATURES_V3_COMBINED_2026-12-07.md`). Where that document's pseudocode differs from the code, the code and this document are authoritative.
+* [D1](#d1-as-built) added immutable history, bounded retention and preview.
+* [D2](#d2-as-built) added the active deployment and activation service. Validation on a Raspberry Pi 5 used `520f259`.
+* [D3](#d3-as-built) added restore as a new deployment, the history view and diff. Validation on a Raspberry Pi 5 used `03762cb`.
+
+**Historical baseline.** The design approved on 10 December 2026 describes `458406e` after F1, with migration 025. The inventory and proposal below explain the starting point and design choices. See the as-built sections above for the implementation and [stage boundaries](#stage-boundaries) for acceptance.
 
 ## The promise
 
@@ -10,7 +14,7 @@ An operator whose new Logic misbehaves picks a source version that worked and de
 
 Only D3 may call this "safe rollback". History and source compare-and-swap alone do not meet the promise.
 
-## Four kinds of revision
+## Four kinds of revision at the design baseline
 
 They stay separate. Each already has one owner, except the deployment, which F2 adds.
 
@@ -23,7 +27,7 @@ They stay separate. Each already has one owner, except the deployment, which F2 
 
 Three digests already exist and are not the deployment fingerprint: the API `contentHash` (the API import graph only), the package `integrity.document` (a transport checksum over a package document) and the snapshot `bundle_hash`.
 
-## How it works today (code-path inventory)
+## Before F2 (code-path inventory)
 
 ### Saving source
 
@@ -85,7 +89,7 @@ The only `await` is the compile, between reading the row and the transaction; th
 
 `automation_role_bindings` is local, server-owned configuration. Changing it advances the revision. `roles.device()` and the enable guard re-check the binding against the live registry on every call, and never substitute a device. `installed_from_digest` records original provenance only.
 
-## Proposed design
+## Original design
 
 The decision is recorded in [ADR-0028](../adr/0028-project-deployment-history.md). The parts marked **(decision n)** follow the [approved decisions](#decisions-approved-10-december-2026).
 

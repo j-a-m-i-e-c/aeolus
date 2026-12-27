@@ -2,7 +2,7 @@
 
 The backend serves JSON over HTTP and live updates over WebSocket.
 
-Unless listed as public, routes require:
+Use a dashboard access token for authenticated dashboard routes. Public routes and [Project APIs](#project-apis) have separate access rules.
 
 ```http
 Authorization: Bearer <access-token>
@@ -18,6 +18,7 @@ Exact request schemas are defined under `src/api/schemas/` and tested with the r
 | `GET` | `/api/auth/status` | Whether first-run setup is required |
 | `POST` | `/api/auth/setup` | Create the initial admin |
 | `POST` | `/api/auth/login` | Sign in |
+| `POST` | `/api/auth/demo-session` | Public demo only. Issues a short-lived visitor access token and user details without a refresh cookie. The handler returns `404` elsewhere. Session origin and rate limits apply |
 | `POST` | `/api/auth/refresh` | Refresh an access token using the cookie |
 | `GET` | `/metrics` | Prometheus output with `Authorization: Bearer <METRICS_TOKEN>`. `503` until `METRICS_TOKEN` is set, `401` without the token |
 
@@ -140,6 +141,9 @@ or `TIMED_OUT` (504).
 | `POST` | `/api/automations/:id/fire` | Fire a rule manually |
 | `POST` | `/api/automations/trigger/:name` | Fire a named API trigger |
 | `GET` | `/api/automations/history` | Recent execution history |
+| `GET` | `/api/automations/:id/command-evidence` | **Evidence** for one readable automation, including command transitions. Returns `{ commands, limit }`. The optional `limit` defaults to 100, bounded to 1–200. This grants no access to other automations’ commands |
+| `GET` | `/api/automations/:id/draft-access` | Internal editor check for write permission and project editability. Returns `{ automationId, userId }` without transferring the local draft. Saving checks permissions and revision again |
+| `PATCH` | `/api/automations/:id/demo-access` | Internal admin operation for the demo seeder. Sets the rule’s visitor permissions with `{ writableStateKeys?, fireEvents? }`. An empty object clears them |
 | `GET` | `/api/automations/snippets` | Editor snippets |
 | `GET` | `/api/automations/types` | Logic editor type declarations |
 | `GET` | `/api/automations/ui-types` | Custom UI type declarations |
@@ -196,7 +200,7 @@ Not available in the public demo (`403`). Every mutation needs a revision precon
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/api/automations/:id/event-subscriptions` | The aliases the automation's active version declares, each with its subscription or `null` (`status`, `reason`, `producerAutomationId`, `approvedDigest`, `revision`, and `delivery`: `delivered`, `dropped` by reason, `lastDeliveryAt` and `lastDrop` since the backend started), and `undeclared` subscriptions whose alias it no longer declares |
-| `GET` | `/api/event-producers?event=&version=` | Automations whose active version publishes that event at that version, with `digest`, `schema` and `description` |
+| `GET` | `/api/event-producers` | Query with `?event=&version=` for automations whose active version publishes that event at that version, with `digest`, `schema` and `description` |
 | `PUT` | `/api/automations/:id/event-subscriptions/:alias/binding` | `{ producerAutomationId }`: bind or rebind to a producer (`pending`). Rebinding an approved subscription ends its approval (journaled). Refusals: `alias-not-declared`, `producer-missing`, `self-subscription` |
 | `POST` | `/api/automations/:id/event-subscriptions/:alias/approve` | `{ expectedDigest }`: approve the producer's contract digest the admin reviewed. Refusals: `contract-changed` (`409`, with the current `digest`; nothing changes), `already-approved`, `needs-rebind` (a withdrawn subscription), `declaration-changed`, `producer-not-declaring`, `producer-missing`, `fan-out-limit` (32 per producer event), and `503 machine-access-suspended` |
 | `POST` | `/api/automations/:id/event-subscriptions/:alias/withdraw` | Withdraw. Ending an approval is journaled; `503` when the access journal cannot record it, changing nothing |
@@ -235,13 +239,16 @@ clamped to a maximum of 200. Completed commands and their evidence are retained 
 
 ## Connectors
 
+Signed-in dashboard users can list connector types and enabled instances and check
+instance health. The remaining routes below require an admin.
+
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/connectors/available` | List bundled connector types |
-| `GET` | `/api/connectors` | List configured instances |
+| `GET` | `/api/connectors/available` | List registered connector types and configuration schemas |
+| `GET` | `/api/connectors` | List enabled instances with password fields masked |
 | `POST` | `/api/connectors` | Create or enable an instance; the config is validated first (`400` with the problems) |
 | `PATCH` | `/api/connectors/:id` | Update configuration. A `password` field posted as `********` keeps its stored secret (refused when none is stored); an invalid config is `400` and nothing is saved |
-| `DELETE` | `/api/connectors/:id` | Delete an instance |
+| `DELETE` | `/api/connectors/:id` | Disable an instance. Its saved configuration, including encrypted secrets, stays in the database |
 | `GET` | `/api/connectors/:id/status` | Connector health |
 | `POST` | `/api/connectors/:id/retry` | Retry connection |
 | `GET` | `/api/connectors/:id/setup-steps` | Read setup flow |
@@ -320,10 +327,16 @@ changes advance the revision too. A revision in the JSON body does not guard
 the request. Older servers may ignore the header, so check for revision support
 in the read response before relying on conflict protection.
 
-`/api/data-store/buckets`, `/api/data-store/buckets/:bucket` and
-`/api/data-store/buckets/:bucket/:key` remain as **deprecated** aliases over the same
-Shared State store. They are only reachable while the Data Store is enabled, which has
-nothing to do with whether a shared current value exists. Use `/api/shared-state`.
+These **deprecated** admin aliases require an enabled Data Store. Use
+[Shared State](#shared-state) to access the same values independently of recording.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/data-store/buckets` | List buckets |
+| `GET` | `/api/data-store/buckets/:bucket` | Read entries in the bucket |
+| `PUT`, `DELETE` | `/api/data-store/buckets/:bucket/:key` | Set or delete a shared value |
+
+### Collection queries
 
 A record query accepts `from` (duration string such as `24h`, or epoch ms), `to`,
 `limit`, `offset`, `maxPoints`, `tags`, and `aggregate` with `field`.
@@ -391,13 +404,14 @@ refused recovery is `409` with `not-suspended`, `needs-discard` or `not-allowed`
 | `GET` | `/api/project-apis/:automationId/grants` | The API's live grants, with each client's name and status |
 | `POST` | `/api/project-apis/:automationId/try` | `{ routeId, params?, key }`: call one published route through this server's own `/api/exposed` pipeline, as a client would, and return `{ path, status, durationMs, requestId, retryAfter, body }`. The key is used for that request only: not stored, logged, audited or returned. It counts against the key's rate limit. It goes over loopback HTTP, or with `EXPOSED_API_REQUIRE_HTTPS=true` to `EXPOSED_API_TEST_URL` through the proxy ([operations](operations.md#project-apis-in-operation)). `400` for a parameter that is `.` or `..`, contains `/`, `\` or a control character, or exceeds 128 bytes; `409` (`details.reason` `test-url-required` or `test-url-invalid`) when HTTPS-only mode has no usable test URL; `502` when the endpoint cannot be reached or its certificate does not verify |
 | `PUT` | `/api/project-apis/:automationId/slug` | `{ slug, reclaim? }`: create the API or change its slug. A changed slug is retired; reusing one requires `reclaim: true`, and the response's `reclaimedFrom` names the previous API |
-| `POST` | `/api/project-apis/:automationId/publish` | `{ contentHash }`: publish the current source as a new immutable snapshot. `contentHash` must be the hash returned by `GET`; if the source changed since, `409` |
+| `POST` | `/api/project-apis/:automationId/publish` | Publish with `{ contentHash }` from `GET`. The hash covers the manifest and handler import graph. A change to these inputs, or a revision change during publication, gives `409`. An unrelated edit before publication can advance the revision without changing the hash. [Review retained grants](project-apis.md#what-changes-take-effect-and-when) even for handler body changes |
 | `POST` | `/api/project-apis/:automationId/unpublish` | Stop serving and revoke every grant to the API. Returns `revokedGrants` |
 | `POST` | `/api/project-apis/:automationId/grants` | `{ clientId, routeId }`: grant one route of the current publication |
 | `POST` | `/api/project-apis/:automationId/grants/revoke` | `{ clientId, routeId }`: revoke one grant |
 | `GET`, `POST` | `/api/project-apis/clients` | List clients, or create one: `{ name }` |
 | `GET` | `/api/project-apis/clients/:clientId` | A client's keys (id, last four, expiry, last used; never secrets) and grants, revoked ones included |
-| `POST` | `/api/project-apis/clients/:clientId/disable`, `/enable` | Stop or restore every key of the client |
+| `POST` | `/api/project-apis/clients/:clientId/disable` | Suspend use of the client's keys without revoking them |
+| `POST` | `/api/project-apis/clients/:clientId/enable` | Let the client's valid keys work again |
 | `POST` | `/api/project-apis/clients/:clientId/keys` | `{ expiresAt? }`: issue a key. The response holds the full key once |
 | `POST` | `/api/project-apis/clients/:clientId/keys/:credentialId/rotate` | `{ expiresAt, overlapSeconds? }`: issue a replacement. `expiresAt` (required; a future millisecond timestamp or `null`) is the new key's expiry and is never copied from the old key. `overlapSeconds` is how long the old key keeps working: `0` (default) revokes it at once, at most a week, never past its own expiry |
 | `POST` | `/api/project-apis/clients/:clientId/keys/:credentialId/revoke` | Revoke a key |
@@ -412,7 +426,13 @@ source.
 
 ## Authentication and MQTT provisioning
 
-The auth and provisioning endpoints are documented under [Security](../security/README.md).
+See [Security](../security/README.md) for authentication and [MQTT provisioning](../security/mqtt.md)
+for managed broker changes. These legacy credential routes remain available to admins.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET`, `POST` | `/api/auth/mqtt-credentials` | List credentials or create one with `{ deviceName }` |
+| `DELETE` | `/api/auth/mqtt-credentials/:id` | Delete a credential |
 
 ## WebSocket
 
@@ -463,13 +483,11 @@ the live feed. A filter is a standard MQTT topic filter (`+` for one level, `#`
 as the last level); a message whose topic matches any filter is broadcast to
 admins only.
 
-- `GET /api/mqtt/private-topics` — list the filters. Any authenticated user.
-- `POST /api/mqtt/private-topics` — add a filter (`{ "pattern": "home/locks/#" }`).
-  Any authenticated user; marking a topic private only ever hides data. The
-  pattern is validated as a well-formed MQTT filter (bad `+`/`#` placement is
-  rejected with 400).
-- `DELETE /api/mqtt/private-topics/:id` — remove a filter (re-exposes the topic).
-  Admin only, because this is the data-exposing direction.
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/mqtt/private-topics` | List the filters. Any authenticated user |
+| `POST` | `/api/mqtt/private-topics` | Add a filter such as `{ "pattern": "home/locks/#" }`. Any authenticated user can hide topics. Invalid `+` or `#` placement returns `400` |
+| `DELETE` | `/api/mqtt/private-topics/:id` | Remove a filter. Admin only because this can expose data again |
 
 Matching and filter validation live in `src/mqtt/topic-filter.ts` and are used
 by both `src/mqtt/private-topic-store.ts` and the request schema so evaluation

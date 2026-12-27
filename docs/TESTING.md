@@ -51,14 +51,14 @@ Playwright runs against the disposable E2E stack (`e2e/docker-compose.e2e.yml`) 
 
 #### Disposable stack only
 
-The specs are destructive: they replace the whole dashboard layout, delete test automations by name and create API clients and keys. So the suite never runs against an everyday installation:
+The specs replace the dashboard layout, delete test automations by name and create API clients and keys. Use only a disposable environment with its own database, keys and broker. The suite checks the target before running.
 
 - the E2E stack has its own Compose project (`aeolus-e2e`), volume and ports (SPA on 3100, API on 3011), which are also the suite's defaults;
 - its backend sets `AEOLUS_E2E=true`, which adds `"e2e": true` to `/api/health`. The marker comes only from the environment; the base `docker-compose.yml` never passes it;
 - `e2e/global-setup.ts` refuses to run unless the backend at `E2E_API_URL` reports the marker and the SPA at `E2E_BASE_URL` sends its API calls to that same backend;
 - the Project API spec revokes its keys and disables its client when it ends, pass or fail.
 
-To run against dev servers instead of Docker, start the backend with `AEOLUS_E2E=true` and a throwaway `DB_PATH`, and set `E2E_BASE_URL` and `E2E_API_URL`.
+For a compatible individual spec on dev servers, isolate the database, secrets directory and broker first. Set `AEOLUS_E2E=true` only on the throwaway backend and point `E2E_BASE_URL` and `E2E_API_URL` to that environment. Use the disposable Compose stack for the full suite. Some specs require its containers or peer installation.
 
 #### Declared events on a Raspberry Pi
 
@@ -120,22 +120,17 @@ withhold raw output, which can contain generated credentials.
 
 ## Test pyramid
 
-```text
-            ╱╲
-           ╱  ╲
-          ╱ E2E╲         Playwright, Docker Compose, real browser
-         ╱──────╲
-        ╱Integra-╲
-       ╱  tion    ╲      Real Express + SQLite + wiring, no Docker
-      ╱────────────╲
-     ╱  Property +  ╲
-    ╱     Unit       ╲   Randomised + focused module tests
-   ╱──────────────────╲
-```
+Choose the smallest test that exercises the boundary in question. Test names alone do not determine which services a run requires.
 
-Each layer catches different classes of problems. Move up only when the
-lower layers cannot exercise the boundary (e.g. WebSocket delivery needs a
-browser; auth cookie rotation needs real HTTP).
+| Check | What runs | Dependencies and skips |
+|---|---|---|
+| Backend coverage | `npm run test:coverage:no-broker` includes unit, property and in-process integration cases | SQLite and the native sandbox on Linux CI. The no-broker mode skips Docker-dependent groups within mixed files. Platform-specific skips still apply. |
+| Serial integration | `npm run test:integration` runs `__integration__` with file parallelism off | Real broker and container cases require Docker. Unavailable Docker can skip those groups locally and fails the GitHub integration job. |
+| Dashboard coverage | `npm run test:coverage` from `frontend/` | Component and store tests use the dashboard dependencies. Browser checks exercise the real editor and iframe. |
+| Selected browser checks | [Dashboard checks](../scripts/e2e/verify-dashboard.sh) run serially without retries | Disposable Compose stack and Chromium in CI and release validation. |
+| Full browser checks | [Full workflow](../.github/workflows/e2e.yml) runs all ordinary specs and a separate demo check | Every PR targeting `main`, manual dispatch and scheduled runs with recent changes. Use a disposable stack. |
+
+[Vitest configuration](../vitest.config.ts) selects the mode. The [Docker probe](../src/__test-helpers__/docker-available.ts) applies it to individual groups. A passing broker-free run gives no result for a skipped broker case.
 
 ## What is tested where
 
@@ -291,6 +286,16 @@ make e2e-fresh
 make e2e-down
 ```
 
+## Documentation checks
+
+Run `make docs-check` after installing the root dependencies. [The checker](../scripts/docs/check.mjs) reads tracked files and uses the TypeScript syntax tree. It checks repository-relative links, images, reference definitions and local headings in the Markdown forms used here. It ignores external URLs, comments and fenced code. It does not check live services or execute shell snippets.
+
+The checker compares literal `router.method` paths and local string constants in `src/api/routes/*.routes.ts` against the method and path columns in [API](reference/api.md) and [security](security/README.md) tables. It follows mounts from `src/index.ts`. Implicit health HEAD and the dynamic GET and HEAD Project API prefix are listed separately. When adding a different registration pattern, extend the checker and its tests. This check covers the route catalogue. Authorisation, payloads and status codes still need contract tests.
+
+To add a runnable example, place a line such as `<!-- example: reading logic/index.ts -->` immediately before a fenced `ts`, `tsx` or `json` block. Add its file list and expected results to [the documentation fixtures](../src/__integration__/documentation.integration.test.ts). Run `npm test -- documentation.integration` on a machine with the native sandbox. The tests compile the marked project files and exercise Logic and read-only API handlers with disposable storage and simulated command results.
+
+The [README browser test](../e2e/readme.spec.ts) pastes both files into the real editor, saves and verifies the result after a refresh. It runs in the full browser workflow. To run it locally on the [disposable stack](#end-to-end-tests), use `npx playwright test e2e/readme.spec.ts --retries=0`.
+
 ## CI
 
 ### Code scanning
@@ -436,7 +441,7 @@ npm audit or successful Docker build says nothing about OS package findings.
 - radar, E2E artifact scanner and validation harness tests
 - serial integration tests with real Mosquitto, simulator and Docker reset cases
 - frontend tests with coverage
-- Chromium checks for project editing and recovery with and without local diagnostics, custom UI iframe isolation, session and draft recovery, storage settings and creation, Library installs, read-only navigation after sign-in and reload, and keyboard inspection of device history in Chromium’s accessibility tree.
+- Chromium checks for project editing and recovery with and without local diagnostics, custom UI iframe isolation, session and draft recovery, storage settings and creation, Automation networking, Library installs, read-only navigation after sign-in and reload, and keyboard inspection of device history in Chromium’s accessibility tree.
 
 After the backend and frontend jobs pass, [the browser job](../.github/workflows/ci.yml) runs the selected specs once against a single disposable stack. They share the authenticated setup and run serially. A first-attempt failure fails the job. The daily suite runs all specs with one retry for diagnostics. Container logs print on failure only if the credential scan finds no API key in them.
 
@@ -469,13 +474,7 @@ Tag validation runs the same builds and advisory report.
 
 ### Full Docker E2E suite
 
-Changes to either runtime Dockerfile or its ignore files, the backend
-entrypoint or its build check, the dashboard Nginx configuration,
-Playwright configuration, E2E tests, E2E scripts or the full-suite workflow
-trigger a separate run of every spec against a clean stack on a PR
-to `main`. This run has no retries and does not upload reports. It exercises
-test ordering and shared fixtures beyond the selected browser checks.
-The selected checks remain in normal CI and release validation.
+Every pull request targeting `main` runs the [full browser workflow](../.github/workflows/e2e.yml), including documentation changes. The PR run uses no retries and does not upload a report. It checks ordering and shared fixtures beyond the selected browser cases. The workflow also supports manual runs and the daily schedule below.
 
 The full workflow follows the ordinary run with a separate API check against
 the same disposable backend in public-demo mode. It reuses authentication
@@ -485,11 +484,11 @@ so the credential scanner can check both runs.
 
 ### Daily E2E
 
-When `main` has changed in the previous 24 hours, the daily workflow:
+When `main` has changed in the previous 24 hours, the daily run follows these steps.
 
 1. builds and starts the disposable E2E stack;
 2. installs Chromium;
-3. runs Playwright;
+3. runs the ordinary Playwright suite and the demo check,
 4. scans `test-results/` and `playwright-report/` for API keys, failing the job on a finding;
 5. on failure, prints backend logs and uploads the report, each only if the credential scan finds no key in them;
 6. tears the stack down.

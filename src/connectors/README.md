@@ -1,26 +1,24 @@
 # Connector Developer Guide
 
-Build connectors to integrate external device ecosystems into Aeolus. A connector bridges a third-party protocol such as Hue, Kasa, Zigbee or Z-Wave into the Aeolus device model. Connector devices appear in the Device Grid and can be targeted by automations. A bundled connector must be added to `BUNDLED_CONNECTOR_MODULES` in `src/connectors/bundled.ts` (registered by `src/index.ts`); the connector contract itself does not require changes to the registry or manager. For connector-specific controls such as colour pickers or energy statistics, you can optionally add a frontend pane component.
+A connector translates a device protocol or service into Aeolus readings and, where supported, commands. One **type** can have several **instances**. Each instance owns the devices it discovers. Enabling a connector and [giving a user access to its devices](#show-devices-on-a-dashboard) are separate steps.
 
 ## Choose a distribution path
 
-For a private polling connector, start with the [standalone SDK example](../../examples/polling-connector/README.md) and [custom image guide](../../scripts/connector-sdk/README.md). You can build your own image without editing core source or submitting an upstream PR. The code runs with backend and offline CLI privileges.
+| Goal | Start here |
+|---|---|
+| Build a polling connector for your own installation | Try the [standalone simulated meter and plug](../../examples/polling-connector/README.md). Build a [private image](../../scripts/connector-sdk/README.md) and [check the meter](#try-the-private-example). No core edits or upstream PR are required. |
+| Bundle a connector with Aeolus, add pairing or implement richer commands | Use the native module below. See [Hue](hue/) for guided pairing, [Kasa](kasa/) for discovery and [Aeolus Remote](aeolus-remote/) for a read-only sensor. |
+
+Both paths run trusted code in the backend and include that code in the offline secrets CLI. Review the source and keep the matching registry in both tools throughout upgrades. A connector has different privileges from a sandboxed Automation Project.
 
 ## Quick start for a bundled connector
 
-```bash
-# 1. Copy the template
-cp -r src/connectors/_template src/connectors/my-connector
+1. From the repository root, copy the template with `cp -r src/connectors/_template src/connectors/my-connector`.
+2. Keep the export names in `index.ts`. Choose a unique type ID and configuration fields. Implement `connector.ts` and test it with a simulated transport. The unchanged template reports no devices.
+3. Import the module in [bundled.ts](bundled.ts) with `import * as myConnector from "./my-connector/index.js"` and append `myConnector` to `BUNDLED_CONNECTOR_MODULES` alongside the existing modules.
+4. Rebuild the backend and CLI together. Check that `GET /api/connectors/available` includes your type before creating an instance.
 
-# 2. Edit the metadata and config schema in index.ts
-# 3. Implement the Connector interface in connector.ts
-# 4. Add the module to BUNDLED_CONNECTOR_MODULES in src/connectors/bundled.ts
-# 5. Restart Aeolus
-```
-
-Bundled production connectors are registered explicitly in the backend composition root. `ConnectorRegistry.discoverFromDirectory()` remains useful for development and tests, but adding a folder alone does not place it in the production bundle.
-
----
+`ConnectorRegistry.discoverFromDirectory()` is for development and tests. Production registration is explicit.
 
 ## Directory Structure
 
@@ -34,6 +32,7 @@ src/connectors/
 ├── connector-registry.ts        ← Module validation, registration and development discovery
 ├── connector-manager.ts         ← Lifecycle management
 ├── connector-store.ts           ← SQLite persistence
+├── aeolus-remote/               ← Read a granted Project API route as a sensor
 ├── hue/                         ← Philips Hue (reference implementation with setup flow)
 │   ├── index.ts
 │   └── hue-connector.ts
@@ -42,13 +41,13 @@ src/connectors/
     └── kasa-connector.ts
 ```
 
-Each connector lives in its own subdirectory. Directory discovery skips `_template`, files starting with `connector`, and `README.md`; production registration is explicit.
+Development discovery skips `_template`, directories beginning with `connector` and non-directories.
 
 ---
 
 ## Required Exports
 
-Every connector module (`src/connectors/<name>/index.ts`) must export exactly three members:
+Each native module (`src/connectors/<name>/index.ts`) needs the first three exports below. Optional exports extend the [module contract](connector.interface.ts). The examples use a hypothetical Zigbee connector.
 
 ### 1. `metadata: ConnectorMetadata`
 
@@ -61,7 +60,7 @@ export const metadata: ConnectorMetadata = {
   icon: "radio",                       // lucide-react icon name
   description: "Zigbee devices via local coordinator",
   supportedDeviceTypes: ["light", "sensor", "switch"],
-  requiresSetup: true,                 // true → dashboard shows setup wizard
+  requiresSetup: false,                // collect the required port before enable
 };
 ```
 
@@ -71,12 +70,12 @@ export const metadata: ConnectorMetadata = {
 | `displayName` | `string` | Human-readable name for the dashboard card. |
 | `icon` | `string` | A valid [lucide-react](https://lucide.dev/icons/) icon name. |
 | `description` | `string` | Short description shown beneath the display name. |
-| `supportedDeviceTypes` | `DeviceType[]` | Device categories this connector produces: `"light"`, `"sensor"`, `"switch"`, `"climate"`, `"plug"`. |
+| `supportedDeviceTypes` | `DeviceType[]` | Device types are open strings. Standard panes recognise specific combinations of type and integration. |
 | `requiresSetup` | `boolean` | When `true`, the connector must implement `getSetupSteps()` and `executeSetupStep()`. |
 
 ### 2. `configSchema: ConnectorConfigSchema`
 
-Defines the configuration form rendered in the dashboard.
+With `requiresSetup: false`, **Connectors → Enable** opens a form. Require `coordinatorPort` here because the connector needs it before the first connection attempt. For a wizard that collects details later, use the [pairing flow](#setup-flow-pattern).
 
 ```typescript
 export const configSchema: ConnectorConfigSchema = [
@@ -103,9 +102,9 @@ export const configSchema: ConnectorConfigSchema = [
 |-------|------|-------------|
 | `id` | `string` | Config key — becomes a key in the `config` object passed to `createConnector()`. |
 | `label` | `string` | Form label shown to the user. |
-| `type` | `"text" \| "number" \| "password" \| "boolean" \| "select"` | Input type. `"password"` fields are redacted in API responses and encrypted at rest; declare every secret as one. |
+| `type` | `"text" \| "number" \| "password" \| "boolean" \| "select"` | Declare every secret as `"password"` for storage encryption and masking in list and status responses. |
 | `required` | `boolean` | If `true`, the REST API rejects enable requests missing this field (400). |
-| `default` | `string \| number \| boolean` | Applied when the user doesn't provide a value. |
+| `default` | `string \| number \| boolean` | Initial value in the dashboard form. Supply your own fallback for omitted optional fields in API requests. |
 | `placeholder` | `string` | Placeholder text inside the input. |
 | `helpText` | `string` | Guidance shown below the input. |
 | `options` | `Array<{ label, value }>` | Choices for `"select"` type fields. |
@@ -116,17 +115,31 @@ Factory function that returns a new connector instance.
 
 ```typescript
 export function createConnector(config: Record<string, unknown>): Connector {
-  return new ZigbeeConnector(config);
+  return new ZigbeeConnector({ channel: 11, ...config });
 }
 ```
 
-The `config` object contains values matching your `configSchema` field ids, with defaults applied for optional fields the user did not provide.
+The manager passes the values it receives. It checks required fields but does not fill in defaults or infer types from the form. Use the same fallback when applying edits. Add a pure `validateConfig` export for constraints on both enable and update.
+
+```typescript
+export function validateConfig(config: Record<string, unknown>): string[] {
+  const problems: string[] = [];
+  const port = config.coordinatorPort;
+  if (typeof port !== "string" || !port.trim()) problems.push("Enter a coordinator port");
+  const channel = config.channel === undefined ? 11 : config.channel;
+  if (typeof channel !== "number" || !Number.isInteger(channel) || channel < 11 || channel > 26) {
+    problems.push("Choose a channel from 11 to 26");
+  }
+  return problems;
+}
+```
 
 ### 4. `snippets: SnippetDescriptor[]` (optional but recommended)
 
-Code snippets for the automation editor. These appear grouped under your connector's display name in the snippet picker, helping users write automations for your devices.
+The snippet picker groups examples by the connector’s display name. Snippets are available after registration, even with no enabled instance. Remind users to select the correct device ID.
 
-Connectors should provide **both logic and UI snippets**:
+Provide snippets that match the features your connector supports.
+
 - **Logic snippets** (`mode: "logic"` or omitted) — shown in the Logic tab. Use sandbox globals (`devices`, `mqtt`, `log`, `state`, etc.) to control devices and react to events.
 - **UI snippets** (`mode: "ui"`) — shown in the UI tab. Use the Automation UI props object (conventionally named `aeolus`) to render connector-specific controls and call `aeolus.control`, `aeolus.fire`, `aeolus.read`, and related UI APIs.
 
@@ -137,7 +150,7 @@ export const snippets: SnippetDescriptor[] = [
     id: "toggle-device",
     name: "Toggle Zigbee Device",
     description: "Toggle a Zigbee device on or off",
-    code: `const result = await devices.action("zigbee-device-1", "toggle");\nif (!result.success) throw new Error(result.error ?? "Toggle failed");\nlog.info("Toggled Zigbee device");`,
+    code: `const result = await devices.action("zigbee-device-1", "toggle");\nif (!result.success) throw new Error(result.error ?? "Toggle failed");\nlog.info("Toggle command succeeded");`,
   },
   {
     id: "check-battery",
@@ -149,7 +162,7 @@ export const snippets: SnippetDescriptor[] = [
   {
     id: "ui-device-card",
     name: "Device Status Card",
-    description: "Card showing Zigbee device state with toggle",
+    description: "Card showing Zigbee device state",
     mode: "ui",
     code: `const zigbeeDevices = aeolus.devices.filter(d => d.integration === "zigbee");\n// In JSX:\n// {zigbeeDevices.map(d => (\n//   <div key={d.id}>{d.name}: {d.state.on ? "On" : "Off"}</div>\n// ))}`,
   },
@@ -161,26 +174,14 @@ export const snippets: SnippetDescriptor[] = [
 | `id` | `string` | Unique snippet identifier scoped to your connector (e.g. `"toggle-device"`). |
 | `name` | `string` | Short display name shown in the snippet picker. |
 | `description` | `string` | One-line description of what the snippet does. |
-| `code` | `string` | TypeScript code inserted at the cursor position. Logic snippets should be cursor-insertable statements for the current module-style `run(context)` editor; do not wrap them in a second whole-script function. |
+| `code` | `string` | TypeScript inserted at the cursor. Logic snippets should fit inside the existing `run(context)` function. |
 | `mode` | `"logic" \| "ui"` | Which editor tab this snippet appears in. Defaults to `"logic"` if omitted. |
-
-Include snippets for:
-
-**Logic tab:**
-- Common device actions (toggle, set brightness, set temperature, etc.)
-- Useful conditions (device online, threshold checks, state comparisons)
-- Multi-device patterns (filter by integration, loop and control)
-
-**UI tab:**
-- Device status cards (show state, name, type for your connector's devices)
-- Control buttons (toggle, sliders, colour pickers using `aeolus.control`)
-- Data displays (energy stats, sensor readings, battery levels)
 
 ### 5. `actionHandlers: Record<string, ConnectorActionContribution>` (optional)
 
 Most Automation Logic should control connector devices through the normal `devices.action()` API. Add a contributed handler only when the connector genuinely needs a connector-specific command type that is not represented by its normal device action catalog. Contributed handlers are an advanced extension point registered with the `CommandService`.
 
-Every contribution must explicitly classify whether it represents a physical command. This keeps command IDs/history truthful: reporting, logging or query helpers must use `physical: false`; handlers that command real hardware use `physical: true`.
+Every contribution must classify its effect on hardware so command history records the right operations. Use `physical: true` for hardware commands and `physical: false` for queries, logging or reporting.
 
 ```typescript
 import type { ConnectorActionContribution } from "../connector.interface.js";
@@ -204,7 +205,7 @@ Prefix handler names with your connector ID to avoid collisions (for example `zi
 
 ### 6. `conditions: Record<string, ConditionFactory>` (legacy compatibility only)
 
-Custom condition factories extend the retained form-rule runtime for historical records. New Automation Projects express guards directly in Logic and do not need connector condition factories. When present, these factories are registered with the `ConditionRegistry` while the connector is enabled and unregistered when it is disabled.
+Custom condition factories extend the retained form-rule runtime for historical records. New Automation Projects express guards directly in Logic and do not need connector condition factories. When present, these factories are registered with the `ConditionRegistry` while at least one instance of the type is enabled.
 
 ```typescript
 import type { ConditionFactory } from "../../automations/condition-registry.js";
@@ -223,42 +224,22 @@ Each factory receives the `conditionValue` string from the rule config and retur
 
 ## Connector Lifecycle
 
-The `ConnectorManager` drives the lifecycle in this order:
+The manager validates new instances before calling the factory. On startup it recreates enabled instances from their stored configuration. Keep your factory compatible with existing settings.
 
-```
-┌─────────────────────────────────────────────────────────┐
-│  createConnector(config)                                │
-│       │                                                 │
-│       ▼                                                 │
-│  connect()  ──── throws? ──→  health = "disconnected"   │
-│       │                       (user can retry)          │
-│       ▼                                                 │
-│  discoverDevices()  ←──── polling loop (default 60s) ─┐ │
-│       │                                               │ │
-│       ▼                                               │ │
-│  execute(action)  ←── routed by device.integration    │ │
-│       │                                               │ │
-│       └───────────────────────────────────────────────┘ │
-│                                                         │
-│  disconnect()  ←── user disables or system shuts down   │
-│       │                                                 │
-│       ▼                                                 │
-│  dispose()  ←── release all resources                   │
-└─────────────────────────────────────────────────────────┘
-```
+A successful enable request confirms registration. Check the instance’s health and device count separately. During enable or restore the manager can still call discovery after a failed connection attempt. Preserve a useful disconnected status, keep error messages free of credentials and handle discovery safely when no client is connected.
 
 ### Method Reference
 
 | Method | When Called | What To Do |
 |--------|-----------|------------|
-| `connect()` | On enable, restore or manual Retry | Initialize SDK, authenticate, verify reachability. Throw on failure. |
+| `connect()` | On enable, restore or manual Retry | Initialise the client, authenticate and verify reachability. Record the failure in health and throw on error. |
 | `disconnect()` | On disable or shutdown | Close connections, stop listeners. |
 | `discoverDevices(signal?)` | After connect, then every poll cycle | Query external system, return `Device[]` with `integration` matching your `metadata.id`. Never called twice at once for one instance. Pass `signal` to network calls: it is aborted when the instance is disabled. |
-| `getPollIntervalMs()` (optional) | After every poll and config change | Delay before the next poll. Clamped to 5 s – 1 h; without it the manager polls every 60 s. |
-| `execute(action)` | When user triggers a device action | Route the action to the correct device. Throw if device unknown or action fails. |
+| `getPollIntervalMs()` (optional) | After every poll and config change | Delay before the next poll, clamped to 5 seconds through 1 hour. Defaults to 60 seconds. |
+| `execute(action)` | When user triggers a device action | Route to the owning device. Throw for an unsupported action, an unknown device or a failed command. Dispatch alone cannot confirm a physical result. |
 | `getHealthStatus()` | On API status requests | Return `{ status, lastSeen, errorMessage?, warnings? }`. `warnings` are standing configuration warnings shown on the card. Return a copy, not a reference. |
-| `onConfigUpdate(config)` | On `PATCH /api/connectors/:id` | Receives the complete resolved config (stored values merged, any password mask replaced by the stored secret). Throw to refuse it: nothing is persisted. |
-| `dispose()` | After disconnect, on permanent disable | Clear caches, timers, event listeners, allocated memory. |
+| `onConfigUpdate(config)` | On `PATCH /api/connectors/:id` | Apply resolved settings synchronously, without commands or network requests. Reject invalid settings earlier in `validateConfig`. |
+| `dispose()` | After disconnect during disable, shutdown or a pause | Clear caches, timers, event listeners, allocated memory. |
 | `getSetupSteps()` | Dashboard renders wizard | Return `SetupStepDescriptor[]` defining the flow. Only needed when `requiresSetup: true`. |
 | `executeSetupStep(stepId, params)` | User advances wizard | Run step logic, return `SetupStepResult`. Set `complete: true` on the final step. |
 
@@ -270,80 +251,116 @@ Give `connect()` a bounded duration in the connector. It has no cancellation sig
 
 ### Configuration and secrets
 
-- `createConnector(config, { instanceId })` receives the stable instance id; use it for device ids that must survive restarts and stay distinct across instances.
-- An optional `validateConfig(config)` export returns problems (never containing a secret). The manager runs it, after the required-field check, before an instance is enabled and before an update is applied or persisted; any problem is a 400.
-- `password` fields are returned as `********` by every connector API response. When an edit posts `********` back for a `password` field that has a stored secret, the stored secret is kept. The mask is refused for a new instance and when no secret is stored, so it can never be saved in place of a credential. Post a new value to replace a secret, or `""` to clear an optional one.
+- The manager calls `createConnector(config, { instanceId })` with the stable instance ID. Use it to distinguish devices across instances.
+- The module’s optional `validateConfig(config)` runs after required-field checks on enable and update. Each problem should explain a correction without revealing a secret. Any problem returns HTTP 400.
+- Non-empty `password` fields in the list and status responses appear as `********`. When an edit posts `********` back for a `password` field that has a stored secret, the stored secret is kept. The mask is refused for a new instance and when no secret is stored, so it can never be saved in place of a credential. Post a new value to replace a secret, or `""` to clear an optional one.
 - Set `metadata.multiInstance: true` when the dashboard should allow several instances (one per remote installation, for example).
-- Connector config is stored as JSON in SQLite, credentials included; encryption at rest is a separate decision. Never log config values.
+- The [connector store](connector-store.ts) encrypts fields declared as `password` before writing to SQLite. Ordinary fields remain readable. Keep credentials out of device state, logs, health, errors and setup messages.
+
+### Recover from a rejected edit
+
+| Result | What happened | What to do |
+|---|---|---|
+| HTTP 400 | Required fields, a password mask or `validateConfig` failed before the live update. | Correct the fields and save again. |
+| “The previous settings are still in use.” | Saving failed before `onConfigUpdate` ran. | Check storage and try saving again after the problem is resolved. |
+| “Connector paused.” | The hook threw, returned a promise or the transaction failed after the hook began. Aeolus rolls back the edit, stops polling and closes this instance. | Select **Disable**, check the settings and enable a new instance. In an unsaved wizard, **Cancel** requests disable. A new instance has a new ID. Check any device IDs and bindings that depend on it. |
+
+Disable keeps the saved configuration, including encrypted fields. Keep the type and password-field definitions available to the backend and offline CLI. See [retiring a private connector](../../scripts/connector-sdk/README.md#compatibility-upgrades-and-removal).
 
 ---
 
 ## Setup Flow Pattern
 
-For connectors that require multi-step pairing (e.g. button-press, OAuth):
+A wizard needs a valid **empty** initial configuration. With `requiresSetup: true` the dashboard starts by posting `{"connector_type":"hue","config":{}}` for [Hue](hue/index.ts), then fetches the steps. Both `bridgeIp` and `apiKey` are optional at this point. A required field or validator that rejects `{}` would prevent the wizard from opening.
 
-1. Set `requiresSetup: true` in metadata
-2. Implement `getSetupSteps()` returning step descriptors
-3. Implement `executeSetupStep(stepId, params)` with step logic
-4. The dashboard renders steps as a guided wizard
-5. Each step is executed via `POST /api/connectors/:id/setup/:stepId`
-6. Return `{ complete: true }` from the final step to close the wizard
+For a connector using this pattern, follow the [Hue implementation](hue/hue-connector.ts).
 
-See `src/connectors/hue/hue-connector.ts` for a complete example with bridge discovery and button-press pairing.
+1. Keep the unpaired instance disconnected until it has the details needed for a connection. In particular, do not issue device commands while unpaired.
+2. Return the steps from `getSetupSteps()`. Implement `executeSetupStep(stepId, params)` to validate each step. The dashboard treats `press-button` as a special polling step.
+3. Return the fields to save in `data`. The final result needs `success: true` and `complete: true`. Step responses reach the administrator’s browser directly. Include only necessary data.
+4. The dashboard merges the step results, saves them with `PATCH`, requests a connection retry and checks health. For a lost save response, use **Retry save** unless the connector is paused. After a confirmed save, use **Retry connection** to avoid pairing again.
 
 ---
 
 ## Device Mapping
 
-When returning devices from `discoverDevices()`, each device must conform to the Aeolus `Device` interface:
+Return a `Device` for each discovered device. This example uses a stable native identifier and a brightness percentage.
 
 ```typescript
-{
-  id: "my-connector-living-room-light",  // Stable, unique ID (prefix with connector name)
+import type { Device } from "../../core/types.js";
+
+const light: Device = {
+  id: "zigbee-00158d0000aabbcc",         // Native address with type prefix
   name: "Living Room Light",              // Human-readable display name
   type: "light",                          // Connector-defined descriptive string
   capabilities: ["on/off", "brightness"], // What the device can do
-  state: { on: true, brightness: 200 },   // Current state as key-value pairs
-  integration: "my-connector",            // MUST match metadata.id
-  lastSeen: Date.now(),                   // Unix timestamp in ms
-}
+  state: { on: true, brightness: 80 },    // Current state as key-value pairs
+  integration: "zigbee",                  // Must match metadata.id
+  lastSeen: Date.now(),                   // Unix timestamp in ms for a new reading
+};
 ```
 
-The `integration` field is critical — it's how the `ConnectorManager` routes actions to the correct connector. It must exactly match your `metadata.id`.
+Set `integration` to `metadata.id`. The manager records the owning `connectorInstanceId` when it publishes the device. Commands go to that owner. Give each device a stable ID that is unique across all instances. Use an immutable hardware identifier or include the instance UUID with the native key. See [device ownership](../../docs/reference/connectors.md#device-ownership).
 
 ---
 
 ## REST API Endpoints
 
-All connectors are managed through a single generic API. No custom routes needed.
+Signed-in dashboard users can list types and instances and inspect status. Management operations and wizard steps require an admin. See [all connector routes](../../docs/reference/api.md#connectors), including Hue light search.
 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/api/connectors/available` | List all discovered connector types |
 | `GET` | `/api/connectors` | List enabled instances with health and device count |
-| `POST` | `/api/connectors` | Enable a connector (`{ connectorType, config }`) |
-| `PATCH` | `/api/connectors/:id` | Update config on a running connector |
-| `DELETE` | `/api/connectors/:id` | Disable and dispose a connector |
+| `POST` | `/api/connectors` | Enable a connector (`{ connector_type, config }`) |
+| `PATCH` | `/api/connectors/:id` | Update a running connector with `{ config }` |
+| `DELETE` | `/api/connectors/:id` | Disable a connector, retaining the stored settings |
 | `GET` | `/api/connectors/:id/status` | Get detailed health status |
+| `GET` | `/api/connectors/:id/setup-steps` | Fetch wizard steps |
 | `POST` | `/api/connectors/:id/setup/:stepId` | Execute a setup wizard step |
 | `POST` | `/api/connectors/:id/retry` | Retry connection for disconnected connectors |
 
 ---
 
+### Try the private example
+
+On a disposable installation built with the [private example](../../scripts/connector-sdk/README.md), sign in as an admin and open **Connectors → Example → Enable**. Set **Plug name** to **Bench plug** and **Token** to `simulated`. The example has no transport. Expect two read-only devices, **Meter** and **Bench plug**.
+
+Alternatively, run the equivalent request **once** from Node 24. Set `AEOLUS_API` to the test server’s origin and `AEOLUS_ADMIN_TOKEN` to a short-lived dashboard admin access token in your environment. A Project API client key cannot administer connectors.
+
+```bash
+node --input-type=module <<'JS'
+const { AEOLUS_API, AEOLUS_ADMIN_TOKEN } = process.env;
+if (!AEOLUS_API || !AEOLUS_ADMIN_TOKEN) throw new Error("Set the test origin and admin token");
+const url = new URL("/api/connectors", AEOLUS_API);
+const headers = { Authorization: "Bearer " + AEOLUS_ADMIN_TOKEN, "Content-Type": "application/json" };
+const request = async (url, options = {}) => {
+  const response = await fetch(url, { headers, redirect: "error", ...options });
+  if (!response.ok) throw new Error("Connector request failed with HTTP " + response.status);
+  return response.json();
+};
+const { id } = await request(url, {
+  method: "POST",
+  body: JSON.stringify({
+    connector_type: "example",
+    config: { name: "Bench plug", token: "simulated" },
+  }),
+});
+const instance = await request(url.href + "/" + id + "/status");
+console.log(id, instance.connectorType, instance.health.status, instance.deviceCount);
+JS
+```
+
+Expect an instance ID followed by `example connected 2`. The creation field is `connector_type`. The returned status uses `connectorType`. If the result is unclear, refresh **Connectors** before repeating the request. A second POST creates a second instance. See [how to display the meter](#show-devices-on-a-dashboard).
+
 ## Testing
 
 ### Unit Tests
 
-Place tests next to your connector source files:
+Place tests next to the connector, for example `src/connectors/my-connector/connector.test.ts`. Exercise enable, restore and disable against a simulated transport.
 
-```
-src/connectors/my-connector/
-├── index.ts
-├── connector.ts
-└── connector.test.ts        ← Unit tests
-```
-
-Test the following at minimum:
+- Valid and rejected edits, including a deliberate apply failure that pauses only the affected instance
+- Saved password encryption, masked edits and retained settings after disable
 - Metadata shape matches `ConnectorMetadata` interface
 - Config schema has correct required/optional fields
 - `createConnector()` returns a valid `Connector` instance
@@ -356,122 +373,50 @@ Test the following at minimum:
 
 ```bash
 # Run all connector tests
-npx vitest --run src/connectors/
+NODE_OPTIONS=--no-node-snapshot npm test -- src/connectors/
 
 # Run tests for a specific connector
-npx vitest --run src/connectors/my-connector/
+NODE_OPTIONS=--no-node-snapshot npm test -- src/connectors/my-connector/
 
-# Run with coverage
-npx vitest --run --coverage src/connectors/
+# Check the API and sensor access with a limited account
+NODE_OPTIONS=--no-node-snapshot npm test -- src/api/routes/connector.routes.test.ts \
+  src/__integration__/read-surface-authorization.integration.test.ts
 ```
 
 The project uses [Vitest](https://vitest.dev/) as the test runner and [fast-check](https://fast-check.dev/) with `@fast-check/vitest` for property-based tests.
 
 ---
 
-## Examples
+## Show devices on a dashboard
 
-### Simple Connector (no setup flow)
+Use an admin account to add a pane to a custom tab through **Browse Panes**. The [device filter](../auth/device-filter.ts) determines which devices become visible to a reader.
 
-See `src/connectors/kasa/` — auto-discovers devices via UDP broadcast, no pairing required.
+| Pane | Devices the pane exposes |
+|---|---|
+| **Monitoring → Sensor Panel** | All devices with `type: "sensor"`, including the private example’s meter and Aeolus Remote readings |
+| **Controls → Hue Lights** | `integration: "hue"` and `type: "light"` |
+| **Controls → Kasa Devices** | `integration: "kasa"` |
 
-### Connector with Setup Flow
+A standard Sensor Panel grants access to the full state of all sensors, including future additions. Check [Sensor Panel access](../../docs/security/permissions.md#sensor-panel-access) before sharing a tab. The private example’s plug has no matching standard device pane.
 
-See `src/connectors/hue/` — requires bridge discovery and button-press pairing before connecting.
+Test with a non-admin account whose only access is **read** on your test tab. Confirm **Meter** is visible in the panel and its ID appears in `GET /api/state`. Remove the panel and reconnect. With no other matching pane, the sensor should disappear from that reader’s inventory.
 
----
-
-## Frontend Control Pane (optional but recommended)
-
-The backend connector framework handles everything automatically — your devices appear in the Device Grid pane, the Connectors page shows enable/disable/config UI, and automations can target your devices. No frontend changes are required for a working connector.
-
-However, the built-in connectors each ship a dedicated control pane with connector-specific UI:
-
-- `HueControlPane.tsx` — brightness slider, colour picker with swatches, per-light toggle
-- `KasaControlPane.tsx` — toggle, device type badge, energy monitoring stats (voltage, current, power, kWh)
-
-If your connector has device-specific controls that don't fit the generic Device Grid (colour pickers, energy stats, thermostat setpoints, camera feeds, etc.), you should build a pane component.
-
-### How to add a control pane
-
-1. Create `frontend/src/components/panes/MyConnectorPane.tsx`
-2. Filter devices from the store by `integration === "my-connector"`
-3. Render connector-specific controls (use `HueControlPane.tsx` or `KasaControlPane.tsx` as reference)
-4. Add the defaults to `PANE_METADATA` in `frontend/src/lib/pane-metadata.ts`.
-
-```typescript
-"my-connector-control": {
-  displayName: "My Connector",
-  defaultIcon: "radio",           // lucide-react icon name
-  defaultConfig: {},
-  defaultSize: { w: 12, h: 6 },
-  category: "controls",
-},
-```
-
-5. Import `MyConnectorPane` into `frontend/src/lib/pane-registry.ts` and add `"my-connector-control": MyConnectorPane` to `renderers`. TypeScript checks that every pane has a renderer.
-6. Verify that the pane appears under Controls in the picker and opens with the expected size and configuration.
-
-### Pane component pattern
-
-```tsx
-import type { PaneConfig } from "../../types/dashboard";
-import { useDeviceStore } from "../../store/device-store";
-import { sendAction } from "../../lib/api-client";
-
-interface Props {
-  config: PaneConfig;
-}
-
-export function MyConnectorPane({ config }: Props) {
-  const devices = useDeviceStore((s) => s.devices);
-
-  // Filter to only your connector's devices
-  const myDevices = Object.values(devices).filter(
-    (d) => d.integration === "my-connector",
-  );
-
-  if (myDevices.length === 0) {
-    return <div>No devices found. Enable the connector on the Connectors page.</div>;
-  }
-
-  return (
-    <div>
-      {myDevices.map((device) => (
-        <div key={device.id}>
-          <span>{device.name}</span>
-          <button onClick={() => sendAction(device.id, "toggle")}>
-            Toggle
-          </button>
-          {/* Add connector-specific controls here */}
-        </div>
-      ))}
-    </div>
-  );
-}
-```
-
-Key points:
-- Use `useDeviceStore` to get live device state (updated via WebSocket)
-- Use `sendAction(deviceId, actionType, params?)` from `lib/api-client.ts` to trigger actions
-- The store updates optimistically — update local state before the API call, revert on failure
-- Empty state should direct users to the Connectors page to enable your connector
+For a new dedicated control, follow the [pane registration guide](../../docs/reference/dashboard.md#pane-registration) and review server-side device visibility and command permissions separately. A new renderer alone grants no device access. Show pending commands and failures accurately, and use fresh device readings for observed state.
 
 ---
 
 ## Checklist
 
-Before shipping your connector:
+**Bundled backend**
 
-**Backend (required):**
 - [ ] The connector module is in `BUNDLED_CONNECTOR_MODULES` (`src/connectors/bundled.ts`)
 - [ ] `index.ts` exports `metadata`, `configSchema`, and `createConnector`
-- [ ] `index.ts` exports `snippets` array with logic snippets (device actions, conditions) and UI snippets (component controls, status displays)
+- [ ] Optional snippets use the current Logic and UI contracts
 - [ ] If needed, `index.ts` exports `actionHandlers` only for advanced connector-specific `CommandService` action types, with an explicit `physical` classification
-- [ ] If legacy form-rule compatibility needs a custom condition type, `index.ts` exports `conditions`; new Automation Projects normally express guards directly in Logic
+- [ ] Any custom conditions for legacy rules use the `conditions` export
 - [ ] `metadata.id` is unique and URL-safe
 - [ ] `metadata.id` matches the `integration` field on all discovered devices
-- [ ] Required config fields are validated (the REST API handles this via your schema)
+- [ ] Configuration validation covers direct API requests and the dashboard enable flow
 - [ ] `connect()` throws a descriptive error on failure
 - [ ] `discoverDevices()` returns stable device IDs across restarts
 - [ ] `execute()` handles all action types your devices support
@@ -479,9 +424,8 @@ Before shipping your connector:
 - [ ] `dispose()` cleans up all resources (no leaked timers or listeners)
 - [ ] Unit tests cover core functionality and error paths
 
-**Frontend (optional but recommended):**
-- [ ] Control pane component in `frontend/src/components/panes/`
-- [ ] Registered in `frontend/src/lib/pane-registry.ts` under the `"controls"` category
-- [ ] Filters devices by `integration === "your-connector-id"`
-- [ ] Empty state directs users to enable the connector
-- [ ] Uses optimistic UI updates for toggle/action controls
+**Dashboard**
+
+- [ ] The intended audience can see the right devices and no unintended ones
+- [ ] A new pane, if needed, has metadata, a renderer, permission checks and tests
+- [ ] The UI distinguishes requests from observed device state
