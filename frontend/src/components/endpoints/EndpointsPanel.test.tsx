@@ -26,7 +26,7 @@ const ROUTES: ApiRouteInfo[] = [
   { id: "level", method: "GET", path: "/level", handler: "getLevel", description: "Current level", response: { type: "object" } },
   { id: "tank", method: "GET", path: "/tanks/:id", handler: "getTank", response: { type: "object", properties: { level: { type: "number" } } } },
 ];
-const WORKING = { suspended: false, reason: null, explanation: "Machine access is working normally.", recovery: "journaled", invalidates: { credentials: 1, grants: 1 }, reapplied: null };
+const WORKING = { suspended: false, reason: null, explanation: "Machine access is working normally.", recovery: "journaled", invalidates: { credentials: 1, grants: 1, eventApprovals: 0 }, reapplied: null };
 const SECRET = "aeo_0123456789abcdef_S3cretS3cretS3cretS3cretS3cretS3cretS3cr";
 
 function status(over: Partial<EndpointStatus> = {}): EndpointStatus {
@@ -699,11 +699,11 @@ describe("machine access", () => {
     const section = await region("Machine access suspended");
     expect(section.getByText("The database was restored from an earlier copy.")).toBeInTheDocument();
     expect(section.getByText(/2 earlier revocations were applied/)).toBeInTheDocument();
-    api.recoverMachineAccess.mockResolvedValue({ mode: "journaled", revokedCredentials: 1, revokedGrants: 1, archivedJournal: false, status: WORKING });
+    api.recoverMachineAccess.mockResolvedValue({ mode: "journaled", revokedCredentials: 1, revokedGrants: 1, revokedEventApprovals: 0, archivedJournal: false, status: WORKING });
     api.fetchMachineAccess.mockResolvedValue(WORKING);
     fireEvent.click(section.getByRole("checkbox"));
     fireEvent.click(section.getByRole("button", { name: "Revoke all machine access and resume" }));
-    expect(await screen.findByText(/Machine access is working again\. 1 API key and 1 grant were revoked/)).toBeInTheDocument();
+    expect(await screen.findByText(/Machine access is working again\. 1 API key and 1 grant were revoked/)).toHaveTextContent("No event approvals were withdrawn");
     expect(api.recoverMachineAccess).toHaveBeenCalledWith(false);
     expect(changed).toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByRole("region", { name: "Machine access suspended" })).toBeNull());

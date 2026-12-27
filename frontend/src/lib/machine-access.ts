@@ -14,7 +14,11 @@ export const plural = (count: number, one: string) => `${count} ${one}${count ==
 
 /** What to tell the admin after a recovery. */
 export function recoveryOutcome(result: MachineAccessRecoveryResult): string {
+  const approvals = result.revokedEventApprovals;
+  const events = approvals === 0
+    ? "No event approvals were withdrawn."
+    : `Recovery withdrew ${plural(approvals, "event subscription approval")}. In each receiving project, open Events → Bindings, bind the producer again and review and approve the contract.`;
   return `Machine access is working again. ${plural(result.revokedCredentials, "API key")} and ${plural(result.revokedGrants, "grant")} were revoked${
     result.archivedJournal ? ", and the untrusted record of revocations was archived" : ""
-  }. Issue new keys in API clients, grant routes again, and give the new keys to every consumer.`;
+  }. Issue new keys in API clients, grant routes again, and give the new keys to every consumer. ${events}`;
 }

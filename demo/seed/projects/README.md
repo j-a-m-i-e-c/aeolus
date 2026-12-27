@@ -42,7 +42,7 @@ export default async function run(context: EventContext) {
   if (!isWaterTelemetry(topic)) return;
 
   const water = projectWaterTelemetry(topic);
-  const pumpOn = await reconcileBatchTransfer(water);
+  const pumpOn = await reconcileBatchTransfer(water, topic);
   publishSourceReserve(water);
   await reconcileWaterPolicy(water, pumpOn);
 }

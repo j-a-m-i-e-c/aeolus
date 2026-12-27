@@ -57,7 +57,7 @@ export function MachineAccessBanner() {
         <div role="alert" className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-b border-[#EF4444]/35 bg-[#EF4444]/10 px-4 py-2 text-xs text-[#FECACA]">
           <span className="inline-flex items-center gap-2">
             <ShieldAlert size={14} className="shrink-0" />
-            <span><strong>Project API access is suspended.</strong> API clients are refused until an administrator reviews it.</span>
+            <span><strong>Project API access is suspended.</strong> API clients are refused and approved event deliveries are paused.</span>
           </span>
           <Button tone="danger" onClick={() => { setOutcome(null); setOpen(true); }}>Review</Button>
         </div>

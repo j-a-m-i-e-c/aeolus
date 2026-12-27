@@ -355,6 +355,7 @@ function mountMachineAccessRoutes(router: Router, machineAccess: Pick<MachineAcc
         mode: report.mode,
         revokedCredentials: report.revokedCredentials,
         revokedGrants: report.revokedGrants,
+        revokedEventApprovals: report.revokedEventApprovals,
         archivedJournal: report.archivedJournal !== null,
         status: machineAccess.status(),
       });

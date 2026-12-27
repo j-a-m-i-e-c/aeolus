@@ -33,7 +33,7 @@ export function MachineAccessRecovery({ status, onRecovered }: MachineAccessReco
   const replaceId = useId();
   const discard = status.recovery === "discard-untrusted-journal";
   const ready = understood && (!discard || replaceRecord) && !busy;
-  const { credentials, grants } = status.invalidates;
+  const { credentials, grants, eventApprovals } = status.invalidates;
 
   const recover = async () => {
     setBusy(true);
@@ -54,7 +54,7 @@ export function MachineAccessRecovery({ status, onRecovered }: MachineAccessReco
         <div className="space-y-1">
           <p className="font-semibold text-[#E6EDF3]">Project API access is suspended</p>
           <p>{status.explanation}</p>
-          <p>Until it is recovered, every API client with a valid key and grant gets <strong>503</strong>, and no endpoint handler runs. Dashboard users are not affected.</p>
+          <p>Until it is recovered, every API client with a valid key and grant gets <strong>503</strong>, and no endpoint handler runs. Approved event deliveries are paused. Dashboard sign-in has a separate recovery process.</p>
           {status.reapplied !== null && status.reapplied > 0 && (
             <p>{plural(status.reapplied, "earlier revocation")} {status.reapplied === 1 ? "was" : "were"} applied to the restored database again.</p>
           )}
@@ -65,12 +65,16 @@ export function MachineAccessRecovery({ status, onRecovered }: MachineAccessReco
       <div className="rounded-md border border-[#2A3441] bg-[#0B0F14] px-3 py-2">
         <p className="font-semibold text-[#E6EDF3]">Recovery revokes all machine access</p>
         <p>
-          {plural(credentials, "API key")} and {plural(grants, "grant")} will be revoked permanently. Clients are kept. Nothing is restored afterwards:
-          you issue new keys, grant routes again, and give the new keys to every consumer, including Aeolus Remote connectors on other installations.
+          {plural(credentials, "API key")} and {plural(grants, "grant")} will be revoked permanently. Client records are kept.
+          Issue new keys, grant routes again and update each consumer, including Aeolus Remote connectors.
+        </p>
+        <p className="mt-1">
+          Recovery will withdraw {plural(eventApprovals, "event subscription approval")}.
+          {eventApprovals > 0 && " To resume delivery, open Events → Bindings on each receiving project, bind the producer again and review and approve the contract."}
         </p>
         {status.reason === "initialisation-required" && (
           <p className="mt-1 text-[#9AA6B2]">
-            If you know every current key and grant is still meant to work, an administrator can instead trust them, with the backend stopped:{" "}
+            Only if you trust every current key, grant and event approval, an administrator can keep them by running this command with the backend stopped.{" "}
             <code className="font-mono">aeolus-secrets access-init --db &lt;path&gt; --trust-current-state</code>.
           </p>
         )}
@@ -78,7 +82,7 @@ export function MachineAccessRecovery({ status, onRecovered }: MachineAccessReco
 
       <label htmlFor={understoodId} className="flex items-start gap-2">
         <input id={understoodId} type="checkbox" checked={understood} onChange={(event) => setUnderstood(event.target.checked)} disabled={busy} className="mt-0.5" />
-        <span>I understand that every Project API key and grant will be revoked and must be issued again.</span>
+        <span>I understand that every Project API key and grant will be revoked and every event subscription approval withdrawn.</span>
       </label>
       {discard && (
         <label htmlFor={replaceId} className="flex items-start gap-2">

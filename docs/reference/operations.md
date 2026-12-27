@@ -57,11 +57,11 @@ in Open mode. Choose a broker policy in **Security → MQTT** before connecting 
 | `DEMO_RESET_TIME` | `03:30` | Demo setting only. The [systemd timer](../../demo/operations/systemd/aeolus-demo-reset.timer) controls the actual hosted reset. |
 | `AEOLUS_E2E` | unset | `true` only on the disposable E2E stack (`e2e/docker-compose.e2e.yml`). Adds `"e2e": true` to `/api/health` so the destructive Playwright suite will run; changes no behaviour. Never set it on a real installation |
 
-Compose passes an explicit set of backend variables from [`.env`](../../.env.example).
+Compose passes an explicit set of backend settings. Start with [`.env.example`](../../.env.example).
 Use [the Compose file](../../docker-compose.yml) to check which values reach the
 container. [Source defaults](../../src/config.ts) also apply to direct startup.
 Only the dedicated demo overlays enable visitor mode. The local demo overlay
-fixes the session length and reset time. The hosted runtime accepts overrides.
+fixes the session length and reset time setting. The hosted runtime accepts overrides.
 
 If you change `MQTT_PORT`, update `MQTT_BROKER_URL` and device settings to match.
 Changing `API_PORT` does not change the browser URLs. For a different API port
@@ -70,7 +70,7 @@ and rebuild the frontend. See [production deployment](../production-deployment.m
 
 ## Container startup and the data volume
 
-The backend image ships an entrypoint (`scripts/docker-entrypoint.sh`) that repairs the
+The backend entrypoint (`scripts/docker-entrypoint.sh`) repairs the
 data directory before the application starts. The container begins as root, so
 the entrypoint can `chown` the data directory (`DB_PATH`'s parent, default
 `/app/data`) to the unprivileged `aeolus` user. It also repairs ownership of
@@ -87,7 +87,7 @@ reliably fail: the backend usually starts and serves normally while the
 automation sandbox runs an unsupported V8 configuration. See
 [ADR-0010](../adr/0010-node-24-runtime.md).
 
-This exists because the SQLite database runs in WAL mode and must create
+Directory ownership matters because SQLite runs in WAL mode and must create
 `-wal`/`-shm` sidecar files *in the data directory*. A named volume that was
 first created root-owned by an earlier image or run stays root-owned — Docker
 does not re-apply image ownership to an existing volume — which previously left
@@ -143,7 +143,7 @@ Simulated actuators are ordinary generic MQTT devices. Their acknowledgement cap
 standard stack's broker and storage. Each seed sets the global Data Store budget
 to 200 MB, up to 100 collections and 100,000 records per collection. At capacity,
 writing fixtures can evict history from unrelated collections. The preflight
-checks for other tabs and automations cannot protect that history.
+check looks for other tabs and automations. It cannot protect that history.
 
 Replace the example password with a unique one for the test installation.
 
@@ -499,9 +499,9 @@ For example, to replace only the backend's MQTT password in standard Compose,
 run these steps in order, checking each result.
 
 ```bash
-docker compose stop backend
-docker compose run --rm --no-deps backend node dist/cli/aeolus-secrets.js rotate-credentials --db /app/data/aeolus.db --mqtt-backend
-docker compose start backend
+docker compose stop backend &&
+  docker compose run --rm --no-deps backend node dist/cli/aeolus-secrets.js rotate-credentials --db /app/data/aeolus.db --mqtt-backend &&
+  docker compose start backend
 ```
 
 **`PENDING ACTIVATION`** means Aeolus has saved the new values. Old MQTT passwords
@@ -538,7 +538,7 @@ the full impact before using `recover --db <path> --discard-undecryptable`.
 - **Project API and event access is suspended.** Recovery with
   `access-recovery --db <path> --discard-untrusted-journal` revokes all API keys
   and route grants and withdraws all event approvals.
-- Aeolus generates new backend and shared MQTT passwords. Per-device MQTT
+- Aeolus replaces the backend MQTT password and any stored shared password. Per-device MQTT
   credentials are unaffected.
 - Connectors with encrypted credentials are disabled and those fields cleared.
   The report identifies the affected connectors so you can add them again.
@@ -614,8 +614,8 @@ them until you bind and approve each subscription again.
 
 Confirm via **Review** in the dashboard, or check the impact offline with
 the backend stopped. `access-status` runs the same journal checks as startup
-and can apply missed revocations. It lists affected keys, grants and any
-event approvals.
+and can apply missed revocations. It reports counts of affected keys, grants
+and event approvals.
 
 ```bash
 docker compose stop backend
@@ -627,8 +627,8 @@ journal is trusted and the report calls for ordinary recovery, run the
 following. Stop if recovery fails.
 
 ```bash
-docker compose run --rm --no-deps backend node dist/cli/aeolus-secrets.js access-recovery --db /app/data/aeolus.db
-docker compose start backend
+docker compose run --rm --no-deps backend node dist/cli/aeolus-secrets.js access-recovery --db /app/data/aeolus.db &&
+  docker compose start backend
 ```
 
 **After recovery**, sign in as an administrator. If the dashboard remains
@@ -651,8 +651,8 @@ locked, complete the separate dashboard recovery first.
 
 **Backups.**
 
-- Back up the secrets volume separately from the database, and do not restore both from the same snapshot unless you mean a full rollback; then run `access-recovery --db <path> --force`. A whole-disk image, VM snapshot or restore of both volumes together rolls the journal back too, and nothing on the host can tell.
-- `aeolus-secrets backup` holds the keys, not the journal. Restoring a keyring backup alone does not restore a trusted history: if the journal is gone, access is suspended until recovery.
+- Back up the secrets volume separately. Keep the current secrets volume when [restoring the database](../production-deployment.md#restore). A full rollback of both volumes, including a whole-disk or VM snapshot, rolls back the journal too. Aeolus cannot detect that. Before reconnecting clients after such a rollback, run `access-recovery --db <path> --force` and review the restored dashboard accounts and MQTT credentials separately.
+- `aeolus-secrets backup` exports the keys only. Losing the journal suspends machine access and may also lock dashboard sign-in.
 - `prune` never removes a key the journal still needs.
 
 While the journal cannot record a change, the change is refused with `503` and nothing happens: this includes renaming a published API and disabling an automation that serves one. Recover machine access first. **Operational safety:** until then, an automation that serves a published API cannot be disabled or deleted from Aeolus and keeps running, so if it controls hardware, be ready to recover machine access (or make the secrets volume writable and restart) promptly, or stop the device another way. Enabling is never journaled, so after a restore an automation disabled since the backup stays disabled even if it was enabled again later.

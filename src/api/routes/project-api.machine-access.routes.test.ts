@@ -123,7 +123,7 @@ describe("access recovery", () => {
     expect(revoked(credentialId)).toBe(true);
 
     const res = await request("POST", "/api/project-apis/access/recovery", CONFIRM);
-    expect(res).toMatchObject({ status: 200, body: { mode: "journaled", revokedCredentials: 1, revokedGrants: 0, archivedJournal: false, status: { suspended: false } } });
+    expect(res).toMatchObject({ status: 200, body: { mode: "journaled", revokedCredentials: 1, revokedGrants: 0, revokedEventApprovals: 0, archivedJournal: false, status: { suspended: false } } });
     expect(revoked(other.body.credential.id)).toBe(true);
     const audit = db.prepare("SELECT actor_user_id FROM project_api_audit WHERE action = 'access.recovery'").pluck().all();
     expect(audit).toContain("u-admin");
