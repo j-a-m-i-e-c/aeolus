@@ -344,11 +344,26 @@ export class DataStore {
       const total = this.db.prepare("SELECT COUNT(*) as cnt FROM ds_records").get() as { cnt: number };
       const globalEvicted = Math.max(0, total.cnt - maxRecordsByStorage + 1);
       if (globalEvicted > 0) {
-        const removed = this.db.prepare(
-          `DELETE FROM ds_records WHERE id IN (
-            SELECT id FROM ds_records ORDER BY timestamp ASC, id ASC LIMIT ?
-          )`,
-        ).run(globalEvicted);
+        // At capacity each write replaces one record. The global oldest must
+        // be the oldest in its own collection, so use the existing collection
+        // index and compare just those candidates. A reduced budget can
+        // require a larger eviction, where the original batch delete applies.
+        const removed = globalEvicted === 1
+          ? this.db.prepare(`
+              DELETE FROM ds_records WHERE id = (
+                SELECT oldest.id FROM ds_collections c
+                JOIN ds_records oldest ON oldest.id = (
+                  SELECT id FROM ds_records WHERE collection = c.name
+                  ORDER BY timestamp ASC, id ASC LIMIT 1
+                )
+                ORDER BY oldest.timestamp ASC, oldest.id ASC LIMIT 1
+              )
+            `).run()
+          : this.db.prepare(`
+              DELETE FROM ds_records WHERE id IN (
+                SELECT id FROM ds_records ORDER BY timestamp ASC, id ASC LIMIT ?
+              )
+            `).run(globalEvicted);
         if (removed.changes !== globalEvicted) throw new Error("Incomplete global FIFO eviction");
       }
 
