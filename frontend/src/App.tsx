@@ -10,6 +10,7 @@ import { ConnectorsPage } from "./components/ConnectorsPage";
 import { DataStorePage } from "./pages/DataStorePage";
 import SecurityPage from "./pages/SecurityPage";
 import LibraryPage from "./pages/LibraryPage";
+import { SiteInventory } from "./components/tabs/Inventory";
 import { SystemPage } from "./components/SystemPage";
 import { LoginPage } from "./pages/LoginPage";
 import { SetupPage } from "./pages/SetupPage";
@@ -32,7 +33,12 @@ const MqttTools = lazy(() => import("./components/MqttInspector")
 
 function DashboardPage() {
   const navigate = useNavigate();
-  return <SystemPage onOpenMqtt={() => navigate("/dashboard/mqtt")} />;
+  return (
+    <div className="space-y-6">
+      <SystemPage onOpenMqtt={() => navigate("/dashboard/mqtt")} />
+      <SiteInventory />
+    </div>
+  );
 }
 
 // ---------------------------------------------------------------------------

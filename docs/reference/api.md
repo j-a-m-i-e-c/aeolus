@@ -387,6 +387,21 @@ keeping its own id, payload and timestamp — not synthesised bucket averages.
 | `GET` | `/api/health` | Service health. Includes `"e2e": true` only when the backend runs with `AEOLUS_E2E=true` (the disposable E2E stack) |
 | `GET` | `/api/metrics/summary` | Dashboard metrics summary |
 | `GET`, `PUT` | `/api/layout` | Read or replace dashboard layout |
+| `GET` | `/api/layout/inventory` | Admin-only snapshot of projects, devices and collections across tabs. Unavailable on the public demo. |
+
+A configured custom tab in `GET /api/layout` includes `resources`. Members receive only links they can already read. Missing settings preserve the existing view. An empty selection is intentional. Ordinary layout writes ignore supplied resource lists and must retain configured tabs.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `PUT` | `/api/layout/resources` | Admin only, outside the public demo. Send `{tabId, resources}` with the current layout revision in `If-Match`. Returns the new `revision`. |
+
+Supply lists of `deviceIds`, `projectIds`, `homeProjectIds` (a subset), `collections` with `name` and `generation`, and `warnings` with `deviceId`, `field` and `seconds` (1–31,536,000). Send `resources: null` to reset the selection. A stale revision, unavailable resource or second home returns 409 without committing. A missing precondition returns 428. Changing this list has no effect on grants, runtime ownership or installed code.
+
+The inventory includes disabled rules and resources with no pane. Reading it leaves permissions and running projects unchanged.
+
+- `projects` lists each rule’s `id`, `name`, `enabled`, `trigger` type, `ownerTabId`, `unrestricted` flag and pane placements (`tabIds`). The owner can differ from the placements. Entries in `bindings` (`role`, `deviceId`) can point to a missing device. Logic can also use devices without bindings.
+- For each project, `lan` indicates a saved local HTTP grant and `published` a selected API snapshot. Neither guarantees live availability. `consumerIds` lists approved event subscribers. `clientIds` lists API clients with unrevoked grants.
+- `devices` lists each registered device’s `id`, `name` and `tabIds` matching the current pane filters. `collections` lists each collection’s `name`, `generation` and `tabIds` from collection panes. A missing collection referenced by a pane has a null generation.
 
 ## Project APIs
 

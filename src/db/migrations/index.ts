@@ -71,6 +71,7 @@ import { eventSubscriptionsRebindAfterWithdrawal } from "./030-event-subscriptio
 import { libraryInstallReceipts } from "./031-library-install-receipts.js";
 import { automationNetworkGrants } from "./032-automation-network-grants.js";
 import { deviceStateProvenance } from "./033-device-state-provenance.js";
+import { tabResources } from "./034-tab-resources.js";
 
 export const migrations: Migration[] = [
   baseline,                      // id 1
@@ -106,4 +107,5 @@ export const migrations: Migration[] = [
   libraryInstallReceipts,            // id 31
   automationNetworkGrants,           // id 32
   deviceStateProvenance,             // id 33
+  tabResources,                      // id 34
 ];

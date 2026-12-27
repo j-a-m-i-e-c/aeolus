@@ -660,7 +660,9 @@ async function main(): Promise<void> {
     networking,
     retention: { settings: retentionSettings, applyNow: () => { housekeeping.runOnce(); } },
   }));
-  app.use("/api/layout", createLayoutRoutes(db, permissionResolver));
+  app.use("/api/layout", createLayoutRoutes(db, permissionResolver, {
+    registry, exposure: deviceExposureResolver, publicDemo: config.publicDemo.enabled,
+  }));
   const storageShutdown = new AbortController();
   app.use("/api/data-store", createDataStoreRoutes(dataStore, permissionResolver, collectionOwnershipStore, storageShutdown.signal));
   // Shared State is mounted separately from the historical Data Store because it

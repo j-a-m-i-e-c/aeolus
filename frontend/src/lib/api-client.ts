@@ -15,7 +15,7 @@ export class ApiRequestError extends Error {
   }
 }
 
-async function request<T>(path: string, options?: RequestInit, onBody?: (body: unknown) => void): Promise<T> {
+export async function request<T>(path: string, options?: RequestInit, onBody?: (body: unknown) => void): Promise<T> {
   const { headers: optionHeaders, ...rest } = options ?? {};
   const res = await authFetch(`${API_URL}${path}`, {
     ...rest,

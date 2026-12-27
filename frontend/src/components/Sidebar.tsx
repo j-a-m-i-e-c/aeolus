@@ -241,6 +241,10 @@ export function Sidebar({ mobileOpen = false, onClose, deviceSearch }: SidebarPr
   // ---- Delete handler ----
 
   const handleDelete = (tabId: string, tabName: string) => {
+    if (tabs.find(t => t.id === tabId)?.resources) {
+      window.alert("This tab has a saved selection. Review its projects in System → Site inventory, then reset Tab resources before deleting it.");
+      return;
+    }
     if (window.confirm(`Delete tab "${tabName}"? This will remove all its panes.`)) {
       const tab = tabs.find((t) => t.id === tabId);
       const wasActive = tab && isTabActive({ ...tab, pinned: false });

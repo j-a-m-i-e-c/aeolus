@@ -2,7 +2,7 @@
 
 import { Router } from "express";
 import type { Database as DatabaseType } from "better-sqlite3";
-import { BadRequestError, ConflictError } from "../middleware/error-handler.js";
+import { BadRequestError, ConflictError, ForbiddenError } from "../middleware/error-handler.js";
 import { asyncHandler } from "../middleware/async-handler.js";
 import { mutationIdFromRequest, requireIfMatchRevision } from "../middleware/revision-precondition.js";
 import { requireAdmin } from "../../auth/auth-middleware.js";
@@ -10,6 +10,8 @@ import type { PermissionResolver } from "../../auth/permission-resolver.js";
 import { safeJsonParse } from "../../core/safe-json.js";
 import { extractAutomationAssignments, extractCollectionAssignments, type PaneRef } from "../../auth/pane-reference-extractor.js";
 import { CONFIGURATION_INVALIDATED, eventBus } from "../../core/event-bus.js";
+import { saveTabResources, visibleTabResources } from "../../tabs/tab-resources.js";
+import { readTabInventory, type TabInventorySources } from "../../tabs/tab-inventory.js";
 import logger from "../../logger.js";
 
 interface TabRow {
@@ -36,8 +38,26 @@ interface PaneRow {
 export function createLayoutRoutes(
   db: DatabaseType,
   resolver: PermissionResolver,
+  inventory?: TabInventorySources & { publicDemo?: boolean },
 ): Router {
   const router = Router();
+
+  if (inventory) {
+    router.put("/resources", requireAdmin, (req, res) => {
+      if (inventory.publicDemo || req.user?.sessionType === "public-demo") throw new ForbiddenError();
+      const revision = saveTabResources(db, inventory, req.body, requireIfMatchRevision(req));
+      eventBus.emit(CONFIGURATION_INVALIDATED, {
+        resource: "layout", revision, mutationId: mutationIdFromRequest(req),
+      });
+      res.json({ revision });
+    });
+
+    router.get("/inventory", requireAdmin, (req, res) => {
+      // requireAdmin also permits some read-only demo sessions.
+      if (inventory.publicDemo || req.user?.sessionType === "public-demo") throw new ForbiddenError();
+      res.set("Cache-Control", "no-store").json(readTabInventory(db, inventory));
+    });
+  }
 
   /**
    * GET /api/layout → { tabs: Tab[], panes: Pane[] }
@@ -53,12 +73,19 @@ export function createLayoutRoutes(
       const tabRows = db.prepare('SELECT * FROM tabs ORDER BY "order"').all() as TabRow[];
       const paneRows = db.prepare("SELECT * FROM panes").all() as PaneRow[];
 
+      const userId = req.user?.userId ?? "";
+      const admin = req.user?.role === "admin";
+      const accessible = new Set(admin ? [] : resolver.accessibleTabIds(userId));
+      const resources = inventory && !inventory.publicDemo && req.user?.sessionType !== "public-demo"
+        ? visibleTabResources(db, resolver, admin ? undefined : { userId, tabs: accessible })
+        : undefined;
       const tabs = tabRows.map((row) => ({
         id: row.id,
         name: row.name,
         icon: row.icon,
         order: row.order,
         pinned: row.pinned === 1,
+        resources: resources?.get(row.id),
         createdAt: row.created_at,
       }));
 
@@ -81,7 +108,6 @@ export function createLayoutRoutes(
         return;
       }
 
-      const accessible = new Set(resolver.accessibleTabIds(req.user?.userId ?? ""));
       res.json({
         revision,
         tabs: tabs.filter((t) => accessible.has(t.id)),
@@ -129,6 +155,13 @@ export function createLayoutRoutes(
       // A tab that is really removed still clears ownership through that same
       // constraint, and re-adding the id later does not restore it (fail closed).
       const keep = new Set(tabsData.map((tab) => String(tab.id)));
+      if (inventory) {
+        const configured = db.prepare("SELECT tab_id FROM tab_resource_sets").all() as { tab_id: string }[];
+        const custom = new Set(tabsData.filter((tab: TabRow) => !tab.pinned).map((tab: TabRow) => tab.id));
+        if (configured.some(row => !custom.has(row.tab_id))) {
+          throw new ConflictError("Review Tab resources and reset the selection before removing a configured tab.");
+        }
+      }
       const deleteTab = db.prepare("DELETE FROM tabs WHERE id = ?");
       for (const { id } of db.prepare("SELECT id FROM tabs").all() as { id: string }[]) {
         if (!keep.has(id)) deleteTab.run(id);

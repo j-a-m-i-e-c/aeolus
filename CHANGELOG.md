@@ -6,12 +6,13 @@ Aeolus follows semantic versioning for published releases. Until the first stabl
 
 ### Before upgrading
 
-* **Back up the database and secrets volume separately.** Migration 33 records where device values came from and when a live report arrived. Existing readings start with unknown provenance. Migration 32 stores local HTTP permissions. Older backends refuse this schema. A rollback needs a compatible database backup. The [upgrade guide](docs/reference/operations.md#backups-and-upgrades) explains what to preserve and what to review before reconnecting devices.
+* **Back up the database and secrets volume separately.** Migration 34 adds optional tab selections without changing current grants. Migration 33 records where device values came from and when a live report arrived. Existing readings start with unknown provenance. Migration 32 stores local HTTP permissions. Older backends refuse this schema. A rollback needs a compatible database backup. The [upgrade guide](docs/reference/operations.md#backups-and-upgrades) explains what to preserve and what to review before reconnecting devices.
 * **Check the dashboard address.** Browser session requests accept the API's own origin and the dashboard on the same scheme and host at `FRONTEND_PORT` (default 3000). Add any other trusted dashboard origins to `CORS_ORIGINS` and recreate the backend before relying on those URLs. See [browser origin settings](docs/security/tokens-and-api.md#cors-and-rate-limits). Project API clients using a bearer key have their own access checks.
 * **Review outbound requests.** Local access starts off. An admin can enable **Security → Automation networking**, approve private IPv4 networks and select saved, admin-controlled projects. Each selected project's Logic can use `http.get` and `http.post` across the approved ranges, subject to [address checks](docs/reference/automations.md#local-http-for-automation-projects). Approval follows the installed project through edits and source restores. Fresh imports start unchecked. Webhooks remain public-only.
 
 ### Dashboard
 
+* Admins can inspect background jobs and placements in **System → Site inventory** and choose [Tab resources](docs/reference/dashboard.md#tab-resources). Saving a selection leaves running Logic and access permissions intact.
 * Find site-wide actions under **Data → Device History**, **Connectors → Manage bridge lights** and **System → MQTT tools**. Device search can open the MQTT form and leaves it blank. The MQTT Inspector and System Stats panes now respect their saved display filters.
 * Opening and closing **Pane settings** now preserves automation links and trigger targets. Saving an editable field keeps unrelated settings. Previously lost links need to be restored separately.
 

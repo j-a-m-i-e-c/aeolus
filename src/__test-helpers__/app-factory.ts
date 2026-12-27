@@ -296,7 +296,9 @@ export function createTestApp(
   ));
   app.use("/api/commands", createCommandRoutes(commandHistoryStore));
   app.use("/api/system", createSystemRoutes());
-  app.use("/api/layout", createLayoutRoutes(db, permissionResolver));
+  app.use("/api/layout", createLayoutRoutes(db, permissionResolver, {
+    registry, exposure: deviceExposureResolver, publicDemo: options?.publicDemo,
+  }));
   app.use("/api/data-store", createDataStoreRoutes(dataStore, permissionResolver, collectionOwnershipStore));
 
   // ─── Error Handler (must be last) ───────────────────────────────────────

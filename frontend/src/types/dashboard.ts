@@ -2,6 +2,7 @@
 
 /** A user-defined navigation entry in the sidebar */
 export interface Tab {
+  resources?: import("../lib/tab-resources").TabResourcesConfig;
   id: string;          // UUID v4
   name: string;        // User-provided, non-empty
   icon: string;        // Lucide icon name, e.g. "cpu", "lightbulb", "zap"
