@@ -50,6 +50,8 @@ interface UiCommandResult {
   correlationId?: string;
   /** Stable Aeolus id for a verified physical command. */
   commandId?: string;
+  /** A lifecycle transition could not be saved. The command may still have taken effect. */
+  commandHistoryRecorded?: false;
   /** Coarse failure classification when `success` is false. */
   failureKind?: string;
 }
@@ -72,7 +74,7 @@ interface ExecutionEntry {
  * These are provided automatically by the Aeolus runtime — just use them in your component.
  */
 interface CustomComponentProps {
-  /** All devices from the Aeolus device registry. */
+  /** Devices visible to the current user. */
   devices: Device[];
   /** The automation rule's unique identifier. */
   ruleId: string;
@@ -83,29 +85,28 @@ interface CustomComponentProps {
   /** Whether the automation rule is currently enabled. */
   enabled: boolean;
   /**
-   * Read a value from the shared state store.
-   * Values are written by the Logic tab via `state.set()` and pushed in real-time via WebSocket.
+   * Read the local copy of this project's private state, including optimistic edits.
+   * A local read after a save request cannot confirm persistence.
    * @param key - The state key to read.
    * @returns The stored value, or undefined if the key does not exist.
    */
   read: (key: string) => unknown;
   /**
-   * Persist a key-value pair to the Automation State Store.
-   * The value is saved to SQLite and broadcast to all connected clients.
-   * The Logic tab can read it on its next trigger via `state.get(key)`.
+   * Request a private state change without running Logic. Returns no acknowledgement.
+   * Once persisted, Logic can read it on a later trigger via `state.get(key)`.
    * @param key - The state key.
    * @param value - A JSON-serializable value.
    */
   save: (key: string, value: unknown) => void;
   /**
-   * Persist value to state store AND immediately fire the Logic tab with
-   * topic "ui/{ruleId}/state-set" and state { key, value }.
+   * Request a save followed by a run on "ui/{ruleId}/state-set" with { key, value }.
+   * Returns no acknowledgement. The save can persist even if the run fails.
    * @param key - The state key to persist.
    * @param value - A JSON-serializable value.
    */
   saveAndFire: (key: string, value: unknown) => void;
   /**
-   * Fire the Logic tab script with a named UI event.
+   * Request a Logic run with a named UI event. Returns no acknowledgement.
    *
    * Use this when the UI needs to delegate a decision to the Logic tab
    * rather than issuing a direct device command. The Logic tab receives
@@ -129,7 +130,7 @@ interface CustomComponentProps {
    */
   control: (deviceId: string, actionType: string, params?: Record<string, unknown>) => Promise<UiCommandResult>;
   /**
-   * Send an MQTT message from the component.
+   * Request an MQTT publish from the component. Returns no acknowledgement.
    * @param topic - The MQTT topic to publish to.
    * @param payload - The message payload as a string.
    */

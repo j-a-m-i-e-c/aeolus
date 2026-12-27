@@ -158,7 +158,10 @@ export function EndpointsPanel({ automationId, savedRevision, unsavedChanges }: 
       destructive: lostGrants.length > 0,
       body: (
         <>
-          <p>You are approving revision {status.revision} (content <code className="font-mono">{shortHash(declared.contentHash)}</code>) with {declared.routes.length} route{declared.routes.length === 1 ? "" : "s"}. Clients will be served exactly this snapshot until you publish again.</p>
+          <p>You are approving the API source reviewed at revision {status.revision} (content <code className="font-mono">{shortHash(declared.contentHash)}</code>) with {declared.routes.length} route{declared.routes.length === 1 ? "" : "s"}. The project revision can advance if the API source stays the same.</p>
+          {grants.length > lostGrants.length && (
+            <p>Clients keep grants to unchanged route contracts, even if the handler code returns different data. Review Access before publishing.</p>
+          )}
           {unsavedChanges && <p className="text-amber-200">Unsaved editor changes are not part of it.</p>}
           {lostGrants.length > 0 && (
             <p className="text-[#FCA5A5]">
@@ -170,8 +173,8 @@ export function EndpointsPanel({ automationId, savedRevision, unsavedChanges }: 
       ),
       action: async () => {
         try {
-          await publishApi(automationId, declared.contentHash);
-          setNotice({ tone: "ok", text: `Published revision ${status.revision}.` });
+          const snapshot = await publishApi(automationId, declared.contentHash);
+          setNotice({ tone: "ok", text: `Published revision ${snapshot.automationRevision}.` });
         } catch (error) {
           if (error instanceof ProjectApiRequestError && (error.reason === "content-changed" || error.reason === "revision-changed")) {
             throw new Error("The saved source changed after you reviewed it, so nothing was published. The view has been reloaded: review it and publish again.");

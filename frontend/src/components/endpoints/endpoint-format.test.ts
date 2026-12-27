@@ -1,12 +1,20 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { EndpointStatus } from "../../lib/project-api";
 import {
-  credentialState, curlExample, displayPath, explainStatus, expiryFromChoice, formatWhen, maskedKey, shortHash,
+  credentialState, curlExample, displayPath, EXAMPLE_HANDLER, EXAMPLE_MANIFEST, explainStatus, expiryFromChoice, formatWhen, maskedKey, shortHash,
 } from "./endpoint-format";
 
 const DAY = 24 * 3600 * 1000;
 const base = (over: Partial<EndpointStatus>): Pick<EndpointStatus, "status" | "lastPublicationEvent" | "declared"> => ({
   status: "serving", lastPublicationEvent: null, declared: { contentHash: "a", routes: [], files: [] }, ...over,
+});
+
+it("offers the same tank API files as the runnable guide", () => {
+  const guide = readFileSync(resolve(__dirname, "../../../../docs/reference/project-apis.md"), "utf8").replaceAll("\r\n", "\n");
+  expect(guide).toContain("<!-- example: tank-api api/routes.json -->\n```json\n" + EXAMPLE_MANIFEST + "```");
+  expect(guide).toContain("<!-- example: tank-api api/handlers.ts -->\n```ts\n" + EXAMPLE_HANDLER + "```");
 });
 
 describe("endpoint wording", () => {

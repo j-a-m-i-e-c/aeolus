@@ -527,8 +527,8 @@ export interface ConnectorModule {
    * Factory function that creates a new connector instance.
    *
    * Called by the ConnectorManager when a connector is enabled.
-   * The config object contains values matching the `configSchema` fields,
-   * with defaults applied for optional fields the user did not provide.
+   * The manager passes the supplied configuration. Apply defaults for
+   * omitted optional fields inside the connector.
    *
    * @param config - Configuration object with keys matching `configSchema` field ids.
    * @returns A new {@link Connector} instance ready to be connected.

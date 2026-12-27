@@ -1,4 +1,4 @@
-# F4 private image prototype
+# Build a private connector image
 
 Build a local backend image with a reviewed, self-contained Node 24 ESM connector. The normal Dockerfile and host checkout stay unchanged. Nothing is published or deployed. There is no upload endpoint or runtime module discovery.
 
@@ -42,7 +42,7 @@ docker buildx build --load --build-context "connectorinput=$work/input" \
 
 ## Check the artifacts
 
-The example's default export has no transport. Both devices should be read-only. Run `npm test -- src/connectors/sdk-adapter.test.ts` for the generated registry, discovery, refusal cases and offline key rotation. The test builds the actual secrets CLI entry point with and without the private registry. It migrates a disposable SQLite fixture using the private CLI, checks that the stock CLI refuses rotation without changing the stored configuration, settings or keyring, then rotates and verifies with the private CLI. The backend codec must recover the original token with the new active key alone. The installed factory tests separately inject a simulated sender for commands.
+The example’s default export has no transport. Both devices should be read-only. On a disposable installation running your image, [enable the example and verify both devices](../../src/connectors/README.md#try-the-private-example). Building an image alone does not start the backend. Run `npm test -- src/connectors/sdk-adapter.test.ts` for the generated registry, discovery, refusal cases and offline key rotation. The test builds the actual secrets CLI entry point with and without the private registry. It migrates a disposable SQLite fixture using the private CLI, checks that the stock CLI refuses rotation without changing the stored configuration, settings or keyring, then rotates and verifies with the private CLI. The backend codec must recover the original token with the new active key alone. The installed factory tests separately inject a simulated sender for commands.
 
 ## Repeatable validation
 
@@ -62,7 +62,7 @@ Record the printed revision, architecture, build seconds, image sizes in bytes a
 The support window for this private pilot is the exact SDK pin and the host revision tested together. A matching SDK version alone does not promise interoperability across host releases. The SDK contract and testing entry points are the only supported imports for the external project. Keep the reviewed source, compiler lockfile, archives, connector lock, host revision and working image digest together. A private build needs no upstream PR. Shipping in the standard image requires the normal repository review.
 
 1. **Install.** Build the complete set of connectors into a new image. Use that same image for the backend and offline CLI. Creating an instance and configuring a credential are separate from including its type in the image.
-2. **Upgrade.** Build a fresh input directory and lock. Compare each saved type ID and password field against the candidate. Renames, removals and changes from password to ordinary text require a migration or removal of affected instances first. The archive pin cannot detect these semantic changes. Rehearse against disposable data before switching images.
+2. **Upgrade.** Build a fresh input directory and lock. Compare each saved type ID and password field against the candidate. Renames, removals and changes from password to ordinary text require a migration for affected instances, including disabled ones. The archive pin cannot detect these semantic changes. Rehearse against disposable data before switching images.
 3. **Recover.** Reject a failed build and keep using the previous digest. If an image is missing a type, restore the matching image before rotating credentials. A successful verify can report unexamined types. Check that count too. Reverting an image does not undo database changes.
 4. **Retire.** Remove references from automations and disable the instance. The dashboard and HTTP DELETE operation both retain the saved configuration. Keep the type and its password-field definitions in both the backend and offline CLI while any saved instance needs them. Removing the type can prevent [key rotation](../../docs/reference/operations.md#key-rotation-pruning-and-credential-rotation). Aeolus has no supported permanent removal operation for these rows. Keep the matching image until a migration is available.
 

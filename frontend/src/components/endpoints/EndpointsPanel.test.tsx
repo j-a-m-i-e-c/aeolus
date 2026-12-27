@@ -164,7 +164,7 @@ describe("source and publication", () => {
     expect(dialog().getByText(/these grants are revoked: Remote farm → level, Office → level, Remote farm → tank/)).toBeInTheDocument();
     expect(dialog().getByText(/New routes \(summary\) start with no access/)).toBeInTheDocument();
     expect(dialog().getByRole("button", { name: "Cancel" })).toHaveFocus();
-    api.publishApi.mockResolvedValue({});
+    api.publishApi.mockResolvedValue({ automationRevision: 4 });
     fireEvent.click(dialog().getByRole("button", { name: "Publish and revoke 3 grants" }));
     await waitFor(() => expect(api.publishApi).toHaveBeenCalledWith("a1", "d".repeat(64)));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
@@ -177,16 +177,27 @@ describe("source and publication", () => {
     const pub = (await region("Publication"));
     expect(await pub.findByText("Not published")).toBeInTheDocument();
     fireEvent.click(pub.getByRole("button", { name: /^Publish$/ }));
-    expect(dialog().getByText(/approving revision 4 \(content/)).toBeInTheDocument();
+    expect(dialog().getByText(/approving the API source reviewed at revision 4 \(content/)).toBeInTheDocument();
     expect(dialog().getByText("Unsaved editor changes are not part of it.")).toBeInTheDocument();
     expect(dialog().getByRole("button", { name: "Publish" })).toHaveFocus();
     // Cancelling publishes nothing.
     fireEvent.click(dialog().getByRole("button", { name: "Cancel" }));
     expect(api.publishApi).not.toHaveBeenCalled();
     fireEvent.click(pub.getByRole("button", { name: /^Publish$/ }));
-    api.publishApi.mockResolvedValue({});
+    api.publishApi.mockResolvedValue({ automationRevision: 4 });
     fireEvent.click(dialog().getByRole("button", { name: "Publish" }));
     await waitFor(() => expect(api.publishApi).toHaveBeenCalledWith("a1", HASH));
+  });
+
+  it("warns about retained grants and shows the revision actually published after an unrelated edit", async () => {
+    serve({ s: status({ unpublishedChanges: true }) });
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: /Republish saved source/ }));
+    expect(dialog().getByText(/reviewed at revision 4/)).toBeInTheDocument();
+    expect(dialog().getByText(/keep grants.*handler code returns different data/)).toBeInTheDocument();
+    api.publishApi.mockResolvedValue({ automationRevision: 5 });
+    fireEvent.click(dialog().getByRole("button", { name: "Publish" }));
+    expect(await screen.findByText("Published revision 5.")).toBeInTheDocument();
   });
 
   it("refuses to publish source that changed after review, and reloads", async () => {

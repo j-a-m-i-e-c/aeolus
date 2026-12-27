@@ -28,6 +28,7 @@ Check that the multi-site integration tests ran without skips. The HTTPS tests u
 ## F4 operator evidence
 
 - Ask a developer unfamiliar with the example to build the [polling connector](../../examples/polling-connector/README.md) using only the guide. Record any edits or undocumented imports required.
+- On a disposable system running the private image, [enable the example](../../src/connectors/README.md#try-the-private-example) once. Confirm two read-only devices. Rename the plug, keep the masked token, then send a blank name. Expect HTTP 400 and the previous name. Restart the test backend and check the same IDs and saved name. [Verify the meter as a reader](../../src/connectors/README.md#show-devices-on-a-dashboard), then disable the instance. The saved settings remain in storage.
 - Record architecture, build times, sizes, digests and rotation results from the drill. Keep build cache conditions with the numbers.
 - Compare baseline and private backends under matching disposable workloads on the same Pi. Record sample duration, enabled instances, poll interval, RSS, CPU and event-loop delay with units and measurement source. Record missing telemetry as unknown. CLI build timings cannot substitute for backend measurements.
 - Confirm ordinary local functionality remains usable during an upstream outage. Do not point the sample at physical equipment.

@@ -31,8 +31,9 @@ The Data area covers two separate things, in three tabs:
   Always browseable; needs no setup.
 - **Storage Settings** — configuration for historical accumulation.
 
-Disabling the historical Data Store removes Collections, not Shared Automation State. See
-[Data and storage](data-and-storage.md).
+Disabling recording leaves existing Collections and Shared Automation State in
+place. Authorised clients can still read stored history. A Logic run started
+while recording is off has no `db` binding. See [Data and storage](data-and-storage.md).
 
 ### Automations
 
@@ -42,6 +43,8 @@ Automation authoring is code-only. One panel creates and edits an automation, co
 - free-form Logic editor;
 - optional custom UI editor;
 - an **Events** view of the project's declared events;
+- an **Endpoints** view for admins of saved projects outside the public demo
+  to publish [read-only APIs](project-apis.md) and manage access;
 - snippets and type declarations;
 - execution history;
 - manual fire and enable controls.
@@ -76,6 +79,12 @@ Admins see a **Library** page (`/library`; not in the public demo). Importing a 
 
 **Install** creates a new, disabled automation from an entry. The package's trigger is only a starting point to review for this site. Each role gets a device picker of suitable local devices; a required role may be left unbound, which the form says will block enabling.
 
+After installation, use **Review and enable…** to check that copy.
+Installing a project with UI source does not place it on a tab. **New Automation**
+starts a separate project. There is currently no dashboard picker for an
+existing installation. A layout managed through the API can reference its
+existing automation ID. Check the tab's permissions before exposing its UI.
+
 If the install response is lost, open the entry and choose **Check installation**. This reads the server’s result without submitting the form again. If no result is visible yet, check Automations before choosing **Prepare another installation**. A new copy has its own ID and starts disabled.
 
 Tabs in the same browser profile share one submission ID and a confirmation flag per site, account and Library entry. A stale form stops if another tab has already submitted it. The dashboard needs IndexedDB to claim an installation and sends nothing if it cannot store the claim. Clearing site data, using another browser profile or switching sites removes this coordination. The dashboard never retries an install automatically.
@@ -90,6 +99,13 @@ Enabling an installed project is a separate screen. It shows:
 - on request, the source of exactly the revision under review. It is fetched again when that revision changes, and withheld, with a prompt to reload the review, if the server already holds a different revision.
 
 **Enable project** stays disabled until every required role is usable, the bindings are saved, and the confirmation checkbox is ticked. It sends the reviewed revision as `If-Match`. If the project changed after review, or a role stopped being usable, nothing is enabled: the screen reloads the review, shows why, and asks for confirmation again.
+
+**Disabling an automation** stops new Logic runs and drops queued requests.
+A running execution can finish. A pane already linked to the automation can
+keep showing its UI. Direct controls such as `aeolus.control` use the operator’s
+own permissions and can still send commands. If the aim is to remove device
+access, review the user’s [permissions](../security/permissions.md) separately.
+
 ### Users and MQTT security
 
 Admin pages manage:
@@ -98,7 +114,8 @@ Admin pages manage:
 - groups and tab assignments;
 - broker security level controls;
 - shared credentials;
-- per-device MQTT credentials.
+- per-device MQTT credentials;
+- approved local HTTP networks and project permissions under **Automation networking**.
 
 The default Compose stack provides the shared Mosquitto files and reload sidecar without a Docker socket. Open, Shared Password and Per-Device can all be managed directly from the dashboard with no provisioning feature flags. See [MQTT security](../security/mqtt.md).
 
@@ -190,7 +207,13 @@ frontend/src/sandbox/runtime/
 
 The sandbox pool limits the number of live iframe runtimes to avoid unbounded browser and Raspberry Pi memory use.
 
-**Deployment history.** A script automation's pane has a **History** button. It opens every version of the automation, with its origin, note and pin, and shows which one is active. Reviewing an earlier version shows what restoring it would change and keep: compile problems, running executions, the trigger choice, roles and bindings, the published API, and a line diff of each changed file. From there the operator can restore it with a note. When the active source is not running, the pane says so and links to the history. See [Project deployment history](../architecture/project-deployments.md#d3-as-built).
+**Deployment history.** A script automation's pane has a **History** button. It opens every [retained version](data-and-storage.md#history-retention) of the automation, with its origin, note and pin, and shows which one is active. Reviewing an earlier version shows what restoring it would change and keep: compile problems, running executions, the trigger choice, roles and bindings, the published API, and a line diff of each changed file. From there the operator can restore it with a note. When the active source is not running, the pane says so and links to the history. See [Project deployment history](../architecture/project-deployments.md#d3-as-built).
+
+Restoring source creates a new deployment of the **same** project. Review
+the trigger choice and current role bindings. A restore leaves site data,
+command history, the published API and the project's [local HTTP permission](automations.md#local-http-for-automation-projects)
+in place. A fresh Library install has a different ID and starts without local
+HTTP permission. Review access under **Security → Automation networking**.
 
 A mounted UI belongs to one deployment generation, the one its Logic runs. The automation pane loads the module for the `activeGeneration` the automation list reports, and remounts the frame with a fresh error boundary when another generation becomes active. If the generation changes between reading the list and loading the module, the server answers `409` and the pane shows "This automation's UI has changed. Reload to show the current version." until its next refresh.
 

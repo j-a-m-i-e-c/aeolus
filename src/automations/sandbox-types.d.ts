@@ -133,6 +133,8 @@ interface CommandEvidenceRecord {
    * value are one operation; see {@link devices.executionEvidence}.
    */
   executionId?: string;
+  /** Deployment whose Logic issued this command, when recorded. */
+  deploymentGeneration?: number;
   /** What was asked of the device. */
   actionType: string;
   /** The tier the command was actually held to. */
@@ -141,7 +143,8 @@ interface CommandEvidenceRecord {
   requestedTier?: "dispatch" | "acknowledged" | "observed";
   lifecycleState: CommandLifecycleState;
   success?: boolean;
-  failureKind?: CommandFailureKind;
+  /** A restart can close a record as interrupted with the physical outcome unknown. */
+  failureKind?: CommandFailureKind | "interrupted";
   error?: string;
   targetDeviceId: string;
   correlationId?: string;
@@ -190,6 +193,14 @@ interface CommandEvidenceRecord {
 
   // ── Trigger provenance, snapshotted when the command was accepted ──
 
+  /** How this run was triggered. Absent for older records. */
+  triggerProvenance?: "host" | "mqtt";
+  /** For a trusted delivery, the producer's deployment, separate from the issuer above. */
+  triggerDeploymentGeneration?: number;
+  /** How that producer was triggered. An MQTT cause is unverified. */
+  triggerCauseProvenance?: "host" | "mqtt";
+  /** Approved subscription used for a trusted delivery. */
+  triggerSubscriptionId?: string;
   /**
    * Class of whatever triggered the execution, e.g. `"mqtt-device"`.
    *
@@ -533,11 +544,11 @@ interface EventMetadata {
 }
 
 interface EventContext {
-  /** The MQTT topic or synthetic connector topic that fired. */
+  /** Trigger topic or path, for example events/tank for an approved subscription. */
   topic: string;
   /** The device ID that triggered the event. */
   deviceId: string;
-  /** The device state at the time of the event. */
+  /** Automation events keep object payloads and wrap arrays, scalars and null as { value }. */
   state: Record<string, unknown>;
   /** Unix timestamp (ms) when the event occurred. */
   timestamp: number;
@@ -559,7 +570,7 @@ interface EventContext {
     alias: string;
     name: string;
     version: number;
-    /** Checked against the producer's contract before delivery. */
+    /** Original payload checked against the producer's contract. A number stays a number. */
     payload: unknown;
     eventId: string;
     emittedAt: number;
@@ -760,7 +771,7 @@ interface DataStoreQueryOptions {
   from?: string | number;
   /** End of time range — epoch ms. Defaults to now. */
   to?: number;
-  /** Maximum number of records to return, newest first. */
+  /** Newest records to return. Use limit or maxPoints to avoid returning every match. */
   limit?: number;
   /** Number of records to skip (for pagination). */
   offset?: number;
@@ -854,6 +865,7 @@ interface DataStoreAggregateResult {
  * @example
  * ```typescript
  * // A subsystem publishes its current summary.
+ * if (typeof shared === "undefined") throw new Error("Shared State unavailable");
  * shared.set("bunker-summary", "power", {
  *   battery, solar, load, net, generatorOn,
  * });
@@ -863,7 +875,9 @@ interface DataStoreAggregateResult {
  * const air = shared.get("bunker-summary", "air");
  *
  * // Keep the history separately, when you actually want it.
- * db?.write("bunker-power-history", { battery, solar });
+ * if (typeof db !== "undefined" && !db.write("bunker-power-history", { battery, solar })) {
+ *   log.warn("Battery history sample was not saved");
+ * }
  * ```
  */
 declare const shared: {
@@ -902,35 +916,21 @@ declare const shared: {
  * store for accumulating structured observations over time and querying them with
  * ranges and aggregation.
  *
- * **Note:** The `db` global is only available when the Data Store is enabled.
- * If the Data Store has not been set up yet, `db` will be `undefined`. Historical
- * accumulation is optional because it grows without bound; use `shared` for
- * durable current values, which is always available.
+ * A run started with recording disabled can have no `db` binding at all.
+ * Test `typeof db` before use. A later failure cannot undo earlier writes.
  *
  * @example
  * ```typescript
- * // Write energy readings to a time-series collection
- * db.write("energy-daily", { kwh: 12.5, source: "solar" }, {
- *   tags: { zone: "roof" }
- * });
- *
- * // Query the last 7 days of readings
- * const result = db.query("energy-daily", { from: "7d" });
- * log.info(`Got ${result.total} records`);
- *
- * // Compute average energy over the last 30 days
- * const avg = db.query("energy-daily", {
- *   from: "30d",
- *   aggregate: "avg",
- *   field: "kwh"
- * });
- * log.info(`Average: ${avg.value} kWh`);
- *
- * // Cross-automation shared state belongs in `shared`, not here.
- * shared.set("computed", "dailyAvgKwh", avg.value);
- *
- * // List all collections
- * const collections = db.collections();
+ * if (typeof db !== "undefined") {
+ *   const saved = db.write("energy-daily", { kwh: 12.5, source: "solar" }, {
+ *     tags: { zone: "roof" }
+ *   });
+ *   if (!saved) log.warn("Energy sample was not saved");
+ *   const page = db.query("energy-daily", { from: "7d", limit: 100 });
+ *   if ("records" in page) log.info(`Got ${page.records.length} of ${page.total} records`);
+ *   const avg = db.query("energy-daily", { from: "30d", aggregate: "avg", field: "kwh" });
+ *   if ("value" in avg) log.info(`Average: ${avg.value} kWh`);
+ * }
  * ```
  */
 declare const db: {

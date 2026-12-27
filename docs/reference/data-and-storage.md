@@ -154,14 +154,14 @@ them is the decision that matters; the rest of this page is mechanics.
 | You have | It lives in | Because |
 |---|---|---|
 | Current truth about a device | Device State | Latest value matters; it comes from MQTT or a connector |
-| Durable state private to one automation | Automation State | Nothing else should read it |
+| Durable state scoped to one project | Automation State | Its Logic, UI and published handlers need the current value |
 | Durable current value shared between automations | Shared Automation State | Latest value matters, and a change can wake a consumer |
 | Timestamped observations you want to query later | Data Store Collections | History matters, and it accumulates |
 | Something happened | Automation Events | Every occurrence matters |
 
-Shared Automation State and Collections are separate facilities, not two modes of one
-store. The shared store is always available; Collections are optional because unbounded
-history can fill a constrained device. See
+Shared Automation State works independently of historical recording.
+Enable Collections when you need a time series and can allocate space to keep it.
+See
 [ADR-0016](../adr/0016-shared-state-and-automation-events.md).
 
 ## Automation state
@@ -188,18 +188,19 @@ and in the rest of this page — the sandbox global is `shared`, the routes are
 `/api/shared-state`, and the class is `SharedStateStore`.
 
 ```ts
-shared.set("bunker-summary", "power", { battery, solar, load, net });
-
-const power = shared.get("bunker-summary", "power");
-shared.delete("bunker-summary", "power");
+if (typeof shared !== "undefined") {
+  shared.set("bunker-summary", "power", { battery, solar, load, net });
+  const power = shared.get("bunker-summary", "power");
+}
 ```
 
 A **bucket** is a namespace inside Shared State. Entries survive a backend restart.
 
-Four properties define it:
+Use `shared.delete(bucket, key)` to remove an entry. Four properties govern updates.
 
-- **Always available.** Shared State does not wait on the historical Data Store being
-  enabled. Disabling the Data Store removes Collections, not shared values.
+- **Independent of recording.** Admin-authored Logic can use Shared State with
+  historical recording switched off. Existing Collections and their records remain
+  available for authorised reads. Deleting a Collection is a separate operation.
 - **Idempotent.** `set()` returns whether the stored value actually changed. An identical
   write performs no SQLite write, does not move `updated_at`, and triggers nothing.
 - **Reactive.** A real change can wake automations using the `shared-state` trigger type
@@ -208,13 +209,33 @@ Four properties define it:
   [Automations](automations.md).
 - **Internal.** Shared State is never published to MQTT, under any namespace.
 
-It is **not history**. Writing 72, then 73, then 74 leaves 74 and no record of the
-others. When you want both, write both:
+Writing 72, 73, then 74 to one key leaves 74. Use a separate Collection to keep
+the series. Try this in an **admin-authored** project on a test site. Send
+`{ "battery": 72 }` from the paired UI with `aeolus.fire("sample", { battery: 72 })`.
+The project should update the current reading even with recording off.
 
+<!-- example: history logic/index.ts -->
 ```ts
-shared.set("bunker-summary", "power", current);
-db?.write("bunker-power-history", { battery: current.battery });
+export default function run(context: EventContext) {
+  const battery = context.state.battery;
+  if (typeof battery !== "number" || !Number.isFinite(battery) || battery < 0 || battery > 100) return;
+  if (typeof shared === "undefined") throw new Error("Shared State unavailable");
+
+  shared.set("bunker-summary", "power", { battery });
+  if (typeof db !== "undefined" && !db.write("bunker-power-history", { battery })) {
+    log.warn("Battery history sample was not saved");
+  }
+}
 ```
+
+With recording off, check the current value in `bunker-summary/power`. With
+recording on, also look for the sample in `bunker-power-history`. The sandbox
+can omit the `db` binding entirely. Even `db?.write(...)` would then throw after
+the shared value had changed. Use `typeof db` before referencing it.
+
+When the next step requires a durable sample, check availability and make a
+[required write](automations.md#handling-a-rejected-collection-write) **before**
+that step. Earlier writes and device actions survive a later failure.
 
 ### Bounds
 
@@ -247,10 +268,13 @@ See [Permissions](../security/permissions.md).
 
 ### Deprecated aliases
 
-`db.get()`, `db.set()` and `db.delete()` still read and write the same Shared State, and
-`/api/data-store/buckets/*` still works. Both are deprecated: they are only present when
-the historical Data Store is enabled, which has nothing to do with whether a shared
-current value exists. Use `shared.*` and `/api/shared-state`.
+In Logic, `db.get()`, `db.set()` and `db.delete()` access the same shared values.
+They depend on the optional `db` binding and observe the same scope restrictions.
+Use `shared.*` instead.
+
+The legacy HTTP routes under `/api/data-store/buckets/*` still reach Shared
+State while historical recording is off, subject to access checks. New clients
+should use `/api/shared-state`.
 
 ## Data Store
 
@@ -267,11 +291,24 @@ Time-series records with:
 
 Collections support time-range queries, filtering, JSON record pages and CSV export.
 
-A record query is always bounded, so reading a collection cannot become an
-unbounded scan. Time filtering is independent of pagination: visualising a range
-and browsing raw records are separate queries, and the Data Explorer issues one
-of each rather than charting the table's current page. Export is the deliberate
-exception and reads the whole collection up to the start of the export.
+The HTTP record route defaults to 100 records and caps `limit` and `maxPoints`
+at 5,000. These bounds control the response size. Finding totals, time spans or
+aggregates can still require work across the entire matching range.
+
+In **Logic**, `db.query` can return all matching rows if you omit both bounds.
+Choose a time range and a result size. For example, to fetch up to 100 recent
+samples when recording is enabled, use
+
+```ts
+if (typeof db !== "undefined") {
+  const page = db.query("bunker-power-history", { from: "24h", limit: 100 });
+  if ("records" in page) log.info(String(page.records.length) + " recent samples");
+}
+```
+
+Data Explorer requests one page for the table and a separate sample across the
+selected time range for the chart. CSV export reads the whole collection up
+to the start of the export.
 
 CSV downloads keep the header and records from one snapshot, newest first.
 Changes made during export appear in the next download. The server releases its

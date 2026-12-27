@@ -6,58 +6,28 @@ Use the [connector developer guide](../../src/connectors/README.md) for bundled 
 
 ## Module contract
 
-A connector module exports:
-
-- `metadata`
-- `configSchema`
-- `createConnector(config)`
-
-It may also export:
-
-- editor snippets;
-- automation action handlers;
-- condition factories;
-- an action catalog.
+A native module exports `metadata`, `configSchema` and `createConnector(config, context)`. The manager supplies `context.instanceId` on enable and restore. A module can add `validateConfig`, editor snippets, action handlers, legacy condition factories and an action catalogue. The [private polling SDK](../../examples/polling-connector/README.md) uses its own definition and a host adapter.
 
 Bundled production connectors are listed in `src/connectors/bundled.ts`, which `src/index.ts` registers and the offline `aeolus-secrets` CLI reads to know which fields are secrets. `ConnectorRegistry.discoverFromDirectory()` is available for development and testing, but adding a folder alone does not place a connector in the production bundle.
 
 ## Runtime lifecycle
 
-```text
-register module
-      ↓
-enable instance
-      ↓
-validate configuration
-      ↓
-createConnector()
-      ↓
-connect()
-      ↓
-discoverDevices()
-      ↓
-register devices and contributed automation types
-      ↓
-poll and execute actions
-      ↓
-disconnect and dispose
-```
+1. **Enable.** The manager checks required fields, password placeholders and `validateConfig` before creating an instance. A dashboard form can supply defaults. Direct API callers can omit optional fields, so apply defaults in the connector. Wizard instances must accept an empty initial configuration.
+2. **Connect and discover.** The manager tries to connect, then attempts discovery even if the connection failed. It registers contributions and saves the enabled record. Check health and device count separately. On startup the manager recreates enabled instances using their saved configurations and IDs.
+3. **Poll.** One poll runs at a time per instance. The next starts after the delay from `getPollIntervalMs()`, clamped to 5 seconds through 1 hour. The default is 60 seconds. A configuration change triggers a prompt poll.
+4. **Edit.** The manager merges the change with stored values and validates it before calling `onConfigUpdate` synchronously in a transaction. A failure after the hook begins can pause this instance and close its session. See [recover from a rejected edit](../../src/connectors/README.md#recover-from-a-rejected-edit).
+5. **Disable.** The manager stops polling, aborts a poll in progress, discards late results and disconnects and disposes the instance. `DELETE /api/connectors/:id` keeps the saved configuration. Enabling again creates a new ID.
 
-`ConnectorManager` restores enabled connector records from SQLite during startup.
-
-Polls are chained per instance, never concurrent: the next is scheduled only when the current one settles, at the delay the connector asks for (`getPollIntervalMs()`, clamped to 5 s – 1 h) or every 60 s. Disabling an instance cancels its timer and aborts a poll in flight, and a result that arrives afterwards is discarded. A configuration change triggers a prompt poll.
-
-Configuration is validated before anything is persisted: required fields, then the module's `validateConfig`. Password fields are encrypted at rest ([Secrets at rest](operations.md#secrets-at-rest)) and redacted to `********` in every response; posting the mask back keeps the stored secret, and the mask is refused where no secret is stored (see the developer guide).
+Fields declared as `password` are [encrypted at rest](operations.md#secrets-at-rest). List and status responses show `********` for a stored password. Posting that mask keeps an existing secret. Without a stored secret the mask is refused. Ordinary settings remain readable. [Keep disabled types available](../../scripts/connector-sdk/README.md#compatibility-upgrades-and-removal) to the backend and the offline CLI while saved settings depend on them.
 
 ## Device ownership
 
-Connector devices set their `integration` field to the connector ID (the type). They also record a `connectorInstanceId` identifying the specific enabled instance that discovered them, so multiple instances of one type — two Hue bridges, two Kasa networks — stay independent:
+A device’s `integration` identifies the connector type. Its `connectorInstanceId` identifies the instance that discovered it, such as one of two sites using Aeolus Remote.
 
-- Action routing dispatches to the exact owning instance. If that instance is disabled, the command fails cleanly rather than being handed to a same-type sibling.
-- Disabling an instance removes only that instance's devices; a sibling keeps its own.
-- Type-generic contributions (action handlers, condition factories) are registered once for a type and torn down only when its last instance is disabled, so a sibling never loses functionality.
+- Commands go only to the owner. When that instance is disabled, the command fails.
+- Disabling an instance removes only that instance’s devices.
 
-Ownership is persisted, so it survives a restart; a device discovered before ownership existed reacquires it on the next poll, falling back to type-based routing until then. Discovered devices should have stable IDs across restarts. They are normal Aeolus devices once registered, so they appear in the dashboard, emit internal state events and can trigger automations.
+Ownership survives a restart. Older devices without owner information use type-based routing until the next discovery poll assigns an owner. Discovered devices should have stable IDs across restarts. Registered devices emit internal state events and can trigger automations. [Dashboard visibility](#frontend-panes) depends on the pane and the reader’s permissions.
 
 Device IDs must be unique across instances of the same type (namespace them by bridge/account), since the device registry is keyed by ID. The bundled connectors use immutable native IDs where available, avoiding normal cross-instance collisions, and renaming a device does not change its identity:
 
@@ -78,7 +48,7 @@ When a native identifier is missing, the connector falls back to a less stable i
 
 ### Connect a read-only site
 
-1. On the publisher, publish a GET route and grant it to a dedicated client. Copy its URL and obtain the client key separately.
+1. On the publisher, [publish a GET route and grant it to a dedicated client](project-apis.md). Copy its URL and obtain the client key separately.
 2. On the consumer, open **Connectors → Aeolus Remote → Enable**. Paste the full URL and select **Use URL**, or enter the origin and path separately. Name the device for its site and resource, such as “North tank”. Each connection reads one route. The form makes no discovery or test request.
 3. Add the client key. Expand **Certificates, HTTP and response limits** for private trust settings. Set the measurement timestamp field and require it if a successful request alone cannot establish sample freshness.
 4. Check the exact destination before enabling. Duplicate destinations prompt a warning. Editing the origin or path requires confirmation because the key will be sent there. When switching publishers, replace the key and review certificate settings. Use a separate instance when the new route represents a different device.
@@ -126,7 +96,7 @@ A reading is stale when the source time is older than stale-after (even if the f
 | 2xx JSON | New reading |
 | 401 | Fail closed: key missing, invalid, expired or revoked, or client disabled |
 | 403 | Fail closed: possibly `EXPOSED_API_REQUIRE_HTTPS` against a plain-HTTP connection |
-| 404 | Fail closed: unknown or unpublished API, missing route, or not granted; the remote does not say which |
+| 404 | Unknown or unpublished API, missing route or missing grant. A permitted handler can also return 404 for an unavailable reading. |
 | other 4xx, 3xx, refused address | Fail closed |
 | 429 | Keep data, stale; wait for `Retry-After` (at most 15 min) |
 | 5xx, timeout, network, DNS, TLS, oversized or invalid body | Keep data, stale; back off up to four intervals (at most 15 min) |
@@ -151,26 +121,13 @@ If a single-instance connector shows **Refresh to check**, use **Refresh** to ge
 
 ## Frontend panes
 
-A connector can provide a normal generic device experience without frontend code.
-
-A specialised pane is useful when the integration needs controls such as:
-
-- colour and colour-temperature pickers;
-- power and energy information;
-- scene selection;
-- connector-specific health or pairing state.
-
-Frontend panes are registered separately in `frontend/src/lib/pane-registry.ts`.
+**Sensor Panel** includes all `sensor` devices. **Hue Lights** matches Hue lights and **Kasa Devices** matches Kasa devices. A new integration gets no generic control pane. Adding a renderer alone grants no device visibility. See the [pane and access walkthrough](../../src/connectors/README.md#show-devices-on-a-dashboard).
 
 ## Contributed automation features
 
-While an instance is enabled, a connector module may add:
+The [snippet catalogue](../../src/automations/snippet-catalog.ts) includes Logic and UI snippets from all registered connector types, even before an instance is enabled. The manager activates action handlers and legacy condition factories on the first enabled instance and unregisters them after the last one is disabled.
 
-- Logic and UI snippets to the Automation Project editor;
-- named condition factories to `ConditionRegistry` for retained form rules;
-- advanced connector-specific command handlers to `CommandService`.
-
-Normal code automations should use `devices.action()` against connector-owned devices. A contributed command handler is for genuinely connector-specific command types, and every contribution explicitly declares `physical: true|false` so physical-command IDs/history are not created for reporting-only helpers. The manager removes contributions when the connector is disabled.
+Use `devices.action()` for ordinary commands. A connector that needs its own command types can contribute handlers to `CommandService`. Declare `physical: true` for actions that command hardware and `physical: false` for reporting-only helpers.
 
 ## Main source files
 

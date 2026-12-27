@@ -52,7 +52,7 @@ it("keeps save and saveAndFire distinct and returns a failed device receipt acro
   const { port1, port2 } = new MessageChannel();
   const sdk = createSdkClient(port2, makeMockSdk().getProps());
   const requests: RpcRequest[] = [];
-  const receipt = { success: false, commandId: "cmd-1", failureKind: "timeout" };
+  const receipt = { success: false, commandId: "cmd-1", failureKind: "transport", commandHistoryRecorded: false };
   port1.onmessage = ({ data }: MessageEvent<RpcRequest>) => {
     if (data.channel !== RPC_CHANNEL || data.kind !== "request") return;
     requests.push(data);
@@ -63,12 +63,12 @@ it("keeps save and saveAndFire distinct and returns a failed device receipt acro
   };
   try {
     const props = buildAutomationProps(sdk);
-    props.save("target", 15);
+    expect(props.save("target", 15)).toBeUndefined();
     expect(props.read("target")).toBe(15);
-    props.saveAndFire("target", 0);
+    expect(props.saveAndFire("target", 0)).toBeUndefined();
     expect(props.read("target")).toBe(0);
-    props.fire("mode", { automatic: false });
-    props.publish("site/pump", "off");
+    expect(props.fire("mode", { automatic: false })).toBeUndefined();
+    expect(props.publish("site/pump", "off")).toBeUndefined();
     // The control reply comes after every earlier request on this port.
     await expect(props.control("pump", "off", { delay: 0 })).resolves.toEqual(receipt);
     expect(requests.map(({ op, params }) => ({ op, params }))).toEqual([

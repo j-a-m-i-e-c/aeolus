@@ -175,7 +175,7 @@ test.describe("Project API endpoints through the UI", () => {
     // Publish the reviewed content, after confirmation.
     await publication.getByRole("button", { name: "Publish", exact: true }).click();
     const confirm = page.getByRole("alertdialog");
-    await expect(confirm.getByText(/You are approving revision/)).toBeVisible();
+    await expect(confirm.getByText(/You are approving the API source reviewed at revision/)).toBeVisible();
     await snap(page, testInfo, "publish-confirmation");
     await confirm.getByRole("button", { name: "Publish", exact: true }).click();
     await expect(publication.getByText("Serving", { exact: true })).toBeVisible();

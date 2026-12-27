@@ -2,10 +2,10 @@
 //
 // HOW TO USE THIS TEMPLATE:
 //   1. Copy the entire `_template/` folder to `src/connectors/<your-connector>/`
-//   2. Rename this file's exports to match your connector
+//   2. Keep the export names and choose a unique metadata.id
 //   3. Update metadata, configSchema, and the createConnector factory below
 //   4. Implement the Connector interface in `connector.ts`
-//   5. Register the module in the production connector list in src/index.ts
+//   5. Add the module to BUNDLED_CONNECTOR_MODULES in src/connectors/bundled.ts
 //
 // Directory discovery is used by development/tests; production bundles use
 // explicit registration so shipped connector code is deliberate and auditable.
@@ -42,7 +42,8 @@ export const metadata: ConnectorMetadata = {
  * Configuration schema — defines the fields shown in the dashboard config form.
  *
  * Each field becomes a key in the `config` object passed to `createConnector()`.
- * Required fields are validated by the REST API before enabling the connector.
+ * Required fields are checked before enable. For a setup wizard, the initial
+ * configuration must be allowed to be empty. Declare every secret as a password.
  */
 export const configSchema: ConnectorConfigSchema = [
   {
@@ -67,7 +68,8 @@ export const configSchema: ConnectorConfigSchema = [
  *
  * Called by the ConnectorManager when this connector is enabled.
  * The `config` object contains values matching the `configSchema` field ids,
- * with defaults applied for optional fields the user did not provide.
+ * and may omit optional fields. Supply defaults for direct API callers here
+ * and in the update hook. Reject invalid settings in a validateConfig export.
  */
 export function createConnector(config: Record<string, unknown>): Connector {
   return new TemplateConnector(config);

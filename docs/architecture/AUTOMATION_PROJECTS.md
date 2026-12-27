@@ -37,20 +37,24 @@ with read-only access to the automation's state and nothing else.
 These folders hold reusable **source code**. Shared Automation State (`shared.get`/`set`) is
 unrelated: it is runtime data shared between automations, and API handlers cannot reach it.
 
-Saving a project validates its API but serves nothing. An admin publishes an immutable
-snapshot from the editor's Endpoints view, and later edits change nothing that is
-served until an admin publishes again.
+Saving validates the draft. An admin publishes a snapshot from the editor’s
+**Endpoints** view. Later source edits leave that snapshot in place until a
+separate publish or withdrawal. Handlers still read current project state,
+so responses can change while published code stays the same. Review
+[access and route grants](../reference/project-apis.md) before republishing.
 
 ## Authoring model
 
-The editor has one consistent hierarchy:
+Give the project a name and select **MQTT Topic**, **Shared State**,
+**Schedule**, **Events** or **None**. An enabled project can also receive
+manual requests from its own UI. See [Triggers](../reference/automations.md#triggers).
 
-1. **Name**
-2. **Trigger** — MQTT, Schedule, or None/manual-only
-3. **Logic | UI | Files** — primary project navigation
-4. **Insert | API | Format** — contextual editor tools
-
-`Logic` opens first. `UI` is optional. `Files` exposes the complete project tree when local modules are useful; it is a first-party part of the same project rather than a second authoring product.
+**Logic** opens first. Choose **UI** to add or edit a React panel, and
+**Files** to work with local modules. **Insert**, **API** and **Format**
+are tools for the current editor. The **Events** view inspects declarations
+in `contracts/events.json`. For saved projects outside the public demo, admins
+also have **Events → Bindings** for subscriptions and **Endpoints** for
+publishing read-only [Project APIs](../reference/project-apis.md).
 
 ### Readable orchestration entry points
 
@@ -119,7 +123,9 @@ Project paths are relative. A project is limited to 64 source files, 128 KiB per
 
 Logic and UI may import files inside the same project using relative imports. Imports cannot escape the project root. Arbitrary npm packages, Node built-ins, filesystem access and runtime module loading are not introduced by Automation Projects.
 
-The UI bundle may import the React modules supplied by the UI sandbox (`react`, `react-dom` and `react/jsx-runtime`). Those remain host-provided externals.
+The UI sandbox supplies `react`, `react-dom`, `react/jsx-runtime` and
+[`@aeolus/ui`](../reference/automations.md#styling-a-custom-ui). Use the
+[component SDK](../reference/custom-ui-sdk.md) for state, requests and direct controls.
 
 ## Compilation, persistence and migration
 
