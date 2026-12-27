@@ -9,6 +9,8 @@ import "react-resizable/css/styles.css";
 import { useDashboardStore } from "../store/dashboard-store";
 import { getPaneEntry } from "../lib/pane-registry";
 import { Settings, X, Plus, Zap } from "lucide-react";
+import { TabTools } from "./tabs/TabTools";
+import { ReadingWarnings } from "./tabs/ReadingWarnings";
 import { TabResources } from "./tabs/TabResources";
 import { PanePicker } from "./PanePicker";
 import { PaneConfigPanel } from "./PaneConfigPanel";
@@ -22,9 +24,10 @@ const GRID_COLUMNS = { lg: 12, md: 12, sm: 6, xs: 1, xxs: 1 };
 
 interface TabLayoutProps {
   tabId: string;
+  onSearchDevices?: () => void;
 }
 
-export function TabLayout({ tabId }: TabLayoutProps) {
+export function TabLayout({ tabId, onSearchDevices }: TabLayoutProps) {
   const panes = useDashboardStore((s) => s.panes);
   const updatePanePosition = useDashboardStore((s) => s.updatePanePosition);
   const updatePaneSize = useDashboardStore((s) => s.updatePaneSize);
@@ -147,8 +150,11 @@ export function TabLayout({ tabId }: TabLayoutProps) {
     <div ref={containerRef} className="w-full">
       {/* The demo intentionally exposes the same composition tools as the real app.
           Its layout mutations stay local to the browser and Reset restores the seed. */}
-      {canEditLayout && (
-      <div className="flex items-center justify-between gap-2 px-4 py-2">
+      {!CAPTURE_MODE && (
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
+        {onSearchDevices && <button type="button" onClick={onSearchDevices} title="Search devices (Ctrl+K or ⌘K)"
+          className="rounded-lg border border-[#2A3441] px-3 py-2 text-xs text-accent">Search devices</button>}
+        {canEditLayout && (<>
         <div className="text-[10px] text-[#6B7785]">
           {PUBLIC_DEMO && !isAdmin ? "Layout changes stay in this browser only." : ""}
         </div>
@@ -179,8 +185,12 @@ export function TabLayout({ tabId }: TabLayoutProps) {
             </button>
           )}
         </div>
+        </>)}
       </div>
       )}
+
+      {!CAPTURE_MODE && <TabTools panes={tabPanes} />}
+      {!CAPTURE_MODE && <ReadingWarnings />}
 
       {/* PanePicker modal */}
       {showPicker && (
@@ -205,6 +215,7 @@ export function TabLayout({ tabId }: TabLayoutProps) {
       >
         {tabPanes.map((pane) => {
           const entry = getPaneEntry(pane.paneType);
+          const passiveControls = !canInteract && ["hue-control", "kasa-control", "trigger-button"].includes(pane.paneType);
 
           return (
             <div
@@ -226,8 +237,9 @@ export function TabLayout({ tabId }: TabLayoutProps) {
 
               {/* Pane content — wrapped with read-only overlay for read permission */}
               <div className={`flex-1 overflow-auto p-2 ${!canInteract ? "pointer-events-none opacity-75" : ""}`}>
-                {entry ? (
-                  <entry.component config={pane.config} paneId={pane.id} />
+                {entry ? (passiveControls
+                  ? <fieldset disabled className="h-full min-w-0"><entry.component config={pane.config} paneId={pane.id} /></fieldset>
+                  : <entry.component config={pane.config} paneId={pane.id} />
                 ) : (
                   <div className="flex items-center justify-center h-full text-[#EF4444] text-sm">
                     Unknown pane type: {pane.paneType}

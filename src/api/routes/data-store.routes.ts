@@ -268,6 +268,12 @@ export function createDataStoreRoutes(
       res.status(403).json({ error: "Forbidden" });
       return;
     }
+    const generation = req.query.tabGeneration;
+    if (generation !== undefined && (typeof generation !== "string" || !/^[1-9][0-9]*$/.test(generation)
+      || String(dataStore.getCollectionGeneration(name)) !== generation)) {
+      res.status(409).json({ error: "The collection changed. Review its link in Tab resources." });
+      return;
+    }
     const options = parseRecordQueryOptions(req.query);
     const result = dataStore.query(name, options);
     res.json(result);

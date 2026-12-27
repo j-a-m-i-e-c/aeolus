@@ -1,3 +1,4 @@
+import { useTabDevices } from "./tabs/use-tab-devices";
 // frontend/src/components/SensorPanel.tsx — Live sensor data display
 
 import { RemoteReading } from "./RemoteReading";
@@ -6,7 +7,7 @@ import { useDeviceStore } from "../store/device-store";
 import { Sparkline } from "./Sparkline";
 
 export function SensorPanel() {
-  const devices = useDeviceStore((s) => s.devices);
+  const devices = useTabDevices();
   const deviceHistory = useDeviceStore((s) => s.deviceHistory);
   const sensors = Object.values(devices).filter((d) => d.type === "sensor");
 

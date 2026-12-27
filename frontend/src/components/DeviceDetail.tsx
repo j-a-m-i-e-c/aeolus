@@ -44,11 +44,12 @@ function FieldOrigin({ info }: { info?: FieldProvenance }) {
 }
 
 interface DeviceDetailProps {
+  readOnly?: boolean;
   deviceId: string;
   onClose: () => void;
 }
 
-export function DeviceDetail({ deviceId, onClose }: DeviceDetailProps) {
+export function DeviceDetail({ deviceId, onClose, readOnly = false }: DeviceDetailProps) {
   const actions = useDeviceActions();
   const device = useDeviceStore((s) => s.devices[deviceId]);
 
@@ -131,7 +132,7 @@ export function DeviceDetail({ deviceId, onClose }: DeviceDetailProps) {
         )}
 
         {/* Controls */}
-        {(showToggle || showBrightness) && (
+        {!readOnly && (showToggle || showBrightness) && (
           <div className="bg-background rounded-xl p-4 mb-4">
             <h3 className="text-xs font-semibold text-[#6B7785] uppercase tracking-wider mb-3">Controls</h3>
             <div className="space-y-3">

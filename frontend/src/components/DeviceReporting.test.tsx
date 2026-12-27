@@ -4,6 +4,7 @@ import { authFetch } from "../lib/auth-fetch";
 import { useAuthStore } from "../store/auth-store";
 import { useDeviceStore, type Device } from "../store/device-store";
 import { CommandPalette } from "./CommandPalette";
+import { TabViewContext } from "./tabs/tab-view";
 import { DeviceDetail } from "./DeviceDetail";
 import { ReportAge } from "./ReportAge";
 import { SensorPanel } from "./SensorPanel";
@@ -45,6 +46,16 @@ afterEach(() => {
 });
 
 describe("live report age", () => {
+  it("keeps the site timeout editor out of a tab and device actions out of a read-only view", () => {
+    useDeviceStore.setState({ devices: { tank: { ...sensor, type: "switch" } } });
+    render(<TabViewContext.Provider value={{ tabId: "water", name: "Water" }}>
+      <DeviceDetail deviceId="tank" readOnly onClose={vi.fn()} />
+    </TabViewContext.Provider>);
+    expect(screen.getByText(/open System and search/)).toBeInTheDocument();
+    expect(screen.queryByText("Edit timeout")).toBeNull();
+    expect(screen.queryByText("Turn On")).toBeNull();
+  });
+
   it("shares one clock, crosses the timeout at equality, and resumes without new readings", () => {
     vi.useFakeTimers();
     vi.setSystemTime(now);

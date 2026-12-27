@@ -1,9 +1,10 @@
+import { useTabDevices } from "../../tabs/use-tab-devices";
 import { useLayoutEffect, useState } from "react";
 import { useDeviceStore } from "../../../store/device-store";
 import { useDeviceActions } from "../../../hooks/useDeviceActions";
 
 export function useHueLights(onRemoved: (id: string) => void) {
-  const devices = useDeviceStore(s => s.devices);
+  const devices = useTabDevices();
   const actions = useDeviceActions();
   const { forget } = actions;
   const [rowVersions, setRowVersions] = useState(new Map<string, number>());

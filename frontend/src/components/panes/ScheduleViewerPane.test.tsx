@@ -6,12 +6,17 @@ import type { PaneConfig } from "../../types/dashboard";
 
 const { mockAuthFetch } = vi.hoisted(() => ({ mockAuthFetch: vi.fn() }));
 vi.mock("../../lib/auth-fetch", () => ({ authFetch: mockAuthFetch }));
+const env = vi.hoisted(() => ({ API_URL: "http://test.local:3001", PUBLIC_DEMO: false }));
+vi.mock("../../lib/env", () => env);
 
 vi.mock("../packages/ActivationDialog", () => ({
   ActivationDialog: ({ automationId, onClose }: { automationId: string; onClose: () => void }) =>
     <button onClick={onClose}>Review {automationId}</button>,
 }));
 
+import { useAuthStore } from "../../store/auth-store";
+import { usePermissionsStore } from "../../store/permissions-store";
+import { TabViewContext } from "../tabs/tab-view";
 import { ScheduleViewerPane } from "./ScheduleViewerPane";
 
 function jsonResponse(body: unknown, status = 200) {
@@ -30,6 +35,60 @@ describe("ScheduleViewerPane", () => {
   });
 
   afterEach(() => { vi.useRealTimers(); });
+
+  it("only requests selected cron histories and retires pending reads as the tab selection changes", async () => {
+    const schedules = (projectIds: string[]) => (
+      <TabViewContext.Provider value={{ tabId: "water", name: "Water",
+        resources: { projectIds, deviceIds: [], homeProjectIds: [], collections: [], warnings: [] } }}>
+        <ScheduleViewerPane config={{}} />
+      </TabViewContext.Provider>
+    );
+    mockAuthFetch.mockImplementation(async (url: string) =>
+      url.includes("/history") ? new Promise(() => {}) : jsonResponse(AUTOMATIONS));
+    const page = render(schedules(["a2", "a3"]));
+    expect(await screen.findByText("Nightly Backup")).toBeInTheDocument();
+    expect(screen.queryByText("Hourly Report")).toBeNull();
+    expect(screen.queryByText("MQTT Rule")).toBeNull();
+    const histories = () => mockAuthFetch.mock.calls.filter(([url]) => url.includes("/history"));
+    expect(histories()).toHaveLength(1);
+    expect(histories()[0][0]).toContain("ruleId=a2&limit=1");
+    page.rerender(schedules([]));
+    expect(histories()[0][1].signal.aborted).toBe(true);
+    expect(screen.queryByText("Nightly Backup")).toBeNull();
+    expect(screen.getByText("No scheduled projects in this tab.")).toBeInTheDocument();
+    expect(mockAuthFetch).toHaveBeenCalledTimes(2);
+    page.rerender(schedules(["a1"]));
+    expect(await screen.findByText("Hourly Report")).toBeInTheDocument();
+    expect(histories()).toHaveLength(2);
+    expect(histories()[1][0]).toContain("ruleId=a1&limit=1");
+  });
+
+  it.each([
+    ["read", false, false], ["write", true, false], ["write", false, true],
+  ] as const)("shows history without a toggle for %s, demo %s, unrestricted %s", async (permission, demo, unrestricted) => {
+    const auth = useAuthStore.getState();
+    const permissions = usePermissionsStore.getState();
+    env.PUBLIC_DEMO = demo;
+    try {
+      useAuthStore.setState({ user: { id: "member", username: "alice", role: "user", groupId: "g1" } });
+      usePermissionsStore.setState({ loaded: true, accessibleTabs: [{ tabId: "water", permission }] });
+      mockAuthFetch.mockImplementation(async (url: string) => url.includes("/history")
+        ? jsonResponse([{ timestamp: 1000 }])
+        : jsonResponse([{ ...AUTOMATIONS[0], authoredUnrestricted: unrestricted }]));
+      const page = render(
+        <TabViewContext.Provider value={{ tabId: "water", name: "Water" }}>
+          <ScheduleViewerPane config={{}} />
+        </TabViewContext.Provider>,
+      );
+      expect(await screen.findByText(/Last fired/)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Disable" })).toBeNull();
+      page.unmount();
+    } finally {
+      env.PUBLIC_DEMO = false;
+      useAuthStore.setState(auth);
+      usePermissionsStore.setState(permissions);
+    }
+  });
 
   it("shows schedules without waiting for history and does not lose other rows on a partial read", async () => {
     mockAuthFetch.mockImplementation(async (url: string) => {
@@ -163,6 +222,7 @@ describe("ScheduleViewerPane", () => {
     render(<ScheduleViewerPane config={{} as PaneConfig} />);
     expect(await screen.findByText("Hourly Report")).toBeInTheDocument();
     expect(screen.getByText("Nightly Backup")).toBeInTheDocument();
+    expect(screen.getByText("All schedules you can access")).toBeInTheDocument();
     // MQTT rule should be filtered out
     expect(screen.queryByText("MQTT Rule")).not.toBeInTheDocument();
   });

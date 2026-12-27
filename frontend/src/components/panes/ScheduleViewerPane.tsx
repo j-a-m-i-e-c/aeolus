@@ -5,6 +5,9 @@ import { CalendarClock, Search, Loader2 } from "lucide-react";
 import type { PaneConfig } from "../../types/dashboard";
 import { describeCron } from "../../lib/cron-utils";
 import { authFetch } from "../../lib/auth-fetch";
+import { useTabPermission } from "../../hooks/useTabPermission";
+import { useReadOnlyDemo } from "../../hooks/useReadOnlyDemo";
+import { useTabView } from "../tabs/tab-view";
 import { ActivationDialog } from "../packages/ActivationDialog";
 import { API_URL } from "../../lib/env";
 import { checkAutomationList, requestAutomationToggle } from "./automation-requests";
@@ -15,6 +18,7 @@ interface Automation {
   triggerType: string;
   cronExpression?: string | null;
   enabled: boolean;
+  authoredUnrestricted?: boolean;
   /** Present when the automation carries package metadata. */
   package?: { installed: boolean } | null;
 }
@@ -26,6 +30,32 @@ interface Props {
 }
 
 export function ScheduleViewerPane({ config: _config }: Props) {
+  const view = useTabView();
+  const { canInteract, isAdmin } = useTabPermission(view?.tabId ?? null);
+  const readOnly = useReadOnlyDemo() || (!!view && !canInteract);
+  const ids = view?.resources?.projectIds;
+  if (ids?.length === 0) return <EmptySchedules scoped />;
+  // Retire old polls, history reads and open activation dialogs on a scope change.
+  return <Schedules key={JSON.stringify([view?.tabId, ids, readOnly])}
+    projectIds={ids} readOnly={readOnly} isAdmin={isAdmin} />;
+}
+
+function EmptySchedules({ scoped }: { scoped: boolean }) {
+  return (
+    <div className="flex flex-col items-center justify-center h-full text-[#6B7785] gap-2">
+      <CalendarClock size={32} className="opacity-40" />
+      <p className="text-sm">{scoped ? "No scheduled projects in this tab." : "No scheduled automations."}</p>
+      <p className="text-xs">{scoped
+        ? "An admin can select a project with a Schedule trigger in Tab resources."
+        : "Create one with the Schedule trigger type."}</p>
+    </div>
+  );
+}
+
+function Schedules({ projectIds, readOnly, isAdmin }: {
+  projectIds?: string[]; readOnly: boolean; isAdmin: boolean;
+}) {
+  const [selected] = useState(() => projectIds && new Set(projectIds));
   const [automations, setAutomations] = useState<Automation[]>([]);
   const [lastFiredMap, setLastFiredMap] = useState<Record<string, number | null>>({});
   const [loading, setLoading] = useState(true);
@@ -47,7 +77,7 @@ export function ScheduleViewerPane({ config: _config }: Props) {
 
     async function readHistory(id: string) {
       try {
-        const res = await authFetch(`${API_URL}/api/automations/history?ruleId=${id}&limit=1`, { signal });
+        const res = await authFetch(`${API_URL}/api/automations/history?ruleId=${encodeURIComponent(id)}&limit=1`, { signal });
         if (!res.ok) return;
         const entries = await res.json();
         if (signal.aborted || !Array.isArray(entries)) return;
@@ -67,7 +97,7 @@ export function ScheduleViewerPane({ config: _config }: Props) {
       const data: Automation[] = await res.json();
       if (signal.aborted) return;
       checkAutomationList(data);
-      const schedules = data.filter(a => a.triggerType === "cron");
+      const schedules = data.filter(a => a.triggerType === "cron" && (!selected || selected.has(a.id)));
       setAutomations(schedules);
       setError(null);
       setLoading(false);
@@ -84,7 +114,7 @@ export function ScheduleViewerPane({ config: _config }: Props) {
       setError("Failed to load schedules.");
       setLoading(false);
     });
-  }, []);
+  }, [selected]);
 
   useEffect(() => {
     fetchAutomations();
@@ -151,20 +181,12 @@ export function ScheduleViewerPane({ config: _config }: Props) {
 
   if (error && !automations.length) return feedback;
 
-  if (automations.length === 0) {
-    return (
-      <div className="flex flex-col items-center justify-center h-full text-[#6B7785] gap-2">
-        {feedback}
-        <CalendarClock size={32} className="opacity-40" />
-        <p className="text-sm">No scheduled automations.</p>
-        <p className="text-xs">Create one with the Schedule trigger type.</p>
-      </div>
-    );
-  }
+  if (automations.length === 0) return <>{feedback}<EmptySchedules scoped={!!selected} /></>;
 
   return (
     <div className="flex flex-col h-full gap-3 p-2">
       {feedback}
+      {!selected && <p className="text-xs text-[#B9C4CF]">All schedules you can access</p>}
       {/* Toolbar */}
       <div className="flex items-center gap-2 flex-wrap">
         {/* Search */}
@@ -246,8 +268,7 @@ export function ScheduleViewerPane({ config: _config }: Props) {
                 </div>
 
                 {/* Actions */}
-                <div className="flex items-center gap-2 shrink-0">
-                  {/* Toggle */}
+                {!readOnly && (isAdmin || !automation.authoredUnrestricted) && (
                   <button
                     onClick={() => handleToggle(automation)}
                     disabled={isToggling}
@@ -259,8 +280,7 @@ export function ScheduleViewerPane({ config: _config }: Props) {
                   >
                     {automation.enabled ? "Disable" : "Enable"}
                   </button>
-
-                </div>
+                )}
               </div>
             );
           })

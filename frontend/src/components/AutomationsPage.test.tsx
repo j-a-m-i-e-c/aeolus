@@ -39,6 +39,8 @@ vi.mock("./packages/ExportPackageDialog", () => ({
 
 import * as draftStorage from "../lib/automation-drafts";
 import { AutomationsPage } from "./AutomationsPage";
+import { AutomationRulesPane } from "./panes/AutomationRulesPane";
+import { TabViewContext } from "./tabs/tab-view";
 import { useAuthStore } from "../store/auth-store";
 import { usePermissionsStore } from "../store/permissions-store";
 import { useDashboardStore } from "../store/dashboard-store";
@@ -77,6 +79,15 @@ async function openPanel() {
   await screen.findByRole("heading", { name: "Create Automation" });
 }
 
+function rulesPane(projectIds?: string[]) {
+  const resources = projectIds && { projectIds, deviceIds: [], homeProjectIds: [], warnings: [], collections: [] };
+  return (
+    <TabViewContext.Provider value={{ tabId: "water", name: "Water", resources }}>
+      <AutomationRulesPane config={{}} />
+    </TabViewContext.Provider>
+  );
+}
+
 describe("AutomationsPage", () => {
   beforeEach(() => {
     mockAuthFetch.mockReset();
@@ -105,6 +116,150 @@ describe("AutomationsPage", () => {
     useConfigurationInvalidationStore.setState({
       automationById: {}, automationSequence: 0, reconcileSequence: 0,
     });
+  });
+
+  it("labels an unconfigured pane and follows explicit selections, including no projects", async () => {
+    const page = render(rulesPane());
+    expect(await screen.findByText("Form Rule")).toBeInTheDocument();
+    expect(screen.getByText("All projects you can access")).toBeInTheDocument();
+    page.rerender(<LazyMotion features={domAnimation} strict>{rulesPane(["r2"])}</LazyMotion>);
+    expect(screen.getByText("Script Rule")).toBeInTheDocument();
+    expect(screen.queryByText("Form Rule")).toBeNull();
+    expect(screen.queryByText("All projects you can access")).toBeNull();
+    page.rerender(<LazyMotion features={domAnimation} strict>{rulesPane([])}</LazyMotion>);
+    expect(screen.queryByText("Script Rule")).toBeNull();
+    expect(screen.getByText("No projects to show in this tab")).toBeInTheDocument();
+  });
+
+  it.each(["admin", "user"] as const)("keeps a new %s project manageable until linked, without making a second write", async role => {
+    useAuthStore.setState({ user: { id: "author", username: "alice", role, groupId: "g1" } });
+    usePermissionsStore.setState({ accessibleTabs: [{ tabId: "other", permission: "write" }, { tabId: "water", permission: "write" }] });
+    useDashboardStore.setState({ tabs: ["other", "water"].map((id, order) => ({ id, name: id, order, pinned: false, createdAt: 1, icon: "layout" })) });
+    const created = { ...RULES[1], id: "new-project", name: "Low water", enabled: true };
+    let saved = false;
+    mockAuthFetch.mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        saved = true;
+        return jsonResponse({ success: true, id: created.id, revision: 1 });
+      }
+      return jsonResponse(saved ? [...RULES, created] : RULES);
+    });
+    const page = render(rulesPane([]));
+    await screen.findByText("No projects to show in this tab");
+    await openPanel();
+    expect(screen.queryByLabelText("Owning tab")).toBeNull();
+    expect(screen.getByText(role === "admin" ? /across the site/ : /exposed by Water/)).toHaveTextContent("enabled immediately");
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: created.name } });
+    fireEvent.change(screen.getByLabelText("Trigger Topic"), { target: { value: "sensor/level" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Automation" }));
+    expect(await screen.findByText("Just created")).toBeInTheDocument();
+    const body = JSON.parse(lastCallWithMethod("POST")![1].body);
+    if (role === "admin") expect(body).not.toHaveProperty("tabId");
+    else expect(body.tabId).toBe("water");
+    expect(screen.getByText(/Tab resources/)).toBeInTheDocument();
+    expect(screen.getByTitle("Disable")).toBeEnabled();
+    expect(screen.getByTitle("Edit automation")).toBeEnabled();
+    expect(screen.queryByText("Script Rule")).toBeNull();
+    page.rerender(<LazyMotion features={domAnimation} strict>{rulesPane([created.id])}</LazyMotion>);
+    expect(screen.queryByText("Just created")).toBeNull();
+    expect(screen.getAllByText(created.name)).toHaveLength(1);
+    page.rerender(<LazyMotion features={domAnimation} strict>{rulesPane([])}</LazyMotion>);
+    expect(screen.queryByText(created.name)).toBeNull();
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")).toHaveLength(1);
+  });
+
+  it.each([
+    ["read", false, false], ["write", true, false], ["write", false, true],
+  ] as const)("keeps project controls passive for %s, demo %s, unrestricted %s", async (permission, demo, unrestricted) => {
+    env.PUBLIC_DEMO = demo;
+    try {
+      useAuthStore.setState({ user: { id: "member", username: "alice", role: "user", groupId: "g1" } });
+      usePermissionsStore.setState({ accessibleTabs: [{ tabId: "water", permission }] });
+      mockAuthFetch.mockResolvedValueOnce(jsonResponse([{ ...RULES[1], authoredUnrestricted: unrestricted }]));
+      render(rulesPane(["r2"]));
+      fireEvent.click(await screen.findByText("Script Rule"));
+      expect(screen.queryByTitle("Edit automation")).toBeNull();
+      expect(screen.queryByTitle("Enable")).toBeNull();
+      expect(screen.queryByTitle("Delete")).toBeNull();
+      if (!unrestricted) expect(screen.queryByText("New Automation")).toBeNull();
+      expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      env.PUBLIC_DEMO = false;
+    }
+  });
+
+  it("retires an unfinished open immediately when its project leaves the selection", async () => {
+    const page = render(rulesPane(["r2"]));
+    await screen.findByText("Script Rule");
+    let finish!: (reply: Response) => void;
+    mockAuthFetch.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(screen.getByText("Script Rule"));
+    page.rerender(<LazyMotion features={domAnimation} strict>{rulesPane([])}</LazyMotion>);
+    expect(screen.queryByText("Loading automation…")).toBeNull();
+    page.rerender(<LazyMotion features={domAnimation} strict>{rulesPane(["r2"])}</LazyMotion>);
+    await act(async () => finish(jsonResponse({
+      automationId: "r2", revision: 1, logicEntry: "logic/index.ts", uiEntry: null,
+      files: [{ path: "logic/index.ts", content: "// old" }],
+    })));
+    expect(screen.queryByLabelText("Name")).toBeNull();
+    expect(screen.getByText(/no longer available/)).toBeInTheDocument();
+  });
+
+  it("pauses an unlinked editor without losing a pending local draft or writing to the server", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    const page = render(rulesPane(["r2"]));
+    fireEvent.click(await screen.findByText("Script Rule"));
+    const shortcut = await screen.findByText("project-editor-save");
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Local changes" } });
+    page.rerender(<LazyMotion features={domAnimation} strict>{rulesPane([])}</LazyMotion>);
+    expect(screen.getByText(/Editing is paused/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Update Automation" })).toBeNull();
+    expect(screen.queryByTestId("project-editor")).toBeNull();
+    fireEvent.click(shortcut);
+    await waitFor(async () => {
+      const stored = await draftStorage.readAutomationDraft<{ name: string }>("admin:page:r2");
+      expect(stored?.payload.name).toBe("Local changes");
+    });
+    page.rerender(<LazyMotion features={domAnimation} strict>{rulesPane(["r2"])}</LazyMotion>);
+    expect(await screen.findByLabelText("Name")).toHaveValue("Local changes");
+    expect(lastCallWithMethod("PUT")).toBeUndefined();
+  });
+
+  it("keeps the create receipt visible when refreshing the scoped list fails", async () => {
+    render(rulesPane([]));
+    await screen.findByText("No projects to show in this tab");
+    await openPanel();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Low water" } });
+    fireEvent.change(screen.getByLabelText("Trigger Topic"), { target: { value: "sensor/level" } });
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse({ success: true, id: "new-project", revision: 1 }))
+      .mockResolvedValueOnce(jsonResponse({}, 503));
+    fireEvent.click(screen.getByRole("button", { name: "Create Automation" }));
+    await screen.findByText(/Could not refresh/);
+    expect(screen.getByText(/Saved Low water/)).toHaveTextContent("Tab resources");
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse([{ ...RULES[1], name: "Low water", id: "new-project" }]));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh list" }));
+    expect(await screen.findByText("Low water")).toBeInTheDocument();
+    expect(screen.queryByText(/Saved Low water/)).toBeNull();
+    expect(mockAuthFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+  });
+
+  it("never falls back to another writable tab, while keeping shared project edits on the existing project", async () => {
+    useAuthStore.setState({ user: { id: "u1", username: "alice", role: "user", groupId: "g1" } });
+    usePermissionsStore.setState({ accessibleTabs: [{ tabId: "other", permission: "write" }, { tabId: "water", permission: "interact" }] });
+    useDashboardStore.setState({ tabs: [{ id: "other", name: "Other", order: 0, pinned: false, createdAt: 1, icon: "layout" }] });
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse([{ ...RULES[1], ownerTabId: "other" }]));
+    render(rulesPane(["r2"]));
+    fireEvent.click(await screen.findByText("Script Rule"));
+    expect(screen.queryByRole("button", { name: "New Automation" })).toBeNull();
+    expect(screen.getByText(/requires write access to Water/)).toBeInTheDocument();
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Updated" } });
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse({ success: true, id: "r2", revision: 2 }));
+    fireEvent.click(screen.getByRole("button", { name: "Update Automation" }));
+    await waitFor(() => expect(screen.queryByLabelText("Name")).toBeNull());
+    const [url, init] = lastCallWithMethod("PUT")!;
+    expect(url).toMatch(/automations\/r2$/);
+    expect(JSON.parse(init.body)).not.toHaveProperty("tabId");
+    expect(lastCallWithMethod("POST")).toBeUndefined();
   });
 
   it.each([

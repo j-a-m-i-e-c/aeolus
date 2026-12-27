@@ -41,6 +41,7 @@ vi.mock("./pages/LoginPage", () => ({ LoginPage: () => <div>login-page</div> }))
 vi.mock("./components/Layout", () => ({
   Layout: ({ children }: { children: React.ReactNode }) => <div data-testid="layout">{children}</div>,
 }));
+vi.mock("./components/AutomationsPage", () => ({ AutomationsPage: () => <div>site-project-list</div> }));
 vi.mock("./components/ToastContainer", () => ({ ToastContainer: () => null }));
 // CommandPalette exposes onSelectDevice; the stub lets a test drive device selection.
 vi.mock("./components/CommandPalette", () => ({
@@ -99,6 +100,7 @@ vi.mock("react-router-dom", () => ({
   Route: ({ element }: { element?: React.ReactNode }) => <>{element}</>,
   Navigate: () => <div>navigate</div>,
   useParams: () => ({}),
+  useMatch: () => null,
   useNavigate: () => vi.fn(),
 }));
 
@@ -120,6 +122,17 @@ describe("App auth guard", () => {
     fetchPermissions.mockClear();
     fetchDevices.mockReset();
     fetchDevices.mockResolvedValue([]);
+  });
+
+  it("keeps the site-wide project route for admins only", async () => {
+    authState.loading = false;
+    authState.isAuthenticated = true;
+    authState.user = { username: "admin", role: "admin" };
+    const { rerender } = render(<App />);
+    expect(await screen.findByText("site-project-list")).toBeInTheDocument();
+    authState.user = { username: "member", role: "user" };
+    rerender(<App />);
+    expect(screen.queryByText("site-project-list")).toBeNull();
   });
 
   it("runs the setup check on mount", () => {

@@ -1,7 +1,9 @@
 // frontend/src/App.tsx — Main application component with client-side routing and auth guard
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Routes, Route, Navigate, useParams, useNavigate } from "react-router-dom";
+import { Routes, Route, Navigate, useParams, useMatch, useNavigate } from "react-router-dom";
+import { useTabPermission } from "./hooks/useTabPermission";
+import { TabViewContext, useTabView } from "./components/tabs/tab-view";
 import { Layout } from "./components/Layout";
 import { DeviceDetail } from "./components/DeviceDetail";
 import { ToastContainer } from "./components/ToastContainer";
@@ -10,6 +12,7 @@ import { ConnectorsPage } from "./components/ConnectorsPage";
 import { DataStorePage } from "./pages/DataStorePage";
 import SecurityPage from "./pages/SecurityPage";
 import LibraryPage from "./pages/LibraryPage";
+import { PUBLIC_DEMO } from "./lib/env";
 import { SiteInventory } from "./components/tabs/Inventory";
 import { SystemPage } from "./components/SystemPage";
 import { LoginPage } from "./pages/LoginPage";
@@ -31,12 +34,26 @@ const MqttTools = lazy(() => import("./components/MqttInspector")
   .then(({ MqttInspector }) => ({ default: MqttInspector }))
   .catch(() => ({ default: () => <p role="alert">MQTT tools are unavailable. Reload the page to try again.</p> })));
 
+const AllProjects = lazy(() => import("./components/AutomationsPage")
+  .then(({ AutomationsPage }) => ({ default: AutomationsPage }))
+  .catch(() => ({ default: () => <p role="alert">Projects are unavailable. Reload the page to try again.</p> })));
+
+function SiteProjects() {
+  const allowed = useAuthStore(s => !PUBLIC_DEMO && !s.demoSession && s.user?.role === "admin");
+  if (!allowed) return <Navigate to="/dashboard" replace />;
+  return <section className="space-y-3">
+    <h1 className="text-2xl font-bold">All site projects</h1>
+    <p className="text-sm text-secondary">Includes background projects and projects without a tab. Edits apply everywhere this project runs.</p>
+    <Suspense fallback={<p role="status">Loading projects…</p>}><AllProjects /></Suspense>
+  </section>;
+}
+
 function DashboardPage() {
   const navigate = useNavigate();
   return (
     <div className="space-y-6">
       <SystemPage onOpenMqtt={() => navigate("/dashboard/mqtt")} />
-      <SiteInventory />
+      <SiteInventory onOpenProjects={() => navigate("/dashboard/projects")} />
     </div>
   );
 }
@@ -64,7 +81,7 @@ function TabUnavailable() {
   );
 }
 
-function CustomTabPage() {
+function CustomTabPage({ onSearchDevices }: { onSearchDevices: () => void }) {
   const { slug } = useParams<{ slug: string }>();
   const tabs = useDashboardStore((s) => s.tabs);
   const setActiveTab = useDashboardStore((s) => s.setActiveTab);
@@ -85,7 +102,7 @@ function CustomTabPage() {
 
   return (
     <Suspense fallback={<p role="status" className="text-sm text-[#9AA6B2]">Loading tab…</p>}>
-      <DeferredTabLayout tabId={tab.id} />
+      <DeferredTabLayout key={tab.id} tabId={tab.id} onSearchDevices={onSearchDevices} />
     </Suspense>
   );
 }
@@ -105,7 +122,11 @@ function AuthenticatedApp() {
   const accountChanged = useAuthStore((s) => s.accountChanged);
   const connectionInterrupted = useAuthStore((s) => s.connectionInterrupted);
   const openDeviceSearch = useRef<() => void>(null);
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
+  const match = useMatch("/tab/:slug");
+  const tab = useDashboardStore(s => match && s.tabs.find(t => !t.pinned && tabNameToSlug(t.name) === match.params.slug));
+  const view = tab ? { tabId: tab.id, name: tab.name, resources: tab.resources } : null;
+  const search = () => openDeviceSearch.current?.();
+  const scope = match ? tab?.id : null;
 
   useEffect(() => { void initialize(); }, [initialize]);
   useEffect(() => { void fetchPermissions(); }, [fetchPermissions]);
@@ -141,7 +162,8 @@ function AuthenticatedApp() {
   }
 
   return (
-    <Layout onSearchDevices={() => openDeviceSearch.current?.()}>
+    <TabViewContext.Provider value={view}>
+    <Layout onSearchDevices={match ? undefined : search}>
       {accountChanged && <div role="alert" className="mx-4 mt-2 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
         The account in this browser has changed. Save a local copy of your work before reloading to use the new account.
         Signing out here also signs out the current browser session.
@@ -152,6 +174,7 @@ function AuthenticatedApp() {
       <Routes>
         <Route path="/" element={<Navigate to="/dashboard" replace />} />
         <Route path="/dashboard" element={<DashboardPage />} />
+        <Route path="/dashboard/projects" element={<SiteProjects />} />
         <Route path="/dashboard/mqtt" element={
           <section className="space-y-3">
             <h1 className="text-2xl font-bold">MQTT tools</h1>
@@ -166,22 +189,34 @@ function AuthenticatedApp() {
         <Route path="/security" element={<SecurityPage />} />
         <Route path="/library" element={<LibraryPage />} />
         <Route path="/system" element={<Navigate to="/dashboard" replace />} />
-        <Route path="/tab/:slug" element={<CustomTabPage />} />
+        <Route path="/tab/:slug" element={<CustomTabPage onSearchDevices={search} />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>
 
-      <AnimatePresence>
-        {selectedDeviceId && (
-          <DeviceDetail
-            deviceId={selectedDeviceId}
-            onClose={() => setSelectedDeviceId(null)}
-          />
-        )}
-      </AnimatePresence>
-
       <ToastContainer />
-      <CommandPalette ref={openDeviceSearch} onSelectDevice={setSelectedDeviceId} onOpenMqtt={() => navigate("/dashboard/mqtt")} />
+      {(!match || tab) && (
+        <DeviceSearch key={JSON.stringify([authUser?.id, scope, tab?.resources?.deviceIds])}
+          openDeviceSearch={openDeviceSearch} onOpenMqtt={match ? undefined : () => navigate("/dashboard/mqtt")} />
+      )}
     </Layout>
+    </TabViewContext.Provider>
+  );
+}
+
+function DeviceSearch({ openDeviceSearch, onOpenMqtt }: {
+  openDeviceSearch: React.Ref<() => void>;
+  onOpenMqtt?: () => void;
+}) {
+  const tab = useTabView();
+  const { canInteract } = useTabPermission(tab?.tabId ?? null);
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
+  return (
+    <>
+      <AnimatePresence>
+        {selectedDeviceId && <DeviceDetail readOnly={!!tab && !canInteract} deviceId={selectedDeviceId} onClose={() => setSelectedDeviceId(null)} />}
+      </AnimatePresence>
+      <CommandPalette ref={openDeviceSearch} onSelectDevice={setSelectedDeviceId} onOpenMqtt={onOpenMqtt} />
+    </>
   );
 }
 

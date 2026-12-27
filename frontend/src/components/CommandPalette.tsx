@@ -1,7 +1,8 @@
+import { useTabView } from "./tabs/tab-view";
+import { useTabDevices } from "./tabs/use-tab-devices";
 // frontend/src/components/CommandPalette.tsx — Cmd+K quick search
 
 import { useState, useImperativeHandle, useEffect, useId, useRef, useMemo, useCallback } from "react";
-import { useDeviceStore } from "../store/device-store";
 import { ReportAge } from "./ReportAge";
 import { m as motion, AnimatePresence } from "framer-motion";
 import { Search, Lightbulb, Thermometer, ToggleLeft, Wind, Radio } from "lucide-react";
@@ -23,7 +24,8 @@ export function CommandPalette({ ref, onOpenMqtt, onSelectDevice }: CommandPalet
   const inputRef = useRef<HTMLInputElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const listId = useId();
-  const devices = useDeviceStore((s) => s.devices);
+  const devices = useTabDevices();
+  const tab = useTabView();
 
   const close = useCallback(() => {
     if (!accepting.current) return;
@@ -167,6 +169,14 @@ export function CommandPalette({ ref, onOpenMqtt, onSelectDevice }: CommandPalet
               />
               <kbd className="text-[10px] text-[#6B7785] bg-elevated px-1.5 py-0.5 rounded border border-[#2A3441]">ESC</kbd>
             </div>
+            <p className="px-4 pt-2 text-xs text-secondary">
+              {tab?.resources ? `Devices in ${tab.name}` : "All devices you can access"}
+            </p>
+            {tab?.resources && !query && results.length === 0 && (
+              <p role="status" className="p-4 text-sm text-secondary">
+                No devices available here. An admin can select devices in Tab resources and check your access.
+              </p>
+            )}
             {results.length > 0 && (
               <div role="listbox" id={listId} aria-label="Search results" className="max-h-64 overflow-y-auto py-1">
                 {results.map((item, i) => {

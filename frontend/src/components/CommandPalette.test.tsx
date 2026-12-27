@@ -28,6 +28,7 @@ vi.mock("framer-motion", () => ({
   AnimatePresence: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
+import { TabViewContext } from "./tabs/tab-view";
 import { CommandPalette } from "./CommandPalette";
 
 describe("CommandPalette", () => {
@@ -42,6 +43,29 @@ describe("CommandPalette", () => {
   function openPalette() {
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
   }
+
+  it("uses the same selected devices from touch and Ctrl+K, including an empty list", () => {
+    const ref = { current: null as null | (() => void) };
+    function scoped(deviceIds: string[]) {
+      return <TabViewContext.Provider value={{ tabId: "water", name: "Water", resources: {
+        deviceIds, projectIds: [], homeProjectIds: [], warnings: [], collections: [],
+      } }}>
+        <button onClick={() => ref.current?.()}>Open</button>
+        <CommandPalette ref={ref} onSelectDevice={onSelectDevice} />
+      </TabViewContext.Provider>;
+    }
+    const { rerender } = render(scoped(["sensor-2"]));
+    fireEvent.click(screen.getByText("Open"));
+    expect(screen.getByText("Devices in Water")).toBeInTheDocument();
+    expect(screen.getByText("Kitchen Temp")).toBeInTheDocument();
+    expect(screen.queryByText("Bedroom Light")).toBeNull();
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    expect(onSelectDevice).toHaveBeenCalledWith("sensor-2");
+    rerender(scoped([]));
+    openPalette();
+    expect(screen.getByText(/No devices available here/)).toBeInTheDocument();
+    expect(screen.queryByRole("option")).toBeNull();
+  });
 
   it("is not visible by default", () => {
     render(<CommandPalette onSelectDevice={onSelectDevice} />);
