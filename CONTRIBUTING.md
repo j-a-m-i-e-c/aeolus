@@ -4,23 +4,24 @@ Thanks for your interest in contributing to Aeolus! This guide will help you get
 
 ## Getting Started
 
-1. Use the pinned Node version. `.nvmrc` holds it (`nvm use` picks it up), and both
-   `package.json` files enforce it via `engines`. Aeolus pins one exact Node patch
-   release because the `isolated-vm` automation runtime is a native V8 addon tied to a
-   specific ABI — and a mismatch disables the sandbox with only a log warning rather
-   than failing loudly, so automations silently stop running. See
-   [ADR-0010](docs/adr/0010-node-24-runtime.md). If `npm ci` prints an `EBADENGINE`
-   warning, stop and switch Node rather than continuing.
-2. Fork the repository
-3. Clone your fork: `git clone https://github.com/YOUR_USERNAME/aeolus.git`
-4. Install dependencies:
+1. Fork the repository and clone your fork.
+
    ```bash
+   git clone https://github.com/YOUR_USERNAME/aeolus.git
    cd aeolus
-   npm ci
-   cd frontend && npm ci && cd ..
    ```
-5. Copy the environment file: `cp .env.example .env`
-6. On Linux, start the full stack with Docker Compose: `docker compose up -d --build`
+
+2. Select the Node version in [`.nvmrc`](.nvmrc) with `nvm use` or your preferred version manager. The images and CI use this exact patch. The npm engine range also allows later patches of Node 24. The sandbox needs a compatible native `isolated-vm` build. See [ADR-0010](docs/adr/0010-node-24-runtime.md).
+
+3. Install both dependency sets and create your environment file.
+
+   ```bash
+   npm ci
+   npm ci --prefix frontend
+   cp .env.example .env
+   ```
+
+4. On Linux, start the full stack with `docker compose up -d --build`.
 
    The normal Compose stack deliberately uses Linux host networking for LAN discovery and direct device access. Docker Desktop is not a supported full-stack deployment path. Source-level frontend/backend development can still use the npm scripts on other operating systems, but LAN discovery behaviour is platform-dependent.
 
@@ -54,14 +55,9 @@ Scopes: `mqtt`, `devices`, `automations`, `api`, `dashboard`, `hue`, `kasa`, `do
 
 ## Adding a New Connector
 
-Aeolus uses a pluggable connector framework. To add a new device integration:
+For a **private polling connector**, build the [standalone example](examples/polling-connector/README.md) and follow the [custom image guide](scripts/connector-sdk/README.md). You can use it locally without submitting a pull request. Only install trusted code because it runs in the backend process.
 
-1. Copy `src/connectors/_template/` to `src/connectors/your-connector/`
-2. Implement the `Connector` interface
-3. Export `metadata`, `configSchema`, and `createConnector` from `index.ts`
-4. Register in `src/index.ts`
-
-See `src/connectors/README.md` for the full developer guide.
+For a **bundled connector**, copy `src/connectors/_template/`, implement the connector and export its module. Add the module to `BUNDLED_CONNECTOR_MODULES` in [bundled.ts](src/connectors/bundled.ts). The backend registers that list at startup. See the [connector developer guide](src/connectors/README.md) for the contract and test fixtures.
 
 ## Architecture Decision Records
 
@@ -89,9 +85,14 @@ Install dependencies in both the repository root and `frontend` before linting s
 
 For event handlers, check what happens when the operation rejects, the user changes views or the server accepts a write and the reply is lost. Test that a stale response cannot overwrite a newer edit or trigger a second write. Use `void` only when the called code already handles rejection.
 
-Pull requests and release tags share a focused Chromium suite. With the disposable stack running, execute `bash scripts/e2e/verify-dashboard.sh` to run it once without retries. Add new critical browser cases to that script only when the extra runtime is justified.
+Use `make verify-all` with Docker for the separate broker-backed integration suite.
 
-Use `make verify-all` with Docker for the separate broker-backed integration suite. Run `make e2e` against the disposable stack for browser journeys. The full suite changes fixtures, including layout, automations and metrics history. It refuses a backend that lacks the disposable test marker.
+For browser tests, install Chromium once after `npm ci` with `npx playwright install --with-deps chromium`. Run `make e2e-up` to start the disposable stack, then choose a suite.
+
+- `bash scripts/e2e/verify-dashboard.sh` runs the focused pull request and release checks once without retries.
+- `make e2e` runs the full browser journeys. The tests change layout, automations and metrics history. They refuse a backend that lacks the disposable test marker.
+
+After testing, `make e2e-down` stops the disposable stack and deletes its test volume.
 
 ## Licensing and contributions
 
