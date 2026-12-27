@@ -12,11 +12,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { logSafetySentinels } from "../__test-helpers__/log-safety-sentinels.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const PASSWORD = `Sentinel-Pw-${randomBytes(9).toString("hex")}`;
-const KEY = `aeo_${randomBytes(8).toString("hex")}_${randomBytes(32).toString("base64url")}`;
-const JWT = `eyJ${randomBytes(12).toString("base64url")}.${randomBytes(24).toString("base64url")}.${randomBytes(24).toString("base64url")}`;
+const runId = randomBytes(8).toString("hex");
+const { PASSWORD, KEY, JWT } = logSafetySentinels(runId);
 // The distinctive parts: what must never appear, in whole or as the secret half.
 const FORBIDDEN = [PASSWORD, KEY, KEY.slice(21), JWT, JWT.split(".")[1]!];
 
@@ -25,7 +25,7 @@ let dir = "";
 
 beforeAll(() => {
   dir = mkdtempSync(path.join(tmpdir(), "aeolus-log-safety-"));
-  const run = spawnSync(process.execPath, ["--no-node-snapshot", "--import", "tsx", "src/__test-helpers__/log-safety-probe.ts"], {
+  const run = spawnSync(process.execPath, ["--no-node-snapshot", "--import", "tsx", "src/__test-helpers__/log-safety-probe.ts", runId], {
     cwd: ROOT,
     env: {
       ...process.env,
@@ -33,9 +33,6 @@ beforeAll(() => {
       // Development mode returns unexpected error messages to the caller: the worst case.
       NODE_ENV: "development",
       LOG_LEVEL: "debug",
-      SENTINEL_PASSWORD: PASSWORD,
-      SENTINEL_KEY: KEY,
-      SENTINEL_JWT: JWT,
     },
     encoding: "utf8",
     timeout: 60_000,

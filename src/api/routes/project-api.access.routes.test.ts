@@ -4,6 +4,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import express from "express";
+import { rateLimit } from "express-rate-limit";
+import { TEST_API_RATE_LIMIT } from "../../__test-helpers__/api-rate-limit.js";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
 import { runMigrations } from "../../db/migration-runner.js";
@@ -177,6 +179,7 @@ describe("machine keys on dashboard routes", () => {
     vi.stubEnv("JWT_SECRET", "test-secret-for-project-api-routes-0123456789");
     const { authenticate } = await import("../../auth/auth-middleware.js");
     const app = express();
+    app.use(rateLimit(TEST_API_RATE_LIMIT));
     app.use(authenticate);
     app.use("/api/project-apis", (_req, res) => { res.json({ reached: true }); });
     app.use(errorHandler);
