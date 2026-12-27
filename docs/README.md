@@ -57,12 +57,8 @@
 
 ## Documentation maintenance
 
-The code and tests are the final authority for runtime behaviour. Documentation should describe stable contracts and user-visible behaviour rather than mirror every class or file.
+When behaviour changes, describe what someone needs to do differently. Update the narrowest relevant reference, the steps people follow and any upgrade notes. Reserve the introductory pages for changes to the product explanation or first experience. Link to a single procedure so readers have one place to check.
 
-When a change affects behaviour:
+Run `make docs-check` from the root after `npm ci`. It checks tracked Markdown links, images, headings and the API and security route tables without contacting the site. Stage new files before checking links to them. The same check runs in `make verify`, CI and release validation.
 
-1. update the narrowest relevant reference;
-2. update the README only when first run setup or a major public capability changes;
-3. update WHY or WHAT only when the product explanation changes;
-4. add or update tests alongside the implementation;
-5. avoid copying the same detailed explanation into several files.
+For runnable examples, [mark the source files and add an isolated test](TESTING.md#documentation-checks). Include a failure case and the expected user-visible result. Keep operational commands and historical designs outside the executable examples.

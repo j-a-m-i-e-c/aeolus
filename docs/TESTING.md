@@ -286,6 +286,16 @@ make e2e-fresh
 make e2e-down
 ```
 
+## Documentation checks
+
+Run `make docs-check` after installing the root dependencies. [The checker](../scripts/docs/check.mjs) reads tracked files and uses the TypeScript syntax tree. It checks repository-relative links, images, reference definitions and local headings in the Markdown forms used here. It ignores external URLs, comments and fenced code. It does not check live services or execute shell snippets.
+
+The checker compares literal `router.method` paths and local string constants in `src/api/routes/*.routes.ts` against the method and path columns in [API](reference/api.md) and [security](security/README.md) tables. It follows mounts from `src/index.ts`. Implicit health HEAD and the dynamic GET and HEAD Project API prefix are listed separately. When adding a different registration pattern, extend the checker and its tests. This check covers the route catalogue. Authorisation, payloads and status codes still need contract tests.
+
+To add a runnable example, place a line such as `<!-- example: reading logic/index.ts -->` immediately before a fenced `ts`, `tsx` or `json` block. Add its file list and expected results to [the documentation fixtures](../src/__integration__/documentation.integration.test.ts). Run `npm test -- documentation.integration` on a machine with the native sandbox. The tests compile the marked project files and exercise Logic and read-only API handlers with disposable storage and simulated command results.
+
+The [README browser test](../e2e/readme.spec.ts) pastes both files into the real editor, saves and verifies the result after a refresh. It runs in the full browser workflow. To run it locally on the [disposable stack](#end-to-end-tests), use `npx playwright test e2e/readme.spec.ts --retries=0`.
+
 ## CI
 
 ### Code scanning
