@@ -89,7 +89,7 @@ The provisioning service needs writable access to the live Mosquitto configurati
 
 The demo simulator is a **separate process** that emulates MQTT hardware for the public demo and for integration tests. It speaks only MQTT to the broker: it holds no Aeolus credentials, opens no ports, and never touches the Aeolus database or command internals. It is **off by default** — a normal install never runs it.
 
-Run it locally against a broker:
+Use a disposable local broker for simulation. The simulator publishes retained readings even without running the seeder. Keep the simulator and the showcase overlay away from the broker and storage used by real equipment.
 
 ```bash
 make sim            # AEOLUS_SIMULATOR_ENABLED=true npm run sim
@@ -107,15 +107,14 @@ make sim            # AEOLUS_SIMULATOR_ENABLED=true npm run sim
 
 Simulated actuators are ordinary generic MQTT devices. Their acknowledgement capability is configured through the normal `PUT /api/devices/:id/mqtt-command-profile` path by a seed-time bootstrap (`demo/seed/simulator-bootstrap.mjs`), not by the simulator itself.
 
-In the showcase overlay the simulator runs as a `simulator` service (no published ports, internal broker only). This is the full unrestricted application with simulated hardware — it does not enable public-demo restrictions:
+The local showcase overlay runs the full application and a separate `simulator` service. Both connect to the broker on the host. On a fresh test machine, replace the example password and run these commands from the checkout.
 
 ```bash
 make showcase                        # real Aeolus + simulated hardware
-make showcase-seed PASS=<password>   # seed the showcase content
-make showcase-reset                  # restart the simulator; it republishes initial state on reconnect
+make showcase-seed PASS=your-password
 ```
 
-Add visitor restrictions only when those are what you are testing, with `make public-demo-local`. See [demo/README.md](../../demo/README.md).
+To restart just the simulator and republish its initial state, run `make showcase-reset`. Add visitor restrictions only when those are what you are testing, with `make public-demo-local`. See [demo/README.md](../../demo/README.md).
 
 `showcase-seed` is a reconcile and is safe to rerun. It reclaims the resources a previous run created: automations by id from the `_showcase:seed-ledger` Shared State bucket, tabs and panes by declared tab id, Collections by declared name, and the explicitly showcase-owned Shared State buckets declared by the seed. Resources outside those showcase-owned namespaces are left alone. Wiping the database is not part of reseeding; `make reset` remains the separate full reset.
 

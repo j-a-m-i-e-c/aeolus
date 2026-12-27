@@ -84,19 +84,9 @@ Declared application events (F3) now support local delivery between explicitly a
 
 ### Published APIs
 
-Let an Automation Project deliberately publish a narrow HTTP interface for selected data and capabilities, without requiring the author to run another web service or rebuild authentication, TLS, rate limiting and auditing from scratch.
+[Project APIs](reference/project-apis.md) already serve read-only HTTP endpoints. Administrators publish a reviewed snapshot and grant clients access per route. The [Aeolus Remote pilot](reference/connector-validation.md) reads these endpoints across installations.
 
-The platform should own the HTTP server and route requests into sandboxed automation handlers. Automation code should never open its own listening ports. A first version should stay intentionally small:
-
-* JSON request and response handlers for common HTTP methods;
-* local-only exposure by default, with remote exposure as an explicit choice;
-* scoped API credentials that can be limited to specific routes and methods;
-* request size, timeout and rate limits at the platform boundary;
-* audit history for external calls, especially routes that can cause physical actions;
-* physical commands continuing through the normal Command Service and Command Evidence path rather than bypassing Aeolus;
-* generated OpenAPI metadata where the route declaration already contains enough schema information.
-
-The goal is not to turn Aeolus into a generic API gateway. It is to make edge applications easy to integrate with other software while preserving the same security and truthful command semantics as the dashboard and automation runtime.
+Future work could include generated OpenAPI descriptions and carefully scoped write actions. Any device command would need to use the normal Command Service and record command evidence.
 
 ### Better device provisioning
 

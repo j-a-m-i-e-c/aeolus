@@ -101,42 +101,31 @@ The image should say "this operating screen is backed by code here" without need
 
 ## Quick Start
 
-### Requirements
+Use a Linux host with Git, Make, Docker Engine and Docker Compose. The backend uses Linux host networking for LAN discovery and direct communication with devices such as Kasa plugs and Hue bridges. The [contributor guide](CONTRIBUTING.md) covers source development.
 
-* Linux host
-* Docker Engine with Docker Compose
-* Raspberry Pi 4/5 or another Linux machine
-
-Aeolus uses Linux host networking for LAN discovery and direct communication with devices such as Kasa plugs and Hue bridges. The normal Docker Compose deployment is therefore intentionally Linux only. Source development uses the Node version pinned in [`.nvmrc`](.nvmrc).
-
-### Start Aeolus
+Choose **one** setup below. For the showcase, use a separate machine or disposable Linux VM with its own broker and storage. The showcase adds a simulator to the same Compose project as a normal installation. It publishes retained readings as soon as it starts, before the seeder checks for existing data.
 
 ```bash
 git clone https://github.com/j-a-m-i-e-c/aeolus.git
 cd aeolus
-make up
 ```
 
-Open **http://localhost:3000** and create the first administrator account.
+### Start Aeolus
 
-`make up` starts Aeolus itself. It does not start the simulator or add showcase content.
+For a site with your own devices, run `make up`. Open **http://localhost:3000** on the host, or use the host's address from another computer. [Create the first administrator account](docs/how-to/first-run-setup.md), then [connect an MQTT device](docs/how-to/add-mqtt-device.md).
 
 ### Explore without hardware
 
-The showcase runs the same unrestricted application with simulated hardware and seeded Automation Projects:
+On a fresh, disposable host, start the showcase from the checkout. Replace the example password with a unique password for this installation.
 
 ```bash
 make showcase
 make showcase-seed PASS=your-password
 ```
 
-`USER` defaults to `admin` and can be overridden:
+The seeder creates the first administrator on an empty installation. Open **http://localhost:3000** and sign in as `admin` with the password you supplied. If you already created an administrator in the browser on this test installation, give the seeder that account's username and password with `make showcase-seed USER=jamie PASS=your-password`.
 
-```bash
-make showcase-seed USER=jamie PASS=your-password
-```
-
-The showcase uses very different simulated sites to demonstrate that the same Logic, UI, device, state and data model can be reused across different physical systems. It is not a claim that the repository ships certified integrations for every scenario shown.
+The [showcase](demo/README.md) gives you the full editor with simulated devices and seeded Automation Projects. Stopping the simulator leaves the seeded projects and retained MQTT messages in place.
 
 ### Raspberry Pi installation
 
