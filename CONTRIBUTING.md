@@ -85,9 +85,14 @@ Install dependencies in both the repository root and `frontend` before linting s
 
 For event handlers, check what happens when the operation rejects, the user changes views or the server accepts a write and the reply is lost. Test that a stale response cannot overwrite a newer edit or trigger a second write. Use `void` only when the called code already handles rejection.
 
-Pull requests and release tags share a focused Chromium suite. With the disposable stack running, execute `bash scripts/e2e/verify-dashboard.sh` to run it once without retries. Add new critical browser cases to that script only when the extra runtime is justified.
+Use `make verify-all` with Docker for the separate broker-backed integration suite.
 
-Use `make verify-all` with Docker for the separate broker-backed integration suite. Run `make e2e` against the disposable stack for browser journeys. The full suite changes fixtures, including layout, automations and metrics history. It refuses a backend that lacks the disposable test marker.
+For browser tests, install Chromium once after `npm ci` with `npx playwright install --with-deps chromium`. Run `make e2e-up` to start the disposable stack, then choose a suite.
+
+- `bash scripts/e2e/verify-dashboard.sh` runs the focused pull request and release checks once without retries.
+- `make e2e` runs the full browser journeys. The tests change layout, automations and metrics history. They refuse a backend that lacks the disposable test marker.
+
+After testing, `make e2e-down` stops the disposable stack and deletes its test volume.
 
 ## Licensing and contributions
 

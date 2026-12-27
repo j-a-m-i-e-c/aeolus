@@ -84,9 +84,9 @@ Declared application events (F3) now support local delivery between explicitly a
 
 ### Published APIs
 
-[Project APIs](reference/project-apis.md) already serve read-only HTTP endpoints. Administrators publish a reviewed snapshot and grant clients access per route. The [Aeolus Remote pilot](reference/connector-validation.md) reads these endpoints across installations.
+[Project APIs](reference/project-apis.md) already serve read-only HTTP endpoints. Administrators publish a reviewed snapshot, generate its OpenAPI 3.1 description and grant clients access per route. The [Aeolus Remote pilot](reference/connector-validation.md) reads these endpoints across installations.
 
-Future work could include generated OpenAPI descriptions and carefully scoped write actions. Any device command would need to use the normal Command Service and record command evidence.
+Future work could include carefully scoped write actions. Any device command would need to use the normal Command Service and record command evidence.
 
 ### Better device provisioning
 
