@@ -338,6 +338,17 @@ describe("DataStore — Query Operations", () => {
       store.write("nums", { value: 50 }, { timestamp: 5000 });
     });
 
+    it.each(["median", 123])("rejects unsupported aggregate %j at the store boundary", aggregate => {
+      // Logic supplies runtime JSON without the HTTP route's validation.
+      const options = JSON.parse(JSON.stringify({ aggregate, field: "value" }));
+      expect(() => store.query("nums", options)).toThrow("Unsupported aggregate");
+    });
+
+    it("keeps mixed-case aggregate names working for Logic callers", () => {
+      const options = JSON.parse('{"aggregate":"aVg","field":"value"}');
+      expect(store.query("nums", options)).toEqual({ value: 30 });
+    });
+
     it("computes sum", () => {
       const result = store.query("nums", { aggregate: "sum", field: "value", from: 0, to: 99999 });
       expect(result).toEqual({ value: 150 });
