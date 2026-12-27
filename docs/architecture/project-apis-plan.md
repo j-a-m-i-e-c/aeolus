@@ -1,11 +1,10 @@
 # Project APIs: implementation plan
 
-**Status:** Phases 0 to 3 complete and approved on `main`; Phase 4 implemented, awaiting review.
-Outstanding release validation: Raspberry Pi measurements (see
-[Release validation](#release-validation)). Script caching stays disabled until they exist.
-**Decision record:** [ADR-0027](../adr/0027-project-apis.md). This plan is the
-implementation detail behind it, and replaces the original "Aeolus Project APIs —
-Implementation Specification" (reviewed against `f0cf75d`).
+**Phases 0–4 are accepted.** The [decision record](../adr/0027-project-apis.md) records Phase 5 (the read-only Aeolus Remote connector) as implemented and awaiting review. The [subsequent hardening programme](project-apis-security-hardening.md) covered the API and connector together. Its [Pi 5 run](project-apis-security-hardening.md#raspberry-pi-5-run) used `9e402a5` and verified a connection and revocation between two disposable installations on that host. Pi memory readings from that run were unavailable.
+
+The [release measurements](#release-validation) for the separate Pi benchmark and cross-host trial remain outstanding. Script caching remains disabled. Use the [current API guide](../reference/project-apis.md) for publication and grants and the [connector validation guide](../reference/connector-validation.md) for a candidate trial.
+
+**Historical plan.** The phase notes below describe the original implementation and its review gates. They replace the original “Aeolus Project APIs — Implementation Specification” reviewed against `f0cf75d`. Later changes to credentials, access recovery and transport are covered in [Operations](../reference/operations.md) and [Connectors](../reference/connectors.md#aeolus-remote).
 
 ## Ground rules
 
@@ -446,7 +445,7 @@ and public-demo policy unchanged.
 | An isolate constructor that throws releases its slot | `api-sandbox.construction.test.ts` |
 | The response limit is UTF-8 bytes, not string length | `project-api-sandbox.integration.test.ts` |
 
-## Phase 4: Endpoints view, OpenAPI and documentation (implemented, awaiting review)
+## Phase 4: Endpoints view, OpenAPI and documentation (accepted)
 
 The goal was the complete administrator experience in the Aeolus UI: open an Automation
 Project, inspect its endpoints, publish them, create a machine client, grant a route, obtain
@@ -652,10 +651,9 @@ billing and Kong integration.
 
 ## Release validation
 
-Items to complete before a release that ships Project APIs. They are measurements, not
-missing implementation.
+These are outstanding release checks. Record the revision, environment and workload with each result. The later single-host H6 exercise has a different scope.
 
-1. **Raspberry Pi measurements.** On the Pi, from the repository root:
+1. **Raspberry Pi measurements.** On a disposable Pi away from live equipment, use the [benchmark guide](../../scripts/bench/README.md#project-api-benchmark) from the repository root.
    `make bench-project-api` (Docker only; the first image build compiles the native
    modules). The JSON lands in `/tmp/aeolus-bench`. Record it here with the Pi model and
    storage type, next to the PC table in Phase 3.
@@ -670,10 +668,13 @@ missing implementation.
    poll latency, stale-detection delay and recovery time, and the connection behaviour on the
    Pi's real dual-stack network. Repeat over HTTPS through a reverse proxy.
 
-## Remaining public-release risks
+## Public-release risks recorded at the end of Phase 5
 
-An assessment at the end of Phase 5. None blocks the LAN/VPN deployment Aeolus supports;
-each needs a decision or a measurement before Project APIs are promoted more widely.
+The table is a historical snapshot. The following changes affect how to operate a current installation.
+
+* The [keyring](../reference/operations.md#secrets-at-rest) protects declared connector secrets, including the Remote key, in the database. Keep separate backups of the database and secrets volume.
+* The [access journal](../reference/operations.md#machine-access-after-a-restore) can reapply later revocations after a database restore. Restoring both volumes to the same earlier point also rolls back the journal. Follow the recovery procedure before reconnecting clients.
+* Use the [current HTTPS and network settings](../reference/project-apis.md#network-and-limits) for the publisher and [Remote configuration](../reference/connectors.md#aeolus-remote) for the reader.
 
 | Risk | Status and exposure | What would close it |
 |---|---|---|

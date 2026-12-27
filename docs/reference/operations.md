@@ -348,35 +348,23 @@ Aeolus reports update availability but does not update itself from the dashboard
 
 ## CI
 
-GitHub Actions runs:
-
 ### On pushes and pull requests
 
-- repository-wide ESLint;
-- backend typecheck;
-- backend tests with coverage (`npm run test:coverage:no-broker`), which excludes the
-  seven Docker-gated suites owned by the `integration` job below. The remaining
-  `__integration__` suites are broker-free and stay in this pass because the global
-  90% branch threshold depends on them;
-- broker-backed integration + vertical E2E tests (a dedicated `integration` job
-  on an ubuntu runner that pre-pulls `eclipse-mosquitto:2` and runs the whole
-  `__integration__` suite serially via `npm run test:integration` — the Docker-gated
-  tests self-skip on dev machines without Docker);
-- frontend typecheck;
-- frontend tests with coverage;
-- [Chromium checks](../TESTING.md#pushes-and-pull-requests) for iframe isolation, draft recovery, storage and Library installs on the disposable E2E stack. Failure logs are printed only after an API-key scan.
+[CI](../../.github/workflows/ci.yml) runs on pushes to `main`, PRs targeting `main` and manual dispatch. It checks lint, dependencies, types and backend and dashboard coverage. The coverage run skips individual Docker-dependent groups. A separate serial integration job runs the entire integration directory with Docker and Mosquitto.
+
+After backend and dashboard checks, a selected [Chromium suite](../TESTING.md#pushes-and-pull-requests) exercises editing, network permissions, iframe isolation, storage, Library installs and other workflows on the disposable stack. The job also checks the recovery rehearsal.
 
 ### On main pushes
 
-- backend image build (gated on the `integration` job);
-- frontend image build.
+Pushes to `main` and manual CI runs build the backend, dashboard and reloader images on both supported architectures. PRs that change build or dependency inputs also trigger [image checks](../TESTING.md#multi-platform-builds). The advisory report is informational. Review its result separately from the build.
+
+### Full browser tests
+
+The [full workflow](../../.github/workflows/e2e.yml) runs on **every PR to main** and on manual dispatch. It exercises the disposable stack in ordinary mode and then runs the public-demo check. PR runs use no retries and never upload Playwright reports. Logs and reports are subject to credential scanning.
 
 ### Daily when main changed
 
-- startup of the disposable E2E stack (`e2e/docker-compose.e2e.yml`), not the base stack;
-- Chromium Playwright end-to-end tests;
-- an API-key scan of the test artifacts and report;
-- failure log and report upload, skipped when the scan finds a key.
+The scheduled run uses the same full workflow when `main` changed in the previous 24 hours. See the [test guide](../TESTING.md#daily-e2e) for the failure diagnostics and report policy.
 
 ## Build commands
 
