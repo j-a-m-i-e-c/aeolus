@@ -20,14 +20,25 @@ function prose(source) {
   });
 }
 
+// Build an anchor from heading text. Angle brackets inside inline code are
+// part of a type such as Record<string, T>. Outside code, skip formatting tags.
+function headingSlug(title) {
+  const label = title.trim().toLowerCase().replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  const parts = [];
+  for (const [, code, text] of label.matchAll(/`([^`]+)`|<\/?[a-z][^<>]*>|&amp;|([\p{L}\p{N}\p{M}_ -]+)/gu)) {
+    if (code) parts.push((code.match(/[\p{L}\p{N}\p{M}_ -]+/gu) ?? []).join(""));
+    if (text) parts.push(text);
+  }
+  return parts.join("").replaceAll(" ", "-");
+}
+
 function anchors(lines) {
   const names = new Set();
   for (const line of lines) {
     for (const match of line.matchAll(/<(?:a|h[1-6])\b[^>]*?\b(?:id|name)=["']([^"']+)["']/gi)) names.add(match[1]);
     const title = /^#{1,6}\s+(.+)$/.exec(line)?.[1];
     if (!title) continue;
-    const slug = title.trim().toLowerCase().replace(/<[^>]*>/g, "").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-      .replace(/&amp;/g, "&").replace(/[^\p{L}\p{N}\p{M}_ -]/gu, "").replaceAll(" ", "-");
+    const slug = headingSlug(title);
     let unique = slug;
     for (let i = 1; names.has(unique); ++i) unique = slug + "-" + i;
     names.add(unique);

@@ -15,6 +15,16 @@ test("resolve relative paths, images, reference definitions and repeated heading
   assert.deepEqual(checkLinks(Object.keys(tree), path => tree[path]), { count: 4, documents: 2, errors: [] });
 });
 
+test("headings retain TypeScript type arguments and skip inline HTML formatting", () => {
+  const document = [
+    "### 5. `actionHandlers: Record<string, ConnectorActionContribution>` (optional)",
+    "[Go](#5-actionhandlers-recordstring-connectoractioncontribution-optional)",
+    "## <em>Quick</em> [start](#quick-start)",
+    "[Back](#quick-start)",
+  ].join("\n");
+  assert.deepEqual(checkLinks(["example.md"], () => document).errors, []);
+});
+
 test("locate broken paths, fragments and malformed encoding in the source", () => {
   const text = "# Title\n[old](#missing)\n![screen](x.png)\n[bad](%XZ)\n[offsite](https://example.com)";
   const { errors } = checkLinks(["page.md"], () => text);
