@@ -6,6 +6,7 @@ import { Lightbulb, Sun, Palette, Pencil, Trash2, Check, X } from "lucide-react"
 import type { PaneConfig } from "../../types/dashboard";
 import { useDeviceStore } from "../../store/device-store";
 import { useAuthStore } from "../../store/auth-store";
+import { ReportAge } from "../ReportAge";
 import { useDeviceActions } from "../../hooks/useDeviceActions";
 import { fetchEnabledConnectors } from "../../lib/api-client";
 import { ColorTempSlider } from "./hue/ColorTempSlider";
@@ -230,6 +231,8 @@ export function HueControlPane({ config: _config }: Props) {
                   </span>
                 </div>
               </div>
+
+              <ReportAge device={light} />
 
               {/* Delete confirmation */}
               {isAdmin && deletingId === light.id && (

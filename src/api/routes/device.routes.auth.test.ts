@@ -1,8 +1,5 @@
-// src/api/routes/device.routes.auth.test.ts — Authorization tests for the
-// destructive device-history routes. Unlike device.routes.test.ts (which mocks
-// the auth middleware to pass through so it can focus on route logic), this
-// suite exercises the REAL `authenticate` + `requireAdmin` middleware to verify
-// that clearing device history is gated behind an admin role.
+// Exercise real authentication and admin checks for device reporting settings
+// and destructive history routes, even when the user's group has device write access.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import express from "express";
@@ -53,6 +50,7 @@ async function request(
   method: string,
   path: string,
   headers?: Record<string, string>,
+  body?: unknown,
 ): Promise<{ status: number; body: unknown }> {
   return new Promise((resolve, reject) => {
     const server = app.listen(0, () => {
@@ -66,6 +64,7 @@ async function request(
       fetch(url, {
         method: method.toUpperCase(),
         headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(body),
       })
         .then(async (res) => {
           const json = await res.json().catch(() => ({}));
@@ -92,7 +91,7 @@ function makeDevice(id: string): Device {
   };
 }
 
-describe("device.routes — destructive history routes require admin", () => {
+describe("device.routes — admin-only settings and history deletion", () => {
   let app: express.Express;
   let mockRegistry: Record<string, any>;
   let mockStateHistory: Record<string, any>;
@@ -110,6 +109,7 @@ describe("device.routes — destructive history routes require admin", () => {
     mockRegistry = {
       getAll: vi.fn().mockReturnValue([]),
       getById: vi.fn().mockReturnValue(makeDevice("dev-1")),
+      setReportingTimeout: vi.fn().mockReturnValue({ ...makeDevice("dev-1"), reportTimeoutSeconds: 60 }),
     };
 
     const mockCommandService = {
@@ -136,8 +136,7 @@ describe("device.routes — destructive history routes require admin", () => {
         mockRegistry as unknown as DeviceRegistry,
         mockCommandService as unknown as CommandService,
         mockGetActionCatalog as unknown as (id: string) => CapabilityDescriptor[],
-        // Destructive history routes use requireAdmin, so a passthrough resource
-        // guard and a permissive resolver stub suffice here.
+        // Device write permissions alone must not grant admin privileges.
         (() => (_req: any, _res: any, next: any) => next()) as unknown as never,
         {
           hasResourcePermission: () => true,
@@ -151,8 +150,33 @@ describe("device.routes — destructive history routes require admin", () => {
   });
 
   afterEach(() => {
+    accounts.db.close();
     delete process.env.JWT_SECRET;
     _resetSecretCache();
+  });
+
+  describe("PUT /api/devices/:id/reporting-timeout", () => {
+    const path = "/api/devices/dev-1/reporting-timeout";
+    const body = { timeoutSeconds: 60, expectedTimeoutSeconds: null };
+
+    it("requires authentication", async () => {
+      const res = await request(app, "PUT", path, undefined, body);
+      expect(res.status).toBe(401);
+      expect(mockRegistry.setReportingTimeout).not.toHaveBeenCalled();
+    });
+
+    it("rejects a non-admin with device write access", async () => {
+      const res = await request(app, "PUT", path, { Authorization: `Bearer ${createToken("user")}` }, body);
+      expect(res.status).toBe(403);
+      expect(mockRegistry.setReportingTimeout).not.toHaveBeenCalled();
+    });
+
+    it("allows an admin to configure reporting", async () => {
+      const res = await request(app, "PUT", path, { Authorization: `Bearer ${createToken("admin")}` }, body);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ deviceId: "dev-1", reportTimeoutSeconds: 60 });
+      expect(mockRegistry.setReportingTimeout).toHaveBeenCalledWith("dev-1", 60);
+    });
   });
 
   describe("DELETE /api/devices/:id/history", () => {

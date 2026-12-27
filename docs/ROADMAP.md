@@ -13,6 +13,7 @@ Aeolus targets one trusted site. Start with [what you can use today](#available-
 | [Declared events](how-to/connect-automation-events.md) | Declare a payload schema, bind and approve an event source and receive local deliveries with verified provenance. Inspect bindings and delivery counts in the editor. |
 | [Project APIs](reference/project-apis.md) | Publish a read-only endpoint from the editor, download its OpenAPI description and grant individual routes to a client. [Aeolus Remote](reference/connectors.md#aeolus-remote) reads a granted route from another installation. |
 | [Local HTTP](reference/automations.md#local-http-for-automation-projects) | An admin approves private IPv4 networks once and chooses which saved projects can call devices there. |
+| [Device reporting](reference/dashboard.md#device-reporting-timeouts) | Check the [origin and time](reference/data-and-storage.md#device-state-provenance) of each field and set an optional timeout to spot late reports in the dashboard and Logic. |
 | [Device integration](reference/connectors.md) | Connect MQTT hardware, Hue, Kasa and Aeolus Remote. Build a [private connector](../scripts/connector-sdk/README.md) into a local image without an upstream merge. |
 
 The [standard installation](reference/operations.md) includes a managed MQTT broker, local accounts and groups, SQLite migrations and checkpoints, logs, metrics and health views. See the [changelog](../CHANGELOG.md) for upgrade notes and the [backlog](BACKLOG.md) for narrower limitations.
@@ -74,18 +75,6 @@ Points to weigh before committing:
 * whether a fixed tier or per-group capability grants (e.g. manage layout, publish anywhere) fit a small, mostly trusted deployment better;
 * the migration and middleware cost of a role hierarchy (`admin > power > user`) versus flat admin checks;
 * keeping the single node, few users experience simple rather than modelling a permission system the deployments do not need.
-
-### Stronger state provenance
-
-Make it easier to distinguish:
-
-* a device observation;
-* an optimistic UI update;
-* derived state;
-* stale state;
-* a command result.
-
-This improves both automations and operator trust.
 
 ### Load and failure testing
 

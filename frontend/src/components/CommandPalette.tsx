@@ -1,18 +1,20 @@
 // frontend/src/components/CommandPalette.tsx — Cmd+K quick search
 
-import { useState, useEffect, useId, useRef, useMemo, useCallback } from "react";
+import { useState, useImperativeHandle, useEffect, useId, useRef, useMemo, useCallback } from "react";
 import { useDeviceStore } from "../store/device-store";
 import { useManualPublish } from "../hooks/useManualPublish";
+import { ReportAge } from "./ReportAge";
 import { m as motion, AnimatePresence } from "framer-motion";
 import { Search, Lightbulb, Thermometer, ToggleLeft, Wind, Send } from "lucide-react";
 
 const TYPE_ICONS = { light: Lightbulb, sensor: Thermometer, switch: ToggleLeft, climate: Wind };
 
 interface CommandPaletteProps {
+  ref?: React.Ref<() => void>;
   onSelectDevice: (id: string) => void;
 }
 
-export function CommandPalette({ onSelectDevice }: CommandPaletteProps) {
+export function CommandPalette({ ref, onSelectDevice }: CommandPaletteProps) {
   const [open, setOpen] = useState(false);
   // Framer Motion keeps exiting controls mounted until their animation ends.
   const accepting = useRef(false);
@@ -34,25 +36,31 @@ export function CommandPalette({ onSelectDevice }: CommandPaletteProps) {
     opener.current = null;
   }, [edited]);
 
+  const show = useCallback(() => {
+    if (accepting.current) return;
+    edited();
+    const active = document.activeElement;
+    opener.current = active instanceof HTMLElement ? active : null;
+    accepting.current = true;
+    setOpen(true);
+    setQuery("");
+    setSelectedIdx(0);
+  }, [edited]);
+  useImperativeHandle(ref, () => show, [show]);
+
   // Cmd+K / Ctrl+K to toggle
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "k") {
         e.preventDefault();
         if (accepting.current) return close();
-        const active = document.activeElement;
-        opener.current = active instanceof HTMLElement ? active : null;
-        edited();
-        accepting.current = true;
-        setOpen(true);
-        setQuery("");
-        setSelectedIdx(0);
+        show();
       }
       if (e.key === "Escape") close();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [close, edited]);
+  }, [close, show]);
 
   useEffect(() => {
     if (open) inputRef.current?.focus();
@@ -170,6 +178,7 @@ export function CommandPalette({ onSelectDevice }: CommandPaletteProps) {
               <div role="listbox" id={listId} aria-label="Search results" className="max-h-64 overflow-y-auto py-1">
                 {results.map((item, i) => {
                   const Icon = item.type === "publish" ? Send : TYPE_ICONS[item.deviceType as keyof typeof TYPE_ICONS] || ToggleLeft;
+                  const reportId = item.type === "device" ? `${listId}-report-${i}` : undefined;
                   return (
                     <button
                       type="button"
@@ -178,6 +187,7 @@ export function CommandPalette({ onSelectDevice }: CommandPaletteProps) {
                       role="option"
                       aria-selected={i === selectedIdx}
                       aria-label={`${item.label}, ${item.detail}`}
+                      aria-describedby={reportId}
                       tabIndex={-1}
                       disabled={item.type === "publish" && publishing}
                       className={`w-full text-left disabled:opacity-50 flex items-center gap-3 px-4 py-2 cursor-pointer text-sm ${
@@ -192,6 +202,7 @@ export function CommandPalette({ onSelectDevice }: CommandPaletteProps) {
                       <span className="min-w-0 flex-1">
                         <span className="block truncate">{item.label}</span>
                         <span className="block text-[10px] text-[#9AA6B2] font-mono truncate">{item.detail}</span>
+                        {item.type === "device" && <ReportAge id={reportId} device={devices[item.id]} />}
                       </span>
                     </button>
                   );

@@ -4,6 +4,7 @@ import { Plug, Zap } from "lucide-react";
 import type { PaneConfig } from "../../types/dashboard";
 import { useDeviceStore } from "../../store/device-store";
 import { useDeviceActions } from "../../hooks/useDeviceActions";
+import { ReportAge } from "../ReportAge";
 
 interface Props {
   config: PaneConfig;
@@ -74,6 +75,8 @@ export function KasaControlPane({ config: _config }: Props) {
                 </span>
               </div>
             </div>
+
+            <ReportAge device={device} />
 
             {/* Toggle */}
             <button

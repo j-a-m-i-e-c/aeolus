@@ -60,6 +60,8 @@ export interface Device {
   stateProvenance?: Record<string, StateProvenance>;
   /** Last live report received here, independent of updates to the registry. */
   lastReportAt?: number;
+  /** Allowed silence in whole seconds. Absent when the admin has left the timeout off. */
+  reportTimeoutSeconds?: number;
   /** MQTT state topic, present for MQTT-sourced devices. */
   topic?: string;
   /** MQTT command topic used to send commands to the device. */

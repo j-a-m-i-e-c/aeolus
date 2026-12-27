@@ -156,6 +156,19 @@ if (temperature?.origin === "mqtt") {
 
 An absent field origin means unknown. The device snapshot is taken for the run. These fields do not change command confirmation rules or start new runs.
 
+### Checking for silence
+
+For a tank that sends one reading per minute, an admin might [set a five-minute timeout](dashboard.md#device-reporting-timeouts). Logic sees `lastReportAt` in Unix milliseconds and, when configured, `reportTimeoutSeconds` and `reportingStatus`. The status is a snapshot taken at the start of the run.
+
+```ts
+const tank = devices.get("tank");
+if (tank?.reportingStatus === "overdue") {
+  log.warn("Tank report overdue. Check the sensor before using the level.");
+}
+```
+
+The other statuses are `no-report` and `reporting`. With the timeout off, `reportingStatus` is absent. Crossing the timeout and recovering never start a run by themselves. Use an existing schedule if Logic needs to check periodically. A custom React panel receives the last report time and timeout in its device data and can calculate the current age as time passes.
+
 ## Local HTTP for Automation Projects
 
 An Automation Project is one saved script automation with its own Logic, UI and Files. An admin can grant its server-side Logic access to devices on the local network. The permission covers every approved network on this installation. Devices can change address within a range without needing a new approval.

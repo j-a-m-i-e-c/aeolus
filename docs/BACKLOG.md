@@ -175,8 +175,7 @@ model, but should remain visible:
   special-cases `toggle` but `on`/`off` normally carry empty params, so local
   state is unchanged until the next real device event/poll. Mostly UX (Aeolus
   correctly does not treat optimistic state as physical observation). Consider
-  setting `updatedState.on` explicitly for `on`/`off`, marked with provenance
-  once provenance lands. (Review M3, 2 Aug 2026.)
+  setting `updatedState.on` explicitly for `on`/`off`, marked as `optimistic` in [field provenance](reference/data-and-storage.md#device-state-provenance). (Review M3, 2 Aug 2026.)
 
 ---
 
@@ -212,10 +211,7 @@ in-scope actions succeed.
 
 These can ship as documented early-alpha limitations:
 
-- State provenance and observation 📋 — generic DeviceStateObservation envelope
-  across all connectors; origin = device | optimistic | synthetic; only
-  device-origin satisfies physical confirmation. The connector path still emits
-  optimistic/synthetic state after a successful execute.
+- [Field provenance](reference/data-and-storage.md#device-state-provenance) and [reporting timeouts](reference/dashboard.md#device-reporting-timeouts) describe readings. Any change to which observations count as [command evidence](reference/automations.md#command-evidence) needs a separate decision.
 - Live command waits end on restart. [Startup reconciliation](reference/automations.md#restart-semantics-no-physical-replay) marks unfinished commands as interrupted, preserves earlier evidence and sends no command again. The final physical outcome may be unknown.
 - The [standard Compose broker](security/mqtt.md) starts in Open mode. Shared Password and Per-Device are available in **Security → MQTT**. These modes authenticate clients without assigning per-topic ACLs.
 - [Bundled connectors](reference/connectors.md) cover Hue, Kasa and read-only Aeolus Remote. MQTT is the native device transport. Modbus remains proposed, and a [private connector](../scripts/connector-sdk/README.md) can be built into a local backend.

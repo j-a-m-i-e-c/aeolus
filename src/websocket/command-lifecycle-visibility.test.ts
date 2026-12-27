@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   AUTOMATION_COMPLETED, AUTOMATION_EVENT, AUTOMATION_FIRED, AUTOMATION_STATE_CHANGE,
   COMMAND_LIFECYCLE_TRANSITION, CONFIGURATION_INVALIDATED, DATA_STORE_COLLECTION_DELETED,
-  DATA_STORE_WRITE, MQTT_RAW_MESSAGE, SHARED_STATE_CHANGE, WS_STATE_CHANGE,
+  DATA_STORE_WRITE, MQTT_RAW_MESSAGE, SHARED_STATE_CHANGE, WS_DEVICE_REPORTING_CHANGED, WS_STATE_CHANGE,
 } from "../core/event-bus.js";
 import { createDashboardMappings } from "./dashboard-mappings.js";
 
@@ -43,11 +43,20 @@ describe("dashboard event visibility", () => {
     }
   });
 
-  it("uses the device and collection resolvers for their own events", () => {
+  it.each([
+    [WS_STATE_CHANGE, "state-change"],
+    [WS_DEVICE_REPORTING_CHANGED, "device-reporting-changed"],
+  ])("%s uses the current device exposure", (event, type) => {
     const { mapping } = setup();
-    const device = mapping(WS_STATE_CHANGE).visibility!;
-    expect(device({ deviceId: "pump" })).toEqual({ visibility: "tabs", tabIds: ["equipment"] });
-    expect(device({ ruleId: "pump" })).toEqual({ visibility: "admin" });
+    const { messageType, visibility } = mapping(event);
+    expect(messageType).toBe(type);
+    expect(visibility!({ deviceId: "pump" })).toEqual({ visibility: "tabs", tabIds: ["equipment"] });
+    expect(visibility!({ deviceId: "unknown", tabIds: ["equipment"] })).toEqual({ visibility: "tabs", tabIds: [] });
+    expect(visibility!({ ruleId: "pump" })).toEqual({ visibility: "admin" });
+  });
+
+  it("uses the collection resolver for data store events", () => {
+    const { mapping } = setup();
     for (const event of [DATA_STORE_WRITE, DATA_STORE_COLLECTION_DELETED]) {
       expect(mapping(event).visibility!({ collection: "history" })).toEqual({ visibility: "tabs", tabIds: ["reports"] });
     }

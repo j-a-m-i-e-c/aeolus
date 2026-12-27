@@ -32,11 +32,21 @@ async function request<T>(path: string, options?: RequestInit, onBody?: (body: u
 }
 
 export async function fetchDevices() {
-  return request<Record<string, unknown>[]>("/api/devices");
+  const devices = await request<Record<string, unknown>[]>("/api/devices");
+  // The REST status describes the instant of the request. Only keep the
+  // inputs to that calculation in the live store and custom UI props.
+  return devices.map(({ reportingStatus: _snapshot, ...device }) => device);
 }
 
 export async function fetchDevice(id: string) {
-  return request<Record<string, unknown>>(devicePath(id));
+  return request<Record<string, unknown>>(devicePath(id), { cache: "no-store" });
+}
+
+export async function saveReportTimeout(id: string, timeoutSeconds: number | null, expectedTimeoutSeconds: number | null) {
+  return request<{ deviceId: string; reportTimeoutSeconds: number | null }>(`${devicePath(id)}/reporting-timeout`, {
+    method: "PUT",
+    body: JSON.stringify({ timeoutSeconds, expectedTimeoutSeconds }),
+  });
 }
 
 export interface MqttPreview {

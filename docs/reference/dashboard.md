@@ -147,6 +147,22 @@ A named trigger can start automations on other tabs. Only an administrator can f
 
 Pinned platform pages are separate from user-created tabs.
 
+### Device reporting timeouts
+
+Choose the **Search devices** magnifying glass beside the Aeolus logo, or press **Ctrl+K** or **Cmd+K**. Select a device and look under **Live reports**. You can see how long ago Aeolus received a live report even when the timeout is off. An admin can choose **Edit timeout**, enter whole seconds and choose **Save timeout**. To disable it, choose **Edit timeout → Turn off timeout**.
+
+For a tank sensor that reports every minute, try `300` seconds. Leave the timeout off for a switch that only reports when it changes. All devices start with the timeout off.
+
+| Status | What it means |
+|---|---|
+| No report yet | Aeolus has no recorded live report. This includes older installations until a new report arrives. |
+| Reporting | The latest live report arrived within the configured timeout. |
+| Overdue | The timeout has elapsed. The last reading stays visible. Check the sensor and its connection before relying on that value. |
+
+The dashboard uses the browser clock for the live age. Logic uses the Aeolus host clock. Keep the two clocks in sync, especially on sites without internet access.
+
+A new live report clears **Overdue** even if the value stays the same. Reopening the dashboard, a retained MQTT replay and a local preview leave the clock alone. A device can still have power when a report is late. For Aeolus Remote, check the source time as well. A successful fetch can return an old measurement.
+
 ### Metrics History
 
 The one-hour view plots live rates and gauges. Longer ranges plot completed windows. HTTP requests and automation runs are counts per window. Expand a chart to read timestamps, values and sampling coverage. Blank intervals have no plotted observation. A measured zero is a reading.

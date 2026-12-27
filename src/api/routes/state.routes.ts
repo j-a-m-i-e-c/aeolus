@@ -1,6 +1,7 @@
 // src/api/routes/state.routes.ts — Aggregated state endpoint
 
 import { Router } from "express";
+import { reportingSnapshot } from "../../core/device-reporting.js";
 import type { DeviceRegistry } from "../../core/device-registry.js";
 import type { PermissionResolver } from "../../auth/permission-resolver.js";
 
@@ -37,8 +38,9 @@ export function createStateRoutes(
           })();
 
     const state: Record<string, unknown> = {};
+    const now = Date.now();
     for (const device of visible) {
-      state[device.id] = device;
+      state[device.id] = reportingSnapshot(device, now);
     }
     res.json(state);
   });

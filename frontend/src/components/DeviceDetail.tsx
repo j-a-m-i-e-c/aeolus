@@ -1,6 +1,7 @@
 // frontend/src/components/DeviceDetail.tsx — Expanded device detail view
 
 import { MqttCommandPreview } from "./MqttCommandPreview";
+import { DeviceReporting } from "./DeviceReporting";
 import { RemoteReading } from "./RemoteReading";
 import { m as motion } from "framer-motion";
 import { X, Lightbulb, Thermometer, ToggleLeft, Wind, Clock } from "lucide-react";
@@ -67,6 +68,10 @@ export function DeviceDetail({ deviceId, onClose }: DeviceDetailProps) {
       onClick={onClose}
     >
       <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-label={device.name}
+        onKeyDown={event => { if (event.key === "Escape") onClose(); }}
         initial={{ scale: 0.95, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
         exit={{ scale: 0.95, opacity: 0 }}
@@ -85,10 +90,12 @@ export function DeviceDetail({ deviceId, onClose }: DeviceDetailProps) {
               <span className="text-xs text-[#6B7785] uppercase tracking-wider">{device.type} · {device.integration}</span>
             </div>
           </div>
-          <button onClick={onClose} className="text-[#6B7785] hover:text-[#E6EDF3] transition-colors">
+          <button autoFocus aria-label="Close device details" onClick={onClose} className="text-[#6B7785] hover:text-[#E6EDF3] transition-colors">
             <X size={20} />
           </button>
         </div>
+
+        <DeviceReporting device={device} />
 
         {device.integration === "aeolus-remote" ? <RemoteReading device={device} /> : <>
         {/* State */}

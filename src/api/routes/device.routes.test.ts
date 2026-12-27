@@ -97,6 +97,7 @@ describe("device.routes", () => {
     mockRegistry = {
       getAll: vi.fn().mockReturnValue([]),
       getById: vi.fn().mockReturnValue(undefined),
+      setReportingTimeout: vi.fn(),
     };
 
     mockCommandService = {
@@ -164,6 +165,92 @@ describe("device.routes", () => {
       expect((res.body as any).id).toBe("dev-1");
       expect((res.body as any).name).toBe("Test Device dev-1");
       expect((res.body as any).type).toBe("light");
+    });
+  });
+
+  describe("reporting status on device reads", () => {
+    it.each([
+      { seconds: undefined, age: 120, status: undefined },
+      { seconds: 60, age: undefined, status: "no-report" },
+      { seconds: 60, age: 30, status: "reporting" },
+      { seconds: 60, age: 120, status: "overdue" },
+    ])("returns $status for a timeout of $seconds and last report $age seconds ago", async ({ seconds, age, status }) => {
+      // lastSeen is current even when the last live report is old or unknown.
+      const device = makeDevice("dev-1", {
+        ...(seconds !== undefined && { reportTimeoutSeconds: seconds }),
+        ...(age !== undefined && { lastReportAt: Date.now() - age * 1000 }),
+      });
+      mockRegistry.getAll.mockReturnValue([device]);
+      mockRegistry.getById.mockReturnValue(device);
+      const expected = { ...device, ...(status && { reportingStatus: status }) };
+      const list = await request(app, "GET", "/api/devices");
+      const detail = await request(app, "GET", "/api/devices/dev-1");
+      expect(list).toEqual({ status: 200, body: [expected] });
+      expect(detail).toEqual({ status: 200, body: expected });
+      expect(device).not.toHaveProperty("reportingStatus");
+    });
+  });
+
+  describe("PUT /api/devices/:id/reporting-timeout", () => {
+    const path = "/api/devices/dev-1/reporting-timeout";
+    const enable = { timeoutSeconds: 60, expectedTimeoutSeconds: null };
+
+    it.each([
+      { expectedTimeoutSeconds: null, timeoutSeconds: 1 },
+      { expectedTimeoutSeconds: 1, timeoutSeconds: 31_536_000 },
+      { expectedTimeoutSeconds: 31_536_000, timeoutSeconds: null },
+    ])("changes the timeout from $expectedTimeoutSeconds to $timeoutSeconds without issuing a command", async body => {
+      const { expectedTimeoutSeconds, timeoutSeconds } = body;
+      mockRegistry.getById.mockReturnValue(makeDevice("dev-1", {
+        reportTimeoutSeconds: expectedTimeoutSeconds ?? undefined,
+      }));
+      mockRegistry.setReportingTimeout.mockReturnValue(makeDevice("dev-1", {
+        reportTimeoutSeconds: timeoutSeconds ?? undefined,
+      }));
+      const res = await request(app, "PUT", path, body);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ deviceId: "dev-1", reportTimeoutSeconds: timeoutSeconds });
+      expect(mockRegistry.setReportingTimeout).toHaveBeenCalledExactlyOnceWith("dev-1", timeoutSeconds);
+      expect(mockCommandService.execute).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      undefined,
+      { timeoutSeconds: 60 },
+      { expectedTimeoutSeconds: null },
+      ...[0, -1, 1.5, 31_536_001, "60", true].flatMap(value => [
+        { ...enable, timeoutSeconds: value },
+        { ...enable, expectedTimeoutSeconds: value },
+      ]),
+    ])("rejects missing or invalid timeout values in %j", async body => {
+      mockRegistry.getById.mockReturnValue(makeDevice("dev-1"));
+      const res = await request(app, "PUT", path, body);
+      expect(res.status).toBe(400);
+      expect(mockRegistry.setReportingTimeout).not.toHaveBeenCalled();
+    });
+
+    it("returns 404 when the device is missing", async () => {
+      const res = await request(app, "PUT", path, enable);
+      expect(res.status).toBe(404);
+      expect(mockRegistry.setReportingTimeout).not.toHaveBeenCalled();
+    });
+
+    it("does not report success when the timeout cannot be saved", async () => {
+      mockRegistry.getById.mockReturnValue(makeDevice("dev-1"));
+      mockRegistry.setReportingTimeout.mockImplementation(() => { throw new Error("Write failed"); });
+      const res = await request(app, "PUT", path, enable);
+      expect(res.status).toBe(500);
+    });
+
+    it.each([
+      { current: 30, expectedTimeoutSeconds: null },
+      { current: undefined, expectedTimeoutSeconds: 30 },
+      { current: 60, expectedTimeoutSeconds: 30 },
+    ])("rejects a stale edit expecting $expectedTimeoutSeconds when the value is $current", async ({ current, expectedTimeoutSeconds }) => {
+      mockRegistry.getById.mockReturnValue(makeDevice("dev-1", { reportTimeoutSeconds: current }));
+      const res = await request(app, "PUT", path, { timeoutSeconds: 120, expectedTimeoutSeconds });
+      expect(res.status).toBe(409);
+      expect(mockRegistry.setReportingTimeout).not.toHaveBeenCalled();
     });
   });
 

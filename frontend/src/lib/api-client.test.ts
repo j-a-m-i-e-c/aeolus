@@ -8,6 +8,7 @@ vi.mock("./env", () => ({ API_URL: "http://test.local:3001" }));
 import {
   fetchDevices,
   fetchDevice,
+  saveReportTimeout,
   fetchState,
   fetchHealth,
   sendAction,
@@ -60,6 +61,23 @@ describe("api-client", () => {
     mockAuthFetch.mockResolvedValue(jsonResponse({ error: "Device not found" }, 404));
 
     await expect(fetchDevices()).rejects.toThrow("Device not found");
+  });
+
+  it("keeps the live report inputs and discards point-in-time status before storing device props", async () => {
+    const sensor = { id: "tank", lastReportAt: 75_000, reportTimeoutSeconds: 60 };
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse([{ ...sensor, reportingStatus: "reporting" }]));
+    expect(await fetchDevices()).toEqual([sensor]);
+  });
+
+  it("sends both timeout values including explicit nulls and escapes the literal device ID", async () => {
+    mockAuthFetch.mockImplementation(async () => jsonResponse({ deviceId: "tank/2", reportTimeoutSeconds: null }));
+    await saveReportTimeout("tank/2", 30, null);
+    await saveReportTimeout("tank/2", null, 30);
+    const path = "http://test.local:3001/api/devices/tank%2F2/reporting-timeout";
+    expect(mockAuthFetch.mock.calls.map(([url, init]) => [url, init?.method, JSON.parse(String(init?.body))])).toEqual([
+      [path, "PUT", { timeoutSeconds: 30, expectedTimeoutSeconds: null }],
+      [path, "PUT", { timeoutSeconds: null, expectedTimeoutSeconds: 30 }],
+    ]);
   });
 
   it("falls back to a status-based message when the error body is not JSON", async () => {

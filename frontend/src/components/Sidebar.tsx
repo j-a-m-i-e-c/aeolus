@@ -33,6 +33,7 @@ const ICON_CHOICES = [
 // ---------------------------------------------------------------------------
 
 interface SidebarProps {
+  deviceSearch?: React.ReactNode;
   mobileOpen?: boolean;
   onClose?: () => void;
 }
@@ -47,7 +48,7 @@ function tabNameError(name: string) {
     : "Use a letter (A–Z), number or hyphen in the tab name.";
 }
 
-export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
+export function Sidebar({ mobileOpen = false, onClose, deviceSearch }: SidebarProps) {
   const wsConnected = useDeviceStore((s) => s.wsConnected);
   const health = useDeviceStore((s) => s.health);
   const dataStoreConfig = useDataStoreStore((s) => s.config);
@@ -356,6 +357,7 @@ export function Sidebar({ mobileOpen = false, onClose }: SidebarProps) {
       <div className="flex items-center gap-3 px-2 shrink-0">
         <AeolusLogo size={40} />
         <AeolusWordmark className="flex-1" />
+        {deviceSearch && <div className="hidden md:flex">{deviceSearch}</div>}
         <button type="button" onClick={onClose} className="md:hidden w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#6B7785] hover:text-[#E6EDF3] hover:bg-elevated/60" aria-label="Close navigation"><X size={18} /></button>
       </div>
 
