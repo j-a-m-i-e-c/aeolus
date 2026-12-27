@@ -59,7 +59,14 @@ function UsageBar({ percent, color = "#3BA4FF" }: { percent: number; color?: str
   );
 }
 
-export function SystemPage() {
+interface SystemPageProps {
+  embedded?: boolean;
+  showSections?: string[];
+  onOpenMqtt?: () => void;
+}
+
+export function SystemPage({ embedded = false, showSections, onOpenMqtt }: SystemPageProps) {
+  const visible = (name: string) => !embedded || !showSections?.length || showSections.includes(name);
   // Host diagnostics and application logs are admin-only on the backend; a
   // normal non-admin sees the health summary and version only, without failed
   // requests. Public-demo sessions are the exception: they get a read-only,
@@ -195,7 +202,7 @@ export function SystemPage() {
                 Release {version.latestVersion} available
               </span>
             )}
-            {isAdmin && (
+            {isAdmin && !embedded && (
               <button
                 type="button"
                 onClick={() => void checkForUpdate()}
@@ -208,6 +215,12 @@ export function SystemPage() {
           </div>
         )}
       </div>
+
+      {!embedded && onOpenMqtt && (
+        <button type="button" onClick={onOpenMqtt} className="rounded-lg border border-border px-3 py-2 text-sm text-primary hover:bg-elevated">
+          MQTT tools
+        </button>
+      )}
 
       {/* Health summary — device count, rule count, uptime, MQTT status */}
       {health && (
@@ -253,7 +266,7 @@ export function SystemPage() {
           Host readings may be stale. The last refresh failed.
         </p>
       )}
-      {/* Host info */}
+      {visible("host") && (
       <div className="bg-surface border border-[#2A3441] rounded-xl p-4">
         <div className="flex items-center gap-2 mb-3">
           <Server size={14} className="text-primary" />
@@ -278,9 +291,10 @@ export function SystemPage() {
           </div>
         </div>
       </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* CPU */}
+        {visible("cpu") && (
         <div className="bg-surface border border-[#2A3441] rounded-xl p-4">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
@@ -310,8 +324,9 @@ export function SystemPage() {
             })}
           </div>
         </div>
+        )}
 
-        {/* Temperature */}
+        {visible("temperature") && (
         <div className="bg-surface border border-[#2A3441] rounded-xl p-4">
           <div className="flex items-center gap-2 mb-3">
             <Thermometer size={14} style={{ color: tempColor }} />
@@ -328,8 +343,9 @@ export function SystemPage() {
             <div className="text-center text-[#6B7785] text-sm py-4">Not available</div>
           )}
         </div>
+        )}
 
-        {/* Memory */}
+        {visible("memory") && (
         <div className="bg-surface border border-[#2A3441] rounded-xl p-4">
           <div className="flex items-center gap-2 mb-3">
             <MemoryStick size={14} className="text-primary" />
@@ -341,8 +357,9 @@ export function SystemPage() {
           </div>
           <UsageBar percent={info.memory.usagePercent} color={memColor} />
         </div>
+        )}
 
-        {/* Disk */}
+        {visible("disk") && (
         <div className="bg-surface border border-[#2A3441] rounded-xl p-4">
           <div className="flex items-center gap-2 mb-3">
             <HardDrive size={14} className="text-primary" />
@@ -360,9 +377,10 @@ export function SystemPage() {
             <div className="text-center text-[#6B7785] text-sm py-2">Not available</div>
           )}
         </div>
+        )}
       </div>
 
-      {/* Network */}
+      {visible("network") && (
       <div className="bg-surface border border-[#2A3441] rounded-xl p-4">
         <div className="flex items-center gap-2 mb-3">
           <Wifi size={14} className="text-primary" />
@@ -377,15 +395,16 @@ export function SystemPage() {
           ))}
         </div>
       </div>
+      )}
 
       </>
       )}
 
       {/* History retention (admin; read-only in the public demo) */}
-      {canViewDiagnostics && <HistoryRetentionCard />}
+      {!embedded && canViewDiagnostics && <HistoryRetentionCard />}
 
       {/* Application Logs (admin + masked public-demo) */}
-      {canViewDiagnostics && <LogViewer />}
+      {!embedded && canViewDiagnostics && <LogViewer />}
     </div>
   );
 }

@@ -6,6 +6,7 @@ import { useDeviceStore, type Device } from "../store/device-store";
 import { DeviceCard } from "./DeviceCard";
 import { DeviceDetail } from "./DeviceDetail";
 import { HueControlPane } from "./panes/HueControlPane";
+import HueBridgeLights from "./panes/hue/HueBridgeLights";
 import { KasaControlPane } from "./panes/KasaControlPane";
 
 vi.mock("../lib/api-client", () => ({ sendAction: vi.fn(), fetchEnabledConnectors: async () => [] }));
@@ -204,7 +205,7 @@ describe("foreground device commands", () => {
 
   it("does not close another light's draft or overwrite a newer name when a rename resolves", async () => {
     const reply = holdAction();
-    render(<HueControlPane config={{}} />);
+    render(<HueBridgeLights connectorId="bridge" includeLegacy health={{}} />);
     fireEvent.click(screen.getAllByTitle("Rename")[0]);
     const input = screen.getByRole("textbox");
     fireEvent.change(input, { target: { value: "Office" } });
@@ -221,7 +222,7 @@ describe("foreground device commands", () => {
 
   it("retains the draft on a rejected rename", async () => {
     const reply = holdAction();
-    render(<HueControlPane config={{}} />);
+    render(<HueBridgeLights connectorId="bridge" includeLegacy health={{}} />);
     fireEvent.click(screen.getAllByTitle("Rename")[0]);
     const input = screen.getByRole("textbox");
     fireEvent.change(input, { target: { value: "Office" } });
@@ -234,7 +235,7 @@ describe("foreground device commands", () => {
 
   it("never removes on a negative receipt or dismisses another confirmation", async () => {
     const reply = holdAction();
-    render(<HueControlPane config={{}} />);
+    render(<HueBridgeLights connectorId="bridge" includeLegacy health={{}} />);
     fireEvent.click(screen.getAllByTitle("Remove from bridge")[0]);
     const remove = screen.getByText("Remove");
     fireEvent.click(remove);
@@ -278,7 +279,7 @@ describe("foreground device commands", () => {
     const reply = holdAction();
     const original = { ...lamp, connectorInstanceId: "bridge" };
     store().setDevices({ a: original });
-    render(<HueControlPane config={{}} />);
+    render(<HueBridgeLights connectorId="bridge" includeLegacy health={{}} />);
     if (action === "rename") {
       fireEvent.click(screen.getByTitle("Rename"));
       fireEvent.change(screen.getByRole("textbox"), { target: { value: "Stale" } });
@@ -303,7 +304,7 @@ describe("foreground device commands", () => {
     const reply = holdAction();
     const original = { ...lamp, connectorInstanceId: "original" };
     store().setDevices({ a: original });
-    render(<HueControlPane config={{}} />);
+    render(<HueBridgeLights connectorId="original" includeLegacy health={{}} />);
     fireEvent.click(screen.getByTitle("Remove from bridge"));
     fireEvent.click(screen.getByText("Remove"));
     const replacement = { ...lamp, connectorInstanceId: "other" };

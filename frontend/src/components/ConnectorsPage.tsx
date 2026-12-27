@@ -1,7 +1,7 @@
 // frontend/src/components/ConnectorsPage.tsx — Connector management dashboard
 
 import { RemoteDestination, RemoteSetup } from "./RemoteSetup";
-import { useState, useEffect, useCallback, useId, useLayoutEffect, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useCallback, useId, useLayoutEffect, useRef } from "react";
 import { useConnectorSetup } from "./useConnectorSetup";
 import { m as motion, AnimatePresence } from "framer-motion";
 import { DynamicIcon } from "./DynamicIcon";
@@ -16,6 +16,11 @@ import {
   patchConnectorConfig,
 } from "../lib/api-client";
 import { useReadOnlyDemo } from "../hooks/useReadOnlyDemo";
+import { useAuthStore } from "../store/auth-store";
+
+const HueBridgeLights = lazy(() => import("./panes/hue/HueBridgeLights").catch(() => ({
+  default: () => <p role="alert">Hue light management is unavailable. Reload the page to try again.</p>,
+})));
 
 // ---------------------------------------------------------------------------
 // Types (matching backend API response shapes)
@@ -61,7 +66,14 @@ interface EnabledConnector {
   displayName: string;
   icon: string;
   config: Record<string, unknown>;
-  health: { status: "connected" | "degraded" | "disconnected"; lastSeen: number; errorMessage?: string; warnings?: string[] };
+  health: {
+    status: "connected" | "degraded" | "disconnected";
+    lastSeen: number;
+    errorMessage?: string;
+    warnings?: string[];
+    updatesAvailable?: boolean;
+    updateType?: "bridge" | "lights" | "both";
+  };
   deviceCount: number;
   enabled: boolean;
 }
@@ -414,6 +426,7 @@ export function ConnectorsPage() {
 }
 
 function ConnectorManagement({ readOnly }: { readOnly: boolean }) {
+  const isAdmin = useAuthStore(s => s.user?.role === "admin");
   const [available, setAvailable] = useState<ConnectorType[]>([]);
   const [enabled, setEnabled] = useState<EnabledConnector[]>([]);
   const [loading, setLoading] = useState(true);
@@ -877,6 +890,14 @@ function ConnectorManagement({ readOnly }: { readOnly: boolean }) {
                     )}
                     {disableButton(conn.id)}
                   </div>
+                )}
+
+                {isAdmin && !readOnly && conn.connectorType === "hue" && conn.health.status !== "disconnected"
+                  && !pending.has(conn.id) && (
+                  <Suspense fallback={<p role="status" className="text-xs">Loading Hue lights…</p>}>
+                    <HueBridgeLights connectorId={conn.id} health={conn.health}
+                      includeLegacy={enabled.filter(item => item.connectorType === "hue").length === 1} />
+                  </Suspense>
                 )}
               </div>
             ))}

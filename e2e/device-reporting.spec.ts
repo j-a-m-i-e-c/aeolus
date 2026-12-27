@@ -17,7 +17,7 @@ test("a silent tank keeps its reading through a dashboard reload and recovers on
   const reports = page.getByRole("region", { name: "Live reports" });
   const openDetails = async () => {
     await page.getByRole("button", { name: "Search devices", exact: true }).click();
-    await page.getByRole("combobox", { name: "Search devices or publish to a topic" }).fill(sensor);
+    await page.getByRole("combobox", { name: "Search devices" }).fill(sensor);
     await page.getByRole("option", { name: new RegExp(sensor, "i") }).click();
     await expect(reports).toBeVisible();
   };

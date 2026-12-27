@@ -1,11 +1,12 @@
 // frontend/src/pages/data-store/DataExplorer.tsx — The Data page: Collections,
-// Shared Automation State, Storage Settings
+// Shared Automation State, Device History, Storage Settings
 //
-// Two distinct concepts live here (ADR-0016):
+// Device history and Shared Automation State are independent of Collections.
 //
 //   Collections               optional historical observations, retention-bounded
 //   Shared Automation State   durable current values automations share — always available
-//   Storage Settings          configuration for that historical accumulation
+//   Device History            site-wide device snapshots and removal (admins)
+//   Storage Settings          configuration for historical Collections
 //
 // Collections leads because it is what an operator usually came for: records,
 // charts, exports. Shared Automation State is mostly machine-to-machine
@@ -22,10 +23,11 @@
 // Shared Automation State is NOT a storage mode of the Data Store. It is core
 // state that happens to be persisted in the same database.
 
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   Database,
   Layers,
+  History,
   Settings,
   Share2,
   AlertTriangle,
@@ -42,7 +44,17 @@ import { SettingsPanel } from "./SettingsPanel";
 import { SetupWizard } from "./SetupWizard";
 import { useReadOnlyDemo } from "../../hooks/useReadOnlyDemo";
 
-type Tab = "collections" | "shared-state" | "storage";
+type Tab = "collections" | "shared-state" | "device-history" | "storage";
+
+// Keep the chart out of the initial dashboard bundle.
+const DeviceHistory = lazy(async () => {
+  const pane = await import("../../components/panes/StateHistoryPane").catch(() => null);
+  return { default: pane?.StateHistoryPane ?? HistoryUnavailable };
+});
+
+function HistoryUnavailable() {
+  return <p role="alert">Device history could not load. Check your connection and reload the page.</p>;
+}
 
 export function DataExplorer() {
   const readOnly = useReadOnlyDemo();
@@ -50,7 +62,9 @@ export function DataExplorer() {
   // Lands on Collections, the reason most operators opened this page. When history
   // is off this shows its own enable prompt, which is a useful first thing to see
   // rather than a dead end — and the amber dot on the tab says so before you click.
-  const [activeTab, setActiveTab] = useState<Tab>("collections");
+  const [selectedTab, setActiveTab] = useState<Tab>("collections");
+  const manageHistory = admin && !readOnly;
+  const activeTab = selectedTab === "device-history" && !manageHistory ? "collections" : selectedTab;
 
   const fetchStats = useDataStoreStore((s) => s.fetchStats);
   const fetchCollections = useDataStoreStore((s) => s.fetchCollections);
@@ -83,8 +97,9 @@ export function DataExplorer() {
   const tabs: { id: Tab; label: string; icon: React.ReactNode }[] = [
     { id: "collections", label: "Collections", icon: <Layers size={14} /> },
     { id: "shared-state", label: "Shared Automation State", icon: <Share2 size={14} /> },
-    { id: "storage", label: "Storage Settings", icon: <Settings size={14} /> },
   ];
+  if (manageHistory) tabs.push({ id: "device-history", label: "Device History", icon: <History size={14} /> });
+  tabs.push({ id: "storage", label: "Storage Settings", icon: <Settings size={14} /> });
 
   return (
     <div className="space-y-5">
@@ -173,7 +188,7 @@ export function DataExplorer() {
               </span>
             </div>
             {!enabled ? (
-              <p className="text-[10px] text-[#6B7785]">Not recording history</p>
+              <p className="text-[10px] text-[#6B7785]">Not recording Collections</p>
             ) : stats && Number.isFinite(stats.estimatedStorageMb) && Number.isFinite(stats.maxStorageMb) ? (
               <>
                 <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#0D1117]">
@@ -200,7 +215,7 @@ export function DataExplorer() {
       </div>
 
       {/* Tab Switcher */}
-      <div className="flex items-center gap-1 bg-[#161B22] border border-[#30363D] rounded-lg p-1">
+      <div className="flex flex-wrap items-center gap-1 bg-[#161B22] border border-[#30363D] rounded-lg p-1">
         {tabs.map((tab) => (
           <button
             key={tab.id}
@@ -227,6 +242,14 @@ export function DataExplorer() {
         <CollectionsTab onConfigure={() => setActiveTab("storage")} />
       )}
       {activeTab === "shared-state" && <SharedStateExplorer />}
+      {activeTab === "device-history" && (
+        <section className="space-y-4 rounded-xl border border-[#30363D] bg-[#161B22] p-4">
+          <h2 className="text-lg font-semibold text-[#E6EDF3]">Device History</h2>
+          <Suspense fallback={<p role="status">Loading device history…</p>}>
+            <DeviceHistory config={{}} manageHistory />
+          </Suspense>
+        </section>
+      )}
       {/* Storage is where historical accumulation is configured: the setup flow
           before it is enabled, the live limits afterwards. */}
       {activeTab === "storage" && (

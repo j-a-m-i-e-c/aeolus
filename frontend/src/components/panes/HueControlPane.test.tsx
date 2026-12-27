@@ -71,6 +71,7 @@ vi.mock("framer-motion", () => ({
 }));
 
 import { HueControlPane } from "./HueControlPane";
+import HueBridgeLights from "./hue/HueBridgeLights";
 
 function hueLight(overrides: Record<string, unknown> = {}) {
   return {
@@ -119,6 +120,25 @@ describe("HueControlPane", () => {
     expect(screen.getByRole("slider")).toBeInTheDocument();
   });
 
+  it("keeps the model and manufacturer visible in the light pane", () => {
+    deviceState.devices = { "hue-1": hueLight({ state: { manufacturer: "Example", modelId: "A42" } }) };
+    renderPane();
+    expect(screen.getByText("Example · A42")).toBeInTheDocument();
+  });
+
+  it("only manages lights from this bridge when several are enabled", () => {
+    deviceState.devices = {
+      a: hueLight({ id: "a", name: "Office", connectorInstanceId: "bridge" }),
+      b: hueLight({ id: "b", name: "Outside", connectorInstanceId: "other" }),
+      c: hueLight({ id: "c", name: "Unknown" }),
+    };
+    render(<HueBridgeLights connectorId="bridge" includeLegacy={false} health={{}} />);
+    expect(screen.getByText("Office")).toBeInTheDocument();
+    expect(screen.queryByText("Outside")).toBeNull();
+    expect(screen.queryByText("Unknown")).toBeNull();
+    expect(screen.getAllByTitle("Remove from bridge")).toHaveLength(1);
+  });
+
   it("offers only on/off when discovery reports no light capabilities", () => {
     deviceState.devices = { "hue-1": hueLight({ capabilities: undefined, state: { on: true } }) };
     renderPane();
@@ -143,14 +163,14 @@ describe("HueControlPane", () => {
 
   it("cancels a blank rename and a bridge removal without sending either", () => {
     deviceState.devices = { "hue-1": hueLight({ state: { manufacturer: "Example", modelId: "A42" } }) };
-    renderPane();
+    render(<HueBridgeLights connectorId="bridge" includeLegacy health={{}} />);
     fireEvent.click(screen.getByTitle("Rename"));
     const input = screen.getByDisplayValue("Lamp");
     fireEvent.change(input, { target: { value: " " } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(input).toBeInTheDocument();
     fireEvent.keyDown(input, { key: "Escape" });
-    expect(screen.getByText("Example · A42")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).toBeNull();
     fireEvent.click(screen.getByTitle("Remove from bridge"));
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
@@ -191,7 +211,7 @@ describe("HueControlPane", () => {
   it("renames a light via the rename control", async () => {
     mockSendAction.mockResolvedValueOnce({ success: true });
     deviceState.devices = { "hue-1": hueLight({ name: "Lamp" }) };
-    renderPane();
+    render(<HueBridgeLights connectorId="bridge" includeLegacy health={{}} />);
     fireEvent.click(screen.getByTitle("Rename"));
     const input = screen.getByDisplayValue("Lamp");
     fireEvent.change(input, { target: { value: "Reading Light" } });
@@ -205,7 +225,7 @@ describe("HueControlPane", () => {
   it("removes a light after confirming deletion", async () => {
     mockSendAction.mockResolvedValueOnce({ success: true });
     deviceState.devices = { "hue-1": hueLight({ name: "Lamp" }) };
-    renderPane();
+    render(<HueBridgeLights connectorId="bridge" includeLegacy health={{}} />);
     fireEvent.click(screen.getByTitle("Remove from bridge"));
     const confirm = screen.getByText("Remove");
     fireEvent.click(confirm);
@@ -231,12 +251,14 @@ describe("HueControlPane", () => {
     expect(screen.getByText("offline")).toBeInTheDocument();
   });
 
-  it("hides the rename and delete controls from non-admin users", () => {
-    authState.user = { role: "user" };
+  it.each(["admin", "user"])("keeps bridge management out of the %s light pane", role => {
+    authState.user = { role };
     deviceState.devices = { "hue-1": hueLight({ name: "Lamp" }) };
     renderPane();
     expect(screen.queryByTitle("Rename")).not.toBeInTheDocument();
     expect(screen.queryByTitle("Remove from bridge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("search-lights")).not.toBeInTheDocument();
+    expect(mockFetchConnectors).not.toHaveBeenCalled();
     // Operate-level controls remain available.
     expect(screen.getByText("Turn On")).toBeInTheDocument();
   });

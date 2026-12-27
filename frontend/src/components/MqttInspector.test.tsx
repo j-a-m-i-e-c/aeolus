@@ -58,6 +58,18 @@ describe("MqttInspector", () => {
     mockRemovePrivateTopic.mockReset();
   });
 
+  it("limits the pane feed to the saved topic pattern and leaves all broker actions in System", () => {
+    deviceState.mqttMessages = [msg(), msg({ topic: "lights/office/state" })];
+    render(<MqttInspector embedded topicPattern="sensor/+/temp" />);
+    expect(screen.getByText("sensor/kitchen/temp")).toBeInTheDocument();
+    expect(screen.queryByText("lights/office/state")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("MQTT topic")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Manage private topics")).not.toBeInTheDocument();
+    expect(screen.queryByTitle(/Make this topic private/)).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Clear messages")).not.toBeInTheDocument();
+    expect(mockFetchPrivateTopics).not.toHaveBeenCalled();
+  });
+
   it("shows the waiting placeholder when there are no messages", async () => {
     await renderWithFilters();
     expect(screen.getByText("Waiting for MQTT messages...")).toBeInTheDocument();

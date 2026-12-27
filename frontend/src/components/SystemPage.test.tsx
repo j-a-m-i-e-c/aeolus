@@ -72,6 +72,16 @@ describe("SystemPage", () => {
     });
   }
 
+  it("keeps site controls and unselected sections out of a System Stats pane", async () => {
+    routeAuthFetch();
+    render(<SystemPage embedded showSections={["cpu"]} />);
+    expect(await screen.findByText("Test CPU")).toBeInTheDocument();
+    expect(screen.queryByText("aeolus-host")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Check releases" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Execution history")).not.toBeInTheDocument();
+    expect(mockAuthFetch.mock.calls.some(([url]) => /logs|retention/.test(url))).toBe(false);
+  });
+
   it("renders host information once the system data loads", async () => {
     routeAuthFetch();
     render(<SystemPage />);

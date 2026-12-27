@@ -59,6 +59,7 @@ vi.mock("./components/DeviceDetail", () => ({
 }));
 vi.mock("./components/WelcomeScreen", () => ({ WelcomeScreen: () => <div>welcome</div> }));
 vi.mock("./components/ConnectorsPage", () => ({ ConnectorsPage: () => <div>connectors</div> }));
+vi.mock("./components/MqttInspector", () => ({ MqttInspector: () => null }));
 vi.mock("./components/SystemPage", () => ({ SystemPage: () => <div>system</div> }));
 
 const setDevices = vi.fn();
@@ -98,6 +99,7 @@ vi.mock("react-router-dom", () => ({
   Route: ({ element }: { element?: React.ReactNode }) => <>{element}</>,
   Navigate: () => <div>navigate</div>,
   useParams: () => ({}),
+  useNavigate: () => vi.fn(),
 }));
 
 import App from "./App";

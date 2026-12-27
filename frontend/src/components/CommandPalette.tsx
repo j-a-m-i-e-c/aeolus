@@ -2,19 +2,19 @@
 
 import { useState, useImperativeHandle, useEffect, useId, useRef, useMemo, useCallback } from "react";
 import { useDeviceStore } from "../store/device-store";
-import { useManualPublish } from "../hooks/useManualPublish";
 import { ReportAge } from "./ReportAge";
 import { m as motion, AnimatePresence } from "framer-motion";
-import { Search, Lightbulb, Thermometer, ToggleLeft, Wind, Send } from "lucide-react";
+import { Search, Lightbulb, Thermometer, ToggleLeft, Wind, Radio } from "lucide-react";
 
 const TYPE_ICONS = { light: Lightbulb, sensor: Thermometer, switch: ToggleLeft, climate: Wind };
 
 interface CommandPaletteProps {
   ref?: React.Ref<() => void>;
+  onOpenMqtt?: () => void;
   onSelectDevice: (id: string) => void;
 }
 
-export function CommandPalette({ ref, onSelectDevice }: CommandPaletteProps) {
+export function CommandPalette({ ref, onOpenMqtt, onSelectDevice }: CommandPaletteProps) {
   const [open, setOpen] = useState(false);
   // Framer Motion keeps exiting controls mounted until their animation ends.
   const accepting = useRef(false);
@@ -25,27 +25,24 @@ export function CommandPalette({ ref, onSelectDevice }: CommandPaletteProps) {
   const listId = useId();
   const devices = useDeviceStore((s) => s.devices);
 
-  const { publish, publishing, pending, edited, warning } = useManualPublish();
   const close = useCallback(() => {
     if (!accepting.current) return;
     accepting.current = false;
-    edited();
     setOpen(false);
     setQuery("");
     if (document.activeElement === inputRef.current) opener.current?.focus();
     opener.current = null;
-  }, [edited]);
+  }, []);
 
   const show = useCallback(() => {
     if (accepting.current) return;
-    edited();
     const active = document.activeElement;
     opener.current = active instanceof HTMLElement ? active : null;
     accepting.current = true;
     setOpen(true);
     setQuery("");
     setSelectedIdx(0);
-  }, [edited]);
+  }, []);
   useImperativeHandle(ref, () => show, [show]);
 
   // Cmd+K / Ctrl+K to toggle
@@ -67,7 +64,7 @@ export function CommandPalette({ ref, onSelectDevice }: CommandPaletteProps) {
   }, [open]);
 
   const results = useMemo(() => {
-    const items: { id: string; label: string; detail: string; type: "device" | "publish"; deviceType?: string }[] = [];
+    const items: { id: string; label: string; detail: string; type: "device" | "mqtt"; deviceType?: string }[] = [];
 
     // Device results
     for (const device of Object.values(devices)) {
@@ -82,18 +79,18 @@ export function CommandPalette({ ref, onSelectDevice }: CommandPaletteProps) {
       }
     }
 
-    // Publish action if query looks like a topic
-    if (query.includes("/")) {
+    // A topic can lead to the site tool. Never send a message from search.
+    if (onOpenMqtt && query.includes("/")) {
       items.push({
-        id: "publish",
-        label: `Publish to ${query}`,
-        detail: "Send MQTT message",
-        type: "publish",
+        id: "mqtt",
+        label: "Open MQTT tools",
+        detail: "Site-wide inspector and publish form",
+        type: "mqtt",
       });
     }
 
     return items.slice(0, 10);
-  }, [devices, query]);
+  }, [devices, query, onOpenMqtt]);
 
   useEffect(() => { setSelectedIdx(0); }, [query]);
 
@@ -112,10 +109,8 @@ export function CommandPalette({ ref, onSelectDevice }: CommandPaletteProps) {
       onSelectDevice(item.id);
       return;
     }
-    if (pending()) return;
-    const payload = prompt("Payload:");
-    if (payload === null) close();
-    else void publish(query, payload, close);
+    close();
+    onOpenMqtt?.();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -158,26 +153,24 @@ export function CommandPalette({ ref, onSelectDevice }: CommandPaletteProps) {
               <input
                 ref={inputRef}
                 type="text"
-                placeholder="Search devices or type a topic to publish..."
+                placeholder="Search devices…"
                 value={query}
-                aria-label="Search devices or publish to a topic"
+                aria-label="Search devices"
                 role="combobox"
                 aria-autocomplete="list"
                 aria-expanded={results.length > 0}
                 aria-controls={results.length ? listId : undefined}
                 aria-activedescendant={activeId}
-                onChange={(e) => { edited(); setQuery(e.target.value); }}
+                onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={handleKeyDown}
                 className="flex-1 bg-transparent text-sm text-[#E6EDF3] placeholder-[#6B7785] outline-none"
               />
               <kbd className="text-[10px] text-[#6B7785] bg-elevated px-1.5 py-0.5 rounded border border-[#2A3441]">ESC</kbd>
             </div>
-            {publishing && <p role="status" className="px-4 py-2 text-xs text-muted">Publishing…</p>}
-            {warning && <p role="alert" className="px-4 py-2 text-sm text-amber-200">{warning}</p>}
             {results.length > 0 && (
               <div role="listbox" id={listId} aria-label="Search results" className="max-h-64 overflow-y-auto py-1">
                 {results.map((item, i) => {
-                  const Icon = item.type === "publish" ? Send : TYPE_ICONS[item.deviceType as keyof typeof TYPE_ICONS] || ToggleLeft;
+                  const Icon = item.type === "mqtt" ? Radio : TYPE_ICONS[item.deviceType as keyof typeof TYPE_ICONS] || ToggleLeft;
                   const reportId = item.type === "device" ? `${listId}-report-${i}` : undefined;
                   return (
                     <button
@@ -189,7 +182,6 @@ export function CommandPalette({ ref, onSelectDevice }: CommandPaletteProps) {
                       aria-label={`${item.label}, ${item.detail}`}
                       aria-describedby={reportId}
                       tabIndex={-1}
-                      disabled={item.type === "publish" && publishing}
                       className={`w-full text-left disabled:opacity-50 flex items-center gap-3 px-4 py-2 cursor-pointer text-sm ${
                         i === selectedIdx ? "bg-primary/10 text-[#E6EDF3]" : "text-[#9AA6B2] hover:bg-elevated/50"
                       }`}

@@ -25,8 +25,8 @@ test.describe("dashboard", () => {
     }));
     await page.goto("/dashboard");
     await expect(page.getByRole("heading", { name: "System", exact: true })).toBeVisible();
-    const search = page.getByRole("combobox", { name: "Search devices or publish to a topic" });
-    const stale = page.getByRole("option", { name: /Publish to old\/topic/ });
+    const search = page.getByRole("combobox", { name: "Search devices" });
+    const stale = page.getByRole("option", { name: /Open MQTT tools/ });
     const opener = page.getByRole("link", { name: "System", exact: true });
     await opener.focus();
     const session = await page.context().newCDPSession(page);
@@ -35,7 +35,7 @@ test.describe("dashboard", () => {
     const activeResult = async () => {
       const { nodes } = await session.send("Accessibility.getFullAXTree");
       const input = nodes.find(node => node.role?.value === "combobox"
-        && node.name?.value === "Search devices or publish to a topic");
+        && node.name?.value === "Search devices");
       const target = input?.properties?.find(prop => prop.name === "activedescendant")?.value.relatedNodes?.[0];
       const option = target && nodes.find(node => node.backendDOMNodeId === target.backendDOMNodeId);
       if (option?.role?.value !== "option" || !option.properties?.some(p => p.name === "selected" && p.value.value === true)) {
@@ -65,10 +65,27 @@ test.describe("dashboard", () => {
     await expect(opener).not.toBeFocused();
   });
 
+  test("a topic in device search opens a blank MQTT form without sending a message", async ({ page }) => {
+    let published = false;
+    await page.route(`${API_URL}/api/mqtt/publish`, route => {
+      published = true;
+      return route.abort();
+    });
+    await page.goto("/dashboard");
+    await page.getByRole("button", { name: "MQTT tools", exact: true }).waitFor();
+    await page.keyboard.press("Control+k");
+    await page.getByRole("combobox", { name: "Search devices" }).fill("example/unassigned");
+    await page.getByRole("option", { name: /Open MQTT tools/ }).press("Enter");
+    await expect(page.getByRole("heading", { name: "MQTT tools" })).toBeVisible();
+    await expect(page.getByLabel("MQTT topic", { exact: true })).toHaveValue("");
+    await expect(page.getByRole("button", { name: "Publish" })).toBeDisabled();
+    expect(published).toBe(false);
+  });
+
   test("leaving the palette with Tab reveals the dashboard in either direction", async ({ page }) => {
     await page.goto("/dashboard");
     const opener = page.getByRole("link", { name: "System", exact: true });
-    const search = page.getByRole("combobox", { name: "Search devices or publish to a topic" });
+    const search = page.getByRole("combobox", { name: "Search devices" });
     for (const key of ["Tab", "Shift+Tab"]) {
       await opener.focus();
       await page.keyboard.press("Control+k");

@@ -30,7 +30,6 @@ export function useManualPublish() {
 
   return {
     publish, publishing, warning,
-    pending: () => inFlight.current,
     edited,
   };
 }

@@ -1,7 +1,7 @@
 // frontend/src/App.tsx — Main application component with client-side routing and auth guard
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Routes, Route, Navigate, useParams } from "react-router-dom";
+import { Routes, Route, Navigate, useParams, useNavigate } from "react-router-dom";
 import { Layout } from "./components/Layout";
 import { DeviceDetail } from "./components/DeviceDetail";
 import { ToastContainer } from "./components/ToastContainer";
@@ -26,8 +26,13 @@ import type { Device } from "./store/device-store";
 // Dashboard page (pinned)
 // ---------------------------------------------------------------------------
 
+const MqttTools = lazy(() => import("./components/MqttInspector")
+  .then(({ MqttInspector }) => ({ default: MqttInspector }))
+  .catch(() => ({ default: () => <p role="alert">MQTT tools are unavailable. Reload the page to try again.</p> })));
+
 function DashboardPage() {
-  return <SystemPage />;
+  const navigate = useNavigate();
+  return <SystemPage onOpenMqtt={() => navigate("/dashboard/mqtt")} />;
 }
 
 // ---------------------------------------------------------------------------
@@ -84,6 +89,7 @@ function CustomTabPage() {
 // ---------------------------------------------------------------------------
 
 function AuthenticatedApp() {
+  const navigate = useNavigate();
   const setDevices = useDeviceStore((s) => s.setDevices);
   const initialized = useDashboardStore((s) => s.initialized);
   const initialize = useDashboardStore((s) => s.initialize);
@@ -140,6 +146,13 @@ function AuthenticatedApp() {
       <Routes>
         <Route path="/" element={<Navigate to="/dashboard" replace />} />
         <Route path="/dashboard" element={<DashboardPage />} />
+        <Route path="/dashboard/mqtt" element={
+          <section className="space-y-3">
+            <h1 className="text-2xl font-bold">MQTT tools</h1>
+            <p className="text-sm text-secondary">Site-wide broker activity. Publishing can operate devices and trigger automations across tabs.</p>
+            <Suspense fallback={<p role="status">Loading MQTT tools…</p>}><MqttTools /></Suspense>
+          </section>
+        } />
         <Route path="/connectors" element={<ConnectorsPage />} />
         <Route path="/data-store" element={<DataStorePage />} />
         <Route path="/users" element={<Navigate to="/security" replace />} />
@@ -161,7 +174,7 @@ function AuthenticatedApp() {
       </AnimatePresence>
 
       <ToastContainer />
-      <CommandPalette ref={openDeviceSearch} onSelectDevice={setSelectedDeviceId} />
+      <CommandPalette ref={openDeviceSearch} onSelectDevice={setSelectedDeviceId} onOpenMqtt={() => navigate("/dashboard/mqtt")} />
     </Layout>
   );
 }
