@@ -1,8 +1,7 @@
 // frontend/src/components/AutomationProjectEditor.tsx — Progressive multi-file Automation Project editor
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import Editor, { type OnMount } from "@monaco-editor/react";
-import type { editor } from "monaco-editor";
+import Editor from "@monaco-editor/react";
 import {
   Blocks,
   BookOpen,
@@ -16,35 +15,21 @@ import {
   X,
 } from "lucide-react";
 import { usePendingAction } from "../hooks/usePendingAction";
+import { useProjectMonaco } from "../hooks/useProjectMonaco";
 import { EndpointsPanel, type EndpointsPanelProps } from "./endpoints/EndpointsPanel";
 import { EventsPanel } from "./events/EventsPanel";
 import type { BindingsProps } from "./events/BindingsSection";
 import { useEventContractsCheck } from "./events/use-contracts-check";
 import { CONTRACTS_TEMPLATE, EVENT_CONTRACTS_PATH } from "../lib/event-contracts-api";
-import { authFetch } from "../lib/auth-fetch";
-import { API_URL } from "../lib/env";
-import { eventLibFor, eventTypes, runtimeAliases } from "../lib/event-types";
-import { automationProjectModelUri } from "../lib/automation-project-model";
-import { revealReportedPosition } from "../lib/monaco-reveal";
+import { eventTypes } from "../lib/event-types";
+import { automationProjectModelUri, type AutomationProjectSource } from "../lib/automation-project-model";
 // Configure the self-hosted loader and workers before the first editor mounts.
 // Keep this import here so dashboard and status views never load Monaco.
 import "../lib/monaco-setup";
-import type { ProjectMonaco as Monaco } from "../lib/monaco-setup";
-import { useProjectWorkerFailed } from "../lib/project-worker";
 import type { TranspileError } from "./automation-authoring";
 import { SnippetPicker } from "./SnippetPicker";
 
-export interface AutomationProjectFile {
-  path: string;
-  content: string;
-}
-
-export interface AutomationProjectSource {
-  files: AutomationProjectFile[];
-  logicEntry: string;
-  uiEntry: string | null;
-  legacyProjection?: boolean;
-}
+export type { AutomationProjectFile, AutomationProjectSource } from "../lib/automation-project-model";
 
 interface Props {
   project: AutomationProjectSource;
@@ -119,13 +104,6 @@ function diagnosticPath(path: string) {
   return path.replace(/^aeolus-project:/, "").replace(/^\//, "");
 }
 
-function languageFor(filePath: string): string {
-  if (filePath.endsWith(".tsx") || filePath.endsWith(".ts")) return "typescript";
-  if (filePath.endsWith(".jsx") || filePath.endsWith(".js")) return "javascript";
-  if (filePath.endsWith(".json")) return "json";
-  return "plaintext";
-}
-
 function surfaceForPath(project: AutomationProjectSource, path: string): AuthoringSurface {
   if (path === project.uiEntry || path.startsWith("ui/")) return "ui";
   return "logic";
@@ -138,60 +116,6 @@ function formatStateValue(value: unknown): string {
     return rendered.length > 72 ? `${rendered.slice(0, 69)}…` : rendered;
   } catch {
     return String(value);
-  }
-}
-
-function syncProjectModels(monaco: Monaco, projectKey: string, project: AutomationProjectSource) {
-  const namespace = monaco.Uri.parse(automationProjectModelUri(projectKey, "")).toString();
-  const wanted = new Set<string>();
-
-  for (const file of project.files) {
-    const uri = monaco.Uri.parse(automationProjectModelUri(projectKey, file.path));
-    wanted.add(uri.toString());
-    const existing = monaco.editor.getModel(uri);
-    if (!existing) {
-      monaco.editor.createModel(file.content, languageFor(file.path), uri);
-    } else if (existing.getValue() !== file.content) {
-      existing.setValue(file.content);
-    }
-  }
-
-  // Dispose deleted files from this project only. Models from other automations
-  // have a different namespace and are never touched.
-  for (const model of monaco.editor.getModels()) {
-    const uri = model.uri.toString();
-    if (uri.startsWith(namespace) && !wanted.has(uri)) model.dispose();
-  }
-}
-
-async function loadAeolusTypes(monaco: Monaco) {
-  try {
-    const [logicResponse, uiResponse] = await Promise.all([
-      authFetch(`${API_URL}/api/automations/types`),
-      authFetch(`${API_URL}/api/automations/ui-types`),
-    ]);
-    if (logicResponse.ok) {
-      monaco.typescript.typescriptDefaults.addExtraLib(
-        await logicResponse.text() + runtimeAliases,
-        "file:///aeolus-project/aeolus-runtime.d.ts",
-      );
-    }
-    if (uiResponse.ok) {
-      monaco.typescript.typescriptDefaults.addExtraLib(
-        await uiResponse.text(),
-        "file:///aeolus-project/aeolus-ui.d.ts",
-      );
-    }
-    monaco.typescript.typescriptDefaults.addExtraLib(
-      `export function useState<T>(initial: T | (() => T)): [T, (value: T | ((previous: T) => T)) => void];\nexport function useEffect(effect: () => void | (() => void), deps?: any[]): void;\nexport function useMemo<T>(factory: () => T, deps: any[]): T;\nexport function useCallback<T extends (...args: any[]) => any>(fn: T, deps: any[]): T;\nexport function useRef<T>(initial: T): { current: T };\ndeclare const React: any;\nexport default React;`,
-      "file:///node_modules/react/index.d.ts",
-    );
-    monaco.typescript.typescriptDefaults.addExtraLib(
-      `export function jsx(type: any, props: any, key?: any): any;\nexport function jsxs(type: any, props: any, key?: any): any;\nexport const Fragment: any;`,
-      "file:///node_modules/react/jsx-runtime/index.d.ts",
-    );
-  } catch {
-    // The editor remains usable without server-provided IntelliSense.
   }
 }
 
@@ -305,13 +229,8 @@ export function AutomationProjectEditor({
   const showingView = showingEndpoints || showingEvents;
   // A position in contracts/events.json to reveal once the code view shows that file.
   const [pendingReveal, setPendingReveal] = useState<{ line: number; column: number } | null>(null);
-  const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
-  const [engine, setEngine] = useState<Monaco | null>(null);
-  const monacoRef = useRef<Monaco | null>(null);
 
   const activeFile = project.files.find((file) => file.path === activePath) ?? project.files[0];
-  const language = languageFor(activeFile?.path ?? "");
-  const workerFailed = useProjectWorkerFailed(language);
   const hasExtraFiles = project.files.some((file) => file.path !== project.logicEntry && file.path !== project.uiEntry);
   const canRevealFiles = !readOnly || hasExtraFiles;
 
@@ -324,10 +243,6 @@ export function AutomationProjectEditor({
     // every keystroke, so depending on it would reset the open tab while typing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectKey]);
-
-  useEffect(() => {
-    if (monacoRef.current) syncProjectModels(monacoRef.current, projectKey, project);
-  }, [project, projectKey]);
 
   useEffect(() => {
     if (project.files.length === 0) return;
@@ -409,15 +324,9 @@ export function AutomationProjectEditor({
 
   const declarations = useMemo(() => contractsSource !== null && contractsCheck.lastGood
     ? eventTypes(contractsCheck.lastGood, eventTrigger) : "", [contractsSource, contractsCheck.lastGood, eventTrigger]);
-  useEffect(() => {
-    if (!engine || !declarations) return;
-    const model = (path: string) => engine.Uri.parse(automationProjectModelUri(projectKey, path)).toString();
-    const uri = eventLibFor(model("logic/index.ts"));
-    if (!uri) return;
-    const ui = project.uiEntry ? model(project.uiEntry) : "";
-    const lib = engine.typescript.typescriptDefaults.addExtraLib("// " + ui + "\n" + declarations, uri);
-    return () => lib.dispose();
-  }, [engine, projectKey, project.uiEntry, declarations]);
+  const { language, workerFailed, handleMount, insertText, format, revealAfterLayout } = useProjectMonaco({
+    projectKey, project, filePath: activeFile?.path ?? "", declarations, onSave,
+  });
 
   const showContracts = useCallback((line: number, column: number) => {
     setToolPanel(null);
@@ -435,78 +344,9 @@ export function AutomationProjectEditor({
   }, [onChange, project, readOnly, showContracts]);
 
   useEffect(() => {
-    const ed = editorRef.current;
-    if (!pendingReveal || view !== "code" || activePath !== EVENT_CONTRACTS_PATH || !ed) return undefined;
-    // Wait a frame: the code area was hidden, and Monaco switches its model in its own effect.
-    const frame = requestAnimationFrame(() => {
-      setPendingReveal(null);
-      revealReportedPosition(ed, automationProjectModelUri(projectKey, EVENT_CONTRACTS_PATH), pendingReveal.line, pendingReveal.column);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [activePath, pendingReveal, projectKey, view]);
-
-  const insertText = useCallback((text: string) => {
-    const ed = editorRef.current;
-    if (!ed) return;
-    const selection = ed.getSelection();
-    if (!selection) return;
-    ed.executeEdits("aeolus-insert", [{ range: selection, text, forceMoveMarkers: true }]);
-    ed.focus();
-  }, []);
-
-  // Monaco registers this command once per mount. The editor can outlive
-  // the current project, draft and even the permission to save it.
-  const saveRef = useRef(onSave);
-  useLayoutEffect(() => {
-    saveRef.current = onSave;
-    return () => { saveRef.current = undefined; };
-  }, [onSave]);
-
-  // Monaco retains its initial onMount callback. A draft can be restored or
-  // a file added before that callback runs, so use the latest committed source.
-  const mountSource = useRef({ projectKey, project });
-  useLayoutEffect(() => { mountSource.current = { projectKey, project }; }, [projectKey, project]);
-
-  const handleMount: OnMount = useCallback((ed, monaco: Monaco) => {
-    editorRef.current = ed;
-    monacoRef.current = monaco;
-    setEngine(monaco);
-    syncProjectModels(monaco, mountSource.current.projectKey, mountSource.current.project);
-    monaco.editor.defineTheme("aeolus-project-dark", {
-      base: "vs-dark",
-      inherit: true,
-      rules: [
-        { token: "keyword", foreground: "3BA4FF" },
-        { token: "string", foreground: "5CE1E6" },
-        { token: "comment", foreground: "6B7785" },
-        { token: "number", foreground: "F59E0B" },
-      ],
-      colors: {
-        "editor.background": "#0B0F14",
-        "editor.foreground": "#E6EDF3",
-        "editorGutter.background": "#0B0F14",
-        "editorLineNumber.foreground": "#566170",
-        "editor.selectionBackground": "#3BA4FF33",
-      },
-    });
-    monaco.editor.setTheme("aeolus-project-dark");
-    monaco.typescript.typescriptDefaults.setCompilerOptions({
-      target: monaco.typescript.ScriptTarget.ESNext,
-      module: monaco.typescript.ModuleKind.ESNext,
-      moduleResolution: monaco.typescript.ModuleResolutionKind.NodeJs,
-      jsx: monaco.typescript.JsxEmit.ReactJSX,
-      allowNonTsExtensions: true,
-      allowJs: true,
-      noEmit: true,
-      strict: false,
-    });
-    monaco.typescript.typescriptDefaults.setDiagnosticsOptions({
-      noSemanticValidation: false,
-      noSyntaxValidation: false,
-    });
-    void loadAeolusTypes(monaco);
-    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => saveRef.current?.());
-  }, []);
+    if (!pendingReveal || view !== "code" || activePath !== EVENT_CONTRACTS_PATH) return undefined;
+    return revealAfterLayout(EVENT_CONTRACTS_PATH, pendingReveal, () => setPendingReveal(null));
+  }, [activePath, pendingReveal, revealAfterLayout, view]);
 
   if (!activeFile) return null;
 
@@ -616,7 +456,7 @@ export function AutomationProjectEditor({
           </button>
           <FormatButton
             key={automationProjectModelUri(projectKey, activeFile.path)}
-            format={() => editorRef.current?.getAction("editor.action.formatDocument")?.run()}
+            format={format}
           />
         </div>
       </div>
@@ -677,7 +517,7 @@ export function AutomationProjectEditor({
             <Editor
               path={automationProjectModelUri(projectKey, activeFile.path)}
               language={language}
-              // Models are synchronised explicitly by syncProjectModels(). Keeping
+              // Models are synchronised explicitly by useProjectMonaco. Keeping
               // Monaco uncontrolled avoids @monaco-editor/react replaying `value`
               // through the previous model while Logic/UI paths are switching.
               defaultValue={activeFile.content}
