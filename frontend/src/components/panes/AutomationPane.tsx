@@ -1,46 +1,29 @@
 // frontend/src/components/panes/AutomationPane.tsx — Self-contained automation pane (setup / status / editing)
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
-import {
-  Power,
-  PowerOff,
-  Pencil,
-  Save,
-  X,
-  Loader2,
-  AlertTriangle,
-  RotateCcw,
-  ShieldCheck,
-  History,
-} from "lucide-react";
+import { AlertTriangle, Loader2, RotateCcw, Save, X } from "lucide-react";
+import { AutomationStatusControls, AutomationVisual, type AutomationRule } from "./AutomationStatus";
 import { flushSync } from "react-dom";
 import { checkAutomationList, requestAutomationToggle } from "./automation-requests";
 import { authFetch } from "../../lib/auth-fetch";
 import { DeferredProjectEditor } from "../DeferredProjectEditor";
 import type { AutomationProjectSource } from "../AutomationProjectEditor";
 import { bindingsFor } from "../events/bindings-access";
-import { FlowDiagram } from "../FlowDiagram";
-import { ActivityFeed } from "../ActivityFeed";
 import { AutomationAuthoringFields } from "../AutomationAuthoringFields";
 import { CommandEvidenceInspector } from "../CommandEvidenceInspector";
 import { ActivationDialog } from "../packages/ActivationDialog";
 import { DeploymentHistoryDialog } from "../deployments/DeploymentHistoryDialog";
-import type { RuntimeStatus } from "../../lib/deployment-api";
 import {
   buildScriptSaveRequest, createDefaultAutomationProject, describeAutomationTrigger, isAutomationTriggerType,
   matchingAutomationProject, parseSaveRefusal, requireSaveRefusal,
   triggerIsConfigured, type AutomationTriggerType, type TranspileError,
 } from "../automation-authoring";
 import { automationChangeNotice, checkEditorAfterReconnect } from "../automation-editor-conflicts";
-import { SandboxHost } from "../../sandbox/SandboxHost";
-import type { PropsPayload } from "../../sandbox/rpc-types";
 import { useAutomationHistory } from "./useAutomationHistory";
 import { useDashboardStore } from "../../store/dashboard-store";
 import { useAuthStore } from "../../store/auth-store";
-import { usePermissionsStore } from "../../store/permissions-store";
-import { useDeviceStore, type Device } from "../../store/device-store";
+import { useDeviceStore } from "../../store/device-store";
 import { refreshRuleState, useAutomationStateStore } from "../../store/automation-state-store";
-import { useCommandActivityStore } from "../../store/command-activity-store";
 import { useConfigurationInvalidationStore } from "../../store/configuration-invalidation-store";
 import { createMutationId } from "../../lib/mutation-id";
 import type { PaneConfig } from "../../types/dashboard";
@@ -50,37 +33,12 @@ import { isAutomationSaveReceipt } from "../../lib/automation-save";
 import { canRecoverDraft } from "../../lib/draft-access";
 import { AutomationDraftBanner } from "../AutomationDraftBanner";
 import { API_URL, PUBLIC_DEMO } from "../../lib/env";
-import { CAPTURE_MODE } from "../../lib/capture-mode";
 
 type PaneMode = "setup" | "status" | "editing";
 
 // Stable empty-state reference so `ruleState ?? EMPTY_STATE` doesn't allocate a
 // new object each render (keeps the stateMap useMemo dependency stable).
 const EMPTY_STATE: Record<string, unknown> = {};
-const EMPTY_HISTORY: PropsPayload["history"] = [];
-
-interface AutomationRule {
-  id: string;
-  name: string;
-  topic: string;
-  ruleType: string;
-  enabled: boolean;
-  hasUi?: boolean;
-  triggerType?: AutomationTriggerType;
-  cronExpression?: string | null;
-  revision: number;
-  /** The active deployment generation (F2-D2); null for form rules and older servers. */
-  activeGeneration?: number | null;
-  /** Whether its active source is running (F2-D2); null before the server reconciled it. */
-  runtime?: RuntimeStatus | null;
-  /** Present when the automation carries package metadata. */
-  package?: { installed: boolean } | null;
-  structured?: {
-    trigger: string;
-    conditions: string[];
-    actions: string[];
-  } | null;
-}
 
 interface Props {
   config: PaneConfig;
@@ -101,8 +59,7 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
   onCreated: (id: string | null) => void;
 }) {
   const updatePaneConfig = useDashboardStore((s) => s.updatePaneConfig);
-  const panes = useDashboardStore((s) => s.panes);
-  const activeTabId = useDashboardStore((s) => s.activeTabId);
+  const paneTabId = useDashboardStore(s => s.panes.find(p => p.id === paneId)?.tabId ?? s.activeTabId ?? null);
   const isAdmin = useAuthStore((s) => s.user?.role) === "admin";
   const userId = useAuthStore((s) => s.user?.id) ?? "anonymous";
   const isPublicVisitor = PUBLIC_DEMO && !isAdmin;
@@ -114,14 +71,6 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
   const localMutationIds = useRef(new Set<string>());
   /** Newest invalidation already acted on; see the effect that reads it. */
   const handledInvalidationSequence = useRef(0);
-
-  // Custom-UI interactivity is gated by the tab's RBAC level: a visitor holding
-  // only `read` on the pane's tab (e.g. a look-only public-demo tab) gets a
-  // view-only sandbox — the broker neutralises its mutating ops, matching the
-  // server (fire/state require `interact`). Admins always interact.
-  const paneTabId = panes.find((p) => p.id === paneId)?.tabId ?? activeTabId ?? null;
-  const canInteract = usePermissionsStore((s) => (paneTabId ? s.canPerform(paneTabId, "interact") : false));
-  const customUiReadOnly = !(isAdmin || canInteract);
 
   // Mode state
   const [mode, setMode] = useState<PaneMode>(ruleId ? "status" : "setup");
@@ -198,11 +147,8 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
     return currentRead.current.signal;
   }, []);
 
-  // Device store for custom component props
-  const devices = useDeviceStore((s) => s.devices);
   const liveTime = useDeviceStore((s) => s.automationEvents.find(event => event.ruleId === ruleId)?.timestamp);
   const ruleState = useAutomationStateStore((s) => s.stateByRule[ruleId]) ?? EMPTY_STATE;
-  const latestCommandActivity = useCommandActivityStore((s) => s.activityByRule[ruleId]?.[0]);
 
   const historyView = mode !== "status" || !rule || notFound ? null
     : rule.hasUi === true ? "custom" : rule.structured ? "structured" : "activity";
@@ -444,16 +390,6 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
 
   const saveDisabled = !name.trim() || saving || !triggerIsConfigured(triggerType, triggerTopic, cronExpression, triggerValid);
 
-  // NOTE: The custom-component privileged callbacks (control / publish / read /
-  // save / saveAndFire / fire) formerly defined here are now handled by the shared
-  // host SdkBroker (frontend/src/sandbox/sandbox-host.ts). Custom UI runs inside an
-  // opaque-origin sandbox iframe and reaches Aeolus only via the capability-scoped
-  // Aeolus UI SDK over the RPC channel — no privileged functions are passed in.
-
-  // ═══════════════════════════════════════════════════════════════════
-  // RENDER
-  // ═══════════════════════════════════════════════════════════════════
-
   // ── Status Mode ──
   if (mode === "status") {
     const toggleWarning = toggleError && <div role="alert" className="text-xs text-[#FCA5A5]">{toggleError}</div>;
@@ -506,115 +442,27 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
 
     if (!rule) return null;
 
-    // Dynamic component loading — replaces static CUSTOM_COMPONENTS registry
-    const hasUiSource = rule.hasUi === true;
-
     return (
       <>
       <div className="h-full flex flex-col p-4 gap-3 overflow-auto">
-        {/* Header */}
-        <div className="flex items-center justify-between">
-          <div className="flex-1 min-w-0">
-            <div className="inline-block px-2 py-0.5 rounded text-[10px] font-mono text-[#9AA6B2] bg-[#0B0F14] border border-[#2A3441]">
-              {describeAutomationTrigger(rule)}
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              onClick={() => setEvidenceOpen(true)}
-              className="relative flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg text-[#9AA6B2] hover:text-[#E6EDF3] hover:bg-elevated/50 border border-[#2A3441] transition-colors"
-            >
-              <ShieldCheck size={12} />
-              Evidence
-              {latestCommandActivity && (
-                <span
-                  aria-hidden="true"
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    latestCommandActivity.terminalAt === undefined
-                      ? "bg-[#F59E0B] animate-pulse"
-                      : latestCommandActivity.success === false
-                        ? "bg-[#EF4444]"
-                        : "bg-[#22C55E]"
-                  }`}
-                />
-              )}
-            </button>
-            {rule.ruleType === "script" && !isPublicVisitor && (
-              <button
-                onClick={() => setHistoryOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg text-[#9AA6B2] hover:text-[#E6EDF3] hover:bg-elevated/50 border border-[#2A3441] transition-colors"
-              >
-                <History size={12} />
-                History
-              </button>
-            )}
-            {rule.ruleType === "script" && (
-              <button
-                onClick={() => { void handleEdit(); }}
-                disabled={loading || saving || toggling}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg text-[#9AA6B2] hover:text-[#E6EDF3] hover:bg-elevated/50 border border-[#2A3441] transition-colors"
-              >
-                <Pencil size={12} />
-                Edit
-              </button>
-            )}
-          </div>
-        </div>
+        <AutomationStatusControls
+          rule={rule}
+          lastFired={history.lastFired}
+          disableEdit={loading || saving || toggling}
+          disableToggle={toggling || loading}
+          onEvidence={() => setEvidenceOpen(true)}
+          onHistory={isPublicVisitor ? undefined : () => setHistoryOpen(true)}
+          onEdit={() => { void handleEdit(); }}
+          onToggle={handleToggle}
+        >
+          {toggleWarning}
+          {projectLoadError && (
+            <div role="alert" className="text-xs text-[#FCA5A5]">{projectLoadError}</div>
+          )}
+        </AutomationStatusControls>
 
-        {toggleWarning}
-        {projectLoadError && (
-          <div role="alert" className="text-xs text-[#FCA5A5]">{projectLoadError}</div>
-        )}
-        {rule.runtime?.state === "not-running" && (
-          <div role="alert" className="flex items-start gap-2 rounded-lg border border-[#EF4444]/30 bg-[#EF4444]/10 px-3 py-2">
-            <AlertTriangle size={14} className="mt-0.5 shrink-0 text-[#EF4444]" />
-            <div className="min-w-0 text-xs text-[#FCA5A5]">
-              <p>{rule.runtime.message}</p>
-              {!isPublicVisitor && (
-                <button onClick={() => setHistoryOpen(true)} className="mt-1 text-[11px] font-medium text-[#E6EDF3] underline-offset-2 hover:underline">
-                  Open the deployment history
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Runtime status. Deliberate interactions belong in the project UI, not a generic bypass button. */}
-        {rule.triggerType !== "none" && (
-        <div className="flex items-center gap-2">
-          <button
-            onClick={handleToggle}
-            disabled={toggling || loading}
-            className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
-              rule.enabled
-                ? "bg-[#22C55E]/15 text-[#22C55E] border-[#22C55E]/30 hover:bg-[#22C55E]/25"
-                : "bg-elevated text-[#6B7785] border-[#2A3441] hover:text-[#9AA6B2]"
-            } disabled:opacity-50`}
-          >
-            {rule.enabled ? <Power size={12} /> : <PowerOff size={12} />}
-            {rule.enabled ? "Enabled" : "Disabled"}
-          </button>
-
-          <div className="text-[10px] text-[#6B7785]">
-            Last fired:{" "}
-            {history.lastFired !== null
-              ? new Date(history.lastFired).toLocaleTimeString()
-              : "—"}
-          </div>
-        </div>
-        )}
-
-        {/* Visual: Custom component, FlowDiagram, or ActivityFeed */}
         <div className="flex-1 min-h-0 overflow-auto">
-          <DynamicCustomSection
-            ruleId={ruleId}
-            rule={rule}
-            hasUiSource={hasUiSource}
-            devices={devices}
-            history={history}
-            state={ruleState}
-            readOnly={customUiReadOnly}
-          />
+          <AutomationVisual rule={rule} history={history} state={ruleState} paneTabId={paneTabId} isAdmin={isAdmin} />
         </div>
       </div>
       <CommandEvidenceInspector
@@ -745,70 +593,4 @@ function AutomationPaneSession({ config, paneId, ruleId, onCreated }: Props & {
   }
 
   return null;
-}
-
-interface DynamicCustomSectionProps {
-  ruleId: string;
-  rule: AutomationRule;
-  hasUiSource: boolean;
-  devices: Record<string, Device>;
-  history: ReturnType<typeof useAutomationHistory>;
-  /** Initial per-rule state snapshot passed to the sandbox at init. */
-  state: Record<string, unknown>;
-  /** When true, neutralise the frame's mutating SDK ops (view-only tab). */
-  readOnly: boolean;
-}
-
-function DynamicCustomSection({
-  ruleId,
-  rule,
-  hasUiSource,
-  devices,
-  history,
-  state,
-  readOnly,
-}: DynamicCustomSectionProps) {
-  // Custom UI runs inside an opaque-origin sandbox iframe. All privileged calls
-  // (control/publish/save/saveAndFire/fire/read) are handled by the shared host
-  // SdkBroker over the RPC channel — never by code passed into the frame.
-  if (hasUiSource) {
-    const propsPayload: PropsPayload = {
-      entityType: "automation",
-      ruleId,
-      ruleName: rule.name,
-      lastFired: history.lastFired,
-      enabled: rule.enabled,
-      devices: Object.values(devices),
-      history: history.entries ?? EMPTY_HISTORY,
-      state,
-    };
-    const generation = rule.activeGeneration ?? null;
-    return (
-      // A new active generation is a new UI: remount the host so its frame and its
-      // error boundary start fresh instead of carrying the old version's state (F2-D2).
-      <SandboxHost
-        key={`${ruleId}:${generation ?? "none"}`}
-        entityType="automation"
-        entityId={ruleId}
-        hasUiSource={hasUiSource}
-        props={propsPayload}
-        readOnly={readOnly}
-        captureMode={CAPTURE_MODE}
-        generation={generation}
-        className="h-full w-full"
-      />
-    );
-  }
-
-  if (rule.structured) {
-    return (
-      <FlowDiagram
-        trigger={rule.structured.trigger}
-        conditions={rule.structured.conditions}
-        actions={rule.structured.actions}
-      />
-    );
-  }
-
-  return <ActivityFeed entries={history.entries} error={history.error} />;
 }

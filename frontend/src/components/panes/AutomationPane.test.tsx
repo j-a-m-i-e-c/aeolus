@@ -58,14 +58,15 @@ const { sandboxMounts, sandboxHistory } = vi.hoisted(() => ({
 vi.mock("../../sandbox/SandboxHost", async () => {
   const { useEffect } = await import("react");
   return {
-    SandboxHost: ({ entityType, entityId, generation, props }: {
-      entityType: string; entityId: string; generation?: number | null;
+    SandboxHost: ({ entityType, entityId, generation, props, readOnly }: {
+      entityType: string; entityId: string; generation?: number | null; readOnly?: boolean;
       props: { history: Array<{ id: string }> };
     }) => {
       // Records each mount, so a test can tell a remount from a re-render.
       useEffect(() => { sandboxMounts.push(generation ?? null); }, []); // eslint-disable-line react-hooks/exhaustive-deps
       sandboxHistory(props.history);
-      return <div data-testid="sandbox-host" data-history={props.history.map(entry => entry.id).join(",")} data-entity-type={entityType} data-entity-id={entityId} data-generation={String(generation ?? "")} />;
+      return <div data-testid="sandbox-host" data-read-only={String(readOnly)}
+        data-history={props.history.map(entry => entry.id).join(",")} data-entity-type={entityType} data-entity-id={entityId} data-generation={String(generation ?? "")} />;
     },
   };
 });
@@ -93,6 +94,7 @@ vi.mock("../../store/device-store", () => ({
 import * as draftStorage from "../../lib/automation-drafts";
 import { useAutomationStateStore } from "../../store/automation-state-store";
 import { useAuthStore } from "../../store/auth-store";
+import { usePermissionsStore } from "../../store/permissions-store";
 import { AutomationPane } from "./AutomationPane";
 import { useConfigurationInvalidationStore } from "../../store/configuration-invalidation-store";
 
@@ -1216,6 +1218,31 @@ describe("AutomationPane — status mode", () => {
     expect(host).toBeInTheDocument();
     expect(host).toHaveAttribute("data-entity-type", "automation");
     expect(host).toHaveAttribute("data-entity-id", "r1");
+  });
+
+  it("keeps a custom UI bound to the pane's permissions as grants change", async () => {
+    const auth = useAuthStore.getState();
+    const permissions = usePermissionsStore.getState();
+    try {
+      useAuthStore.setState({ user: { id: "member", username: "member", groupId: "g", role: "user" } });
+      usePermissionsStore.setState({ loaded: true, accessibleTabs: [
+        { tabId: "other", permission: "write" }, { tabId: "tab", permission: "read" },
+      ] });
+      routeStatus({ ...RULE, hasUi: true });
+      render(<AutomationPane config={{ ruleId: "r1" }} paneId="p1" />);
+      const host = await screen.findByTestId("sandbox-host");
+      expect(host).toHaveAttribute("data-read-only", "true");
+      act(() => usePermissionsStore.setState({ accessibleTabs: [{ tabId: "tab", permission: "interact" }] }));
+      expect(host).toHaveAttribute("data-read-only", "false");
+      act(() => usePermissionsStore.setState({ accessibleTabs: [] }));
+      expect(host).toHaveAttribute("data-read-only", "true");
+      act(() => useAuthStore.setState({ user: { id: "admin", username: "admin", groupId: null, role: "admin" } }));
+      expect(host).toHaveAttribute("data-read-only", "false");
+    } finally {
+      cleanup();
+      useAuthStore.setState(auth);
+      usePermissionsStore.setState(permissions);
+    }
   });
 
   it("opens the deployment history for a script automation, and refetches when it closes (F2-D3)", async () => {
