@@ -175,6 +175,12 @@ The tank controller can keep sending battery updates after its level sensor stop
 
 If the level arrived at 10:00 and the battery at 10:10, the level is eleven minutes old at 10:11. Water can warn after two minutes while Overview stays quiet for thirty. Aeolus uses the sample time when available and otherwise labels the time it received or fetched the reading. A retained message, a command preview or a value of unknown origin cannot confirm freshness. Warnings never fire automations.
 
+#### Reviewing access
+
+An admin can open **System → Site inventory → Compare access by tab**. Choose a tab to see what could change if its saved list replaced the existing pane rules. Check project owners and device bindings, especially a background job or a project shared across tabs. The comparison preserves owners and flags known connections. Only reading the Logic can reveal some dependencies.
+
+This is a preview. Saving a selection grants no permission. An existing pane can still affect access when you change or remove it. Check **Security** for group assignments, since another tab can give someone access to the same resource.
+
 ### Device reporting timeouts
 
 For a site-wide timeout, open **System** and choose **Search devices**, or press **Ctrl+K** or **Cmd+K** there. Select a device and look under **Live reports**. You can see how long ago Aeolus received a live report even when the timeout is off. An admin can choose **Edit timeout**, enter whole seconds and choose **Save timeout**. To disable it, choose **Edit timeout → Turn off timeout**.

@@ -1,8 +1,11 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import type { TabResourcesConfig } from "../../lib/tab-resources";
 import { useAuthStore } from "../../store/auth-store";
 import { useDashboardStore } from "../../store/dashboard-store";
 import { inventorySession, missingLinks, useInventory } from "./use-inventory";
+
+const AccessComparison = lazy(() => import("./AccessComparison")
+  .catch(() => ({ default: () => <p role="alert">Could not load the comparison. Reload the dashboard and try again.</p> })));
 
 export function SiteInventory({ onOpenProjects }: { onOpenProjects?: () => void }) {
   const session = useAuthStore(inventorySession);
@@ -29,6 +32,7 @@ export function SiteInventory({ onOpenProjects }: { onOpenProjects?: () => void 
 
 function InventoryList({ session }: { session: symbol }) {
   const { inventory, failed } = useInventory(session);
+  const [compare, setCompare] = useState(false);
   const tabs = useDashboardStore(s => s.tabs);
   const panes = useDashboardStore(s => s.panes);
   if (failed) return <p role="alert">Could not load the inventory. Check your connection and refresh the inventory.</p>;
@@ -57,6 +61,13 @@ function InventoryList({ session }: { session: symbol }) {
   return (
     <div className="mt-3 space-y-3 break-words text-xs leading-relaxed text-[#B9C4CF]">
       <p>These links show saved choices and declared dependencies. Logic can also look up devices and data in code.</p>
+      <button type="button" aria-expanded={compare} onClick={() => setCompare(!compare)}
+        className="rounded-lg border border-[#344254] px-3 py-2 font-medium text-accent hover:bg-elevated">
+        Compare access by tab <span aria-hidden>{compare ? "−" : "+"}</span>
+      </button>
+      {compare && <Suspense fallback={<p role="status">Loading comparison…</p>}>
+        <AccessComparison inventory={inventory} />
+      </Suspense>}
       {missing.size > 0 && <div className="text-amber-200">
         <h3>Missing links</h3>
         {[...missing].map(label => <p key={label}>{label}</p>)}

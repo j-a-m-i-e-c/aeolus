@@ -12,8 +12,10 @@ Aeolus follows semantic versioning for published releases. Until the first stabl
 
 ### Dashboard
 
+* A configured tab now shows its own devices, projects, schedules, activity, history and collections. Add a warning for an individual reading in **Tab resources**. Existing tabs keep their previous lists until configured.
+* **System → Site inventory → Compare access by tab** previews how the saved choices differ from existing access. No grants change. Use **System → Search devices** to edit a site-wide reporting timeout.
 * Admins can inspect background jobs and placements in **System → Site inventory** and choose [Tab resources](docs/reference/dashboard.md#tab-resources). Saving a selection leaves running Logic and access permissions intact.
-* Find site-wide actions under **Data → Device History**, **Connectors → Manage bridge lights** and **System → MQTT tools**. Device search can open the MQTT form and leaves it blank. The MQTT Inspector and System Stats panes now respect their saved display filters.
+* Find site-wide actions under **Data → Device History**, **Connectors → Manage bridge lights** and **System → MQTT tools**. Search on a pinned page can open the MQTT form and leaves it blank. The MQTT Inspector and System Stats panes now respect their saved display filters.
 * Opening and closing **Pane settings** now preserves automation links and trigger targets. Saving an editable field keeps unrelated settings. Previously lost links need to be restored separately.
 
 ### Device readings
