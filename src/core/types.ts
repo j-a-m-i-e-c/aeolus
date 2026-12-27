@@ -380,7 +380,7 @@ export type WsMessage =
   | { type: "snapshot"; data: Record<string, Device> }
   | {
       type: "state-change";
-      data: { deviceId: string; state: Record<string, unknown>; timestamp: number };
+      data: { deviceId: string; state: Record<string, unknown>; timestamp: number; name?: string; device?: Device };
     }
   | {
       type: "configuration-invalidated";

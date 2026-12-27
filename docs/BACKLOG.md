@@ -139,28 +139,13 @@ isolation.** Track the manifest/capability work here so the boundary is visible
 outside the architecture narrative: a `FrameGrant` should eventually declare an
 explicit allow-list of device/topic capabilities enforced by the host broker.
 
-### Export and import individual automations 📋
-Allow a single automation — its logic, paired UI, trigger configuration and
-metadata — to be exported to a portable file and imported into another
-installation or kept as an off-system backup. This is the lightweight,
-per-automation companion to the roadmap's "Reusable Aeolus applications" (which
-packages a curated Logic/UI pair for distribution), and it gives authored work a
-durable home outside the database, complementing the deletion-recoverability item
-above. One of the highest-value adoption features after the safety fixes:
-applications can move between systems, live in source control and become
-shareable examples without a full marketplace.
-Now being built as Portable Automation Projects: see [the F1 design](architecture/portable-automation-projects.md).
+### Portable project export and installation ✅
+
+[Portable Automation Projects](architecture/portable-automation-projects.md) support export, import into the Library, installation, role binding and activation. The separate deletion and undo question above remains open.
 
 ---
 
 ## Medium — authoring & data guardrails
-
-### Named-trigger pane is visible to non-admins but the endpoint is admin-only 🟡
-`POST /api/automations/trigger/:name` is correctly admin-only, but a
-trigger-button pane can still be visible/clickable to a non-admin with
-`interact` — it simply returns 403 when pressed. Either hide/disable the pane for
-non-admins, or migrate it toward resource-bound automation firing so the button
-maps to something the user is actually allowed to do.
 
 ### Data Store storage accounting is approximate 🟡
 `DataStore.write()` estimates storage as `recordCount * 200 bytes` rather than
@@ -196,12 +181,8 @@ model, but should remain visible:
   It is observability-only (the backend does not gate startup on it), but the
   probe strategy should adapt (authenticated probe, or a config-marker check)
   when managed provisioning is enabled by default.
-- Access-token role/group claims can remain stale for up to 15 minutes. Password
-  resets revoke refresh tokens and WebSockets close when their access token
-  expires, but existing JWT access tokens still carry the old `role`/`groupId`
-  until the 15-minute expiry. Acceptable stateless-JWT tradeoff for the stated
-  threat model; if immediate admin demotion/revocation ever matters, add a token
-  version or a live-user lookup for privileged operations.
+- [HTTP authentication](../src/auth/auth-middleware.ts) and [WebSocket authentication](../src/websocket/ws-server.ts) look up the current account when accepting an access token. A deleted account is refused and a demoted administrator uses the current role.
+
 - Single-segment MQTT state topics derive an unexpected command topic: the
   fallback replaces the final segment with `set`, so a topic with no `/` (e.g.
   `pump`) yields `set` rather than `pump/set`. Deterministic and tested, but
@@ -230,12 +211,9 @@ CA-validated code path itself is unreachable in tests — no fixture can chain t
 root whose private key Signify holds, so the modern-bridge branch is covered by
 reasoning and the legacy path only.
 
-### Coverage gates sit on the threshold, not above it 🟡
-Backend and frontend aggregate branch coverage are both at roughly 90.1% against
-a 90% floor. Because `release-validation.yml` runs the same coverage gate on a
-version tag, the next lightly tested module fails the release rather than a pull
-request. Either build headroom back into the aggregate or move the thresholds to
-per-directory floors that say something more specific than "90% overall".
+### Coverage checks ✅
+
+Pull requests and release validation both enforce [coverage thresholds and source inventory checks](TESTING.md#coverage-thresholds). Use the latest CI reports for the margin above each threshold.
 
 ### Adversarial end-to-end tests with a real non-admin user 📋
 Resource-level authorization, read-surface filtering, named-trigger

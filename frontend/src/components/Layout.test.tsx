@@ -15,9 +15,30 @@ vi.mock("./Sidebar", () => ({
 }));
 
 import { useDeviceStore } from "../store/device-store";
+import { clearDashboardLayout, useDashboardStore } from "../store/dashboard-store";
 import { Layout } from "./Layout";
 
 describe("Layout", () => {
+  it.each([
+    { layoutRevision: 4, layoutConflict: false, retry: true },
+    { layoutRevision: null, layoutConflict: false, retry: false },
+    { layoutRevision: 4, layoutConflict: true, retry: false },
+  ])("offers a retry only against an unconflicted base ($layoutRevision, $layoutConflict)", ({ layoutRevision, layoutConflict, retry }) => {
+    const persistLayout = vi.fn();
+    const resetLayout = vi.fn();
+    useDashboardStore.setState({ layoutRevision, layoutConflict, layoutSaveFailed: !layoutConflict, persistLayout, resetLayout });
+    const view = render(<Layout><span>content</span></Layout>);
+    try {
+      expect(screen.getByRole("alert")).toHaveTextContent("Reloading discards unsaved layout changes");
+      fireEvent.click(screen.getByRole("button", { name: retry ? "Retry save" : "Reload latest layout" }));
+      expect(persistLayout).toHaveBeenCalledTimes(retry ? 1 : 0);
+      expect(resetLayout).toHaveBeenCalledTimes(retry ? 0 : 1);
+    } finally {
+      view.unmount();
+      clearDashboardLayout();
+    }
+  });
+
   it("renders the sidebar alongside the provided children", () => {
     render(
       <Layout>

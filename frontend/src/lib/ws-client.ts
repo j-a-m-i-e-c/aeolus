@@ -47,7 +47,7 @@ export function connectWebSocket(): void {
           // New device — add it to the store
           store.setDevices({ ...store.devices, [msg.data.deviceId]: msg.data.device });
         } else {
-          store.updateDevice(msg.data.deviceId, msg.data.state);
+          store.updateDevice(msg.data.deviceId, msg.data.state, msg.data);
         }
         // Track numeric values for sparklines
         const val = msg.data.state?.value;

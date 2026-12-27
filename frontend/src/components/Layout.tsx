@@ -42,6 +42,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   const dataWriteWarning = useDeviceStore((s) => s.dataWriteWarning);
   const layoutConflict = useDashboardStore((s) => s.layoutConflict);
+  const layoutSaveFailed = useDashboardStore((s) => s.layoutSaveFailed);
+  const canRetry = useDashboardStore((s) => !s.layoutConflict && s.layoutRevision != null);
+  const persistLayout = useDashboardStore((s) => s.persistLayout);
   const resetLayout = useDashboardStore((s) => s.resetLayout);
 
   return (
@@ -64,11 +67,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </button>
         </div>
       )}
-      {layoutConflict && (
-        <div className="shrink-0 flex items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-100">
-          <span>The dashboard changed in another browser. Your unsaved layout was not overwritten.</span>
-          <button type="button" onClick={() => void resetLayout()} className="shrink-0 rounded-md border border-amber-400/40 px-3 py-1 font-medium hover:bg-amber-400/10">
-            Reload latest layout
+      {(layoutConflict || layoutSaveFailed) && (
+        <div role="alert" className="shrink-0 flex items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-amber-100">
+          <span>
+            {layoutConflict ? "The dashboard changed in another browser." : "Could not confirm the layout was saved."}
+            {" "}Your changes are still in this tab. Reloading discards unsaved layout changes.
+          </span>
+          <button type="button" onClick={() => canRetry ? persistLayout() : void resetLayout()} className="shrink-0 rounded-md border border-amber-400/40 px-3 py-1 font-medium hover:bg-amber-400/10">
+            {canRetry ? "Retry save" : "Reload latest layout"}
           </button>
         </div>
       )}
