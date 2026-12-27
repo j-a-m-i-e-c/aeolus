@@ -23,7 +23,7 @@ The backend uses host networking in Docker so it can reach LAN products and perf
 | `STATE_HISTORY_MAX` | `100` | History entries per device |
 | `HISTORY_RECORD_INTERVAL` | `5000` | Minimum stored-history interval |
 | `RATE_LIMIT_RPM` | `1000` | Global requests per minute per IP |
-| `CORS_ORIGINS` | empty | Additional allowed origins |
+| `CORS_ORIGINS` | empty | Extra exact dashboard origins, separated by commas. Compose passes `FRONTEND_PORT` for the same host automatically. See [browser sessions](../security/tokens-and-api.md#cors-and-rate-limits). |
 | `TRUST_PROXY_HOPS` | `0` | Trusted reverse-proxy hops; `1` behind exactly one local HTTPS proxy |
 | `TRUSTED_PROXY_ADDRESSES` | `loopback` | Addresses a trusted hop must come from (addresses, CIDR ranges, `loopback`, `linklocal`, `uniquelocal`). A peer outside the list cannot set `X-Forwarded-For`/`-Proto`, whatever the hop count. Invalid values stop startup |
 | `BIND_ADDRESS` | unset | Interface the backend listens on; `127.0.0.1` behind a same-host proxy |

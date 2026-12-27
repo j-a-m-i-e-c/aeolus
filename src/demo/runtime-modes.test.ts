@@ -58,6 +58,7 @@ describe("Mode A — real Aeolus (base compose)", () => {
       "AUTH_COOKIE_SECURE",
       "TRUST_PROXY_HOPS",
       "CORS_ORIGINS",
+      "FRONTEND_PORT",
       "RATE_LIMIT_RPM",
       "METRICS_TOKEN",
       "STATE_HISTORY_MAX",

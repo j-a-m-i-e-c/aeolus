@@ -4,7 +4,7 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import express from "express";
-import cookieParser from "cookie-parser";
+import supertest from "supertest";
 import { createAuthRoutes } from "./auth.routes.js";
 import { errorHandler } from "../middleware/error-handler.js";
 
@@ -95,6 +95,14 @@ const mocks = vi.hoisted(() => {
     getUserAccessibleTabs: vi.fn().mockReturnValue([
       { tabId: "tab-1", permission: "write" },
     ]),
+  };
+});
+
+vi.mock("../../config.js", async importOriginal => {
+  const original = await importOriginal<typeof import("../../config.js")>();
+  return {
+    ...original,
+    config: { ...original.config, frontendPort: 3000, corsOrigins: ["https://panel.example.org"] },
   };
 });
 
@@ -242,7 +250,6 @@ async function requestWithCookie(
 function createApp(): express.Express {
   const app = express();
   app.use(express.json());
-  app.use(cookieParser());
   app.use("/api/auth", createAuthRoutes());
   app.use(errorHandler);
   return app;
@@ -279,6 +286,47 @@ describe("auth.routes", () => {
     });
     mocks.mockRequireAdmin.mockImplementation((_req, _res, next) => next());
     app = createApp();
+  });
+
+  describe("browser session origins", () => {
+    it.each(["setup", "login", "refresh", "logout", "demo-session"])(
+      "refuses an untrusted browser before %s runs", async path => {
+        const response = await supertest(app).post(`/api/auth/${path}`)
+          .set("Host", "unit.local:3001").set("Origin", "http://unit.local:8000")
+          .set("Cookie", "refreshToken=test-session")
+          .send({ username: "testuser", password: "validpassword123" });
+        expect(response.status).toBe(403);
+        expect(response.headers["set-cookie"]).toBeUndefined();
+        for (const fn of [mocks.refresh, mocks.logout, mocks.setupAdmin, mocks.login]) {
+          expect(fn).not.toHaveBeenCalled();
+        }
+      },
+    );
+
+    it.each([
+      { Origin: "null" },
+      { Referer: "http://another.local:3000/dashboard" },
+      { Referer: "invalid" },
+      { "Sec-Fetch-Site": "same-site" },
+    ])("rejects an opaque or unverified browser source %j", async headers => {
+      const response = await supertest(app).post("/api/auth/refresh")
+        .set("Host", "unit.local:3001").set(headers).set("Cookie", "refreshToken=test-session");
+      expect(response.status).toBe(403);
+      expect(mocks.refresh).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { Origin: "http://unit.local:3000" },
+      { Origin: "https://panel.example.org" },
+      { Origin: "http://unit.local:3001" },
+      { Referer: "http://unit.local:3000/dashboard" },
+      {},
+    ])("accepts a bodyless refresh from a trusted dashboard or API client %j", async headers => {
+      const response = await supertest(app).post("/api/auth/refresh")
+        .set("Host", "unit.local:3001").set(headers).set("Cookie", "refreshToken=test-session");
+      expect(response.status).toBe(200);
+      expect(mocks.refresh).toHaveBeenCalledOnce();
+    });
   });
 
   // ─── GET /api/auth/status ──────────────────────────────────────────────────
@@ -404,6 +452,16 @@ describe("auth.routes", () => {
       expect(mocks.refresh).toHaveBeenCalledWith("valid-refresh-token", false, undefined);
     });
 
+    it("passes only the named cookie to validation as an opaque string", async () => {
+      const { UnauthorizedError } = await import("../middleware/error-handler.js");
+      mocks.refresh.mockImplementationOnce(() => { throw new UnauthorizedError("Invalid refresh token"); });
+      const res = await requestWithCookie(
+        app, "POST", "/api/auth/refresh", "oldrefreshToken=ignored; refreshToken=j%3A123; layout=grid",
+      );
+      expect(res.status).toBe(401);
+      expect(mocks.refresh).toHaveBeenCalledWith("j:123", false, undefined);
+    });
+
     it("returns 401 when no refresh cookie is present", async () => {
       const res = await request(app, "POST", "/api/auth/refresh");
       expect(res.status).toBe(401);
@@ -434,7 +492,7 @@ describe("auth.routes", () => {
         app,
         "POST",
         "/api/auth/logout",
-        "refreshToken=some-token",
+        "layout=grid; refreshToken=some-token; other=ignored",
       );
       expect(res.status).toBe(200);
       const body = res.body as any;

@@ -234,7 +234,7 @@ describe("showcase audit — every seeded tab", () => {
       //    through a const. Only arrays actually used that way count, so an unrelated
       //    array of strings — the lighting scene names, the hint text — cannot quietly
       //    widen what this accepts.
-      const arrayOfStrings = /\[\s*((?:["'][^"']+["']\s*,?\s*)+)\]/g;
+      const arrayOfStrings = /\[\s*((?:["'][^"']+["']\s*(?:,\s*)?)+)\]/g;
       const literalsIn = (body: string): string[] =>
         [...body.matchAll(/["']([^"']+)["']/g)].map((m) => m[1]);
       for (const match of code.matchAll(arrayOfStrings)) {

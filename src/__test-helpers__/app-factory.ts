@@ -3,7 +3,6 @@ import type { Database as DatabaseType } from "better-sqlite3";
 import type { EventEmitter } from "node:events";
 import type { RequestHandler } from "express";
 import jwt from "jsonwebtoken";
-import cookieParser from "cookie-parser";
 import { corsMiddleware } from "../api/middleware/cors-config.js";
 import { requestLogger } from "../api/middleware/request-logger.js";
 import { errorHandler } from "../api/middleware/error-handler.js";
@@ -118,7 +117,6 @@ export function createTestApp(
 
   app.use(corsMiddleware);
   app.use(express.json({ limit: "1mb" }));
-  app.use(cookieParser());
   app.use(requestLogger);
   app.use(metricsMiddleware());
   app.use(provisionTokenAccounts(db));

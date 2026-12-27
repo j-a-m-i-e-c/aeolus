@@ -32,6 +32,7 @@ describe("config", () => {
     delete process.env.HISTORY_RECORD_INTERVAL;
     delete process.env.RATE_LIMIT_RPM;
     delete process.env.CORS_ORIGINS;
+    delete process.env.FRONTEND_PORT;
     delete process.env.TRUST_PROXY_HOPS;
 
     const { config } = await import("./config.js");
@@ -53,7 +54,16 @@ describe("config", () => {
     expect(config.historyRecordInterval).toBe(5000);
     expect(config.rateLimitRpm).toBe(1000);
     expect(config.corsOrigins).toEqual([]);
+    expect(config.frontendPort).toBe(3000);
     expect(config.trustedProxyHops).toBe(0);
+  });
+
+  it.each([
+    ["8080", 8080], ["0", null], ["65536", null], ["3000abc", null],
+  ])("uses only valid dashboard ports (%s)", async (port, expected) => {
+    process.env.FRONTEND_PORT = port;
+    const { config } = await import("./config.js");
+    expect(config.frontendPort).toBe(expected);
   });
 
   it("reads values from env vars when they are set", async () => {

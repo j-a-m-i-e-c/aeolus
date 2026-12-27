@@ -466,7 +466,7 @@ Or run [Uptime Kuma](https://github.com/louislam/uptime-kuma) on the same Pi for
 | `DB_PATH` | `./data/aeolus.db` | `/app/data/aeolus.db` | Database path (the Docker volume path) |
 | `LOG_LEVEL` | `info` in Compose | `info` | Log verbosity (`debug`, `info`, `warn`, `error`); source development may override to `debug` |
 | `RATE_LIMIT_RPM` | `1000` | `1000` | Max API requests per minute per IP |
-| `CORS_ORIGINS` | _(empty)_ | `https://aeolus.local` | Extra allowed CORS origins (comma-separated); LAN origins are allowed by default |
+| `CORS_ORIGINS` | _(empty)_ | `https://aeolus.local` | Extra dashboard origins, comma-separated. The API origin and the same scheme and host on `FRONTEND_PORT` are allowed by default. |
 | `TRUST_PROXY_HOPS` | `0` | `1` behind one Caddy/nginx proxy | Number of trusted reverse-proxy hops; keep 0 for direct/LAN access |
 | `TRUSTED_PROXY_ADDRESSES` | `loopback` | the proxy's address or range | Where a trusted hop must come from: addresses, CIDR ranges, `loopback`, `linklocal`, `uniquelocal`. Other peers' forwarded headers are ignored |
 | `BIND_ADDRESS` | unset (every interface) | `127.0.0.1` behind a same-host proxy | Interface the backend listens on |

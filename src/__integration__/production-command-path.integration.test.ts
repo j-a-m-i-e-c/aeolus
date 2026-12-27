@@ -19,7 +19,6 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import express, { type Express } from "express";
-import cookieParser from "cookie-parser";
 import request from "supertest";
 import { EventEmitter } from "node:events";
 import type { Database as DatabaseType } from "better-sqlite3";
@@ -261,7 +260,6 @@ describe("Production command-path composition (integration)", () => {
 
     app = express();
     app.use(express.json());
-    app.use(cookieParser());
     app.use(authenticate);
     app.use("/api/connectors", createConnectorRoutes(manager, connectorRegistry as never));
     app.use(

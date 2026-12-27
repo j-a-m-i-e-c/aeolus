@@ -111,7 +111,10 @@ describe("rotate", () => {
   it.each(Object.keys(UNRECOGNISED))("refuses, changing nothing, while an encrypted value is outside the recognised locations: %s", (kind) => {
     const where = plantUnrecognised(kind, activeKey(ring()).id);
     const before = { keyring: fs.readFileSync(inst.keyringFile, "utf8"), values: decryptAll(db, ring()) };
-    expect(refused(() => rotate())).toMatch(new RegExp(`outside the recognised secret locations \\(${where.replace(/[[\]().]/g, "\\$&")}\\).*Nothing was changed`, "s"));
+    const message = refused(() => rotate());
+    const reason = `outside the recognised secret locations (${where})`;
+    expect(message).toContain(reason);
+    expect(message.slice(message.indexOf(reason) + reason.length)).toContain("Nothing was changed");
     expect(fs.readFileSync(inst.keyringFile, "utf8")).toBe(before.keyring);
     expect(decryptAll(db, ring())).toEqual(before.values);
     expect(readRotationMarker(db)).toBeNull();
