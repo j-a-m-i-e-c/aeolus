@@ -2,6 +2,8 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import express from "express";
+import { rateLimit } from "express-rate-limit";
+import { TEST_API_RATE_LIMIT } from "../__test-helpers__/api-rate-limit.js";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
 import jwt from "jsonwebtoken";
@@ -33,6 +35,30 @@ import { _resetSecretCache, generateAccessToken } from "./token-service.js";
 import { errorHandler } from "../api/middleware/error-handler.js";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+function createAuthenticatedApp(max = TEST_API_RATE_LIMIT.max): express.Express {
+  const app = express();
+  app.use(express.json());
+  app.use(rateLimit({ ...TEST_API_RATE_LIMIT, max }));
+  app.use(authenticate);
+  return app;
+}
+
+function createDevicesApp(max?: number): express.Express {
+  const app = createAuthenticatedApp(max);
+  app.get("/api/devices", (_req, res) => res.json([]));
+  app.use(errorHandler);
+  return app;
+}
+
+function createSetupApp(needsSetup: boolean): express.Express {
+  const app = express();
+  app.use(express.json());
+  app.use(rateLimit(TEST_API_RATE_LIMIT));
+  app.post("/api/protected/setup", createSetupGuard(() => needsSetup), (_req, res) => res.json({ ok: true }));
+  app.use(errorHandler);
+  return app;
+}
 
 /** Sign a token, and give it the account it names, with the same role (H3b checks it). */
 function createToken(payload: Record<string, unknown>, secret = TEST_SECRET): string {
@@ -91,9 +117,16 @@ describe("auth-middleware", () => {
   });
 
   describe("authenticate", () => {
+    it("limits requests before authentication and keeps each app's quota independent", async () => {
+      const first = createDevicesApp(1);
+      const second = createDevicesApp(1);
+      expect((await request(first, "GET", "/api/devices")).status).toBe(401);
+      expect((await request(first, "GET", "/api/devices")).status).toBe(429);
+      expect((await request(second, "GET", "/api/devices")).status).toBe(401);
+    });
+
     it("allows public routes without token", async () => {
-      const app = express();
-      app.use(authenticate);
+      const app = createAuthenticatedApp();
       app.get("/api/health", (_req, res) => res.json({ ok: true }));
       app.use(errorHandler);
 
@@ -102,40 +135,28 @@ describe("auth-middleware", () => {
     });
 
     it("returns 401 when no Authorization header", async () => {
-      const app = express();
-      app.use(authenticate);
-      app.get("/api/devices", (_req, res) => res.json([]));
-      app.use(errorHandler);
+      const app = createDevicesApp();
 
       const res = await request(app, "GET", "/api/devices");
       expect(res.status).toBe(401);
     });
 
     it("returns 401 when Authorization header is not Bearer", async () => {
-      const app = express();
-      app.use(authenticate);
-      app.get("/api/devices", (_req, res) => res.json([]));
-      app.use(errorHandler);
+      const app = createDevicesApp();
 
       const res = await request(app, "GET", "/api/devices", { Authorization: "Basic abc123" });
       expect(res.status).toBe(401);
     });
 
     it("returns 401 when token is empty after Bearer prefix", async () => {
-      const app = express();
-      app.use(authenticate);
-      app.get("/api/devices", (_req, res) => res.json([]));
-      app.use(errorHandler);
+      const app = createDevicesApp();
 
       const res = await request(app, "GET", "/api/devices", { Authorization: "Bearer " });
       expect(res.status).toBe(401);
     });
 
     it("returns 401 when token is invalid", async () => {
-      const app = express();
-      app.use(authenticate);
-      app.get("/api/devices", (_req, res) => res.json([]));
-      app.use(errorHandler);
+      const app = createDevicesApp();
 
       const res = await request(app, "GET", "/api/devices", { Authorization: "Bearer invalid-token" });
       expect(res.status).toBe(401);
@@ -148,8 +169,7 @@ describe("auth-middleware", () => {
         role: "admin",
         groupId: null,
       });
-      const app = express();
-      app.use(authenticate);
+      const app = createAuthenticatedApp();
       app.get("/api/devices", (req, res) => res.json({ user: req.user }));
       app.use(errorHandler);
 
@@ -162,8 +182,7 @@ describe("auth-middleware", () => {
     it("takes the role from the account, not the token: a demoted admin's token carries no admin role (H3b)", async () => {
       const token = createToken({ userId: "user-1", username: "testuser", role: "admin", groupId: null });
       testDb.prepare("UPDATE users SET role = 'user' WHERE id = 'user-1'").run();
-      const app = express();
-      app.use(authenticate);
+      const app = createAuthenticatedApp();
       app.get("/api/devices", (req, res) => res.json({ user: req.user }));
       app.get("/api/admin", requireAdmin, (_req, res) => res.json({ ok: true }));
       app.use(errorHandler);
@@ -174,10 +193,7 @@ describe("auth-middleware", () => {
     it("refuses a valid token whose account was deleted (H3b)", async () => {
       const token = createToken({ userId: "user-1", username: "testuser", role: "admin", groupId: null });
       testDb.prepare("DELETE FROM users WHERE id = 'user-1'").run();
-      const app = express();
-      app.use(authenticate);
-      app.get("/api/devices", (_req, res) => res.json([]));
-      app.use(errorHandler);
+      const app = createDevicesApp();
       expect((await request(app, "GET", "/api/devices", { Authorization: `Bearer ${token}` })).status).toBe(401);
     });
 
@@ -198,10 +214,7 @@ describe("auth-middleware", () => {
         const atCutoff = generateAccessToken(claims);
         vi.setSystemTime(second + 900);
         const after = generateAccessToken(claims);
-        const app = express();
-        app.use(authenticate);
-        app.get("/api/devices", (_req, res) => res.json([]));
-        app.use(errorHandler);
+        const app = createDevicesApp();
         const status = async (token: string) => (await request(app, "GET", "/api/devices", { Authorization: `Bearer ${token}` })).status;
         expect(await status(before)).toBe(401);
         expect(await status(legacy)).toBe(401);
@@ -219,10 +232,7 @@ describe("auth-middleware", () => {
       const token = createToken({ userId: "user-1", username: "testuser", role: "admin", groupId: null, iat: Math.floor(Date.now() / 1000) - 60 });
       testDb.prepare("INSERT INTO system_settings (key, value) VALUES ('auth_tokens_not_before', ?)").run(String(Date.now() - 1000));
       _resetSecretCache();
-      const app = express();
-      app.use(authenticate);
-      app.get("/api/devices", (_req, res) => res.json([]));
-      app.use(errorHandler);
+      const app = createDevicesApp();
       expect((await request(app, "GET", "/api/devices", { Authorization: `Bearer ${token}` })).status).toBe(401);
       const fresh = createToken({ userId: "user-1", username: "testuser", role: "admin", groupId: null });
       expect((await request(app, "GET", "/api/devices", { Authorization: `Bearer ${fresh}` })).status).toBe(200);
@@ -246,8 +256,7 @@ describe("auth-middleware", () => {
         role: "user",
         groupId: "group-1",
       });
-      const app = express();
-      app.use(authenticate);
+      const app = createAuthenticatedApp();
       app.get("/api/admin", requireAdmin, (_req, res) => res.json({ ok: true }));
       app.use(errorHandler);
 
@@ -262,8 +271,7 @@ describe("auth-middleware", () => {
         role: "admin",
         groupId: null,
       });
-      const app = express();
-      app.use(authenticate);
+      const app = createAuthenticatedApp();
       app.get("/api/admin", requireAdmin, (_req, res) => res.json({ ok: true }));
       app.use(errorHandler);
 
@@ -298,8 +306,7 @@ describe("auth-middleware", () => {
         role: "admin",
         groupId: null,
       });
-      const app = express();
-      app.use(authenticate);
+      const app = createAuthenticatedApp();
       app.get("/api/tabs/:tabId", requireTabPermission("read"), (_req, res) => res.json({ ok: true }));
       app.use(errorHandler);
 
@@ -314,9 +321,7 @@ describe("auth-middleware", () => {
         role: "user",
         groupId: "group-1",
       });
-      const app = express();
-      app.use(express.json());
-      app.use(authenticate);
+      const app = createAuthenticatedApp();
       app.get("/api/data", requireTabPermission("read"), (_req, res) => res.json({ ok: true }));
       app.use(errorHandler);
 
@@ -331,8 +336,7 @@ describe("auth-middleware", () => {
         role: "user",
         groupId: "group-1",
       });
-      const app = express();
-      app.use(authenticate);
+      const app = createAuthenticatedApp();
       app.get("/api/tabs/:tabId", requireTabPermission("read"), (_req, res) => res.json({ ok: true }));
       app.use(errorHandler);
 
@@ -347,8 +351,7 @@ describe("auth-middleware", () => {
         role: "user",
         groupId: "group-1",
       });
-      const app = express();
-      app.use(authenticate);
+      const app = createAuthenticatedApp();
       // User has "read" but we require "write"
       app.get("/api/tabs/:tabId", requireTabPermission("write"), (_req, res) => res.json({ ok: true }));
       app.use(errorHandler);
@@ -360,22 +363,14 @@ describe("auth-middleware", () => {
 
   describe("createSetupGuard", () => {
     it("allows unauthenticated access when setup is needed", async () => {
-      const setupGuard = createSetupGuard(() => true);
-      const app = express();
-      app.use(express.json());
-      app.post("/api/protected/setup", setupGuard, (_req, res) => res.json({ ok: true }));
-      app.use(errorHandler);
+      const app = createSetupApp(true);
 
       const res = await request(app, "POST", "/api/protected/setup");
       expect(res.status).toBe(200);
     });
 
     it("requires authentication when setup is complete", async () => {
-      const setupGuard = createSetupGuard(() => false);
-      const app = express();
-      app.use(express.json());
-      app.post("/api/protected/setup", setupGuard, (_req, res) => res.json({ ok: true }));
-      app.use(errorHandler);
+      const app = createSetupApp(false);
 
       const res = await request(app, "POST", "/api/protected/setup");
       expect(res.status).toBe(401);
@@ -388,11 +383,7 @@ describe("auth-middleware", () => {
         role: "admin",
         groupId: null,
       });
-      const setupGuard = createSetupGuard(() => false);
-      const app = express();
-      app.use(express.json());
-      app.post("/api/protected/setup", setupGuard, (_req, res) => res.json({ ok: true }));
-      app.use(errorHandler);
+      const app = createSetupApp(false);
 
       const res = await request(app, "POST", "/api/protected/setup", { Authorization: `Bearer ${token}` });
       expect(res.status).toBe(200);

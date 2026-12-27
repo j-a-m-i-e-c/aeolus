@@ -6,6 +6,8 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import express from "express";
+import { rateLimit } from "express-rate-limit";
+import { TEST_API_RATE_LIMIT } from "../../__test-helpers__/api-rate-limit.js";
 import jwt from "jsonwebtoken";
 import { createDeviceRoutes } from "./device.routes.js";
 import { authenticate } from "../../auth/auth-middleware.js";
@@ -125,6 +127,7 @@ describe("device.routes — destructive history routes require admin", () => {
 
     app = express();
     app.use(express.json());
+    app.use(rateLimit(TEST_API_RATE_LIMIT));
     // Apply the real authenticate middleware so req.user is populated from the token.
     app.use(authenticate);
     app.use(

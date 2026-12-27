@@ -4,18 +4,17 @@
 // HTTP response and the admin log buffer. The parent scans this process's entire
 // stdout and stderr, which includes the real pino output.
 //
-// Sentinels come from the parent through the environment; nothing secret is committed.
+// The parent passes a public run ID. All submitted values are synthetic.
 
 import { EventEmitter } from "node:events";
 import type { AddressInfo } from "node:net";
 import { getDatabase } from "../db/database.js";
 import { createTestApp } from "./app-factory.js";
+import { logSafetySentinels } from "./log-safety-sentinels.js";
 import { getRecentLogs } from "../log-buffer.js";
 import logger from "../logger.js";
 
-const PASSWORD = process.env.SENTINEL_PASSWORD!;
-const KEY = process.env.SENTINEL_KEY!;
-const JWT = process.env.SENTINEL_JWT!;
+const { PASSWORD, KEY, JWT } = logSafetySentinels(process.argv[2]);
 
 async function main(): Promise<void> {
   const app = createTestApp(getDatabase(), new EventEmitter());

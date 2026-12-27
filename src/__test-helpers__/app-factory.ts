@@ -1,4 +1,6 @@
 import express, { type Express } from "express";
+import { rateLimit } from "express-rate-limit";
+import { TEST_API_RATE_LIMIT } from "./api-rate-limit.js";
 import type { Database as DatabaseType } from "better-sqlite3";
 import type { EventEmitter } from "node:events";
 import type { RequestHandler } from "express";
@@ -118,6 +120,7 @@ export function createTestApp(
   app.use(corsMiddleware);
   app.use(express.json({ limit: "1mb" }));
   app.use(requestLogger);
+  app.use(rateLimit(TEST_API_RATE_LIMIT));
   app.use(metricsMiddleware());
   app.use(provisionTokenAccounts(db));
   app.use(authenticate);
