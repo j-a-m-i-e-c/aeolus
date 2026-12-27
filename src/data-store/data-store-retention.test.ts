@@ -206,6 +206,43 @@ describe("DataStore — retention enforcement", () => {
     });
 
 
+    it("chooses the oldest indexed candidate across collections and breaks ties by record ID", () => {
+      dataStore.updateConfig({ maxStorageMb: 4 * 200 / 1024 ** 2 });
+      dataStore.createCollection("empty");
+      dataStore.write("tank", { v: 1 }, { timestamp: 3000 });
+      dataStore.write("weather", { v: 2 }, { timestamp: 1000 });
+      dataStore.write("weather", { v: 3 }, { timestamp: 1000 });
+      dataStore.write("tank", { v: 4 }, { timestamp: 1000 });
+
+      const ids = () => db.prepare("SELECT id FROM ds_records ORDER BY id").pluck().all();
+      dataStore.write("energy", { v: 5 }, { timestamp: 4000 });
+      expect(ids()).toEqual([1, 3, 4, 5]);
+      dataStore.write("tank", { v: 6 }, { timestamp: 5000 });
+      expect(ids()).toEqual([1, 4, 5, 6]);
+
+      // A settings change can require more than one eviction in a single write.
+      dataStore.updateConfig({ maxStorageMb: 2 * 200 / 1024 ** 2 });
+      dataStore.write("weather", { v: 7 }, { timestamp: 6000 });
+      expect(ids()).toEqual([6, 7]);
+    });
+
+    it("avoids scanning every record to select one global eviction at capacity", () => {
+      const statements: string[] = [];
+      const history = new Database(":memory:", { verbose: sql => statements.push(String(sql)) });
+      try {
+        const store = new DataStore(history, eventBus, { enabled: true, maxStorageMb: 0.0004 });
+        store.write("a", {});
+        store.write("b", {});
+        store.write("c", {});
+        const deletion = statements.find(sql => sql.includes("DELETE FROM ds_records"));
+        expect(deletion).toBeDefined();
+        const plan = history.prepare("EXPLAIN QUERY PLAN " + deletion).all() as { detail: string }[];
+        expect(plan.map(row => row.detail)).not.toContainEqual(expect.stringMatching(/\bSCAN ds_records\b/));
+      } finally {
+        history.close();
+      }
+    });
+
     it("evicts the oldest records globally when the storage budget fills", () => {
       const tinyDb = new Database(":memory:");
       const tinyStore = new DataStore(tinyDb, eventBus, {

@@ -29,6 +29,14 @@ src/connectors/connector-manager.test.ts
 
 `src/__integration__/` runs real Express routes and SQLite-backed services. Current coverage includes API routes, Data Store behaviour, metrics history, the MQTT-to-automation pipeline, command acknowledgement, public-demo reset invariants, and a Linux-only real `isolated-vm` execution test. The isolate test proves Node globals are unavailable, optional capabilities do not break bootstrap, async host-mediated device commands cross the boundary, `actionAll()` keeps its predicate inside the isolate, and timeout/runtime errors are classified. A companion test proves an authored `http` `timeoutMs` reaches the host, defaults when absent and is clamped when excessive.
 
+#### Load and failure checks
+
+- `src/__integration__/simulator-command.integration.test.ts` uses a disposable Mosquitto broker. One gateway sends 500 readings across 100 sensor topics alongside an acknowledged pump command. A separate case drops the simulator acknowledgement and disconnects Aeolus while another subscriber watches for duplicate commands. The command must time out once and the next explicit command must succeed.
+- `src/__integration__/server-command-restart.integration.test.ts` stops a child process after dispatch with confirmation pending. On the next startup the server must record an interruption before accepting traffic, preserve the completed command and replay neither action.
+- `src/connectors/hue/hue-local-transport.network.test.ts` uses local sockets to check timeouts when a bridge stops responding. `src/data-store/data-store-retention.test.ts` covers expiry, rollback, eviction order and the SQLite query plan at capacity.
+
+Run `npm run test:integration` with Docker for the broker and restart cases. Run `npm test -- hue-local-transport.network data-store-retention` for the socket and storage checks. The burst checks correctness at a fixed workload. Measure sustained throughput separately on the target hardware.
+
 The demo operations regression suite also checks the golden/checksum contract. A non-root functional regression runs the real golden creator twice with prior sidecars made `0444`; structural tests remain active everywhere so checksum-required reset and timer/release-gate safety do not silently regress.
 
 ### Frontend tests

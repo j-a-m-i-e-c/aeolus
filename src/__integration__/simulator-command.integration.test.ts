@@ -1,12 +1,13 @@
 // src/__integration__/simulator-command.integration.test.ts
 // phase-2-mqtt-simulator Task 8 — Phase 1 + Phase 2 command lifecycle proven end
-// to end against the REAL simulator over a REAL MQTT broker (aedes). No mocked
+// to end against the REAL simulator over a REAL MQTT broker (Mosquitto). No mocked
 // ActionRouter: every command travels through MqttService -> broker -> simulator
 // and every lifecycle outcome is derived by Phase 1 from the simulator's wire
 // behaviour. The simulator never writes command history (it has no DB access).
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import { restSource } from "../automations/command-service.js";
+import { DEVICE_STATE_CHANGE, MQTT_CONNECTION_STATE } from "../core/event-bus.js";
 import type { ConfirmOptions } from "../core/types.js";
 import { createSimulatorE2E, startDockerBroker, waitFor, automationEvent, dockerAvailable, AEOLUS_DEVICE_IDS, type SimulatorE2E, type DockerBroker } from "./simulator-harness.js";
 import { STIMULUS, PUMP_COMMAND_TOPIC, DEVICE_KEYS } from "../simulator/scenarios/reference-water.js";
@@ -67,6 +68,29 @@ describeE2E("Phase 2 simulator command E2E", () => {
     expect(env.registry.getById(AEOLUS_DEVICE_IDS.sourceTank)).toBeDefined();
     expect(env.registry.getById(FLOW)?.state).toMatchObject({ litresPerMinute: 0 });
   });
+
+  it("keeps distinct sensor readings and acknowledges a command during a burst", async () => {
+    const { eventBus, controlClient, registry } = env;
+    const topics = Array.from({ length: 100 }, (_, id) => `sensor/burst/${id}/state`);
+    const received: number[] = [];
+    eventBus.on(DEVICE_STATE_CHANGE, ({ topic, state }) => {
+      if (topic?.startsWith("sensor/burst/")) received.push(state.value);
+    });
+
+    // One publisher represents a gateway sending five readings per device.
+    // Queue both halves without waiting for the pump acknowledgement.
+    const publish = (start: number, end: number) => {
+      for (let i = start; i < end; i++) controlClient.publish(topics[i % topics.length], String(i));
+    };
+    publish(0, 200);
+    const pending = pumpCommand(env, true, undefined, "acknowledged");
+    publish(200, 500);
+
+    expect((await pending).lifecycleState).toBe("ACKNOWLEDGED");
+    await waitFor(() => received.length >= 500, { label: "sensor burst" });
+    expect(received.sort((a, b) => a - b)).toEqual(Array.from({ length: 500 }, (_, i) => i));
+    topics.forEach((topic, id) => expect(registry.getByMqttTopic(topic)?.state.value).toBe(400 + id));
+  }, 15000);
 
   it("delivers sibling /state commands separately and exposes the legacy bare-topic collision", async () => {
     const { controlClient, registry, commandService } = env;
@@ -149,6 +173,44 @@ describeE2E("Phase 2 simulator command E2E", () => {
 
     const result = await pumpCommand(env, true, undefined, "acknowledged");
     expect(result.lifecycleState).toBe("TIMED_OUT");
+  }, 20000);
+
+  it("times out without replaying a pending pump command across a broker disconnect", async () => {
+    const { controlClient, mqttService, tracker } = env;
+    const deliveries: string[] = [];
+    controlClient.on("message", (_topic, payload) => deliveries.push(JSON.parse(payload.toString()).correlationId));
+    await controlClient.subscribeAsync(PUMP_COMMAND_TOPIC);
+    controlClient.publish(`${EVENTS}/${STIMULUS.dropNextPumpAck}`, automationEvent(STIMULUS.dropNextPumpAck, {}));
+    await waitFor(() => env.simulator.getFaults().peek(DEVICE_KEYS.pump)?.dropNextAck === true, {
+      label: "drop-next-pump-ack fault armed",
+    });
+
+    const pending = pumpCommand(env, true, undefined, "acknowledged");
+    await waitFor(() => deliveries.length > 0, { label: "pump command delivered by broker" });
+    expect(tracker.has(deliveries[0])).toBe(true);
+
+    // Cut only Aeolus's TCP link. The independent subscriber stays connected
+    // to count any replay, and the real reconnect loop must restore service.
+    const states: string[] = [];
+    env.eventBus.on(MQTT_CONNECTION_STATE, ({ current }) => states.push(current));
+    mqttService["client"]!.stream.destroy();
+    await waitFor(() => states.includes("connected"), { label: "automatic MQTT reconnect" });
+    expect(states).toContain("disconnected");
+
+    const result = await pending;
+    expect(result).toMatchObject({ success: false, lifecycleState: "TIMED_OUT", correlationId: deliveries[0] });
+    expect(tracker.size).toBe(0);
+    const record = env.store.get(result.commandId!);
+    expect(record).toMatchObject({ success: false, lifecycleState: "TIMED_OUT" });
+    expect(record?.terminalAt).toBeGreaterThan(0);
+    expect(record?.transitions.map((t) => t.toState)).toEqual(["REQUESTED", "DISPATCHED", "TIMED_OUT"]);
+
+    // A second, explicit command establishes a broker round trip without a sleep.
+    const next = await pumpCommand(env, false, undefined, "acknowledged");
+    expect(next.lifecycleState).toBe("ACKNOWLEDGED");
+    expect(next.correlationId).not.toBe(result.correlationId);
+    await waitFor(() => deliveries.includes(next.correlationId!), { label: "new pump command delivered" });
+    expect(deliveries).toEqual([result.correlationId, next.correlationId]);
   }, 20000);
 
   it("reaches ACKNOWLEDGED then TIMES OUT when the ack arrives but the observation never matches", async () => {
