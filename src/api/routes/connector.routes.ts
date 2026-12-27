@@ -9,6 +9,12 @@ import { requireAdmin } from "../../auth/auth-middleware.js";
 import logger from "../../logger.js";
 import { ConnectorConfigError, missingRequiredFields, redactConfig } from "../../connectors/connector-config.js";
 
+function checkConfig(config: unknown): asserts config is Record<string, unknown> | undefined {
+  if (config !== undefined && (typeof config !== "object" || config === null || Array.isArray(config))) {
+    throw new BadRequestError("config must be an object");
+  }
+}
+
 /** Map expected connector errors at the HTTP boundary. */
 async function withConnectorErrors<T>(work: () => Promise<T>): Promise<T> {
   try {
@@ -53,17 +59,15 @@ export function createConnectorRoutes(
   });
 
   /** POST /api/connectors — enable a new connector instance */
-  router.post("/", requireAdmin, asyncHandler(async (req, res) => {
+  router.post("/", requireAdmin, asyncHandler<Record<string, unknown>>(async (req, res) => {
     const { connector_type, config } = req.body;
 
-    const mod = connectorRegistry.getModule(connector_type);
+    const mod = typeof connector_type === "string" && connectorRegistry.getModule(connector_type);
     if (!mod) {
       throw new NotFoundError(`Connector type '${connector_type}' not found`);
     }
 
-    if (config !== undefined && (typeof config !== "object" || config === null || Array.isArray(config))) {
-      throw new BadRequestError("config must be an object");
-    }
+    checkConfig(config);
 
     const missingFields = getMissingRequiredFields(config ?? {}, mod.configSchema);
     if (missingFields.length > 0) {
@@ -78,12 +82,10 @@ export function createConnectorRoutes(
   }));
 
   /** PATCH /api/connectors/:id — update connector config */
-  router.patch("/:id", requireAdmin, asyncHandler(async (req, res) => {
+  router.patch("/:id", requireAdmin, asyncHandler<Record<string, unknown>>(async (req, res) => {
     const id = req.params.id as string;
     const { config } = req.body;
-    if (config !== undefined && (typeof config !== "object" || config === null || Array.isArray(config))) {
-      throw new BadRequestError("config must be an object");
-    }
+    checkConfig(config);
 
     // A password field posted as the mask keeps its stored secret (connector-config.ts).
     await withConnectorErrors(() => connectorManager.updateConfig(id, config ?? {}));
@@ -132,7 +134,7 @@ export function createConnectorRoutes(
   });
 
   /** POST /api/connectors/:id/setup/:stepId — execute a setup step */
-  router.post("/:id/setup/:stepId", requireAdmin, asyncHandler(async (req, res) => {
+  router.post("/:id/setup/:stepId", requireAdmin, asyncHandler<Record<string, unknown>>(async (req, res) => {
     const id = req.params.id as string;
     const stepId = req.params.stepId as string;
     const params = req.body ?? {};

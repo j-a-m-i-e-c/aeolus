@@ -1,6 +1,6 @@
 // frontend/src/lib/api-client.ts — HTTP client for backend API
 
-import type { HealthStatus } from "../store/device-store";
+import type { Device, HealthStatus } from "../store/device-store";
 import type { CommandResult } from "../sandbox/rpc-types";
 import { checkCommandHistory } from "./history-warning";
 import { devicePath } from "./device-path";
@@ -22,17 +22,28 @@ export async function request<T>(path: string, options?: RequestInit, onBody?: (
     headers: { "Content-Type": "application/json", ...(optionHeaders ?? {}) },
   });
   if (!res.ok) {
-    const body = await res.json().catch(() => ({ error: res.statusText }));
+    const body: unknown = await res.json().catch(() => ({ error: res.statusText }));
     onBody?.(body);
-    throw new ApiRequestError(res.status, body.error || `Request failed: ${res.status}`);
+    const error = body && typeof body === "object" && "error" in body ? body.error : null;
+    throw new ApiRequestError(res.status, typeof error === "string" && error ? error : `Request failed: ${res.status}`);
   }
-  const body = await res.json();
+  const body: T = await res.json();
   onBody?.(body);
   return body;
 }
 
-export async function fetchDevices() {
-  const devices = await request<Record<string, unknown>[]>("/api/devices");
+function isDeviceSnapshot(value: unknown): value is Device & { reportingStatus?: unknown } {
+  if (value === null || typeof value !== "object") return false;
+  const row = value as Partial<Device>;
+  return typeof row.id === "string" && typeof row.name === "string" && typeof row.type === "string"
+    && typeof row.integration === "string" && typeof row.lastSeen === "number"
+    && Array.isArray(row.capabilities) && row.capabilities.every(item => typeof item === "string")
+    && row.state !== null && typeof row.state === "object" && !Array.isArray(row.state);
+}
+
+export async function fetchDevices(): Promise<Device[]> {
+  const devices = await request<unknown>("/api/devices");
+  if (!Array.isArray(devices) || !devices.every(isDeviceSnapshot)) throw new Error("Invalid device list");
   // The REST status describes the instant of the request. Only keep the
   // inputs to that calculation in the live store and custom UI props.
   return devices.map(({ reportingStatus: _snapshot, ...device }) => device);

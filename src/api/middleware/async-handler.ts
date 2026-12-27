@@ -7,9 +7,9 @@ import type { Request, Response, NextFunction, RequestHandler } from "express";
  * forwarded to `next()` (and thus the central errorHandler), removing the
  * repetitive `try { … } catch (err) { next(err) }` boilerplate from handlers.
  */
-export function asyncHandler(
-  fn: (req: Request, res: Response, next: NextFunction) => unknown,
-): RequestHandler {
+export function asyncHandler<Body = unknown, Query = Request["query"]>(
+  fn: (req: Request<Request["params"], unknown, Body, Query>, res: Response, next: NextFunction) => unknown,
+): RequestHandler<Request["params"], unknown, Body, Query> {
   return (req, res, next) => {
     Promise.resolve(fn(req, res, next)).catch(next);
   };

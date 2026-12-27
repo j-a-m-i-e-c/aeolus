@@ -3,16 +3,9 @@
 import { RemoteReading } from "./RemoteReading";
 import { ReportAge } from "./ReportAge";
 import { m as motion } from "framer-motion";
-import { Lightbulb, Thermometer, ToggleLeft, Wind } from "lucide-react";
+import { deviceIcon } from "../lib/device-icon";
 import { useDeviceActions } from "../hooks/useDeviceActions";
 import type { Device } from "../store/device-store";
-
-const TYPE_ICONS = {
-  light: Lightbulb,
-  sensor: Thermometer,
-  switch: ToggleLeft,
-  climate: Wind,
-};
 
 interface DeviceCardProps {
   device: Device;
@@ -21,7 +14,7 @@ interface DeviceCardProps {
 
 export function DeviceCard({ device, onClick }: DeviceCardProps) {
   const actions = useDeviceActions();
-  const Icon = TYPE_ICONS[device.type] || ToggleLeft;
+  const Icon = deviceIcon(device.type);
   const isOn = device.state.on === true;
   const showToggle = device.integration !== "aeolus-remote" && (device.type === "light" || device.type === "switch");
 

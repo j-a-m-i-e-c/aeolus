@@ -33,11 +33,7 @@ export function createMqttRoutes(
     "/publish",
     validate({ body: publishBodySchema }),
     asyncHandler((req, res) => {
-      const { topic, payload, retain } = req.body as {
-        topic: string;
-        payload?: unknown;
-        retain?: boolean;
-      };
+      const { topic, payload, retain } = req.body;
       const cleanTopic = topic.trim();
 
       // Serialize exactly as before: string payloads verbatim, else JSON.
@@ -98,7 +94,7 @@ export function createMqttRoutes(
     "/private-topics",
     validate({ body: privateTopicBodySchema }),
     asyncHandler((req, res) => {
-      const { pattern } = req.body as { pattern: string };
+      const { pattern } = req.body;
       const topic = privateTopicStore.add(pattern);
       logger.info({ userId: req.user?.userId, pattern: topic.pattern }, "MQTT topic marked private");
       res.status(201).json({ topic });

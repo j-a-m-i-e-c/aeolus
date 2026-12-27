@@ -10,14 +10,6 @@ import { computeAggregate, detectSpikes, alignToWindow } from "./aggregation.js"
 
 // ─── Interfaces ──────────────────────────────────────────────────────────────
 
-/**
- * Shape of a prom-client metric's runtime `get()` method, which the published
- * types don't expose. Centralized here so the cast lives in one place.
- */
-interface MetricWithGet {
-  get(): Promise<{ values: Array<{ value: number; labels?: Record<string, string> }> }>;
-}
-
 /** Configuration options for MetricsHistoryService (user-facing, all optional) */
 export interface MetricsHistoryConfig {
   /** Sampling interval in milliseconds (default: 30,000, min: 5,000) */
@@ -309,7 +301,7 @@ export class MetricsHistoryService {
       return 0;
     }
 
-    const data = await (metric as unknown as MetricWithGet).get();
+    const data = await metric.get();
     if (!data || !data.values || data.values.length === 0) {
       return 0;
     }
@@ -325,7 +317,7 @@ export class MetricsHistoryService {
   /** Both totals must describe the same snapshot of the labelled counter. */
   private async readAutomationCounts(): Promise<{ executions: number; errors: number }> {
     const metric = this.registry.getSingleMetric(METRIC_NAMES.automationExecutions);
-    const data = metric && await (metric as unknown as MetricWithGet).get();
+    const data = metric && await metric.get();
     let executions = 0;
     let errors = 0;
     for (const entry of data?.values ?? []) {
@@ -344,7 +336,7 @@ export class MetricsHistoryService {
       return defaultValue;
     }
 
-    const data = await (metric as unknown as MetricWithGet).get();
+    const data = await metric.get();
     if (!data || !data.values || data.values.length === 0) {
       return defaultValue;
     }

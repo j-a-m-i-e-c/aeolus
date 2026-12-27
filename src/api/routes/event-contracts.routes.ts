@@ -8,7 +8,7 @@
 // approves, and nothing here needs an automation or grants anything. Any signed-in user may
 // call it, as anyone may author a project. The public demo's fail-closed allowlist does
 // not include it, so demo sessions get 403.
-import { Router, type Request, type Response } from "express";
+import { Router } from "express";
 import { z } from "zod";
 import { validate } from "../middleware/validate.js";
 import { UnauthorizedError } from "../middleware/error-handler.js";
@@ -55,10 +55,10 @@ export function inspectEventContracts(source: string): InspectResult {
 
 export function createEventContractsRoutes(): Router {
   const router = Router();
-  router.post("/inspect", validate({ body: inspectBody }), (req: Request, res: Response) => {
+  router.post("/inspect", validate({ body: inspectBody }), (req, res) => {
     if (!req.user) throw new UnauthorizedError();
     res.setHeader("Cache-Control", "no-store");
-    res.json(inspectEventContracts((req.body as z.infer<typeof inspectBody>).source));
+    res.json(inspectEventContracts(req.body.source));
   });
   return router;
 }

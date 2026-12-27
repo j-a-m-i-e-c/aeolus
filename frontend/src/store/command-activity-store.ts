@@ -65,7 +65,7 @@ export interface CommandActivityTransition {
  * projected receipt at the rendering boundary. Absent fields are absent because the
  * broadcast does not carry them, never because they are known to be false.
  */
-export interface CommandActivity {
+export type CommandActivity = {
   commandId: string;
   targetDeviceId: string;
   actionType: string;
@@ -79,7 +79,7 @@ export interface CommandActivity {
   success?: boolean;
   failureKind?: string;
   error?: string;
-}
+};
 
 /**
  * How many commands are retained per automation.

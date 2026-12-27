@@ -118,7 +118,7 @@ export function createExposedApiRouter(deps: ExposedApiRouterDeps): Router {
     // req.path is relative to the mount and still percent-encoded.
     const parts = /^\/v1\/([^/]+)(\/.*)$/.exec(req.path);
     if (!parts || !SLUG_PATTERN.test(parts[1]!)) { fixed(404, "path"); return; }
-    const [, slug, rest] = parts as unknown as [string, string, string];
+    const [, slug, rest] = parts;
 
     // The grant for the exact route asked for is settled before anything about the
     // API's health is revealed. A route the caller is not granted is 404 whether the

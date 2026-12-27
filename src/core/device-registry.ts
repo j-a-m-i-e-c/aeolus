@@ -10,7 +10,7 @@ import { watchTabUnlink } from "../tabs/tab-unlink.js";
 import logger from "../logger.js";
 import { isTimestamp, readProvenance, updateProvenance } from "./device-provenance.js";
 
-interface DeviceRow {
+type DeviceRow = {
   id: string;
   name: string;
   type: string;
@@ -25,7 +25,7 @@ interface DeviceRow {
   command_topic?: string | null;
   connector_instance_id?: string | null;
   mqtt_command_profile?: string | null;
-}
+};
 
 /** Serialize a Device to JSON-safe values for SQLite */
 export function serializeDevice(device: Device): Record<string, unknown> {
@@ -58,8 +58,8 @@ export function deserializeDevice(row: Record<string, unknown>): Device | null {
     const state = JSON.parse(row.state as string);
     const stateProvenance = readProvenance(row.state_provenance, state);
     return {
-      id: row.id as string,
-      name: row.name as string,
+      id: row.id,
+      name: row.name,
       type: row.type as Device["type"],
       capabilities: JSON.parse(row.capabilities as string),
       state,
@@ -72,7 +72,7 @@ export function deserializeDevice(row: Record<string, unknown>): Device | null {
       ...(typeof row.command_topic === "string" ? { commandTopic: row.command_topic } : {}),
       ...(typeof row.connector_instance_id === "string" ? { connectorInstanceId: row.connector_instance_id } : {}),
       ...(typeof row.mqtt_command_profile === "string" && row.mqtt_command_profile.length > 0
-        ? { mqttCommandProfile: JSON.parse(row.mqtt_command_profile as string) as Device["mqttCommandProfile"] }
+        ? { mqttCommandProfile: JSON.parse(row.mqtt_command_profile) as Device["mqttCommandProfile"] }
         : {}),
     };
   } catch (err) {
@@ -107,10 +107,10 @@ export class DeviceRegistry {
 
   /** Load all persisted devices into memory on startup */
   loadFromDb(): void {
-    const rows = this.db.prepare("SELECT * FROM devices").all() as DeviceRow[];
+    const rows = this.db.prepare<[], DeviceRow>("SELECT * FROM devices").all();
     let loaded = 0;
     for (const row of rows) {
-      const device = deserializeDevice(row as unknown as Record<string, unknown>);
+      const device = deserializeDevice(row);
       if (device) {
         // A persisted Remote snapshot predates this process and its grant check.
         // Keep identity and ownership, but expose no cached payload before discovery.

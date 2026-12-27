@@ -4,16 +4,10 @@ import { MqttCommandPreview } from "./MqttCommandPreview";
 import { DeviceReporting } from "./DeviceReporting";
 import { RemoteReading } from "./RemoteReading";
 import { m as motion } from "framer-motion";
-import { X, Lightbulb, Thermometer, ToggleLeft, Wind, Clock } from "lucide-react";
+import { X, Clock } from "lucide-react";
+import { deviceIcon } from "../lib/device-icon";
 import { useDeviceActions } from "../hooks/useDeviceActions";
 import { useDeviceStore, type FieldProvenance } from "../store/device-store";
-
-const TYPE_ICONS = {
-  light: Lightbulb,
-  sensor: Thermometer,
-  switch: ToggleLeft,
-  climate: Wind,
-};
 
 const originLabels = {
   mqtt: "MQTT report",
@@ -55,7 +49,7 @@ export function DeviceDetail({ deviceId, onClose, readOnly = false }: DeviceDeta
 
   if (!device) return null;
 
-  const Icon = TYPE_ICONS[device.type] || ToggleLeft;
+  const Icon = deviceIcon(device.type);
   const isOn = device.state.on === true;
   const showToggle = device.type === "light" || device.type === "switch";
   const showBrightness = device.type === "light" && device.capabilities.includes("brightness");

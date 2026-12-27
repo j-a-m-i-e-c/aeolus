@@ -11,7 +11,8 @@ export interface FieldProvenance {
 export interface Device {
   id: string;
   name: string;
-  type: "light" | "sensor" | "switch" | "climate";
+  /** Connector-defined device type. The dashboard has icons for common types. */
+  type: string;
   capabilities: string[];
   state: Record<string, unknown>;
   stateProvenance?: Record<string, FieldProvenance>;

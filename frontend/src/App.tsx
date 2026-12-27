@@ -137,7 +137,7 @@ function AuthenticatedApp() {
     fetchDevices()
       .then((data) => {
         const devices: Record<string, Device> = {};
-        for (const d of data as unknown as Device[]) {
+        for (const d of data) {
           devices[d.id] = d;
         }
         if (active) setDevices(devices, { initialVersion });

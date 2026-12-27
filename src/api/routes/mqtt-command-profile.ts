@@ -18,6 +18,13 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+function validIndicators(values: unknown[]): values is string[] {
+  for (const value of values) {
+    if (typeof value !== "string" || value.length === 0 || value.length > MAX_FIELD_LEN) return false;
+  }
+  return true;
+}
+
 /**
  * Validate and sanitize a submitted MQTT command profile.
  *
@@ -78,12 +85,10 @@ export function validateMqttCommandProfile(body: unknown): ProfileValidation {
       if (!Array.isArray(ack.ackIndicatorValues) || ack.ackIndicatorValues.length > MAX_INDICATOR_VALUES) {
         return { ok: false, error: "acknowledgement.ackIndicatorValues must be an array of at most 32 strings" };
       }
-      for (const v of ack.ackIndicatorValues) {
-        if (typeof v !== "string" || v.length === 0 || v.length > MAX_FIELD_LEN) {
-          return { ok: false, error: "each ackIndicatorValue must be a non-empty string (<=128 chars)" };
-        }
+      if (!validIndicators(ack.ackIndicatorValues)) {
+        return { ok: false, error: "each ackIndicatorValue must be a non-empty string (<=128 chars)" };
       }
-      ackOut.ackIndicatorValues = ack.ackIndicatorValues as string[];
+      ackOut.ackIndicatorValues = ack.ackIndicatorValues;
     }
 
     out.acknowledgement = ackOut;
