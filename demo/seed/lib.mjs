@@ -5,6 +5,8 @@
 // the dashboard layout, and generating execution history. Tab modules stay
 // declarative — all the HTTP plumbing lives here.
 
+import { randomBytes } from "node:crypto";
+
 // Project source loading is shared with the showcase architecture tests so the
 // tree layout and entry resolution are defined in exactly one place.
 import { loadProject } from "./project-loader.mjs";
@@ -817,11 +819,10 @@ export async function provisionDemoIdentity(api, tabAssignments) {
   const users = (await api("GET", "/api/auth/users")) || [];
   const existing = Array.isArray(users) ? users.find((u) => u.username === "demo") : null;
   if (!existing) {
-    // Random, unused password — the demo signs in via the demo-session endpoint.
-    const randomPassword = `demo-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+    // The account stores a password hash even though visitors use demo-session.
     await api("POST", "/api/auth/users", {
       username: "demo",
-      password: randomPassword,
+      password: randomBytes(32).toString("base64url"),
       groupId,
       role: "user",
     });

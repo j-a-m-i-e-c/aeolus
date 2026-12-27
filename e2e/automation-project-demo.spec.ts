@@ -22,6 +22,7 @@
 // than it is worth; the authenticated multi-file workflow in
 // automation-project.spec.ts covers the editor itself in a real browser.
 
+import { randomBytes } from "node:crypto";
 import { test, expect, type APIRequestContext } from "@playwright/test";
 import { API_URL } from "./constants";
 import { adminAuth, layoutRevision, projectRevision, withIfMatch } from "./helpers";
@@ -105,7 +106,7 @@ async function provisionDemo(request: APIRequestContext): Promise<string> {
   if (!users.find((u) => u.username === "demo")) {
     const created = await request.post(`${API_URL}/api/auth/users`, {
       headers: auth,
-      data: { username: "demo", password: `demo-${Math.random().toString(36).slice(2)}x9`, groupId, role: "user" },
+      data: { username: "demo", password: randomBytes(32).toString("base64url"), groupId, role: "user" },
     });
     expect(created.ok(), await created.text()).toBeTruthy();
   }
