@@ -118,13 +118,15 @@ Common pane types include:
 
 - device and sensor views;
 - automation;
-- trigger button;
+- trigger button (administrators only);
 - activity and event feeds;
 - state history;
 - metrics;
 - data collection (a live view of one Data Store collection);
 - connector-specific controls;
 - custom automation UI.
+
+A named trigger can start automations on other tabs. Only an administrator can fire it, even when a user has interaction or write access to this tab. Other users see a disabled button with an explanation.
 
 Pinned platform pages are separate from user-created tabs.
 

@@ -3,6 +3,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, act, fireEvent, waitFor } from "@testing-library/react";
 import type { PaneConfig } from "../../types/dashboard";
+import { useAuthStore, type AuthUser } from "../../store/auth-store";
 
 const { mockAuthFetch } = vi.hoisted(() => ({ mockAuthFetch: vi.fn() }));
 
@@ -12,8 +13,12 @@ vi.mock("../../lib/auth-fetch", () => ({
 
 import { TriggerButtonPane } from "./TriggerButtonPane";
 
+const admin: AuthUser = { id: "1", username: "alex", role: "admin", groupId: null };
+const operator: AuthUser = { ...admin, role: "user", groupId: "operators" };
+
 describe("TriggerButtonPane", () => {
   beforeEach(() => {
+    useAuthStore.setState({ user: admin });
     mockAuthFetch.mockReset();
     mockAuthFetch.mockImplementation(async (url: string) => ({
       ok: true, json: async () => ({ success: true, trigger: decodeURIComponent(url.split("/").at(-1)!) }),
@@ -21,7 +26,32 @@ describe("TriggerButtonPane", () => {
   });
 
   afterEach(() => {
+    act(() => useAuthStore.setState(useAuthStore.getInitialState(), true));
     vi.useRealTimers();
+  });
+
+  it.each([operator, null])("explains the disabled trigger without sending a request for %j", user => {
+    useAuthStore.setState({ user });
+    render(<TriggerButtonPane config={{ triggerName: "night-mode", label: "Night mode" }} />);
+    const button = screen.getByRole("button", { name: "Night mode" });
+    expect(button).toBeDisabled();
+    expect(screen.getByText("Only administrators can fire this trigger.")).toBeVisible();
+    expect(button).toHaveAccessibleDescription("Only administrators can fire this trigger.");
+    fireEvent.click(button);
+    expect(mockAuthFetch).not.toHaveBeenCalled();
+  });
+
+  it("responds to role changes while the pane stays mounted", () => {
+    render(<TriggerButtonPane config={{ triggerName: "night-mode" }} />);
+    const button = screen.getByRole("button");
+    expect(button).toBeEnabled();
+    act(() => useAuthStore.setState({ user: operator }));
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(mockAuthFetch).not.toHaveBeenCalled();
+    act(() => useAuthStore.setState({ user: admin }));
+    expect(button).toBeEnabled();
+    expect(screen.queryByText(/Only administrators/)).toBeNull();
   });
 
   it("uses the default trigger name when none is configured", () => {

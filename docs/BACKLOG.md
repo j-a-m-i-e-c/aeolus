@@ -147,13 +147,6 @@ explicit allow-list of device/topic capabilities enforced by the host broker.
 
 ## Medium — authoring & data guardrails
 
-### Named-trigger pane is visible to non-admins but the endpoint is admin-only 🟡
-`POST /api/automations/trigger/:name` is correctly admin-only, but a
-trigger-button pane can still be visible/clickable to a non-admin with
-`interact` — it simply returns 403 when pressed. Either hide/disable the pane for
-non-admins, or migrate it toward resource-bound automation firing so the button
-maps to something the user is actually allowed to do.
-
 ### Data Store storage accounting is approximate 🟡
 `DataStore.write()` estimates storage as `recordCount * 200 bytes` rather than
 actual serialized size, and ignores shared-bucket size, so large JSON records
