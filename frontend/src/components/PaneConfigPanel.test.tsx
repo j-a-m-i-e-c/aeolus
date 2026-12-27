@@ -43,13 +43,43 @@ describe("PaneConfigPanel", () => {
     ).toBeInTheDocument();
   });
 
-  it("saves the data-collection collection name", () => {
-    renderPanel("data-collection", { collection: "temps" });
+  it.each([
+    ["automation", { ruleId: "water", ruleName: "Water Management" }],
+    ["trigger-button", { triggerName: "start", label: "Transfer", payload: { litres: 500 } }],
+    ["sensor-panel", { deviceType: "sensor" }],
+  ] as const)("closes %s settings without writing over the binding", (type, config) => {
+    const onClose = renderPanel(type, config);
+    expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(dashboardState.updatePaneConfig).not.toHaveBeenCalled();
+  });
+
+  it("edits only the collection name", () => {
+    renderPanel("data-collection", { collection: "temps", label: "Weather" });
     fireEvent.change(screen.getByPlaceholderText("e.g. temperatures"), {
       target: { value: "humidity" },
     });
     fireEvent.click(screen.getByRole("button", { name: /Save/i }));
-    expect(dashboardState.updatePaneConfig).toHaveBeenCalledWith("p1", { collection: "humidity" });
+    expect(dashboardState.updatePaneConfig).toHaveBeenCalledWith("p1", { collection: "humidity", label: "Weather" });
+  });
+
+  it.each([
+    ["data-collection", { collection: "temps" }],
+    ["mqtt-inspector", { topicPattern: "sensor/#" }],
+  ] as const)("can clear a %s field without losing other settings", (type, fields) => {
+    const original = Object.freeze({ ...fields, label: "Weather" });
+    renderPanel(type, original);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(dashboardState.updatePaneConfig).toHaveBeenCalledWith("p1", { label: "Weather" });
+  });
+
+  it("removes the section filter when all sections are selected", () => {
+    renderPanel("system-stats", { showSections: ["cpu", "temperature", "memory", "disk", "network"], label: "Host" });
+    fireEvent.click(screen.getByLabelText("Host"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(dashboardState.updatePaneConfig).toHaveBeenCalledWith("p1", { label: "Host" });
   });
 
   it("saves mqtt-inspector topic pattern", () => {
@@ -90,7 +120,7 @@ describe("PaneConfigPanel", () => {
   });
 
   it("closes when Cancel is clicked", () => {
-    const onClose = renderPanel("device-grid");
+    const onClose = renderPanel("data-collection");
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalled();
   });

@@ -127,6 +127,8 @@ While Project API access is suspended (after a restored database, a replaced key
 
 Custom tabs contain draggable and resizable panes. Layout is persisted through `/api/layout`.
 
+**Pane settings** only saves the fields shown in the form. If a pane has no editable settings, choose **Close**. This leaves the linked project or trigger in place.
+
 If a save fails, the dashboard keeps your edits in the current browser tab across reconnects. **Retry save** uses the revision you started from. If someone else saved a newer layout, **Reload latest layout** discards your unsaved edits and loads theirs. Refreshing or closing the tab also loses unsaved layout changes.
 
 In device details, each value shows its [origin and timing](data-and-storage.md#device-state-provenance) when available. **Last registry update** can include a local preview. A retained MQTT message may have been measured long before Aeolus received it. Check command history for acknowledgement.
