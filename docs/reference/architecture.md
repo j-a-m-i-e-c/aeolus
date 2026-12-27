@@ -91,6 +91,20 @@ flowchart TB
 
 The [startup test](../../src/__integration__/server-startup-order.integration.test.ts) exercises the real entry point against a temporary installation, with the broker connection replaced.
 
+## Following an automation
+
+Suppose a button on your Water tab runs a project that starts a pump. These are the places to look if the project is missing, the click seems to do nothing or the pump hasn't reported back.
+
+| Question | Start here |
+| --- | --- |
+| Can I see the project and its history? | The [router](../../src/api/routes/automation.routes.ts) checks requests. [Queries](../../src/api/automations/queries.ts) build the list and history the user can read. [Lifecycle operations](../../src/api/automations/lifecycle.ts) handle enabling, disabling and deleting a rule. |
+| What does the button send? | The [interaction handler](../../src/api/automations/interactions.ts) turns the request into a trigger for the [engine](../../src/automations/automation-engine.ts). If the request also sets state, that write happens before the run. A failed run can still leave the new value in place. |
+| What can Logic call? | The [sandbox](../../src/automations/sandbox.ts) supplies the host functions and manages the isolate. Its [bootstrap script](../../src/automations/sandbox-bootstrap.ts) turns those functions into the API your code uses. |
+| Did the pump start? | [Script commands](../../src/automations/sandbox-commands.ts) pass the requested completion level to the [command service](../../src/automations/command-service.ts). “Dispatched” means the handler accepted the command. The pump may still be off. Check the [history](../../src/automations/command-history-store.ts) for further evidence. |
+| Where does the result appear? | The [automation pane](../../frontend/src/components/panes/AutomationPane.tsx) owns editing. Its [status view](../../frontend/src/components/panes/AutomationStatus.tsx) reads command activity and device updates. Connector setup has its own [wizard](../../frontend/src/components/connectors/SetupWizard.tsx) and [management hook](../../frontend/src/components/connectors/useConnectorManagement.ts). |
+
+The [runtime benchmark](../../scripts/bench/README.md#local-runtime-benchmark) lets you time Logic, simulated dispatch, local WebSocket delivery and storage without connecting to a pump or a broker.
+
 ## Main process boundaries
 
 ### Mosquitto

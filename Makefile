@@ -234,6 +234,7 @@ test: ## Run backend + frontend suites WITH coverage (mirrors CI's coverage thre
 	npm run test:radar
 	npm run test:e2e-safety
 	npm run test:h5-harness
+	node --test scripts/bench/runtime-bench.test.mjs
 	cd frontend && npm run test:coverage
 	node scripts/ci/coverage-scope.mjs frontend
 

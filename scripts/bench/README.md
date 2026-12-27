@@ -1,3 +1,25 @@
+# Local runtime benchmark
+
+Did a change slow down an automation or a busy dashboard? Run this from the repository root with Node from [`.nvmrc`](../../.nvmrc) and the backend dependencies installed with `npm ci`. It creates a temporary SQLite database and listens on loopback. It uses generated sensors, local clients and a simulated command handler. You can leave the stack and broker stopped.
+
+```bash
+node --no-node-snapshot --import tsx scripts/bench/runtime-bench.mjs > /tmp/aeolus-before.json
+# Switch to the change you want to measure, then run on the same machine.
+node --no-node-snapshot --import tsx scripts/bench/runtime-bench.mjs --baseline /tmp/aeolus-before.json > /tmp/aeolus-after.json
+```
+
+Each workload warms up five times, then reports p50, p95 and p99 in milliseconds across 100 sequential samples. Use `--samples 500` on both runs for a longer comparison. A positive `changePercent` means the operation took longer. The comparison checks the workload names, schema, sample counts, OS, CPU, architecture, core count, Node and native module versions.
+
+| Timing | What one sample measures |
+| --- | --- |
+| `logicRun` | Start a fresh isolate, load the Logic environment, list a sensor and finish the run in a warm Node process. |
+| `dispatch` | Execute a simulated device action through the command service, including the SQLite history writes for requested and dispatched. Device acknowledgement and physical response time are outside the measurement. |
+| `websocket1/5/20` | Send a state change to 1, 5 or 20 authorised local clients and wait for the last receipt. One extra client without tab access must see neither the sensor nor its updates. |
+| `historyRead`, `historyWrite` | Read the latest 100 of 1,000 tank readings, then time individual writes to the same collection. |
+| `inventory100/500/1000` | Read the tab inventory and resolve device placement for one sensor panel showing 100, 500 or 1,000 devices. |
+
+For a performance PR, keep the commit IDs with the JSON, alternate the order of runs and check whether the difference repeats on a quiet machine. A single slow p99 can reflect other activity on the host. The smoke test checks the results and cleanup without enforcing machine-specific timings.
+
 # MQTT load check
 
 **Use a disposable stack with its own broker, storage and no real equipment.**

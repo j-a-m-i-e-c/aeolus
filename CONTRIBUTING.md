@@ -11,19 +11,34 @@ Thanks for your interest in contributing to Aeolus! This guide will help you get
    cd aeolus
    ```
 
-2. Select the Node version in [`.nvmrc`](.nvmrc) with `nvm use` or your preferred version manager. The images and CI use this exact patch. The npm engine range also allows later patches of Node 24. The sandbox needs a compatible native `isolated-vm` build. See [ADR-0010](docs/adr/0010-node-24-runtime.md).
+2. Select the Node version in [`.nvmrc`](.nvmrc) with `nvm use` or your preferred version manager. The images and CI use this exact patch. The npm engine range also allows later patches of Node 24.
 
-3. Install both dependency sets and create your environment file.
+### Try a dashboard change
 
-   ```bash
-   npm ci
-   npm ci --prefix frontend
-   cp .env.example .env
-   ```
+Want to see how a tab warns you when a tank reading is overdue? Try these tests from the repository root. They run on sample data with just the frontend dependencies. You won't need Docker, an `.env` file or a real tank.
 
-4. On Linux, start the full stack with `docker compose up -d --build`.
+```bash
+npm ci --prefix frontend
+npm test --prefix frontend -- src/lib/tab-resources.test.ts src/components/tabs/ReadingWarnings.test.tsx
+```
 
-   The normal Compose stack deliberately uses Linux host networking for LAN discovery and direct device access. Docker Desktop is not a supported full-stack deployment path. Source-level frontend/backend development can still use the npm scripts on other operating systems, but LAN discovery behaviour is platform-dependent.
+Start with [ReadingWarnings.tsx](frontend/src/components/tabs/ReadingWarnings.tsx) and the test beside it. Change the paths after `--` to run the tests for your own change.
+
+### Run the full checks
+
+`make verify` needs Make and both dependency sets, including the backend's [native addons](docs/adr/0010-node-24-runtime.md) for SQLite (`better-sqlite3`) and the sandbox (`isolated-vm`). You can run it without starting the stack. The [broker and browser tests](docs/TESTING.md) run separately.
+
+```bash
+npm ci
+npm ci --prefix frontend  # Skip if you ran this above
+make verify
+```
+
+### Run Aeolus locally
+
+On Linux, copy `.env.example` to `.env` and start the full stack with `docker compose up -d --build`.
+
+The normal Compose stack deliberately uses Linux host networking for LAN discovery and direct device access. Docker Desktop is not a supported full-stack deployment path. Source-level frontend/backend development can still use the npm scripts on other operating systems, but LAN discovery behaviour is platform-dependent.
 
 The backend runs on port 3001, the frontend on port 3000, and Mosquitto on port 1883.
 
@@ -38,7 +53,7 @@ The backend runs on port 3001, the frontend on port 3000, and Mosquitto on port 
    fix(kasa): handle timeout during device discovery
    docs: update API reference with new endpoint
    ```
-5. Push and open a Pull Request against `main`
+5. Push and open a pull request against `main`. Use the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) to record what you tested and any skips or failures.
 
 ## Commit Convention
 

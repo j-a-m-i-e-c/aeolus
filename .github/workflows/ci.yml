@@ -98,6 +98,8 @@ jobs:
         # The drill removes only Docker resources its own run created (scripts/h5); the H6
         # report parses Vitest and docker stats output correctly (scripts/h6).
         run: npm run test:h5-harness
+      - name: Runtime benchmark smoke test (no timing thresholds)
+        run: node --test scripts/bench/runtime-bench.test.mjs
 
   frontend:
     runs-on: ubuntu-latest
