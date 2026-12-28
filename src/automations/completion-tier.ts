@@ -3,7 +3,7 @@
 // Two concerns only: the tier vocabulary (the `ConfirmationTier` type guard and its
 // ordering), and computing a DEVICE's Capability_Ceiling — which tiers that one
 // device can actually prove. It does not choose a tier, define the lifecycle, or
-// clamp anything: a tier is chosen per call by the automation author, and clamping
+// clamp anything: a tier is chosen per call by the automation author, and validation
 // against live device capability belongs to CommandService.
 
 import type { ConfirmationTier } from "./command-lifecycle.js";
@@ -56,7 +56,7 @@ export function computeCapabilityCeiling(input: {
 //   spanning the rule could only ever be an aspiration the boundary clamped per
 //   device. A tier is now stated per call in Logic, or omitted so each device
 //   resolves to its own provable maximum. (`CommandService` has a private method of
-//   the same name — a different thing, and still the live clamping path.)
+//   the same name that checks each command against live capabilities.)
 // - `validateAgainstCeiling` validated an authoring-time submission against a
 //   device ceiling. No production path ever called it; the authoring routes checked
 //   the tier's shape instead, and there is no longer a tier to author.

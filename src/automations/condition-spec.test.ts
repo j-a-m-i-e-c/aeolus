@@ -109,11 +109,7 @@ describe("isConditionSpec", () => {
   });
 
   it("accepts a boolean value, nested in combinators too", () => {
-    // A rejected spec is not an error the author ever sees: buildConfirmOptions
-    // returns undefined, the Confirmation_Options are dropped, and CommandService
-    // clamps the requested `observed` tier down to a fire-and-forget dispatch. So
-    // rejecting `value: <boolean>` silently turned every verified boolean switch
-    // command in the demo worlds into an unverified one.
+    // Boolean switches must retain their observation contract just like numbers.
     expect(isConditionSpec({ field: "on", op: "eq", value: true })).toBe(true);
     expect(isConditionSpec({ field: "on", op: "eq", value: false })).toBe(true);
     expect(isConditionSpec({ all: [{ field: "on", op: "eq", value: true }, { field: "brightness", op: "gt", value: 0 }] })).toBe(true);
@@ -125,6 +121,12 @@ describe("isConditionSpec", () => {
     expect(isConditionSpec({ field: "flow", op: "gt" })).toBe(false); // missing value
     expect(isConditionSpec({ field: "flow", op: "nope", value: 0 })).toBe(false);
     expect(isConditionSpec({ all: [] })).toBe(false);
+    const valid = { field: "flow", op: "gt", value: 0 };
+    expect(isConditionSpec({ ...valid, field: " " })).toBe(false);
+    expect(isConditionSpec({ ...valid, value: Infinity })).toBe(false);
+    expect(isConditionSpec({ ...valid, all: [valid] })).toBe(false);
+    expect(isConditionSpec({ all: [valid], any: [valid] })).toBe(false);
+    expect(isConditionSpec({ any: [{ ...valid, all: false }] })).toBe(false);
     expect(isConditionSpec({ all: [{ field: "x", op: "gt" }] })).toBe(false);
   });
 

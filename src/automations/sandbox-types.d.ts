@@ -275,7 +275,11 @@ interface DeviceActionOptions {
   condition?: DeviceCondition;
   /** Timeout in ms before TIMED_OUT (default 5000). */
   timeoutMs?: number;
-  /** Per-call completion tier; omit to use the highest tier the device can prove. */
+  /**
+   * Required before dispatch. An acknowledged command needs device support,
+   * and an observed command needs a valid condition. Omit to select the
+   * strongest available tier per device. Invalid conditions always fail.
+   */
   tier?: "dispatch" | "acknowledged" | "observed";
   /**
    * Human labels recorded alongside the command so a receipt can say WHICH

@@ -19,6 +19,16 @@ Route device actions through a **single command service/lifecycle**. Track monot
 
 A command resolves against the strongest tier the target device can actually prove unless the caller requests a valid lower/specific tier. The command boundary clamps requests to live device capability and records durable command history. Timeouts, failures and state mismatches remain explicit outcomes rather than being converted into generic success.
 
+### Amendment for explicit Logic requests
+
+An explicit tier in Logic is a requirement. The host rejects a malformed
+condition, even without an explicit tier. Observation requires a valid
+condition and acknowledgement requires declared support on the target.
+Refusals happen before acceptance, so they produce a failed execution result
+without a new command record. An omitted tier still selects the strongest
+available evidence per device. System and REST sources retain the earlier
+fallback policy. See [the upgrade guidance](../reference/automations.md#choosing-a-completion-tier-in-logic).
+
 ## Why this fits Aeolus
 
 Aeolus' differentiator is not merely sending commands; it is being truthful about what is known to have happened in the physical world. A central lifecycle makes that semantic consistent across MQTT devices and connectors and lets automation actions sequence on real outcomes.

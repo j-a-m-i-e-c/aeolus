@@ -48,6 +48,13 @@ export const BOOTSTRAP_SCRIPT = `
       { result: { promise: true } });
   }
 
+  // Preserve the distinction between omission and malformed values. JSON
+  // drops a top-level function or symbol, so send a rejected sentinel instead.
+  function serialiseCondition(opts) {
+    var condition = opts ? opts.condition : undefined;
+    return condition === undefined ? undefined : (JSON.stringify(condition) || "null");
+  }
+
   globalThis.devices = {
     list: function() { return data; },
     get: function(id) { return map[id]; },
@@ -60,7 +67,6 @@ export const BOOTSTRAP_SCRIPT = `
       // condition (plain-data spec, never a function), the observed
       // deviceId/timeoutMs, and an optional per-call completion tier.
       var tier = opts ? opts.tier : undefined;
-      var condition = (opts && opts.condition != null) ? opts.condition : undefined;
       var confirmDeviceId = opts ? opts.deviceId : undefined;
       var confirmTimeoutMs = opts ? opts.timeoutMs : undefined;
       // Semantic evidence labels travel as two plain strings rather than inside the
@@ -70,7 +76,7 @@ export const BOOTSTRAP_SCRIPT = `
       var intentLabel = evidence ? evidence.intent : undefined;
       var observedLabel = evidence ? evidence.observedLabel : undefined;
       var paramsJson = params === undefined ? undefined : JSON.stringify(params);
-      var conditionJson = condition === undefined ? undefined : JSON.stringify(condition);
+      var conditionJson = serialiseCondition(opts);
       var p = actionRef.apply(undefined,
         [deviceId, actionType, paramsJson, conditionJson, confirmDeviceId, confirmTimeoutMs, tier,
          intentLabel, observedLabel],
@@ -94,7 +100,7 @@ export const BOOTSTRAP_SCRIPT = `
       try {
         matchedIds = data.filter(filter).map(function(device) { return device.id; });
         paramsJson = params === undefined ? undefined : JSON.stringify(params);
-        conditionJson = (opts && opts.condition != null) ? JSON.stringify(opts.condition) : undefined;
+        conditionJson = serialiseCondition(opts);
       } catch (err) {
         var preflightError;
         try {
