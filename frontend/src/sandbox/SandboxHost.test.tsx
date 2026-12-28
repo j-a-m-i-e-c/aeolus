@@ -1,10 +1,10 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { authFetch } from "../lib/auth-fetch";
 import { RPC_CHANNEL, type PropsPayload, type RpcMessage } from "./rpc-types";
 import { clearAutomationState, useAutomationStateStore } from "../store/automation-state-store";
 import { SandboxHost } from "./SandboxHost";
-import { sandboxPool } from "./sandbox-pool";
+import { SANDBOX_POOL_CAP, sandboxPool } from "./sandbox-pool";
 import { sandboxBroker } from "./sandbox-host";
 
 vi.mock("../lib/auth-fetch", () => ({ authFetch: vi.fn() }));
@@ -20,12 +20,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function pane(reading: number, readOnly = false, enabled = true, generation?: number) {
+function pane(reading: number, readOnly = false, enabled = true, generation?: number, ruleId = "tank") {
   const props: PropsPayload = {
-    entityType: "automation", ruleId: "tank", ruleName: "Gauge",
+    entityType: "automation", ruleId, ruleName: `Gauge ${ruleId}`,
     enabled, lastFired: null, devices: [], history: [], state: { reading },
   };
-  return <SandboxHost entityType="automation" entityId="tank" readOnly={readOnly} hasUiSource props={props} generation={generation} />;
+  return <SandboxHost entityType="automation" entityId={ruleId} readOnly={readOnly} hasUiSource props={props} generation={generation} />;
 }
 
 // Stand in for the iframe peer. The real host and broker communicate with this
@@ -155,6 +155,65 @@ it("releases the old frame and denies device control on its read-only replacemen
   })));
   expect(authFetch).not.toHaveBeenCalled();
   view.unmount();
+  expect(sandboxPool.size).toBe(0);
+  expect(sandboxBroker.size).toBe(0);
+});
+
+it("pauses the oldest panel until resumed with fresh state and permissions", async () => {
+  const first = render(pane(7));
+  const host = within(first.container);
+  const original = await host.findByTitle<HTMLIFrameElement>("Custom UI sandbox");
+  const writable = handshake(original);
+  const others = Array.from({ length: SANDBOX_POOL_CAP }, (_, index) =>
+    render(pane(1, false, true, undefined, String(index))));
+  for (const view of others) {
+    handshake(await within(view.container).findByTitle<HTMLIFrameElement>("Custom UI sandbox"));
+  }
+
+  expect(original.isConnected).toBe(false);
+  expect(host.getByRole("status")).toHaveTextContent(/paused/i);
+  const resume = host.getByRole("button", { name: /resume panel.*gauge tank/i });
+  expect(resume).toHaveAccessibleDescription(/may pause another panel/i);
+  expect(screen.getAllByTitle("Custom UI sandbox")).toHaveLength(SANDBOX_POOL_CAP);
+  expect(sandboxPool.size).toBe(SANDBOX_POOL_CAP);
+  expect(sandboxBroker.size).toBe(SANDBOX_POOL_CAP);
+
+  // A change of permissions or live readings must not steal a slot back.
+  vi.mocked(authFetch).mockClear();
+  first.rerender(pane(0, true, false));
+  expect(authFetch).not.toHaveBeenCalled();
+  expect(resume).toBeVisible();
+  vi.mocked(authFetch).mockResolvedValueOnce(new Response("fresh module"));
+  fireEvent.click(resume);
+  const replacement = await host.findByTitle<HTMLIFrameElement>("Custom UI sandbox");
+  expect(replacement).not.toBe(original);
+  const reader = handshake(replacement);
+  await vi.waitFor(() => expect(reader.received[0]).toMatchObject({
+    kind: "init", moduleSource: "fresh module", props: { enabled: false, state: { reading: 0 } },
+  }));
+  expect(authFetch).toHaveBeenCalledOnce();
+  expect(host.queryByRole("status")).toBeNull();
+  expect(screen.getByRole("button", { name: /resume panel.*gauge 0/i })).toBeVisible();
+  expect(sandboxPool.size).toBe(SANDBOX_POOL_CAP);
+  expect(sandboxBroker.size).toBe(SANDBOX_POOL_CAP);
+
+  // Neither the stale writable port nor the new read-only frame can act.
+  vi.mocked(authFetch).mockClear();
+  const request = {
+    channel: RPC_CHANNEL, kind: "request", op: "control",
+    params: { deviceId: "pump", actionType: "toggle" },
+  };
+  writable.port.postMessage({ ...request, id: "stale" });
+  reader.port.postMessage({ ...request, id: "current" });
+  await vi.waitFor(() => expect(reader.received).toContainEqual(expect.objectContaining({
+    kind: "response", id: "current", result: expect.objectContaining({ success: false }),
+  })));
+  expect(authFetch).not.toHaveBeenCalled();
+
+  first.unmount();
+  expect(sandboxPool.size).toBe(SANDBOX_POOL_CAP - 1);
+  expect(screen.getByRole("button", { name: /resume panel.*gauge 0/i })).toBeVisible();
+  for (const view of others) view.unmount();
   expect(sandboxPool.size).toBe(0);
   expect(sandboxBroker.size).toBe(0);
 });
