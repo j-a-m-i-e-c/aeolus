@@ -388,7 +388,11 @@ describe("Property 3: Tier is capability-gated and never exceeds the device ceil
           // isolate tier gating from validation.
 
           const executor = new CommandService(deps);
-          executor.registerHandler("device_action", async () => ({ success: true }));
+          let dispatches = 0;
+          executor.registerHandler("device_action", async () => {
+            dispatches++;
+            return { success: true };
+          });
 
           const confirm = hasConfirm
             ? { condition: () => true, timeoutMs: 1000 }
@@ -408,16 +412,16 @@ describe("Property 3: Tier is capability-gated and never exceeds the device ceil
               ? "acknowledged"
               : "dispatch";
 
-          // The tier we expect the service to settle on.
-          let expected: ConfirmationTier = ceiling;
-          if (requiredTier !== undefined) {
-            const provable =
-              requiredTier === "dispatch" ||
-              (requiredTier === "acknowledged" && hasAckCapability) ||
-              (requiredTier === "observed" && hasConfirm);
-            expected = provable ? requiredTier : ceiling;
+          if ((requiredTier === "observed" && !hasConfirm)
+              || (requiredTier === "acknowledged" && !hasAckCapability)) {
+            expect(result).toMatchObject({ success: false, lifecycleState: "FAILED" });
+            expect(result.commandId).toBeUndefined();
+            expect(dispatches).toBe(0);
+            return;
           }
 
+          expect(dispatches).toBe(1);
+          const expected = requiredTier ?? ceiling;
           const reached = tierFromState(result.lifecycleState);
 
           // Never exceeds the ceiling, and equals the expected effective tier.
