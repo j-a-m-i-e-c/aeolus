@@ -96,7 +96,7 @@ Run `make verify` for type checks, lint and coverage. Type-aware ESLint rules ch
 
 Run `bash scripts/ci/audit-dependencies.sh` separately with registry access. CI and release validation check both npm lockfiles, including development dependencies. High or critical findings and incomplete audits fail the check. Review both reports and rerun after resolving findings or restoring registry access.
 
-Install dependencies in both the repository root and `frontend` before linting so TypeScript can resolve the dashboard libraries. Run `npm run lint:dashboard-async` from the root to check dashboard application code alone, or `npx eslint --max-warnings 0 frontend/src/lib/auth-fetch.ts` for one file. These use the same promise rules as the repository lint gate.
+Install dependencies in both the repository root and `frontend` before linting so TypeScript can resolve the dashboard libraries. Use `make lint` for the full lint gate. It checks the dashboard in a separate process to reduce peak memory use. Run `npm run lint:dashboard-async` from the root to check dashboard application code alone, or `npx eslint --max-warnings 0 frontend/src/lib/auth-fetch.ts` for one file. These use the same promise rules as the repository lint gate.
 
 For event handlers, check what happens when the operation rejects, the user changes views or the server accepts a write and the reply is lost. Test that a stale response cannot overwrite a newer edit or trigger a second write. Use `void` only when the called code already handles rejection.
 
