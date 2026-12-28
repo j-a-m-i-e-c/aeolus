@@ -81,7 +81,13 @@ export async function fetchState() {
 }
 
 export async function fetchHealth(signal?: AbortSignal) {
-  return request<HealthStatus>("/api/health", { signal });
+  const health = await request<HealthStatus>("/api/health", { cache: "no-store", signal });
+  if (!health || (health.mqtt !== "connected" && health.mqtt !== "disconnected")
+    || typeof health.timestamp !== "string" || !Number.isFinite(Date.parse(health.timestamp))
+    || ![health.deviceCount, health.ruleCount, health.uptime].every(value => Number.isSafeInteger(value) && value >= 0)) {
+    throw new Error("Invalid health sample");
+  }
+  return health;
 }
 
 export async function sendAction(deviceId: string, type: string, params?: Record<string, unknown>) {
