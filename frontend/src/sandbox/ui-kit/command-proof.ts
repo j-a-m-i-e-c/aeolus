@@ -599,3 +599,10 @@ export function proofHeadlineProps(proof: CommandProof): Record<string, string |
     color,
   };
 }
+
+/** A threshold is part of the condition, not a sample from the device. */
+export function matchingReadingNote(proof: CommandProof): string {
+  return proof.stages.some(stage => stage.state === "OBSERVED" && stage.status === "reached")
+    ? "Exact value unavailable in command history"
+    : "";
+}

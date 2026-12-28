@@ -172,6 +172,10 @@ describe("CommandExecutionCard", () => {
     render(<CommandExecutionCard evidence={cue()} />);
     fireEvent.click(screen.getByRole("button", { name: "View proof" }));
 
+    // Only one of the two commands reached OBSERVED.
+    expect(screen.getAllByText("Matching reading")).toHaveLength(1);
+    expect(screen.getByText("Exact value unavailable in command history")).toBeInTheDocument();
+
     // The fixed scaffold, per member — two commands × four stages. An abbreviated
     // group would hide exactly the capability gap it exists to show.
     for (const state of ["REQUESTED", "DISPATCHED", "ACKNOWLEDGED", "OBSERVED"]) {

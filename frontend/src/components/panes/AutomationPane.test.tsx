@@ -1037,7 +1037,7 @@ describe("AutomationPane — status mode", () => {
       ),
     ).toBe(true);
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Close command evidence" })[1]!);
+    fireEvent.click(screen.getByRole("button", { name: "Close command evidence" }));
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Command evidence for My Rule" })).not.toBeInTheDocument(),
     );

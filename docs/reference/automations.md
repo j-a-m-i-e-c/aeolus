@@ -496,6 +496,12 @@ when the sensor sampled the value or which command caused a change.
 
 ### Reading command timing
 
+An `OBSERVED` record shows that a reading matched the condition. Command history
+keeps the comparison and receipt timing when supplied. It does not store the
+exact matching value. For example, a recorded `litresPerMinute > 0` means the meter reported
+positive flow. The zero is the threshold. You cannot recover the measured flow
+rate from that record or assume the latest meter reading was the one that matched.
+
 Expand **View proof** in Command Evidence to compare the time Aeolus recorded
 dispatch with the time it received a reply or reading. Times are in UTC.
 A reading can satisfy a condition while the connector is still handling the

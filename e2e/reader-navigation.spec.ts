@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { API_URL, BASE_URL } from "./constants";
 import { enterSecret } from "./credential-safety";
-import { adminAuth, withIfMatch } from "./helpers";
+import { adminAuth, projectRevision, withIfMatch } from "./helpers";
 
 // Keep the reader's one-time credentials out of browser recordings.
 test.use({ trace: "off", video: "off", screenshot: "off" });
@@ -30,13 +30,32 @@ test("a reader can reopen the assigned dashboard without other tabs or admin con
     id: `pane-${run}`, tabId: shared.id, paneType: "event-log", config: { ruleName: `Activity ${run}` },
     x: 0, y: 0, w: 12, h: 5, createdAt,
   };
+  const automations = `${API_URL}/api/automations`;
+  const ruleName = `Reader evidence ${run}`;
+  let ruleId: string | undefined;
   let installedRevision: number | undefined;
   let groupId: string | undefined;
   let userId: string | undefined;
   try {
+    const created = await request.post(automations, {
+      headers,
+      data: {
+        name: ruleName, ruleType: "script", triggerType: "none",
+        project: {
+          logicEntry: "logic/index.ts", uiEntry: null,
+          files: [{ path: "logic/index.ts", content: 'export default async function run() { state.set("value", 1); }' }],
+        },
+      },
+    });
+    expect(created.ok()).toBeTruthy();
+    ruleId = (await created.json()).id;
+    const automation = {
+      ...pane, id: `automation-${run}`, paneType: "automation", config: { ruleId, ruleName },
+      y: 5, h: 8,
+    };
     const saved = await request.put(layout, {
       headers: withIfMatch(headers, revision),
-      data: { tabs: [...tabs, shared, privateTab], panes: [...panes, pane] },
+      data: { tabs: [...tabs, shared, privateTab], panes: [...panes, pane, automation] },
     });
     expect(saved.ok()).toBeTruthy();
     installedRevision = (await saved.json()).revision;
@@ -57,7 +76,8 @@ test("a reader can reopen the assigned dashboard without other tabs or admin con
     await expect(admin.getByText("Security", { exact: true })).toBeVisible();
     await expect(admin.getByText("Library", { exact: true })).toBeVisible();
     await expect(admin.getByRole("button", { name: "Add Tab" })).toBeVisible();
-    await expect(page.getByTitle("Pane settings")).toBeVisible();
+    await expect(page.getByTitle("Pane settings")).toHaveCount(2);
+    await expect(page.getByTitle("Pane settings").first()).toBeVisible();
     await expect(page.getByRole("button", { name: "New Automation" })).toBeVisible();
 
     // Never replace the admin refresh cookie used by the rest of the suite.
@@ -84,6 +104,20 @@ test("a reader can reopen the assigned dashboard without other tabs or admin con
         await expect(reader.getByRole("button", { name: "New Automation" })).toHaveCount(0);
       };
       await checkReader();
+
+      // A real pointer click catches inherited pointer-events:none on read-only panes.
+      const evidence = reader.getByRole("button", { name: "Evidence", exact: true });
+      await evidence.click();
+      const dialog = reader.getByRole("dialog", { name: `Command evidence for ${ruleName}` });
+      await expect(dialog.getByText("No command evidence yet")).toBeVisible();
+      expect(await dialog.evaluate(element => element.matches(":modal"))).toBe(true);
+      const close = dialog.getByRole("button", { name: "Close command evidence" });
+      await expect(close).toBeFocused();
+      await reader.keyboard.press("Shift+Tab");
+      await expect(dialog.getByRole("button", { name: "Refresh command evidence" })).toBeFocused();
+      await reader.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(evidence).toBeFocused();
       await reader.reload();
       await checkReader();
     } finally {
@@ -95,6 +129,11 @@ test("a reader can reopen the assigned dashboard without other tabs or admin con
     if (installedRevision !== undefined) {
       const restored = await request.put(layout, { headers: withIfMatch(headers, installedRevision), data: { tabs, panes } });
       expect.soft(restored.ok()).toBeTruthy();
+    }
+    if (ruleId) {
+      const current = await projectRevision(request, ruleId, headers);
+      const removed = await request.delete(`${automations}/${ruleId}`, { headers: withIfMatch(headers, current) });
+      expect.soft(removed.ok()).toBeTruthy();
     }
   }
 });
