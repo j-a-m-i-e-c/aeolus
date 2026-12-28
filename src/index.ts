@@ -353,9 +353,9 @@ async function main(): Promise<void> {
     server,
     stopAdmission: () => engine.dispose(),
     storageShutdown,
+    closeWebSockets: () => wsServer.closeAll(),
     // Shut down producers before flushing the registry. SQLite closes last.
     cleanup: [
-      ["WebSocket", () => wsServer.closeAll()],
       ["metrics history", () => metricsHistoryService.dispose()],
       ["data store", () => dataStore.dispose()],
       ["housekeeping", () => housekeeping.stop()],
