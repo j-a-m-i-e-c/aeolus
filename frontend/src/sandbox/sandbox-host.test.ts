@@ -28,6 +28,7 @@ vi.mock("../store/automation-state-store", () => ({
 
 // Import after mocks are set up
 import { HISTORY_INCOMPLETE } from "../lib/history-warning";
+import type { CommandResult } from "./rpc-types";
 import { sandboxBroker } from "./sandbox-host";
 
 describe("sandbox-host deps wiring", () => {
@@ -93,11 +94,63 @@ describe("sandbox-host deps wiring", () => {
     }
   });
 
+  async function expectControlResult(response: Response, result: CommandResult) {
+    const port = createFakePort();
+    const grant = { frameId: "control", entityType: "automation" as const, entityId: "rule-1", port };
+    mockAuthFetch.mockResolvedValueOnce(response);
+    sandboxBroker.register(grant);
+    try {
+      await sandboxBroker.handleMessage(grant, {
+        channel: "aeolus-sdk", kind: "request", id: "c1", op: "control",
+        params: { deviceId: "light-1", actionType: "toggle" },
+      });
+      expect(mockAuthFetch).toHaveBeenCalledOnce();
+      expect(port.postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "c1", ok: true, result }));
+    } finally {
+      sandboxBroker.unregister(grant.frameId);
+    }
+  }
+
+  it("reports a permission refusal without inventing a device outcome", async () => {
+    await expectControlResult(Response.json({ error: "Not permitted" }, { status: 403 }),
+      { success: false, error: "Not permitted" });
+  });
+
+  it("preserves the command identity and data on successful dispatch", async () => {
+    const receipt = { success: true, commandId: "cmd-1", lifecycleState: "DISPATCHED", data: { level: 0 } };
+    await expectControlResult(Response.json(receipt), receipt);
+  });
+
+  it("preserves a structured command rejection on HTTP 422", async () => {
+    const receipt = { success: false, lifecycleState: "FAILED", failureKind: "unsupported", error: "Unsupported action" };
+    await expectControlResult(Response.json(receipt, { status: 422 }), receipt);
+  });
+
+  it.each([
+    ["missing success", Response.json({ commandId: "cmd-1" })],
+    ["string success", Response.json({ success: "false" })],
+    ["invalid metadata", Response.json({ success: true, commandId: 1 })],
+    ["invalid data", Response.json({ success: true, data: [] })],
+    ["invalid history flag", Response.json({ success: true, commandHistoryRecorded: "false" })],
+    ["success with an error", Response.json({ success: true, error: "Not permitted" })],
+    ["contradictory outcome", Response.json({ success: true, lifecycleState: "FAILED" })],
+    ["HTTP error claiming success", Response.json({ success: true, commandId: "cmd-1" }, { status: 503 })],
+    ["invalid error", Response.json({ error: { message: "denied" } }, { status: 403 })],
+    ["null", Response.json(null)],
+    ["empty response", new Response(null, { status: 204 })],
+    ["non-JSON gateway error", new Response("<html>Bad gateway</html>", { status: 502 })],
+  ] as const)("reports an unconfirmed control response for %s", async (_case, response) => {
+    await expectControlResult(response, { success: false, error: `Invalid control response (HTTP ${response.status})` });
+  });
+
   it("reports incomplete command and fire history without dropping the SDK receipt", async () => {
     const port = createFakePort();
     const grant = { frameId: "warning", entityType: "automation" as const, entityId: "rule-1", port };
     const warn = vi.fn();
-    const receipt = { success: false, lifecycleState: "TIMED_OUT", commandHistoryRecorded: false };
+    const receipt = {
+      success: false, lifecycleState: "TIMED_OUT", error: "Device command timed out",
+      commandId: "cmd-1", correlationId: "corr-1", commandHistoryRecorded: false,
+    };
     mockAuthFetch.mockResolvedValueOnce(Response.json(receipt, { status: 504 }))
       .mockResolvedValueOnce(Response.json({ success: true, historyRecorded: false }));
     window.addEventListener(HISTORY_INCOMPLETE, warn);
