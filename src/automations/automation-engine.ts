@@ -10,6 +10,7 @@ import {
   AUTOMATION_EVENT,
   SHARED_STATE_CHANGE,
 } from "../core/event-bus.js";
+import { isServiceTrigger } from "../core/event-metadata.js";
 import type { NormalizedEvent, EventContext, EventSourceKind, Rule, TrustedEventDelivery } from "../core/types.js";
 import type { SharedStateChange, SharedStateSource } from "../shared-state/shared-state-types.js";
 import { sharedStatePath } from "../shared-state/shared-state-store.js";
@@ -377,7 +378,7 @@ export class AutomationEngine {
       // only triggered by device events for devices its owning tab exposes, so
       // out-of-scope device state never reaches its condition or Logic. This runs
       // BEFORE the condition so the condition never observes a hidden device.
-      if (!this.admitDeviceEvent(rule.id, event.deviceId)) continue;
+      if (!this.admitDeviceEvent(rule.id, event)) continue;
 
       if (!conditionMatches(rule, context, "device")) continue;
 
@@ -809,11 +810,12 @@ export class AutomationEngine {
    * Non-device internal events (cron, manual fire) do not flow through
    * `evaluate()`, so this admission applies only to device state changes.
    */
-  private admitDeviceEvent(ruleId: string, deviceId: string): boolean {
+  private admitDeviceEvent(ruleId: string, event: NormalizedEvent): boolean {
     if (!this.scopeResolver) return true;
     const scope = this.scopeResolver.resolve(ruleId);
     if (scope.kind === "unrestricted") return true;
-    return scope.deviceIds.has(deviceId);
+    // A previously registered device may share the synthetic trigger's ID.
+    return !isServiceTrigger(event) && scope.deviceIds.has(event.deviceId);
   }
 
   /** Check if a rule topic pattern matches an event topic */
@@ -846,7 +848,7 @@ export class AutomationEngine {
  */
 function deviceEventOrigin(event: NormalizedEvent): TriggerOrigin {
   if (event.meta?.source?.kind === "mqtt-device" || event.integration === "mqtt") return { provenance: "mqtt", path: "device-state" };
-  if (event.integration === "service") return { provenance: "host", path: "service-trigger" };
+  if (isServiceTrigger(event)) return { provenance: "host", path: "service-trigger" };
   if (event.connectorInstanceId) return { provenance: "host", path: "connector" };
   return { provenance: "mqtt", path: "device-state" };
 }

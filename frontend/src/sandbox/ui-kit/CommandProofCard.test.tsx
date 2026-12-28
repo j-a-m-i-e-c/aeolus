@@ -171,9 +171,17 @@ describe("CommandProofCard", () => {
     expect(screen.getByText("Target actuator")).toBeInTheDocument();
     expect(screen.getByText("Observation")).toBeInTheDocument();
     expect(screen.getByText("Condition")).toBeInTheDocument();
+    expect(screen.getByText("Matching reading").parentElement).toHaveTextContent(
+      "Exact value unavailable in command history",
+    );
     expect(screen.getByText("litresPerMinute > 0")).toBeInTheDocument();
     expect(screen.getByText("cmd-obs")).toBeInTheDocument();
     expect(screen.getByText("exec-obs")).toBeInTheDocument();
+  });
+
+  it("does not imply a matching reading for dispatch alone", () => {
+    render(<CommandProofCard evidence={dispatchOnlyEvidence()} defaultExpanded />);
+    expect(screen.queryByText("Matching reading")).toBeNull();
   });
 
   it("omits an observation row when the target observed itself", () => {

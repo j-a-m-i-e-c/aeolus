@@ -3,6 +3,12 @@
 - **Status:** Accepted
 - **Date:** 2026-09-03
 
+## Implementation note
+
+Item 1 below describes a proposed matching value. The implementation records
+the condition and receipt timing when available. The exact reading is absent
+from command history. See [the current observation contract](../reference/automations.md#reading-command-timing).
+
 ## Context
 
 ADR-0006 committed Aeolus to reporting what physically happened rather than what

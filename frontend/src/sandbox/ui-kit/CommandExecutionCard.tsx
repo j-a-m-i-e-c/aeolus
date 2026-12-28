@@ -4,7 +4,7 @@ import {
   commandExecutionProof,
   type CommandExecutionProof,
 } from "./command-execution";
-import { proofHeadlineProps, proofStageProps, type CommandProof } from "./command-proof";
+import { matchingReadingNote, proofHeadlineProps, proofStageProps, type CommandProof } from "./command-proof";
 import { tokens } from "./primitives";
 
 export interface CommandExecutionCardProps {
@@ -155,6 +155,7 @@ function GroupMember({ proof, expanded }: { proof: CommandProof; expanded: boole
               }
             />
             <DetailRow name="Condition" value={proof.conditionText} />
+            <DetailRow name="Matching reading" value={matchingReadingNote(proof)} />
             <DetailRow name="Proof tier" value={proof.tier} />
             <DetailRow
               name="Device ceiling"

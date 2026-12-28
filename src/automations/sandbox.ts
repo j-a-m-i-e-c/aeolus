@@ -2,7 +2,7 @@
 
 import type { CommandService } from "./command-service.js";
 import type { AutomationScopeResolver, AuthorizationScope } from "./automation-scope-resolver.js";
-import { buildConfirmOptions } from "./condition-spec.js";
+import { scriptConfirmation } from "./condition-spec.js";
 import { BOOTSTRAP_SCRIPT } from "./sandbox-bootstrap.js";
 import {
   dispatchScriptAction, rejectedDispatch, resolveScriptTier, toPlainJson, transferableReceipt,
@@ -486,7 +486,15 @@ export class Sandbox {
                 ? (JSON.parse(paramsJson) as Record<string, unknown>)
                 : undefined;
             const conditionSpec: unknown = typeof conditionJson === "string" ? JSON.parse(conditionJson) : undefined;
-            const confirm = buildConfirmOptions(conditionSpec, confirmDeviceId, confirmTimeoutMs);
+            const check = scriptConfirmation(conditionSpec, confirmDeviceId, confirmTimeoutMs, perCallTier);
+            if (!check.ok) {
+              const refusal: ActionResult = {
+                success: false, error: check.error, lifecycleState: "FAILED", failureKind: "invalid_params",
+              };
+              record?.(refusal);
+              return copyOut(refusal);
+            }
+            const { confirm } = check;
             // Completion-tier gate (Req 5.1–5.5): fail-on-invalid before dispatch,
             // otherwise dispatch with this call's tier (undefined ⇒ the highest
             // tier this device can prove).
@@ -577,6 +585,10 @@ export class Sandbox {
             return fail(`Invalid devices.actionAll() arguments: ${(err as Error).message}`);
           }
 
+          const check = scriptConfirmation(conditionSpec, confirmDeviceId, confirmTimeoutMs, tier.chosen);
+          if (!check.ok) return fail(check.error);
+          const { confirm } = check;
+
           const matched: Device[] = [];
           for (const id of matchedIds) {
             const device = scopedById.get(id);
@@ -585,7 +597,6 @@ export class Sandbox {
           }
           if (matched.length === 0) return copyOut({ total: 0, succeeded: 0, failed: 0, results: [] });
 
-          const confirm = buildConfirmOptions(conditionSpec, confirmDeviceId, confirmTimeoutMs);
           const dispatches = matched.map(async (device) => {
             const record = reserve();
             let result: ActionResult;

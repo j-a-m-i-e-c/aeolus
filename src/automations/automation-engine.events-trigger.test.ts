@@ -147,6 +147,7 @@ describe("trigger origin", () => {
     ["MQTT metadata wins over any other field", { integration: "service", connectorInstanceId: "c1", meta: newEventMetadata({ kind: "mqtt-device", id: "d" }) }, { provenance: "mqtt", path: "device-state" }],
     ["device state with MQTT metadata only", { meta: newEventMetadata({ kind: "mqtt-device", id: "d" }) }, { provenance: "mqtt", path: "device-state" }],
     ["the admin service trigger", { integration: "service" }, { provenance: "host", path: "service-trigger" }],
+    ["a connector named service", { integration: "service", connectorInstanceId: "c1" }, { provenance: "host", path: "connector" }],
     ["a connector poll", { integration: "hue", connectorInstanceId: "c1" }, { provenance: "host", path: "connector" }],
     ["an unknown source", { integration: "other" }, { provenance: "mqtt", path: "device-state" }],
   ] as const)("%s", async (_what, event, origin) => {

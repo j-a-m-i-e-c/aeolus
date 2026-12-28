@@ -4,7 +4,7 @@
 // the Automation Pane chrome means every automation gets the same truthful history
 // without asking each custom UI to spend space re-rendering Aeolus infrastructure.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, RefreshCw, ShieldCheck, X } from "lucide-react";
 import { authFetch } from "../lib/auth-fetch";
@@ -258,13 +258,16 @@ function EvidencePanel({ ruleId, ruleName, onClose }: Props) {
     }, 120);
   }, [liveActivity, fetchHistory]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  // The modal makes the dashboard inert. Close before React removes the
+  // element so the browser can return focus to the invoking Evidence button.
+  useLayoutEffect(() => {
+    const panel = dialog.current!;
+    panel.showModal();
+    closeButton.current?.focus();
+    return () => panel.close();
+  }, []);
 
   const commands = useMemo(
     () => mergeEvidence(history, [...pendingBackfill, ...liveActivity]),
@@ -276,18 +279,25 @@ function EvidencePanel({ ruleId, ruleName, onClose }: Props) {
   );
 
   return createPortal(
-    <div className="fixed inset-0 z-[120] flex justify-end" role="presentation">
+    <dialog
+      ref={dialog}
+      aria-label={`Command evidence for ${ruleName}`}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      className="fixed inset-0 m-0 flex h-full w-full max-h-none max-w-none justify-end border-0 bg-transparent p-0 text-inherit backdrop:bg-transparent"
+    >
       <button
         type="button"
         aria-label="Close command evidence"
+        aria-hidden="true"
+        tabIndex={-1}
         className="absolute inset-0 bg-black/55 backdrop-blur-[1px]"
         onClick={onClose}
       />
 
-      <aside
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Command evidence for ${ruleName}`}
+      <div
         className="relative z-10 flex h-full w-full max-w-[720px] flex-col border-l border-[#2A3441] bg-[#0B0F14] shadow-2xl"
       >
         <div className="flex shrink-0 items-start justify-between gap-4 border-b border-[#2A3441] px-5 py-4">
@@ -315,6 +325,7 @@ function EvidencePanel({ ruleId, ruleName, onClose }: Props) {
             </button>
             <button
               type="button"
+              ref={closeButton}
               aria-label="Close command evidence"
               onClick={onClose}
               className="rounded-lg border border-[#2A3441] p-2 text-[#9AA6B2] transition-colors hover:bg-[#1A2330] hover:text-[#E6EDF3]"
@@ -391,8 +402,8 @@ function EvidencePanel({ ruleId, ruleName, onClose }: Props) {
             </div>
           )}
         </div>
-      </aside>
-    </div>,
+      </div>
+    </dialog>,
     document.body,
   );
 }

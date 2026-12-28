@@ -255,7 +255,7 @@ frontend/src/sandbox/sdk-broker.ts
 frontend/src/sandbox/runtime/
 ```
 
-The sandbox pool limits the number of live iframe runtimes to avoid unbounded browser and Raspberry Pi memory use.
+The dashboard keeps up to six custom panels live to limit memory use. Opening a seventh pauses the least recently used display and releases its iframe. This leaves the automation itself unchanged. The display stays paused until you select **Resume panel**, even if another panel closes. Resuming reloads the UI with current data and permissions, so unsaved inputs held only in the iframe are lost. If all six slots are occupied, another display pauses.
 
 **Deployment history.** A script automation's pane has a **History** button. It opens every [retained version](data-and-storage.md#history-retention) of the automation, with its origin, note and pin, and shows which one is active. Reviewing an earlier version shows what restoring it would change and keep: compile problems, running executions, the trigger choice, roles and bindings, the published API, and a line diff of each changed file. From there the operator can restore it with a note. When the active source is not running, the pane says so and links to the history. See [Project deployment history](../architecture/project-deployments.md#d3-as-built).
 

@@ -8,7 +8,7 @@
 //
 import { EvidenceTiming } from "./EvidenceTiming";
 import { useState } from "react";
-import { commandProof, proofHeadlineProps, proofStageProps, type CommandProof } from "./command-proof";
+import { commandProof, matchingReadingNote, proofHeadlineProps, proofStageProps, type CommandProof } from "./command-proof";
 import { tokens } from "./primitives";
 
 export interface CommandProofCardProps {
@@ -164,6 +164,7 @@ export function CommandProofCard({ evidence, label = "Last command", defaultExpa
               }
             />
             <DetailRow name="Condition" value={proof.conditionText} />
+            <DetailRow name="Matching reading" value={matchingReadingNote(proof)} />
             <DetailRow name="Proof tier" value={proof.tier} />
             <DetailRow
               name="Device ceiling"
