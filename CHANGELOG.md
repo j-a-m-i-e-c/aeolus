@@ -21,6 +21,7 @@ Aeolus follows semantic versioning for published releases. Until the first stabl
 
 ### Device readings
 
+* A tab-scoped automation can now run on the first reading from a newly discovered device its tab exposes. Admin service triggers reach only unrestricted automations and no longer create or update a sensor.
 * Device details, Logic and custom panels can now tell a live report from a retained MQTT delivery, an optimistic update or a derived value. A change to one field leaves the times of untouched fields alone. See [device state provenance](docs/reference/data-and-storage.md#device-state-provenance).
 * An admin can [set a reporting timeout](docs/reference/dashboard.md#device-reporting-timeouts) for a device. The dashboard and Logic show when the last live report is overdue. Timeouts start off and never trigger actions.
 

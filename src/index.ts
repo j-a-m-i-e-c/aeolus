@@ -7,6 +7,8 @@ import { config } from "./config.js";
 import logger from "./logger.js";
 import { getDatabase, closeDatabase } from "./db/database.js";
 import { eventBus, DEVICE_STATE_CHANGE } from "./core/event-bus.js";
+import { isServiceTrigger } from "./core/event-metadata.js";
+import type { NormalizedEvent } from "./core/types.js";
 import { DeviceRegistry } from "./core/device-registry.js";
 import { createPrivateTopicStore } from "./mqtt/private-topic-store.js";
 import { WsServer } from "./websocket/ws-server.js";
@@ -108,6 +110,14 @@ async function main(): Promise<void> {
   } = commands;
   await connectorManager.restoreFromStore();
 
+  // The engine checks the live inventory synchronously. Register this listener
+  // first so a tab's device filter can match the first reading from a new device.
+  eventBus.on(DEVICE_STATE_CHANGE, (event: NormalizedEvent) => {
+    if (isServiceTrigger(event)) return;
+    const device = registry.upsert(event);
+    stateHistory.record(device.id, event.state, event.timestamp);
+  });
+
   const storage = createStorage(db);
   const { executionLog, stateStore, sharedStateStore, dataStore, retentionSettings, housekeeping } = storage;
   const { engine, activation, deployments, roleBindings, networking, trustedEventDispatcher } = createAutomationRuntime({
@@ -135,12 +145,6 @@ async function main(): Promise<void> {
   });
   // Snapshot pending measurements, prune expired rows, then write the history.
   metricsHistoryService.start(housekeeping.start);
-
-  // Wire MQTT events to device registry
-  eventBus.on(DEVICE_STATE_CHANGE, (event) => {
-    const device = registry.upsert(event);
-    stateHistory.record(device.id, event.state, event.timestamp);
-  });
 
   // Connect MQTT — never blocks startup. If the broker is unavailable at boot
   // (a common Compose/boot race), the service enters a background reconnection
