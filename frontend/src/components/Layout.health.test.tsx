@@ -32,7 +32,7 @@ describe("authenticated shell health", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     pending.length = 0;
-    useDeviceStore.setState({ health: null });
+    useDeviceStore.getState().setHealth(null);
     // Deliberately allow replies after abort, just like a pending body read.
     vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
       if (!url.endsWith("/api/health")) return Promise.resolve(Response.json({}));
@@ -53,11 +53,13 @@ describe("authenticated shell health", () => {
     await advance(0);
     expect(pending).toHaveLength(1);
     view.rerender(shell(false));
-    await advance(29_999);
+    await advance(9_999);
     expect(pending).toHaveLength(1);
     await act(async () => pending[0].reply(healthy));
     expect(screen.getByText("MQTT Connected")).toBeInTheDocument();
     expect(screen.getAllByText("27")).toHaveLength(2);
+    await advance(20_000);
+    expect(pending).toHaveLength(1);
     await advance(1);
     expect(pending).toHaveLength(2);
   });
@@ -80,16 +82,71 @@ describe("authenticated shell health", () => {
     expect(screen.getByText("27")).toBeInTheDocument();
   });
 
-  it("keeps the last reading on failure and recovers on the next tick", async () => {
+  it("distinguishes an initial failure from a confirmed MQTT disconnect", async () => {
     render(shell());
     await advance(0);
-    await act(async () => pending[0].reply(earlier));
+    expect(screen.getByText("Checking MQTT")).toBeInTheDocument();
+    await act(async () => pending[0].reply());
+    expect(screen.getByText("MQTT status unavailable")).toBeInTheDocument();
+    expect(screen.getByText("System health unavailable")).toBeInTheDocument();
+    expect(screen.queryByText("MQTT Disconnected")).toBeNull();
+    await advance(30_000);
+    await act(async () => pending[1].reply(earlier));
+    expect(screen.getByText("MQTT Disconnected")).toBeInTheDocument();
+    expect(screen.getByText("disconnected")).toBeInTheDocument();
+    expect(screen.queryByText(/unavailable/i)).toBeNull();
+  });
+
+  it("marks the last sample on failure across health indicators and recovers on the next tick", async () => {
+    render(shell(false));
+    await advance(0);
+    await act(async () => pending[0].reply(healthy));
     await advance(30_000);
     await act(async () => pending[1].reply());
-    expect(useDeviceStore.getState().health).toEqual(earlier);
+    expect(useDeviceStore.getState().health).toEqual(healthy);
+    expect(screen.queryByText("MQTT Connected")).toBeNull();
+    expect(screen.queryByText("connected")).toBeNull();
+    expect(screen.getByText("MQTT status unavailable")).toBeInTheDocument();
+    expect(screen.getAllByText("System health unavailable")).toHaveLength(2);
+    expect(screen.getAllByText("27")).toHaveLength(2);
+    expect(screen.getAllByText(new Date(healthy.timestamp).toLocaleString())).toHaveLength(3);
     await advance(30_000);
     await act(async () => pending[2].reply(healthy));
-    expect(useDeviceStore.getState().health).toEqual(healthy);
+    expect(screen.getByText("MQTT Connected")).toBeInTheDocument();
+    expect(screen.getByText("connected")).toBeInTheDocument();
+    expect(screen.queryByText(/unavailable/i)).toBeNull();
+  });
+
+  it("expires a stalled refresh without waiting for a reply or the next poll", async () => {
+    render(shell());
+    await advance(0);
+    await act(async () => pending[0].reply(healthy));
+    await advance(39_999);
+    expect(screen.getByText("MQTT Connected")).toBeInTheDocument();
+    await advance(1);
+    expect(pending[1].signal?.aborted).toBe(true);
+    expect(screen.getByText("MQTT status unavailable")).toBeInTheDocument();
+    await act(async () => pending[1].reply(healthy));
+    expect(screen.queryByText("MQTT Connected")).toBeNull();
+    await advance(20_000);
+    await act(async () => pending[2].reply(earlier));
+    expect(screen.getByText("MQTT Disconnected")).toBeInTheDocument();
+  });
+
+  it("discards a previous shell's successful sample and pending timeout", async () => {
+    const view = render(shell());
+    await advance(0);
+    await act(async () => pending[0].reply(healthy));
+    await advance(30_000);
+    view.unmount();
+    expect(pending[1].signal?.aborted).toBe(true);
+    render(shell());
+    await advance(0);
+    expect(screen.getByText("Checking MQTT")).toBeInTheDocument();
+    await act(async () => pending[2].reply(healthy));
+    await act(async () => pending[1].reply());
+    await advance(10_000);
+    expect(screen.getByText("MQTT Connected")).toBeInTheDocument();
   });
 
   it("stops on unmount and excludes a late response from a remounted shell", async () => {

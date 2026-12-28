@@ -11,6 +11,9 @@ import { AeolusWordmark } from "./AeolusWordmark";
 import { useDeviceStore } from "../store/device-store";
 import { useDashboardStore } from "../store/dashboard-store";
 
+const HEALTH_POLL_MS = 30_000;
+const HEALTH_TIMEOUT_MS = 10_000;
+
 export function Layout({ children, onSearchDevices }: { children: React.ReactNode; onSearchDevices?: () => void }) {
   const deviceSearch = onSearchDevices && (
     <button type="button" aria-label="Search devices" title="Search devices (Ctrl+K or ⌘K)" onClick={onSearchDevices}
@@ -20,31 +23,44 @@ export function Layout({ children, onSearchDevices }: { children: React.ReactNod
   );
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const setHealth = useDeviceStore((s) => s.setHealth);
+  const markHealthUnavailable = useDeviceStore((s) => s.markHealthUnavailable);
 
   // One authenticated shell feeds every health indicator, even across route changes.
   useEffect(() => {
-    let current: AbortController | undefined;
+    let cancelPoll: (() => void) | undefined;
     const poll = async () => {
-      current?.abort();
-      current = new AbortController();
-      const { signal } = current;
+      cancelPoll?.();
+      const request = new AbortController();
+      const { signal } = request;
+      // A stalled fetch or body read may never reject, even after abort.
+      const timeout = window.setTimeout(() => {
+        request.abort();
+        markHealthUnavailable();
+      }, HEALTH_TIMEOUT_MS);
+      cancelPoll = () => {
+        window.clearTimeout(timeout);
+        request.abort();
+      };
       try {
         const health = await fetchHealth(signal);
         if (!signal.aborted) setHealth(health);
       } catch {
-        // Retain the last good reading until a later poll succeeds.
+        if (!signal.aborted) markHealthUnavailable();
+      } finally {
+        window.clearTimeout(timeout);
       }
     };
     // Strict Mode replays mount effects. Skip the discarded mount's request.
     let mounted = true;
     queueMicrotask(() => { if (mounted) void poll(); });
-    const timer = window.setInterval(() => { void poll(); }, 30_000);
+    const timer = window.setInterval(() => { void poll(); }, HEALTH_POLL_MS);
     return () => {
       mounted = false;
       window.clearInterval(timer);
-      current?.abort();
+      cancelPoll?.();
+      setHealth(null);
     };
-  }, [setHealth]);
+  }, [setHealth, markHealthUnavailable]);
 
   const dataWriteWarning = useDeviceStore((s) => s.dataWriteWarning);
   const layoutConflict = useDashboardStore((s) => s.layoutConflict);

@@ -6,6 +6,7 @@ import { useDeviceStore } from "../store/device-store";
 import { authFetch } from "../lib/auth-fetch";
 import { useAuthStore } from "../store/auth-store";
 import { PUBLIC_DEMO } from "../lib/env";
+import { HealthUnavailable } from "./SystemHealth";
 import { HistoryRetentionCard } from "./system/HistoryRetentionCard";
 
 const API_URL = import.meta.env.VITE_API_URL || `http://${window.location.hostname}:3001`;
@@ -81,6 +82,7 @@ export function SystemPage({ embedded = false, showSections, onOpenMqtt }: Syste
   const [checkingVersion, setCheckingVersion] = useState(false);
 
   const health = useDeviceStore((s) => s.health);
+  const unavailable = useDeviceStore((s) => s.healthUnavailable);
 
   // A refresh may outlast the interval. Only a newer *completed* request
   // supersedes its result, otherwise a slow host never displays anything.
@@ -223,6 +225,7 @@ export function SystemPage({ embedded = false, showSections, onOpenMqtt }: Syste
       )}
 
       {/* Health summary — device count, rule count, uptime, MQTT status */}
+      {unavailable && <HealthUnavailable health={health} />}
       {health && (
         <div className="bg-surface border border-[#2A3441] rounded-xl p-4">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -241,16 +244,16 @@ export function SystemPage({ embedded = false, showSections, onOpenMqtt }: Syste
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <Activity size={18} className="text-[#22C55E]" />
+              <Activity size={18} className={unavailable ? "text-amber-200" : "text-[#22C55E]"} />
               <div>
                 <div className="text-lg font-semibold text-[#E6EDF3]">{formatHealthUptime(health.uptime)}</div>
                 <div className="text-[10px] text-[#6B7785] uppercase">Uptime</div>
               </div>
             </div>
             <div className="flex items-center gap-2">
-              <Wifi size={18} className={health.mqtt === "connected" ? "text-[#22C55E]" : "text-[#EF4444]"} />
+              <Wifi size={18} className={unavailable ? "text-amber-200" : health.mqtt === "connected" ? "text-[#22C55E]" : "text-[#EF4444]"} />
               <div>
-                <div className="text-lg font-semibold text-[#E6EDF3] capitalize">{health.mqtt}</div>
+                <div className="text-lg font-semibold text-[#E6EDF3] capitalize">{unavailable ? "Unknown" : health.mqtt}</div>
                 <div className="text-[10px] text-[#6B7785] uppercase">MQTT</div>
               </div>
             </div>

@@ -1,5 +1,6 @@
 // frontend/src/components/Sidebar.tsx — Left sidebar navigation with dynamic tabs
 
+import { HealthUnavailable } from "./SystemHealth";
 import { AeolusLogo } from "./AeolusLogo";
 import { AeolusWordmark } from "./AeolusWordmark";
 import { useDeviceStore } from "../store/device-store";
@@ -51,6 +52,7 @@ function tabNameError(name: string) {
 export function Sidebar({ mobileOpen = false, onClose, deviceSearch }: SidebarProps) {
   const wsConnected = useDeviceStore((s) => s.wsConnected);
   const health = useDeviceStore((s) => s.health);
+  const healthUnavailable = useDeviceStore((s) => s.healthUnavailable);
   const dataStoreConfig = useDataStoreStore((s) => s.config);
   const dataStoreEnabled = useDataStoreStore((s) => s.enabled);
   const fetchDataStoreConfig = useDataStoreStore((s) => s.fetchConfig);
@@ -442,16 +444,16 @@ export function Sidebar({ mobileOpen = false, onClose, deviceSearch }: SidebarPr
 
       {/* System status — pinned to bottom */}
       <div className="px-2 space-y-2 shrink-0">
-        <div className="flex items-center gap-2 text-xs text-[#9AA6B2]">
-          <div className="w-4 h-4 flex items-center justify-center shrink-0">
-            {health?.mqtt === "connected" ? (
-              <div className="w-2 h-2 rounded-full bg-[#22C55E]" />
-            ) : (
-              <div className="w-2 h-2 rounded-full bg-[#EF4444]" />
-            )}
+        {healthUnavailable && <HealthUnavailable health={health} mqttOnly />}
+        {!healthUnavailable && !health && <p className="text-xs text-secondary">Checking MQTT</p>}
+        {!healthUnavailable && health && (
+          <div className="flex items-center gap-2 text-xs text-[#9AA6B2]">
+            <div className="w-4 h-4 flex items-center justify-center shrink-0">
+              <div className={`w-2 h-2 rounded-full ${health.mqtt === "connected" ? "bg-[#22C55E]" : "bg-[#EF4444]"}`} />
+            </div>
+            MQTT {health.mqtt === "connected" ? "Connected" : "Disconnected"}
           </div>
-          MQTT {health?.mqtt === "connected" ? "Connected" : "Disconnected"}
-        </div>
+        )}
         <div className="flex items-center gap-2 text-xs text-[#9AA6B2]">
           <div className="w-4 h-4 flex items-center justify-center shrink-0">
             <div className={`w-2 h-2 rounded-full ${wsConnected ? "bg-[#22C55E]" : "bg-[#EF4444]"}`} />

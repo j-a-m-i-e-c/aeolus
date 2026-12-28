@@ -176,7 +176,6 @@ describe("api-client — remaining endpoints", () => {
     const cases: Array<[() => Promise<unknown>, string]> = [
       [() => fetchDevice("d1"), "/api/devices/d1"],
       [fetchState, "/api/state"],
-      [fetchHealth, "/api/health"],
       [fetchLayout, "/api/layout"],
       [fetchAvailableConnectors, "/api/connectors/available"],
       [fetchEnabledConnectors, "/api/connectors"],
@@ -190,6 +189,20 @@ describe("api-client — remaining endpoints", () => {
         `${base}${path}`,
         expect.objectContaining({ headers: { "Content-Type": "application/json" } }),
       );
+    }
+  });
+
+  it("requests uncached health and rejects incomplete or malformed samples", async () => {
+    const sample = { mqtt: "connected", deviceCount: 0, ruleCount: 2, uptime: 10, timestamp: "2026-12-24T10:00:30Z" };
+    const signal = new AbortController().signal;
+    mockAuthFetch.mockResolvedValueOnce(jsonResponse(sample));
+    expect(await fetchHealth(signal)).toEqual(sample);
+    expect(mockAuthFetch).toHaveBeenCalledWith(`${base}/api/health`, expect.objectContaining({ cache: "no-store", signal }));
+
+    for (const invalid of [null, { mqtt: "connected" }, { ...sample, mqtt: "yes" },
+      { ...sample, timestamp: "never" }, { ...sample, deviceCount: -1 }]) {
+      mockAuthFetch.mockResolvedValueOnce(jsonResponse(invalid));
+      await expect(fetchHealth()).rejects.toThrow("Invalid health sample");
     }
   });
 

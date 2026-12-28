@@ -54,7 +54,9 @@ export interface AutomationEvent {
 
 interface DeviceState {
   devices: Record<string, Device>;
+  /** Retain the last sample when a subsequent health check fails. */
   health: HealthStatus | null;
+  healthUnavailable: boolean;
   wsConnected: boolean;
   snapshotReady: boolean;
   snapshotVersion: number;
@@ -67,7 +69,8 @@ interface DeviceState {
     reading?: Pick<Device, "stateProvenance" | "lastReportAt"> & { timestamp?: number; name?: string }) => void;
   setReportTimeout: (deviceId: string, seconds: number | null, expected?: number | null) => void;
   removeDevice: (deviceId: string) => void;
-  setHealth: (health: HealthStatus) => void;
+  setHealth: (health: HealthStatus | null) => void;
+  markHealthUnavailable: () => void;
   setWsConnected: (connected: boolean) => void;
   addMqttMessage: (msg: MqttMessage) => void;
   clearMqttMessages: () => void;
@@ -80,6 +83,7 @@ interface DeviceState {
 export const useDeviceStore = create<DeviceState>((set) => ({
   devices: {},
   health: null,
+  healthUnavailable: false,
   wsConnected: false,
   snapshotReady: false,
   snapshotVersion: 0,
@@ -131,7 +135,8 @@ export const useDeviceStore = create<DeviceState>((set) => ({
       const { [deviceId]: _removed, ...rest } = prev.devices;
       return { devices: rest };
     }),
-  setHealth: (health) => set({ health }),
+  setHealth: (health) => set({ health, healthUnavailable: false }),
+  markHealthUnavailable: () => set({ healthUnavailable: true }),
   setWsConnected: (wsConnected) => set({ wsConnected, snapshotReady: false }),
   addMqttMessage: (msg) =>
     set((prev) => ({
