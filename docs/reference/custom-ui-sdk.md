@@ -78,6 +78,15 @@ A named UI event works independently of the project's automatic trigger.
 The [README walkthrough](../../README.md#automation-projects) shows the
 round trip without issuing a device command.
 
+The hosting pane assigns each named `fire` request a local number while it
+waits for a reply. A successful run clears its notice. A refusal, a failed
+run or a missing reply shows a warning. After 30 seconds without a reply the
+outcome is unknown. This warning neither cancels nor repeats the request.
+Check the device and command evidence before trying again.
+
+The pane shows up to three recent notices and warns if it hides an older one.
+Notices belong to that display session. Use execution history for later review.
+
 ## Save and request a run together
 
 ```tsx
@@ -107,6 +116,11 @@ dispatch establishes that the command was sent. To show a measured effect,
 look for the corresponding observation. If `commandHistoryRecorded === false`,
 a transition could not be saved even though the command may have taken effect.
 See [command evidence](automations.md#command-evidence).
+
+A permission refusal can return `success: false` and an error without a
+command ID or lifecycle state. A connection failure or unreadable reply can
+also return `success: false`. In that case the device may still have acted.
+Check the evidence before sending another command.
 
 When a command depends on project policy, use `fire` and make the decision in
 Logic. Disabling Logic stops new runs, but a mounted UI can still offer direct

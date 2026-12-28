@@ -218,6 +218,138 @@ it("pauses the oldest panel until resumed with fresh state and permissions", asy
   expect(sandboxBroker.size).toBe(0);
 });
 
+function fire(port: MessagePort) {
+  port.postMessage({
+    channel: RPC_CHANNEL, kind: "request", op: "fire", id: "private-request-id",
+    params: { eventName: "private-event", payload: { setting: "private-value" } },
+  });
+}
+
+it("keeps overlapping fire feedback local to the initiating panel and returns immediately", async () => {
+  const first = render(pane(1));
+  const host = within(first.container);
+  const { port, received } = handshake(await host.findByTitle<HTMLIFrameElement>("Custom UI sandbox"));
+  const other = render(pane(1));
+  handshake(await within(other.container).findByTitle<HTMLIFrameElement>("Custom UI sandbox"));
+  let finish!: (response: Response) => void;
+  vi.mocked(authFetch).mockClear()
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(Response.json({ success: false, failureReason: "private-error", executionId: "private-id" }));
+
+  fire(port);
+  await vi.waitFor(() => expect(received).toContainEqual(expect.objectContaining({
+    kind: "response", id: "private-request-id", ok: true,
+  })));
+  expect(await host.findByText(/Waiting for automation reply/)).toBeVisible();
+  expect(authFetch).toHaveBeenCalledWith(expect.stringContaining("/api/automations/tank/fire"), {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ eventName: "private-event", setting: "private-value" }),
+  });
+
+  fire(port);
+  await host.findByText(/Automation reported failure/);
+  await act(async () => finish(Response.json({ success: true })));
+  expect(host.queryByText(/Waiting for automation reply/)).toBeNull();
+  expect(host.getByText(/Automation reported failure/)).toBeVisible();
+  expect(first.container).not.toHaveTextContent("private-");
+  expect(other.container).toHaveTextContent(/^$/);
+  expect(authFetch).toHaveBeenCalledTimes(2);
+  fireEvent.click(host.getByRole("button", { name: /Dismiss automation request/ }));
+  expect(host.queryByText(/Automation reported failure/)).toBeNull();
+});
+
+it("rejects a fire payload that can cross the port but cannot be sent as JSON", async () => {
+  const view = render(pane(1));
+  const { port, received } = handshake(await screen.findByTitle<HTMLIFrameElement>("Custom UI sandbox"));
+  vi.mocked(authFetch).mockClear();
+  const cyclic: Record<string, unknown> = {};
+  cyclic.self = cyclic;
+  for (const [id, payload] of [["bigint", { setting: 1n }], ["cycle", cyclic]] as const) {
+    port.postMessage({
+      channel: RPC_CHANNEL, kind: "request", op: "fire", id,
+      params: { eventName: "private-event", payload },
+    });
+    await vi.waitFor(() => expect(received).toContainEqual(expect.objectContaining({
+      kind: "response", id, ok: false, error: expect.objectContaining({ code: "OP_FAILED" }),
+    })));
+  }
+  expect(authFetch).not.toHaveBeenCalled();
+  expect(screen.getAllByText(/Automation request rejected/)).toHaveLength(2);
+  expect(view.container).not.toHaveTextContent(/Waiting for automation reply|No reliable reply|private-event/);
+});
+
+it("warns on a refused or missing reply and drops late feedback when the grant changes", async () => {
+  const view = render(pane(1));
+  const { port } = handshake(await screen.findByTitle<HTMLIFrameElement>("Custom UI sandbox"));
+  let fail!: (reason: Error) => void;
+  vi.mocked(authFetch).mockClear()
+    .mockResolvedValueOnce(Response.json({ error: "private-error" }, { status: 403 }))
+    .mockRejectedValueOnce(new Error("private-network-error"))
+    .mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+  fire(port);
+  fire(port);
+  fire(port);
+  await screen.findByText(/Waiting for automation reply/);
+  expect(screen.getByText(/Automation request rejected/)).toBeVisible();
+  expect(screen.getByText(/No reliable reply/)).toBeVisible();
+  expect(view.container).not.toHaveTextContent("private-");
+  expect(authFetch).toHaveBeenCalledTimes(3);
+
+  view.rerender(pane(1, true));
+  const reader = handshake(await screen.findByTitle<HTMLIFrameElement>("Custom UI sandbox"));
+  await act(async () => fail(new Error("private-late-error")));
+  vi.mocked(authFetch).mockClear();
+  fire(reader.port);
+  await vi.waitFor(() => expect(reader.received).toContainEqual(expect.objectContaining({ kind: "response" })));
+  expect(authFetch).not.toHaveBeenCalled();
+  expect(view.container).toHaveTextContent(/^$/);
+});
+
+it("bounds pending notices and warns on overdue replies without retrying or cancelling", async () => {
+  const view = render(pane(1));
+  const frame = await screen.findByTitle<HTMLIFrameElement>("Custom UI sandbox");
+  const { port } = handshake(frame);
+  vi.useFakeTimers();
+  const complete: Array<(reply: Response) => void> = [];
+  const sent = new Promise<void>(resolve => {
+    vi.mocked(authFetch).mockClear().mockImplementation(() => new Promise(finish => {
+      complete.push(finish);
+      if (complete.length === 5) resolve();
+    }));
+  });
+  await act(async () => {
+    for (let i = 0; i < 5; i++) fire(port);
+    await sent;
+  });
+  expect(screen.getAllByText(/Waiting for automation reply/)).toHaveLength(3);
+  expect(screen.getByText(/Earlier requests hidden/)).toBeVisible();
+  expect(screen.getByTitle("Custom UI sandbox")).toBe(frame);
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(screen.getAllByText(/No reliable reply/)).toHaveLength(3);
+  expect(authFetch).toHaveBeenCalledTimes(5);
+  await act(async () => {
+    complete[0](Response.json({ success: true }));
+    complete[3](Response.json({ success: true }));
+    complete[4](new Response("Bad gateway", { status: 502 }));
+  });
+  expect(screen.getAllByText(/No reliable reply/)).toHaveLength(2);
+  expect(screen.getByText(/Earlier requests hidden/)).toBeVisible();
+  expect(screen.getByTitle("Custom UI sandbox")).toBe(frame);
+  const timer = vi.spyOn(window, "setTimeout");
+  const clear = vi.spyOn(window, "clearTimeout");
+  await act(async () => {
+    const started = new Promise<void>(resolve => {
+      vi.mocked(authFetch).mockImplementationOnce(() => new Promise(() => resolve()));
+    });
+    fire(port);
+    await started;
+  });
+  const deadline = timer.mock.calls.findIndex(([, delay]) => delay === 30_000);
+  expect(deadline).toBeGreaterThanOrEqual(0);
+  view.unmount();
+  expect(clear).toHaveBeenCalledWith(timer.mock.results[deadline].value);
+});
+
 it("reports a missing handshake and removes the stalled frame at the deadline", async () => {
   vi.useFakeTimers();
   await act(async () => { render(pane(7)); });

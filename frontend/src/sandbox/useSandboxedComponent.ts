@@ -9,6 +9,7 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { authFetch } from "../lib/auth-fetch";
 import { API_URL } from "../lib/env";
 import { sandboxBroker } from "./sandbox-host";
+import type { FireOutcome } from "./sdk-broker";
 import { sandboxPool } from "./sandbox-pool";
 import {
   RPC_CHANNEL,
@@ -37,8 +38,17 @@ export type SandboxMode = "trusted" | "untrusted";
 
 export type SandboxStatus = "idle" | "loading" | "ready" | "paused" | "error";
 
+// Sequence numbers are local to the host. The frame can reuse RPC IDs.
+export interface FireNotice {
+  sequence: number;
+  state: Exclude<FireOutcome, "completed"> | "pending" | "overflow";
+}
+const MAX_FIRE_NOTICES = 3;
+
 export interface UseSandboxedComponentResult {
   status: SandboxStatus;
+  fireNotices: FireNotice[];
+  dismissFire: (sequence: number) => void;
   error: string | null;
   /** Reload an evicted frame on explicit user request. */
   resume: () => void;
@@ -89,6 +99,11 @@ export function useSandboxedComponent(
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<SandboxStatus>(hasUiSource ? "loading" : "idle");
   const [error, setError] = useState<string | null>(null);
+
+  const [fireNotices, setFireNotices] = useState<FireNotice[]>([]);
+  const dismissFire = useCallback((sequence: number) => {
+    setFireNotices(current => current.filter(item => item.sequence !== sequence));
+  }, []);
 
   const paused = status === "paused";
   const resume = () => setStatus(current => current === "paused" ? "loading" : current);
@@ -141,6 +156,20 @@ export function useSandboxedComponent(
       }
     };
 
+    let fireCount = 0;
+    const beginFire = () => {
+      const sequence = ++fireCount;
+      setFireNotices(current => {
+        const next: FireNotice[] = [{ sequence, state: "pending" }, ...current];
+        if (next.length <= MAX_FIRE_NOTICES) return next;
+        return [...next.slice(0, MAX_FIRE_NOTICES), { sequence: 0, state: "overflow" }];
+      });
+      return (outcome: FireOutcome) => {
+        if (outcome === "completed") dismissFire(sequence);
+        else setFireNotices(current => current.map(item => item.sequence === sequence ? { sequence, state: outcome } : item));
+      };
+    };
+
     /** After the frame says it's ready: transfer a port, register, and init. */
     const completeHandshake = () => {
       if (signal.aborted || !iframe) return;
@@ -149,8 +178,9 @@ export function useSandboxedComponent(
       const hostPort = channel.port1;
       const framePort = channel.port2;
 
-      // Register the host side with the shared broker (immutable grant).
-      sandboxBroker.register({ frameId, entityType, entityId, port: hostPort, readOnly: readOnlyRef.current });
+      // A repeated handshake replaces the old grant and its pending notices.
+      if (frameIdRef.current === frameId) setFireNotices([]);
+      sandboxBroker.register({ frameId, entityType, entityId, port: hostPort, readOnly: readOnlyRef.current, beginFire });
 
       // Hand the frame its dedicated port via an ack (opaque origin → targetOrigin "*").
       const ack: RpcAck = { channel: RPC_CHANNEL, kind: "ack" };
@@ -193,6 +223,7 @@ export function useSandboxedComponent(
       }
       window.removeEventListener("message", onWindowMessage);
       sandboxBroker.unregister(frameId);
+      setFireNotices([]);
       sandboxPool.release(frameId);
       if (iframe && iframe.parentNode) {
         iframe.parentNode.removeChild(iframe);
@@ -261,7 +292,7 @@ export function useSandboxedComponent(
     // render) so the broker grant reflects the correct capability. Live prop
     // updates flow through sendPropsPatch, not a frame rebuild. A new deployment
     // generation is a new UI, so it rebuilds the frame too (F2-D2).
-  }, [entityType, entityId, hasUiSource, readOnly, captureMode, generation, paused]);
+  }, [entityType, entityId, hasUiSource, readOnly, captureMode, generation, paused, dismissFire]);
 
   const sendPropsPatch = useCallback((patch: Partial<PropsPayload>) => {
     const frameId = frameIdRef.current;
@@ -270,5 +301,5 @@ export function useSandboxedComponent(
     sandboxPool.touch(frameId);
   }, []);
 
-  return { status, error, resume, containerRef, sendPropsPatch };
+  return { status, error, resume, containerRef, sendPropsPatch, fireNotices, dismissFire };
 }
