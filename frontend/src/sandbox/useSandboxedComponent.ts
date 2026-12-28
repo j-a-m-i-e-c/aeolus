@@ -35,11 +35,13 @@ const HANDSHAKE_TIMEOUT_MS = 5000;
  */
 export type SandboxMode = "trusted" | "untrusted";
 
-export type SandboxStatus = "idle" | "loading" | "ready" | "error";
+export type SandboxStatus = "idle" | "loading" | "ready" | "paused" | "error";
 
 export interface UseSandboxedComponentResult {
   status: SandboxStatus;
   error: string | null;
+  /** Reload an evicted frame on explicit user request. */
+  resume: () => void;
   /** Attach to the container element the iframe is mounted into. */
   containerRef: React.RefObject<HTMLDivElement | null>;
   /** Push a partial props update into the frame (devices/history/enabled/…). */
@@ -88,8 +90,10 @@ export function useSandboxedComponent(
   const [status, setStatus] = useState<SandboxStatus>(hasUiSource ? "loading" : "idle");
   const [error, setError] = useState<string | null>(null);
 
-  // Kept current so the grant reflects the live permission at frame creation
-  // without forcing a frame rebuild when it changes (it is static per session).
+  const paused = status === "paused";
+  const resume = () => setStatus(current => current === "paused" ? "loading" : current);
+
+  // Read the current permission when granting the frame its port.
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
 
@@ -105,6 +109,9 @@ export function useSandboxedComponent(
       setError(null);
       return;
     }
+
+    // Reacquiring on a live update would displace another panel indefinitely.
+    if (paused) return;
 
     const request = new AbortController();
     const { signal } = request;
@@ -161,7 +168,10 @@ export function useSandboxedComponent(
       hostPort.postMessage(init);
 
       // Track in the pool; eviction tears this frame down (Req 7.3).
-      sandboxPool.acquire(frameId, teardown);
+      sandboxPool.acquire(frameId, () => {
+        teardown();
+        setStatus("paused");
+      });
       frameIdRef.current = frameId;
 
       if (!signal.aborted) setStatus("ready");
@@ -175,6 +185,8 @@ export function useSandboxedComponent(
     };
 
     const teardown = () => {
+      if (signal.aborted) return;
+      request.abort();
       if (handshakeTimer) {
         clearTimeout(handshakeTimer);
         handshakeTimer = null;
@@ -243,16 +255,13 @@ export function useSandboxedComponent(
     }
 
     void loadModule();
-    return () => {
-      request.abort();
-      teardown();
-    };
+    return teardown;
     // Re-create the frame when the target entity or its UI presence changes, or
     // when the read-only grant flips (e.g. permissions resolve after first
     // render) so the broker grant reflects the correct capability. Live prop
     // updates flow through sendPropsPatch, not a frame rebuild. A new deployment
     // generation is a new UI, so it rebuilds the frame too (F2-D2).
-  }, [entityType, entityId, hasUiSource, readOnly, captureMode, generation]);
+  }, [entityType, entityId, hasUiSource, readOnly, captureMode, generation, paused]);
 
   const sendPropsPatch = useCallback((patch: Partial<PropsPayload>) => {
     const frameId = frameIdRef.current;
@@ -261,5 +270,5 @@ export function useSandboxedComponent(
     sandboxPool.touch(frameId);
   }, []);
 
-  return { status, error, containerRef, sendPropsPatch };
+  return { status, error, resume, containerRef, sendPropsPatch };
 }
