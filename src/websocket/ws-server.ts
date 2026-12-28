@@ -151,9 +151,15 @@ export class WsServer {
     // and therefore admin-only (fail-closed).
     for (const { eventName, messageType, visibility, payload } of mappings) {
       eventBus.on(eventName, (data: unknown) => {
-        const envelope = visibility ? visibility(data) : ADMIN_ONLY;
-        const clientData = payload ? payload(data) : data;
-        this.broadcast({ type: messageType, data: clientData }, envelope);
+        // Only authenticated clients can receive a frame. Skip pane lookups,
+        // payload projection and serialization when there are none.
+        if (this.clients.size > 0) {
+          const envelope = visibility ? visibility(data) : ADMIN_ONLY;
+          const clientData = payload ? payload(data) : data;
+          this.broadcast({ type: messageType, data: clientData }, envelope);
+        }
+        // Metrics count broadcast events, including those with no recipients.
+        this.eventBus.emit(WS_BROADCAST, { messageType: messageType || "unknown", clientCount: this.clients.size });
       });
     }
   }
@@ -270,9 +276,6 @@ export class WsServer {
         client.ws.send(json);
       }
     }
-
-    const msgType = (message as { type?: string })?.type || "unknown";
-    this.eventBus.emit(WS_BROADCAST, { messageType: msgType, clientCount: this.clients.size });
   }
 
   /** Send close frames to all connected clients and close the WebSocket server */

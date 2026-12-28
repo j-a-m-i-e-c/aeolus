@@ -21,7 +21,7 @@ const { generateAccessToken, _resetSecretCache } = await import("../auth/token-s
 const { createDeviceExposureResolver } = await import("../auth/device-exposure-resolver.js");
 const {
   USER_AUTHORITY_REDUCED, COMMAND_LIFECYCLE_TRANSITION, CONFIGURATION_INVALIDATED,
-  SHARED_STATE_CHANGE, WS_DEVICE_REPORTING_CHANGED,
+  SHARED_STATE_CHANGE, WS_DEVICE_REPORTING_CHANGED, WS_BROADCAST,
 } = await import("../core/event-bus.js");
 const { createDashboardMappings } = await import("./dashboard-mappings.js");
 
@@ -114,6 +114,8 @@ describe("WsServer Authentication", () => {
   let wsServer: InstanceType<typeof WsServer>;
   let eventBus: EventEmitter;
   let port: number;
+  const visibility = vi.fn(() => ({ visibility: "tabs" as const, tabIds: ["tab-1"] }));
+  const payload = vi.fn((reading: unknown) => ({ reading }));
 
   beforeEach(async () => {
     // Fresh in-memory database
@@ -153,6 +155,7 @@ describe("WsServer Authentication", () => {
         collectionOwnershipStore: { getExposingTabs: () => [] },
         privateTopicStore: { isPrivate: () => false },
       }),
+      { eventName: "reading", messageType: "update", visibility, payload },
       // No visibility resolver → unscoped → admin-only (fail-closed default).
       { eventName: "unscoped-event", messageType: "unscoped" },
       // Explicitly public → all authenticated clients.
@@ -332,6 +335,40 @@ describe("WsServer Authentication", () => {
   });
 
   describe("Event Filtering (fail-closed)", () => {
+    it("counts every broadcast but only prepares frames with authenticated clients", async () => {
+      const broadcast = vi.fn();
+      eventBus.on(WS_BROADCAST, broadcast);
+      const toJSON = vi.fn(() => 42);
+      const publish = () => eventBus.emit("reading", { toJSON });
+      publish();
+
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+      const reader = collectMessages(ws);
+      try {
+        await waitForOpen(ws);
+        publish(); // Connected, still awaiting authentication.
+        expect(visibility).not.toHaveBeenCalled();
+        expect(payload).not.toHaveBeenCalled();
+        expect(toJSON).not.toHaveBeenCalled();
+
+        const token = generateAccessToken({ userId: "user-1", username: "user1", role: "user", groupId: "group-1" });
+        ws.send(JSON.stringify({ type: "auth", token }));
+        await reader.waitForCount(1); // Snapshot.
+        publish();
+        const frames = await reader.waitForCount(2);
+        expect(frames[1]).toEqual({ type: "update", data: { reading: 42 } });
+      } finally {
+        ws.close();
+      }
+
+      await waitUntil(() => wsServer.clientCount, 0);
+      publish();
+      expect(visibility).toHaveBeenCalledOnce();
+      expect(payload).toHaveBeenCalledOnce();
+      expect(toJSON).toHaveBeenCalledOnce();
+      expect(broadcast.mock.calls).toEqual([0, 0, 1, 0].map(clientCount => [{ messageType: "update", clientCount }]));
+    });
+
     it("delivers only the reader's commands and strips internal deletion scope", async () => {
       const token = generateAccessToken({ userId: "user-1", username: "user1", role: "user", groupId: "group-1" });
       const socket = authenticatedWebSocket(port, token);
