@@ -14,6 +14,7 @@ import logger from "../logger.js";
 
 /** Time (ms) a client has to send a valid auth message before disconnection */
 const AUTH_TIMEOUT_MS = 5000;
+const SHUTDOWN_HANDSHAKE_MS = 1000;
 
 /**
  * Server-derived authorization scope for a broadcast. This is the single source
@@ -107,6 +108,7 @@ export class WsServer {
       }, AUTH_TIMEOUT_MS);
 
       const onAuthMessage = (data: Buffer | string) => {
+        if (ws.readyState !== WebSocket.OPEN) return;
         let msg: { type?: string; token?: string };
         try {
           msg = JSON.parse(typeof data === "string" ? data : data.toString());
@@ -275,13 +277,17 @@ export class WsServer {
 
   /** Send close frames to all connected clients and close the WebSocket server */
   closeAll(): void {
-    for (const [, client] of this.clients) {
-      if (client.ws.readyState === WebSocket.OPEN) {
-        client.ws.close(1001, "Server shutting down");
-      }
+    // Detach the upgrade handler and include sockets still awaiting auth.
+    // Bound the handshake so a silent peer cannot consume the 5s exit budget.
+    const terminateStragglers = setTimeout(() => {
+      for (const ws of this.wss.clients) ws.terminate();
+    }, SHUTDOWN_HANDSHAKE_MS);
+    terminateStragglers.unref();
+    this.wss.close(() => clearTimeout(terminateStragglers));
+    for (const ws of this.wss.clients) {
+      if (ws.readyState === WebSocket.OPEN) ws.close(1001, "Server shutting down");
     }
     this.clients.clear();
-    this.wss.close();
   }
 
   get clientCount(): number {

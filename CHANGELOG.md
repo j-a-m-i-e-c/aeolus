@@ -99,6 +99,7 @@ Aeolus follows semantic versioning for published releases. Until the first stabl
 
 ### Operations
 
+* Open dashboard connections now close as HTTP shutdown begins. The server disconnects peers that do not respond within one second, leaving time to flush device state and close MQTT and SQLite within the existing five-second deadline.
 * The backend production image runs Node 24 on Ubuntu 24.04. The build verifies native modules for the target architecture.
 * The [secrets keyring](docs/reference/operations.md#secrets-at-rest) protects declared connector passwords and other stored credentials. An exported keyring backup omits the access journal. A database restore and a rollback of both volumes require different [access checks](docs/reference/operations.md#machine-access-after-a-restore).
 * Machine access recovery revokes Project API keys and route grants and withdraws event approvals. The dashboard now shows how many of each are affected. Rebind and approve each required event subscription afterwards. A locked dashboard has a separate recovery procedure.

@@ -5,10 +5,11 @@ interface ShutdownPlan {
   stopAdmission: () => void;
   storageShutdown: AbortController;
   server: Pick<Server, "close">;
+  closeWebSockets: () => void;
   cleanup: [name: string, close: () => void | Promise<void>][];
 }
 
-// Once HTTP has drained, a failed close must not skip the remaining services.
+// A failed close must not skip the remaining services.
 // Keep each attempt inside the same shutdown deadline and never retry it.
 async function cleanupStep(step: string, close: () => void | Promise<void>): Promise<void> {
   try {
@@ -18,7 +19,7 @@ async function cleanupStep(step: string, close: () => void | Promise<void>): Pro
   }
 }
 
-export function installShutdown({ stopAdmission, storageShutdown, server, cleanup }: ShutdownPlan): void {
+export function installShutdown({ stopAdmission, storageShutdown, server, closeWebSockets, cleanup }: ShutdownPlan): void {
   let shuttingDown = false;
 
   const shutdown = async () => {
@@ -40,9 +41,14 @@ export function installShutdown({ stopAdmission, storageShutdown, server, cleanu
       stopAdmission();
       // Release history readers and paused downloads before waiting for HTTP shutdown.
       storageShutdown.abort();
-      await new Promise<void>((resolve) => {
+      // Upgraded sockets keep the HTTP close callback pending. Ask them to
+      // close as soon as we stop accepting connections, while HTTP drains.
+      const drained = new Promise<void>((resolve) => {
         server.close(() => resolve());
       });
+
+      await cleanupStep("WebSocket", closeWebSockets);
+      await drained;
 
       for (const [step, close] of cleanup) await cleanupStep(step, close);
     } catch {
