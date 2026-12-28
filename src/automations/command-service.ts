@@ -234,9 +234,8 @@ export class CommandService {
    *   When omitted, the service auto-selects the highest available tier. When
    *   supplied it is validated against the device capability ceiling (`observed`
    *   needs Confirmation_Options; `acknowledged` needs a declared acknowledgement
-   *   capability); an over-request is clamped down to the highest provable tier
-   *   and the clamp is logged, so the returned lifecycleState is always one that
-   *   was actually reached — never an aspirational one.
+   *   capability). Explicit automation tiers are requirements. Unsupported
+   *   requests fail before acceptance. Other sources retain their logged fallback.
    *
    * Requirements: 1.5, 4.2–4.9, 5.1–5.9, 6.1, 9.6, 10.2–10.4
    */
@@ -278,6 +277,28 @@ export class CommandService {
     if (scopeRefusal) {
       return scopeRefusal;
     }
+
+    const targetDeviceId = action.target;
+    const ackCapability = this.resolveAckCapability(targetDeviceId);
+    const hasAckCapability = ackCapability?.supported === true;
+    const hasConfirm = confirm !== undefined;
+
+    // The highest tier this command can prove given its inputs — the capability
+    // ceiling. `observed` requires Confirmation_Options; `acknowledged` requires
+    // a declared acknowledgement capability; `dispatch` is always provable.
+    // Resolved BEFORE the first durable write (side-effect free) so the REQUESTED
+    // record is complete on first insert (refinement A / Req 3.2).
+    const ceiling = selectRequiredTier(hasConfirm, hasAckCapability);
+    const tier = this.resolveEffectiveTier(
+      requiredTier,
+      ceiling,
+      hasConfirm,
+      hasAckCapability,
+      logId,
+      targetDeviceId,
+      src.kind === "automation",
+    );
+    if (typeof tier !== "string") return tier;
 
     // ── Accepted into the command pipeline ──────────────────────────────────
     // Only a Verified Physical Command (device action) receives a commandId and
@@ -325,26 +346,6 @@ export class CommandService {
         recordingFailed(toState);
       }
     };
-
-    const targetDeviceId = action.target;
-    const ackCapability = this.resolveAckCapability(targetDeviceId);
-    const hasAckCapability = ackCapability?.supported === true;
-    const hasConfirm = confirm !== undefined;
-
-    // The highest tier this command can prove given its inputs — the capability
-    // ceiling. `observed` requires Confirmation_Options; `acknowledged` requires
-    // a declared acknowledgement capability; `dispatch` is always provable.
-    // Resolved BEFORE the first durable write (side-effect free) so the REQUESTED
-    // record is complete on first insert (refinement A / Req 3.2).
-    const ceiling = selectRequiredTier(hasConfirm, hasAckCapability);
-    const tier = this.resolveEffectiveTier(
-      requiredTier,
-      ceiling,
-      hasConfirm,
-      hasAckCapability,
-      logId,
-      targetDeviceId,
-    );
 
     // Author-supplied semantic context, normalised once here so nothing downstream
     // has to trust it. Bounded, control characters stripped, empties dropped.
@@ -614,14 +615,8 @@ export class CommandService {
   }
 
   /**
-   * Resolve the effective confirmation tier from an optional explicit request,
-   * validated and clamped against the device's capability ceiling.
-   *
-   * A requested tier that the device can prove is honoured (allowing an author
-   * to require a *lower* tier than the maximum). A requested tier that exceeds
-   * what the device can prove is an over-request and is clamped down to the
-   * highest provable tier, with the clamp logged — so the command never reports
-   * a lifecycleState it could not actually reach.
+   * Check the exact capability, not just rank. Observation through another
+   * sensor does not imply that the target can send a correlated acknowledgement.
    */
   private resolveEffectiveTier(
     requiredTier: ConfirmationTier | undefined,
@@ -630,18 +625,33 @@ export class CommandService {
     hasAckCapability: boolean,
     ruleId: string,
     target: string,
-  ): ConfirmationTier {
+    strict: boolean,
+  ): ConfirmationTier | ActionResult {
     if (requiredTier === undefined) return ceiling;
-
     const provable =
       requiredTier === "dispatch" ||
       (requiredTier === "acknowledged" && hasAckCapability) ||
       (requiredTier === "observed" && hasConfirm);
 
-    if (provable) return requiredTier;
+    if (provable) {
+      if (strict && requiredTier !== "dispatch" && !this.deps.pendingCommandTracker) {
+        return {
+          success: false, lifecycleState: "FAILED", failureKind: "unsupported",
+          error: "Command evidence tracking is unavailable",
+        };
+      }
+      return requiredTier;
+    }
 
-    // Over-request: the device cannot prove the requested tier. Clamp down to
-    // the highest provable tier and log the downgrade (Req 1.5).
+    if (strict) {
+      return requiredTier === "observed"
+        ? { success: false, lifecycleState: "FAILED", failureKind: "invalid_params",
+            error: "The observed tier requires a valid condition" }
+        : { success: false, lifecycleState: "FAILED", failureKind: "unsupported",
+            error: "The device does not support the acknowledged tier" };
+    }
+
+    // Keep the existing fallback for non-automation callers.
     this.deps.logger.warn(
       { ruleId, target, requiredTier, clampedTo: ceiling },
       `Requested completion tier '${requiredTier}' exceeds device capability; clamping to '${ceiling}'`,

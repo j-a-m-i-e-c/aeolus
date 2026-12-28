@@ -39,17 +39,17 @@ export interface ConditionComparison {
 export function isConditionSpec(spec: unknown): boolean {
   if (!spec || typeof spec !== "object") return false;
   const s = spec as Record<string, unknown>;
-  if (Array.isArray(s.all)) return s.all.length > 0 && s.all.every(isConditionSpec);
-  if (Array.isArray(s.any)) return s.any.length > 0 && s.any.every(isConditionSpec);
+  // A mixed expression could silently ignore part of the requested proof.
+  if ("all" in s || "any" in s) {
+    if (("all" in s && "any" in s) || "field" in s || "op" in s || "value" in s) return false;
+    const parts = "all" in s ? s.all : s.any;
+    return Array.isArray(parts) && parts.length > 0 && parts.every(isConditionSpec);
+  }
   return (
-    typeof s.field === "string" &&
+    typeof s.field === "string" && s.field.trim() !== "" &&
     typeof s.op === "string" &&
     Object.prototype.hasOwnProperty.call(CONDITION_COMPARATORS, s.op) &&
-    // Booleans are accepted alongside numbers: rejecting them here made every
-    // `value: <boolean>` spec malformed, which silently dropped the caller's
-    // Confirmation_Options and clamped an author's `tier: "observed"` down to a
-    // fire-and-forget dispatch. Coercion happens in evaluateConditionSpec().
-    (typeof s.value === "number" || typeof s.value === "boolean")
+    (Number.isFinite(s.value) || typeof s.value === "boolean")
   );
 }
 
@@ -97,8 +97,8 @@ export function evaluateConditionSpec(spec: unknown, state: Record<string, unkno
  * (plain data), NOT a function: isolated-vm cannot transfer a live function as
  * a call argument. The host reconstructs a native predicate that evaluates the
  * spec against the observed device state (see {@link evaluateConditionSpec}).
- * An absent or malformed spec yields `undefined` (no confirmation), so the
- * command falls back to the highest tier it can otherwise prove.
+ * An absent or malformed spec yields `undefined`. Callers must reject malformed
+ * input before dispatch, even if no explicit tier was requested.
  */
 export function buildConfirmOptions(
   conditionSpec: unknown,
@@ -119,4 +119,14 @@ export function buildConfirmOptions(
     ...(typeof confirmDeviceId === "string" ? { deviceId: confirmDeviceId } : {}),
     ...(typeof confirmTimeoutMs === "number" ? { timeoutMs: confirmTimeoutMs } : {}),
   };
+}
+
+/** Validate a shared observation contract once, before any single or bulk dispatch. */
+export function scriptConfirmation(
+  spec: unknown, deviceId: string | undefined, timeoutMs: number | undefined, tier: unknown,
+): { ok: true; confirm: ConfirmOptions | undefined } | { ok: false; error: string } {
+  const confirm = buildConfirmOptions(spec, deviceId, timeoutMs);
+  if (spec !== undefined && !confirm) return { ok: false, error: "Invalid observation condition" };
+  if (tier === "observed" && !confirm) return { ok: false, error: "The observed tier requires a valid condition" };
+  return { ok: true, confirm };
 }

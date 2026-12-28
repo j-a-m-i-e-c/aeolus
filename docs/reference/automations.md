@@ -533,7 +533,34 @@ have proven. Every column is nullable and nothing is backfilled: an absent value
 *not recorded*, never `false`. See
 [ADR-0014](../adr/0014-fixed-command-proof-scaffold.md).
 
-The required tier is chosen per command, not per automation: `devices.action(id, type, params, { tier })`. Omitting it is the normal case and means each device independently resolves to the strongest tier it can prove, which is what an automation commanding a mixed fleet wants. A tier the target device cannot prove is clamped down at dispatch, so a reported lifecycle state is always one that was actually reached. Device capability comes from the device itself — `mqtt_command_profile.acknowledgement` for generic MQTT devices, or the owning connector — and is readable via `GET /api/devices/:id/completion-tiers`.
+### Choosing a completion tier in Logic
+
+Omit `tier` to use the strongest evidence available for each target. Supply
+`tier` in `devices.action` or `devices.actionAll` to require a specific level.
+
+| Requested tier | Requirement before dispatch |
+|---|---|
+| `dispatch` | A valid command. Success only establishes handoff. |
+| `acknowledged` | The target must support a correlated acknowledgement. A separate observation cannot replace it. |
+| `observed` | A valid `condition` is required. The observing device defaults to the target. |
+
+A malformed condition fails even when the tier is omitted. A missing required
+condition or unsupported acknowledgement fails before a command ID is issued.
+Check `success` and `error` on the returned result. An accepted command can still
+time out after dispatch.
+
+For a bulk request, a missing required condition or malformed condition stops
+the whole call. Check the top-level `error` even if the result list is empty.
+Acknowledgement support is checked per target. Some commands may already have
+been sent when another target refuses. Inspect individual results before
+considering another action.
+
+**Upgrading existing Logic.** Earlier versions could fall back to a different
+tier. Review scripts that request a tier explicitly. Configure acknowledgement
+in `mqtt_command_profile.acknowledgement` or the owning connector, or supply a
+condition for observation. Check `GET /api/devices/:id/completion-tiers` for
+device capabilities. Omit the tier only where best-effort evidence is acceptable.
+Historical command records keep their original requested and effective tiers.
 
 The command framework lives in:
 

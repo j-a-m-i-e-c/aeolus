@@ -16,7 +16,7 @@ import {
   sendStateUpdateAndFire,
 } from "../store/automation-state-store";
 import { useCommandActivityStore } from "../store/command-activity-store";
-import { SdkBroker, type BrokerDeps, type CommandResult } from "./sdk-broker";
+import { SdkBroker, type BrokerDeps, type CommandResult, type FireOutcome } from "./sdk-broker";
 import type { EntityType } from "./rpc-types";
 
 // ─── Privileged effect implementations ──────────────────────────────────────
@@ -112,15 +112,28 @@ function fire(
   entityId: string,
   eventName: string,
   payload?: Record<string, unknown>,
+  report?: (outcome: FireOutcome) => void,
 ): void {
   const base = entityType === "automation" ? "automations" : "panels";
+  // MessagePort accepts cycles and BigInt. Serialization can fail before dispatch.
+  let body: string;
+  try {
+    body = JSON.stringify({ eventName, ...(payload ?? {}) });
+  } catch (error) {
+    report?.("rejected");
+    throw error;
+  }
   authFetch(`${API_URL}/api/${base}/${entityId}/fire`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ eventName, ...(payload ?? {}) }),
-  }).then(response => {
-    if (entityType === "automation") return checkExecutionHistory(response);
-  }).catch(() => {});
+    body,
+  }).then(async response => {
+    if (entityType !== "automation") return;
+    const success = await checkExecutionHistory(response).catch(() => undefined);
+    if (response.ok && success !== undefined) report?.(success ? "completed" : "failed");
+    else if (response.status >= 400 && response.status < 500 && response.status !== 408) report?.("rejected");
+    else report?.("unknown");
+  }).catch(() => report?.("unknown"));
 }
 
 /** Read the latest cached state value for a key. */

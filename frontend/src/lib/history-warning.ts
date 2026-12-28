@@ -8,9 +8,10 @@ export function checkCommandHistory(body: unknown): void {
 }
 
 /** Inspect only the result of an operator-initiated automation fire. */
-export async function checkExecutionHistory(response: Response): Promise<void> {
+export async function checkExecutionHistory(response: Response): Promise<boolean | undefined> {
   const body = await response.json();
   if (body?.historyRecorded === false) {
     window.dispatchEvent(new Event(HISTORY_INCOMPLETE));
   }
+  return typeof body?.success === "boolean" ? body.success : undefined;
 }

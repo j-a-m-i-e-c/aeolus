@@ -40,9 +40,8 @@ export function describeTierValue(value: unknown): string {
  * acknowledgement capabilities, so a single value spanning the whole rule could
  * only ever be an aspiration that the boundary silently clamped per device.
  *
- * No ceiling is consulted here. The `CommandService` boundary clamps the supplied
- * tier against the device's live capability and never reports a tier it did not
- * reach, so this gate only hard-fails on a *malformed* value.
+ * This gate validates spelling. CommandService checks the live capability
+ * after authorisation and refuses explicit tiers that cannot be met.
  */
 export function resolveScriptTier(perCallTier: unknown): ScriptTierResolution {
   if (perCallTier !== undefined && !isConfirmationTier(perCallTier)) {
