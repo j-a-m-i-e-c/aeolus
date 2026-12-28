@@ -317,12 +317,17 @@ describe("SdkBroker — read-only grant", () => {
     expect(deps.readState).toHaveBeenCalledWith("automation", "rule-42", "master");
   });
 
-  it("does NOT neutralise writes for a normal (interactive) grant", async () => {
-    const grant = makeGrant(); // readOnly undefined → interactive
+  it("dispatches interactive writes and retires feedback when the frame ID is reused", async () => {
+    const report = vi.fn();
+    const grant = makeGrant({ beginFire: () => report });
     broker.register(grant);
 
     await broker.handleMessage(grant, req("fire", { eventName: "arm" }));
 
-    expect(deps.fire).toHaveBeenCalledWith("automation", "rule-42", "arm", undefined);
+    expect(deps.fire).toHaveBeenCalledWith("automation", "rule-42", "arm", undefined, expect.any(Function));
+    const finish = vi.mocked(deps.fire).mock.calls[0][4];
+    broker.register(makeGrant());
+    finish?.("failed");
+    expect(report).not.toHaveBeenCalled();
   });
 });

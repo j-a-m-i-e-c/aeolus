@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
 import { initSchema } from "../db/database.js";
-import { CommandService, type CommandServiceDeps, automationSource } from "./command-service.js";
+import { CommandService, type CommandServiceDeps, automationSource, systemSource } from "./command-service.js";
 import { CommandHistoryStore } from "./command-history-store.js";
 import { PendingCommandTracker } from "./pending-command-tracker.js";
 import {
@@ -220,16 +220,20 @@ describe("CommandService — capability snapshot", () => {
     expect(record?.capabilityCeiling).toBe("dispatch");
   });
 
-  it("keeps the snapshot of a clamped over-request truthful about both tiers", async () => {
-    // The author asked for `observed` but supplied no observation contract, so the
-    // boundary clamps. The record has to show the ask AND the ceiling, otherwise the
-    // clamp is invisible and the command looks like it merely chose a low tier.
-    const result = await service().execute(
-      descriptor(),
-      automationSource("rule-1"),
-      undefined,
-      "observed",
-    );
+  it("refuses an automation request for observation without a condition before acceptance", async () => {
+    const result = await service().execute(descriptor(), automationSource("rule-1"), undefined, "observed");
+    expect(result).toMatchObject({ success: false, lifecycleState: "FAILED", failureKind: "invalid_params" });
+    expect(result.commandId).toBeUndefined();
+  });
+
+  it("does not dispatch an explicit observation without its tracker", async () => {
+    const result = await service().execute(descriptor(), automationSource("rule-1"), flowConfirm(), "observed");
+    expect(result).toMatchObject({ success: false, failureKind: "unsupported", error: expect.stringMatching(/tracking/) });
+    expect(result.commandId).toBeUndefined();
+  });
+
+  it("retains the requested and effective tier for a system caller using fallback", async () => {
+    const result = await service().execute(descriptor(), systemSource("maintenance"), undefined, "observed");
 
     const record = store.get(result.commandId!);
     expect(record?.requestedTier).toBe("observed");

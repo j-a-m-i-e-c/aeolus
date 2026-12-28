@@ -6,7 +6,12 @@
 // and an incremented depth.
 
 import { randomUUID } from "node:crypto";
-import type { EventMetadata, EventSourceKind } from "./types.js";
+import type { EventMetadata, EventSourceKind, NormalizedEvent } from "./types.js";
+
+/** The admin trigger shares the device bus. A topic or device ID alone cannot identify it. */
+export function isServiceTrigger(event: NormalizedEvent): boolean {
+  return event.integration === "service" && !event.connectorInstanceId && event.meta?.source?.kind !== "mqtt-device";
+}
 
 export interface EventMetadataOptions {
   causationId?: string;

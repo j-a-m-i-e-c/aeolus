@@ -29,6 +29,9 @@ import type { CommandResult } from "./rpc-types";
 
 // ─── Public interfaces ───────────────────────────────────────────────────────
 
+/** Host-only status. No server data or frame-provided identifiers are forwarded. */
+export type FireOutcome = "completed" | "failed" | "rejected" | "unknown";
+
 /** Immutable capability grant for a single sandboxed frame. */
 export interface FrameGrant {
   frameId: string;
@@ -44,6 +47,7 @@ export interface FrameGrant {
    * doomed requests from a shared public box. Reads/subscriptions are unaffected.
    */
   readOnly?: boolean;
+  beginFire?: () => (outcome: FireOutcome) => void;
 }
 
 /**
@@ -59,7 +63,8 @@ export interface BrokerDeps {
   /** Persist state AND fire the logic tab. */
   saveAndFire: (entityType: EntityType, entityId: string, key: string, value: unknown) => void;
   /** Fire a named UI event with optional payload. */
-  fire: (entityType: EntityType, entityId: string, eventName: string, payload?: Record<string, unknown>) => void;
+  fire: (entityType: EntityType, entityId: string, eventName: string, payload?: Record<string, unknown>,
+    report?: (outcome: FireOutcome) => void) => void;
   /** Publish an MQTT message. */
   publish: (topic: string, payload: string) => void;
   /** Read the latest cached state value for a key. */
@@ -295,14 +300,19 @@ export class SdkBroker {
         this.deps.saveAndFire(entityType, entityId, params.key as string, params.value);
         return undefined;
 
-      case "fire":
+      case "fire": {
+        // Bind display feedback to this exact grant, even if a frame ID is reused.
+        const active = () => this.registrations.get(grant.frameId)?.grant === grant;
+        const report = entityType === "automation" && active() ? grant.beginFire?.() : undefined;
         this.deps.fire(
           entityType,
           entityId,
           params.eventName as string,
           params.payload as Record<string, unknown> | undefined,
+          report && (outcome => { if (active()) report(outcome); }),
         );
         return undefined;
+      }
 
       case "control":
         return await this.deps.control(

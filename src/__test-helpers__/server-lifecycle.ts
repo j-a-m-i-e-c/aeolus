@@ -69,11 +69,16 @@ export function isolateServer() {
   return { dbPath, signals, exit, listen, connect, dispose, disconnect, start };
 }
 
-/** Call the real subscription router with a normal administrator on the disposable installation. */
-export function requestEventProducers(port: number) {
+/** Create one administrator on the disposable installation. */
+export function createAdminToken(): string {
   getDatabase().prepare("INSERT INTO users (id, username, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?)")
     .run("startup-admin", "admin", "unused", "admin", 1);
-  const token = generateAccessToken({ userId: "startup-admin", username: "admin", role: "admin", groupId: null });
+  return generateAccessToken({ userId: "startup-admin", username: "admin", role: "admin", groupId: null });
+}
+
+/** Call the real subscription router with a normal administrator on the disposable installation. */
+export function requestEventProducers(port: number) {
+  const token = createAdminToken();
   return fetch(`http://127.0.0.1:${port}/api/event-producers?event=reading&version=1`, {
     headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000),
   });

@@ -5,11 +5,12 @@
 // into the frame, shows an inline error on failure, and wraps everything in the
 // existing CustomComponentBoundary so a host-side throw is still contained (Req 2.7).
 
-import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Loader2 } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { AlertTriangle, Loader2, X } from "lucide-react";
 import { useAutomationStateStore } from "../store/automation-state-store";
 import { CustomComponentBoundary } from "../components/CustomComponentBoundary";
-import { useSandboxedComponent, type SandboxMode } from "./useSandboxedComponent";
+import { useSandboxedComponent, type FireNotice, type SandboxMode } from "./useSandboxedComponent";
+import { SANDBOX_POOL_CAP } from "./sandbox-pool";
 import type { EntityType, PropsPayload } from "./rpc-types";
 
 export interface SandboxHostProps {
@@ -30,6 +31,39 @@ export interface SandboxHostProps {
   className?: string;
 }
 
+const fireMessages = {
+  pending: "Waiting for automation reply…",
+  failed: "Automation reported failure. Check device state before retrying.",
+  rejected: "Automation request rejected.",
+  unknown: "No reliable reply. The automation may have run. Check device state before retrying.",
+  overflow: "Earlier requests hidden. Check device state before retrying.",
+};
+
+function FireFeedback({ notice, dismiss }: { notice: FireNotice; dismiss: (sequence: number) => void }) {
+  const [overdue, setOverdue] = useState(false);
+  useEffect(() => {
+    if (notice.state !== "pending") return;
+    // This timer only changes the display. A delayed run may still finish.
+    const timeout = window.setTimeout(() => setOverdue(true), 30_000);
+    return () => window.clearTimeout(timeout);
+  }, [notice.state]);
+  const state = overdue && notice.state === "pending" ? "unknown" : notice.state;
+  return (
+    <div className="flex items-center justify-between gap-2 px-2 py-1 text-xs">
+      <p role="status" className={state === "pending" ? "text-secondary" : "text-amber-200"}>
+        {notice.sequence > 0 && `Request ${notice.sequence} · `}{fireMessages[state]}
+      </p>
+      {state !== "pending" && (
+        <button type="button" className="rounded p-2 text-primary hover:bg-elevated"
+          aria-label={notice.sequence ? `Dismiss automation request ${notice.sequence}` : "Dismiss earlier requests warning"}
+          onClick={() => dismiss(notice.sequence)}>
+          <X size={14} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function SandboxHost({
   entityType,
   entityId,
@@ -41,7 +75,7 @@ export function SandboxHost({
   generation = null,
   className,
 }: SandboxHostProps) {
-  const { status, error, containerRef, sendPropsPatch } = useSandboxedComponent(
+  const { status, error, resume, containerRef, sendPropsPatch, fireNotices, dismissFire } = useSandboxedComponent(
     entityType,
     entityId,
     hasUiSource,
@@ -52,6 +86,7 @@ export function SandboxHost({
     generation,
   );
 
+  const pauseId = useId();
   const [hostFallback, setHostFallback] = useState(false);
 
   // Forward live props changes into the frame once it is ready. The pane recomputes
@@ -84,10 +119,34 @@ export function SandboxHost({
 
   return (
     <CustomComponentBoundary onFallback={() => setHostFallback(true)}>
-      <div className={className ?? "relative h-full w-full"}>
+      <div className={`flex flex-col ${className ?? "relative h-full w-full"}`}>
+        {fireNotices.length > 0 && (
+          <div className="max-h-[40%] shrink-0 overflow-auto rounded-lg bg-elevated">
+            {fireNotices.map(notice => <FireFeedback key={notice.sequence} notice={notice} dismiss={dismissFire} />)}
+          </div>
+        )}
         {status === "loading" && (
           <div className="absolute inset-0 flex items-center justify-center">
             <Loader2 size={18} className="animate-spin text-[#6B7785]" />
+          </div>
+        )}
+
+        {status === "paused" && (
+          <div className="flex flex-col items-start gap-2 p-3 text-xs text-[#E6EDF3]">
+            <p id={pauseId} role="status">
+              Display paused. Up to {SANDBOX_POOL_CAP} custom panels can run at once.
+              Resuming may pause another panel.
+            </p>
+            {/* Only this local display action stays clickable on a read-only tab. */}
+            <button
+              type="button"
+              aria-label={`Resume panel for ${props.ruleName}`}
+              aria-describedby={pauseId}
+              onClick={resume}
+              className="pointer-events-auto rounded-lg border border-[#5CE1E6]/50 px-3 py-2 font-medium text-[#5CE1E6] hover:bg-[#5CE1E6]/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+            >
+              Resume panel
+            </button>
           </div>
         )}
 
@@ -102,8 +161,8 @@ export function SandboxHost({
             across states so the ref is stable during the handshake. */}
         <div
           ref={containerRef}
-          className="h-full w-full"
-          style={{ display: status === "error" ? "none" : "block" }}
+          className="min-h-0 w-full flex-1"
+          style={{ display: status === "error" || status === "paused" ? "none" : "block" }}
         />
       </div>
     </CustomComponentBoundary>

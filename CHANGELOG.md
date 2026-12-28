@@ -6,6 +6,7 @@ Aeolus follows semantic versioning for published releases. Until the first stabl
 
 ### Before upgrading
 
+* **Review explicit command tiers in Logic.** A command requiring acknowledgement or observation now fails before dispatch if its requirement cannot be met. A malformed condition also prevents dispatch. Scripts that accept the strongest available evidence can omit the tier. Review [single and bulk command behaviour](docs/reference/automations.md#choosing-a-completion-tier-in-logic).
 * **Back up the database and secrets volume separately.** Migration 34 adds optional tab selections without changing current grants. Migration 33 records where device values came from and when a live report arrived. Existing readings start with unknown provenance. Migration 32 stores local HTTP permissions. Older backends refuse this schema. A rollback needs a compatible database backup. The [upgrade guide](docs/reference/operations.md#backups-and-upgrades) explains what to preserve and what to review before reconnecting devices.
 * **Check the dashboard address.** Browser session requests accept the API's own origin and the dashboard on the same scheme and host at `FRONTEND_PORT` (default 3000). Add any other trusted dashboard origins to `CORS_ORIGINS` and recreate the backend before relying on those URLs. See [browser origin settings](docs/security/tokens-and-api.md#cors-and-rate-limits). Project API clients using a bearer key have their own access checks.
 * **Review outbound requests.** Local access starts off. An admin can enable **Security → Automation networking**, approve private IPv4 networks and select saved, admin-controlled projects. Each selected project's Logic can use `http.get` and `http.post` across the approved ranges, subject to [address checks](docs/reference/automations.md#local-http-for-automation-projects). Approval follows the installed project through edits and source restores. Fresh imports start unchecked. Webhooks remain public-only.
@@ -20,6 +21,7 @@ Aeolus follows semantic versioning for published releases. Until the first stabl
 
 ### Device readings
 
+* A tab-scoped automation can now run on the first reading from a newly discovered device its tab exposes. Admin service triggers reach only unrestricted automations and no longer create or update a sensor.
 * Device details, Logic and custom panels can now tell a live report from a retained MQTT delivery, an optimistic update or a derived value. A change to one field leaves the times of untouched fields alone. See [device state provenance](docs/reference/data-and-storage.md#device-state-provenance).
 * An admin can [set a reporting timeout](docs/reference/dashboard.md#device-reporting-timeouts) for a device. The dashboard and Logic show when the last live report is overdue. Timeouts start off and never trigger actions.
 
@@ -99,6 +101,7 @@ Aeolus follows semantic versioning for published releases. Until the first stabl
 
 ### Operations
 
+* Open dashboard connections now close as HTTP shutdown begins. The server disconnects peers that do not respond within one second, leaving time to flush device state and close MQTT and SQLite within the existing five-second deadline.
 * The backend production image runs Node 24 on Ubuntu 24.04. The build verifies native modules for the target architecture.
 * The [secrets keyring](docs/reference/operations.md#secrets-at-rest) protects declared connector passwords and other stored credentials. An exported keyring backup omits the access journal. A database restore and a rollback of both volumes require different [access checks](docs/reference/operations.md#machine-access-after-a-restore).
 * Machine access recovery revokes Project API keys and route grants and withdraws event approvals. The dashboard now shows how many of each are affected. Rebind and approve each required event subscription afterwards. A locked dashboard has a separate recovery procedure.

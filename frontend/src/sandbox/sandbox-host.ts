@@ -16,10 +16,26 @@ import {
   sendStateUpdateAndFire,
 } from "../store/automation-state-store";
 import { useCommandActivityStore } from "../store/command-activity-store";
-import { SdkBroker, type BrokerDeps, type CommandResult } from "./sdk-broker";
+import { SdkBroker, type BrokerDeps, type CommandResult, type FireOutcome } from "./sdk-broker";
 import type { EntityType } from "./rpc-types";
 
 // ─── Privileged effect implementations ──────────────────────────────────────
+
+/** The action route can also return a middleware error before dispatch. */
+function isCommandResult(value: unknown): value is CommandResult {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { success, data, error, commandId, correlationId, failureKind, lifecycleState, commandHistoryRecorded } =
+    value as Record<string, unknown>;
+  if (typeof success !== "boolean") return false;
+  if (data !== undefined && (!data || typeof data !== "object" || Array.isArray(data))) return false;
+  if (commandHistoryRecorded !== undefined && commandHistoryRecorded !== false) return false;
+  if ([error, commandId, correlationId, failureKind].some(field => field !== undefined && typeof field !== "string")) return false;
+  if (success && (error !== undefined || failureKind !== undefined)) return false;
+  if (lifecycleState === undefined) return true;
+  return success
+    ? lifecycleState === "DISPATCHED" || lifecycleState === "ACKNOWLEDGED" || lifecycleState === "OBSERVED"
+    : lifecycleState === "FAILED" || lifecycleState === "TIMED_OUT" || lifecycleState === "STATE_MISMATCH";
+}
 
 /** Device action — returns the structured Command_Result from the backend (Req 3.4). */
 async function control(
@@ -34,9 +50,16 @@ async function control(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ type: actionType, params }),
     });
-    const body = await response.json() as CommandResult;
+    const body: unknown = await response.json().catch(() => null);
     checkCommandHistory(body);
-    return body;
+    // A timeout or rejection can carry a complete receipt even on a 4xx/5xx.
+    if (isCommandResult(body) && (response.ok || !body.success)) return body;
+
+    // A refusal may explain why the request failed. Without a receipt, never
+    // attribute a command ID or a lifecycle transition to the device.
+    const reason = !response.ok && body && typeof body === "object" && "error" in body ? body.error : null;
+    const error = typeof reason === "string" && reason.trim() ? reason : `Invalid control response (HTTP ${response.status})`;
+    return { success: false, error };
   } catch (error) {
     // Network/fetch failure — resolve with success:false rather than rejecting (Req 3.4)
     const message = error instanceof Error ? error.message : "Control request failed";
@@ -89,15 +112,28 @@ function fire(
   entityId: string,
   eventName: string,
   payload?: Record<string, unknown>,
+  report?: (outcome: FireOutcome) => void,
 ): void {
   const base = entityType === "automation" ? "automations" : "panels";
+  // MessagePort accepts cycles and BigInt. Serialization can fail before dispatch.
+  let body: string;
+  try {
+    body = JSON.stringify({ eventName, ...(payload ?? {}) });
+  } catch (error) {
+    report?.("rejected");
+    throw error;
+  }
   authFetch(`${API_URL}/api/${base}/${entityId}/fire`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ eventName, ...(payload ?? {}) }),
-  }).then(response => {
-    if (entityType === "automation") return checkExecutionHistory(response);
-  }).catch(() => {});
+    body,
+  }).then(async response => {
+    if (entityType !== "automation") return;
+    const success = await checkExecutionHistory(response).catch(() => undefined);
+    if (response.ok && success !== undefined) report?.(success ? "completed" : "failed");
+    else if (response.status >= 400 && response.status < 500 && response.status !== 408) report?.("rejected");
+    else report?.("unknown");
+  }).catch(() => report?.("unknown"));
 }
 
 /** Read the latest cached state value for a key. */
