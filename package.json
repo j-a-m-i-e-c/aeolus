@@ -53,7 +53,7 @@
   "dependencies": {
     "bcrypt": "^6.0.0",
     "better-sqlite3": "^13.2.0",
-    "cookie": "^0.7.2",
+    "cookie": "^2.0.2",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "esbuild": "^0.28.1",
