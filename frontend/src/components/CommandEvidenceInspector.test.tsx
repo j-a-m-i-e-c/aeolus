@@ -707,20 +707,24 @@ describe("CommandEvidenceInspector", () => {
 
     it("closes on Escape", async () => {
       const { onClose } = await renderSettled();
-      fireEvent.keyDown(window, { key: "Escape" });
-      expect(onClose).toHaveBeenCalled();
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).toHaveAttribute("open");
+      expect(screen.getByRole("button", { name: "Close command evidence" })).toHaveFocus();
+      fireEvent(dialog, new Event("cancel", { cancelable: true }));
+      expect(onClose).toHaveBeenCalledOnce();
     });
 
     it("ignores other keys", async () => {
       const { onClose } = await renderSettled();
-      fireEvent.keyDown(window, { key: "Enter" });
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Enter" });
       expect(onClose).not.toHaveBeenCalled();
     });
 
-    it("stops listening for Escape once closed", async () => {
+    it("closes the native modal on unmount", async () => {
       const { onClose, unmount } = await renderSettled();
+      const dialog = screen.getByRole("dialog");
       unmount();
-      fireEvent.keyDown(window, { key: "Escape" });
+      expect(dialog).not.toHaveAttribute("open");
       expect(onClose).not.toHaveBeenCalled();
     });
 

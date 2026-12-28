@@ -42,7 +42,7 @@ export function AutomationStatusControls({
       <div className="flex shrink-0 items-center gap-1.5">
         <button
           onClick={onEvidence}
-          className="relative flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg text-[#9AA6B2] hover:text-[#E6EDF3] hover:bg-elevated/50 border border-[#2A3441] transition-colors"
+          className="pointer-events-auto relative flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg text-[#9AA6B2] hover:text-[#E6EDF3] hover:bg-elevated/50 border border-[#2A3441] transition-colors"
         >
           <ShieldCheck size={12} />
           Evidence
