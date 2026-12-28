@@ -261,8 +261,11 @@ e2e-fresh: ## Recreate the disposable E2E stack from an empty volume, then run e
 e2e-down: ## Stop the disposable E2E stack and delete its volume
 	$(E2E_COMPOSE) down -v
 
+# Separate processes let ESLint release the backend and Playwright type
+# information before loading the dashboard project.
 lint: ## Run ESLint across the repo — backend TS + frontend TSX, zero-warning gate
-	npx eslint . --max-warnings 0
+	npx eslint . --ignore-pattern 'frontend/**' --max-warnings 0
+	npx eslint frontend --max-warnings 0
 
 check: ## Type-check backend, tests, Playwright and frontend (no emit)
 	npm run typecheck

@@ -229,8 +229,11 @@ describe("AutomationProjectEditor Monaco model identity", () => {
     const run = vi.fn().mockRejectedValueOnce(new Error("worker unavailable")).mockResolvedValue(undefined);
     mountEditor(run);
     const format = screen.getByTitle("Format current file");
-    act(() => { format.click(); format.click(); });
-    expect(await screen.findByRole("alert")).toHaveTextContent(/format/i);
+    // Keep the clicks in one batch and flush the mock rejection before checking the UI.
+    await act(async () => { format.click(); format.click(); });
+    expect(run).toHaveBeenCalledOnce();
+    expect(screen.getByRole("alert")).toHaveTextContent(/format/i);
+    expect(format).toBeEnabled();
     await act(async () => { fireEvent.click(format); });
     expect(screen.queryByRole("alert")).toBeNull();
     expect(run).toHaveBeenCalledTimes(2);
