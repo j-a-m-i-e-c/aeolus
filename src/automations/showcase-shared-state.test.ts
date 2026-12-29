@@ -15,7 +15,7 @@
 //
 // These assertions are cross-domain on purpose. The per-domain projection tests each
 // covered their own subsystem, which is how the same modelling mistake managed to appear
-// eleven times. Hoisting the invariant here means a fourth domain cannot quietly
+// eleven times. Hoisting the invariant here means a new domain cannot quietly
 // reintroduce it.
 //
 // The counter-examples matter as much as the rule. An alarm, a command outcome and a
@@ -28,7 +28,7 @@ import { readSeedProjectSource } from "../__test-helpers__/seed-project-source.j
 import { tabModules } from "../../demo/seed/tabs/index.mjs";
 import { bunkerOverviewAutomation } from "../../demo/seed/tabs/off-grid-bunker/overview.mjs";
 import { mineOverviewAutomation } from "../../demo/seed/tabs/underground-mining/mine-overview.mjs";
-import { missionOverviewAutomation } from "../../demo/seed/tabs/research-vessel/mission-overview.mjs";
+
 
 interface OverviewManifest {
   key: string;
@@ -73,27 +73,17 @@ const DOMAINS: Domain[] = [
     },
     overview: mineOverviewAutomation as OverviewManifest,
   },
-  {
-    name: "research vessel",
-    bucket: "vessel-summary",
-    producers: {
-      "vessel-ctd": "ctd",
-      "vessel-rov": "rov",
-      "vessel-underway": "underway",
-    },
-    overview: missionOverviewAutomation as OverviewManifest,
-  },
 ];
 
 const logicOf = (projectDir: string) => readSeedProjectSource(projectDir).scriptSource;
 
 describe("showcase information model (ADR-0016)", () => {
-  // The eleven publishers named in the spec. Counted, because "all of them migrated" is
+  // The eight publishers in the active showcase. Counted, because "all of them migrated" is
   // the claim, and a producer silently dropped from the list would satisfy every other
   // assertion here.
-  it("has exactly eleven subsystem summary producers", () => {
+  it("has exactly eight subsystem summary producers", () => {
     const total = DOMAINS.reduce((n, d) => n + Object.keys(d.producers).length, 0);
-    expect(total).toBe(11);
+    expect(total).toBe(8);
   });
 
   describe.each(DOMAINS.map((d) => [d.name, d] as const))("%s", (_name, domain) => {
@@ -160,21 +150,12 @@ describe("showcase information model (ADR-0016)", () => {
     });
 
     it("a verified command outcome stays an event", () => {
-      expect(logicOf("vessel-ctd")).toContain('events.emit("vessel/ctd/command-verified"');
-      expect(logicOf("vessel-rov")).toContain('events.emit("vessel/rov/command-verified"');
+      expect(logicOf("farm-water")).toContain('events.emit("farm/water/downstream-refill-verified"');
+      expect(logicOf("farm-livestock")).toContain('events.emit("farm/livestock/recall-verified"');
     });
 
     it("a protection interlock firing stays an event", () => {
-      expect(logicOf("vessel-ctd")).toContain('events.emit("vessel/ctd/tension-protection"');
-      expect(logicOf("vessel-rov")).toContain('events.emit("vessel/rov/tether-protection"');
-    });
-
-    it("crossing a hydrographic front stays an event, while the condition is Shared State", () => {
-      // The clean illustration of the split: `frontDetected` is carried in the summary
-      // as the current condition, and the CROSSING is emitted once as an occurrence.
-      const logic = logicOf("vessel-underway");
-      expect(logic).toContain('events.emit("vessel/underway/front-detected"');
-      expect(logic).toContain('shared.set("vessel-summary", "underway"');
+      expect(logicOf("farm-water")).toContain('events.emit("farm/water/transfer-blocked"');
     });
 
     it("a demo stimulus stays an event", () => {
@@ -216,12 +197,12 @@ describe("showcase information model (ADR-0016)", () => {
       .flatMap((module) => module.automations ?? [])
       .filter((automation) => automation.triggerType === "shared-state");
 
-    // A floor, not an exact count: unlike the eleven producers above, the number is not
+    // A floor, not an exact count: unlike the eight producers above, the number is not
     // the claim — it only proves the enumeration still finds the rules, so a refactor
-    // that empties it fails here instead of passing vacuously. The four are the three
+    // that empties it fails here instead of passing vacuously. The three are the two
     // domain overviews and Game Master.
     it("finds every shared-state automation the showcase declares", () => {
-      expect(sharedStateRules.length).toBeGreaterThanOrEqual(4);
+      expect(sharedStateRules.length).toBeGreaterThanOrEqual(3);
     });
 
     it.each(sharedStateRules.map((rule) => [rule.key, rule] as const))(

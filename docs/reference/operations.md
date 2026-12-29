@@ -130,7 +130,7 @@ make sim            # AEOLUS_SIMULATOR_ENABLED=true npm run sim
 | Variable | Default | Purpose |
 |---|---|---|
 | `AEOLUS_SIMULATOR_ENABLED` | `false` | Master switch; the process exits unless set to `true` |
-| `AEOLUS_SIMULATOR_SCENARIOS` | empty | Comma-separated scenario keys to load (e.g. `reference-water`) |
+| `AEOLUS_SIMULATOR_SCENARIOS` | Showcase scenarios | Comma-separated scenario keys to load (e.g. `reference-water`) |
 | `AEOLUS_SIMULATOR_LOG_LEVEL` | `LOG_LEVEL` or `info` | pino level for the simulator |
 | `AEOLUS_SIMULATOR_MAX_DELAY_MS` | `15000` | Ceiling for any modelled ACK/state delay |
 | `AEOLUS_SIMULATOR_MAX_PENDING_TIMERS` | `200` | Global cap on outstanding delayed operations |
@@ -154,12 +154,23 @@ make showcase-seed PASS=your-password
 
 To restart just the simulator and republish its initial state, run `make showcase-reset`. Add visitor restrictions only when those are what you are testing, with `make public-demo-local`. See [demo/README.md](../../demo/README.md).
 
-Reseeding replaces showcase automations tracked by the `_showcase:seed-ledger`,
-tabs and panes with declared tab IDs, and named history collections and Shared
-State buckets. See [showcase ownership](../../demo/README.md#showcase-ownership)
-before rerunning the seed. `make reset` is a separate full reset.
-
 The reference `reference-water` scenario is a conformance fixture, not a public tab. Its device models live in `src/simulator/`.
+
+### Updating an existing showcase
+
+Updating the local software leaves your dashboard in place. If you set
+`AEOLUS_SIMULATOR_SCENARIOS`, remove retired keys from that list or unset it to
+use the [current defaults](../../src/simulator/scenarios/index.ts) before running `make showcase`.
+
+**Back up your edits before running `make showcase-seed` again.** It replaces
+or removes automations tracked by `_showcase:seed-ledger`, including ones you
+edited. It rebuilds declared tabs and panes, removes retired ones tracked by
+the ledger and resets the currently declared collections and Shared State buckets.
+
+Old device records, retained MQTT messages and history in retired collections
+can remain after reseeding. Storage limits still apply. See
+[showcase ownership](../../demo/README.md#showcase-ownership) for details.
+`make reset` is a separate full reset.
 
 ## Public demo deployment (hardened)
 

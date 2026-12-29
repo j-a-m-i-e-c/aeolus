@@ -6,7 +6,6 @@
 import type { SimulatorScenario } from "../types.js";
 import { createReferenceWaterScenario, REFERENCE_WATER_SCENARIO_KEY } from "./reference-water.js";
 import { createAgricultureScenario, AGRICULTURE_SCENARIO_KEY } from "./agriculture.js";
-import { createResearchVesselScenario, RESEARCH_VESSEL_SCENARIO_KEY } from "./research-vessel.js";
 import { createUndergroundMiningScenario, UNDERGROUND_MINING_SCENARIO_KEY } from "./underground-mining.js";
 import { createWildlifeScenario, WILDLIFE_SCENARIO_KEY } from "./wildlife.js";
 import { createStageShowScenario, STAGE_SHOW_SCENARIO_KEY } from "./stage-show.js";
@@ -16,7 +15,6 @@ import { createOffGridBunkerScenario, BUNKER_SCENARIO_KEY } from "./off-grid-bun
 const SCENARIO_FACTORIES: Record<string, () => SimulatorScenario> = {
   [REFERENCE_WATER_SCENARIO_KEY]: () => createReferenceWaterScenario(),
   [AGRICULTURE_SCENARIO_KEY]: () => createAgricultureScenario(),
-  [RESEARCH_VESSEL_SCENARIO_KEY]: () => createResearchVesselScenario(),
   [UNDERGROUND_MINING_SCENARIO_KEY]: () => createUndergroundMiningScenario(),
   [WILDLIFE_SCENARIO_KEY]: () => createWildlifeScenario(),
   [STAGE_SHOW_SCENARIO_KEY]: () => createStageShowScenario(),
@@ -41,7 +39,7 @@ export function knownScenarioKeys(): string[] {
 }
 
 /**
- * The scenarios that make up the public showcase, in tab order.
+ * The scenarios that make up the public showcase.
  *
  * This is the list the simulator runs when AEOLUS_SIMULATOR_SCENARIOS is not set,
  * and it is the ONE place it is written down. It used to be copy-pasted into the
@@ -54,7 +52,6 @@ export function knownScenarioKeys(): string[] {
  */
 export const SHOWCASE_SCENARIO_KEYS: readonly string[] = [
   AGRICULTURE_SCENARIO_KEY,
-  RESEARCH_VESSEL_SCENARIO_KEY,
   UNDERGROUND_MINING_SCENARIO_KEY,
   WILDLIFE_SCENARIO_KEY,
   STAGE_SHOW_SCENARIO_KEY,

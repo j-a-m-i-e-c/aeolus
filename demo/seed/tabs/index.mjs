@@ -8,7 +8,6 @@
 // this file, because the reasoning below is a decision about how the showcase argues its
 // case — not something to be rewritten by a stray drag on the Pi.
 
-import researchVessel from "./research-vessel.mjs";
 import undergroundMining from "./underground-mining.mjs";
 import escapeRoom from "./escape-room.mjs";
 import stageShow from "./stage-show.mjs";
@@ -31,7 +30,6 @@ export const tabModules = [
   agriculture,
   stageShow,
   wildlife,
-  researchVessel,
   undergroundMining,
   escapeRoom,
   offGridBunker,

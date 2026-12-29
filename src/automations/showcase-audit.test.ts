@@ -399,7 +399,7 @@ describe("showcase audit — every seeded tab", () => {
   // Broadened in syntax but deliberately NOT in length. The same lone letter written as a
   // JSX expression or inside a `tspan` is the same defect and used to slip past, so those
   // are matched now. Multi-letter abbreviations are a different question and are left
-  // alone on purpose: TX, RX, SST, CHL, DMX, VHF, HEPA, CTD and ROV are what the
+  // alone on purpose: TX, RX, DMX, VHF and HEPA are what the
   // instruments are actually called, they sit under captioned headings, and banning them
   // would replace a real rule with noise. The rule is "a symbol a visitor cannot decode",
   // not "a short string".

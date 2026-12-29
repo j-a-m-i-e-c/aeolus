@@ -14,6 +14,9 @@
 > clamp exceeds every scenario's per-step share — but two scenario tests were passing
 > because their harness clamp was truncating the movement they measured.
 
+> The Research Vessel scenario and its CTD cast have since been retired.
+> The transition API remains in use by the other scenarios.
+
 ## Context
 
 The simulator's job is to behave enough like real hardware that the distinctions

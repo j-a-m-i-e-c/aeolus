@@ -7,18 +7,18 @@ import {
   profileMatches,
   configureSimulatedCommandProfiles,
 } from "../../demo/seed/simulator-bootstrap.mjs";
+import { ALL_ACTUATOR_SPECS } from "../../demo/seed/actuator-specs.mjs";
 import { AGRICULTURE_ACTUATOR_SPECS } from "../../demo/seed/agriculture-simulator-bootstrap.mjs";
-import { RESEARCH_VESSEL_ACTUATOR_SPECS } from "../../demo/seed/research-vessel-simulator-bootstrap.mjs";
 import { UNDERGROUND_MINING_ACTUATOR_SPECS } from "../../demo/seed/underground-mining-simulator-bootstrap.mjs";
 import { WILDLIFE_ACTUATOR_SPECS } from "../../demo/seed/wildlife-simulator-bootstrap.mjs";
 import { STAGE_SHOW_ACTUATOR_SPECS } from "../../demo/seed/stage-show-simulator-bootstrap.mjs";
 import { ESCAPE_ROOM_ACTUATOR_SPECS } from "../../demo/seed/escape-room-simulator-bootstrap.mjs";
 import { OFF_GRID_BUNKER_ACTUATOR_SPECS } from "../../demo/seed/off-grid-bunker-simulator-bootstrap.mjs";
+import { createScenario, SHOWCASE_SCENARIO_KEYS } from "./scenarios/index.js";
 
-/** Every world's specs, in the order demo/seed/seed.mjs concatenates them. */
+/** Every world's specs, in the order demo/seed/actuator-specs.mjs concatenates them. */
 const WORLD_ACTUATOR_SPECS: Array<readonly [string, readonly unknown[]]> = [
   ["agriculture", AGRICULTURE_ACTUATOR_SPECS],
-  ["research-vessel", RESEARCH_VESSEL_ACTUATOR_SPECS],
   ["underground-mining", UNDERGROUND_MINING_ACTUATOR_SPECS],
   ["wildlife", WILDLIFE_ACTUATOR_SPECS],
   ["stage-show", STAGE_SHOW_ACTUATOR_SPECS],
@@ -200,9 +200,14 @@ describe("every demo world's actuator specs are shaped for the bootstrap", () =>
   );
 
   it("is the full set the seed actually passes to the bootstrap", () => {
-    // Keeps this guard honest: if a new world is wired into demo/seed/seed.mjs but not
-    // added here, the count drifts and this fails.
-    const declared = WORLD_ACTUATOR_SPECS.reduce((n, [, specs]) => n + specs.length, 0);
-    expect(declared).toBe(24);
+    const declared = WORLD_ACTUATOR_SPECS.flatMap(([, specs]) => specs);
+    expect(declared).toEqual(ALL_ACTUATOR_SPECS);
+  });
+
+  it("configures exactly the command-capable devices in the default showcase", () => {
+    // A stale profile would make the seed wait for a device that never appears.
+    const devices = SHOWCASE_SCENARIO_KEYS.flatMap((key) => createScenario(key)!.devices);
+    const topics = devices.filter((d) => d.commandTopic).map((d) => d.stateTopic);
+    expect(ALL_ACTUATOR_SPECS.map((s) => s.stateTopic).sort()).toEqual(topics.sort());
   });
 });

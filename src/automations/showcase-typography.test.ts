@@ -8,7 +8,6 @@ const smallLabels: Record<string, { inline?: number[]; svg?: number[] }> = {
   "farm-water": { svg: [8, 7.5, 9, 9] },
   "farm-livestock": { svg: [9, 9] },
   "wildlife-detection": { svg: [9, 9] },
-  "vessel-rov": { svg: [9, 9, 9, 9, 9, 9] },
   "escape-game-master": { inline: [10], svg: [9, 9] },
   "bunker-overview": { svg: [8, 8, 8, 9] },
   "bunker-perimeter": { svg: [9, 9] },

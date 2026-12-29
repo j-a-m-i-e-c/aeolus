@@ -9,6 +9,8 @@ Item 1 below describes a proposed matching value. The implementation records
 the condition and receipt timing when available. The exact reading is absent
 from command history. See [the current observation contract](../reference/automations.md#reading-command-timing).
 
+> The ROV example below comes from the retired Research Vessel scenario.
+
 ## Context
 
 ADR-0006 committed Aeolus to reporting what physically happened rather than what

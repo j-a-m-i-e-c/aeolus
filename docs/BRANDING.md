@@ -9,7 +9,7 @@ Aeolus should feel calm, capable and technical. It deals with real devices and o
 3. **Calm motion.** Animation should explain a transition, not compete for attention.
 4. **Consistent depth.** Background, surfaces and elevated panels should form a predictable hierarchy.
 5. **Room to breathe.** Dense information is acceptable; cramped information is not.
-6. **Purpose-built views.** A CTD profiler, game-master console and workshop dashboard do not need to look identical, but they should still feel like Aeolus.
+6. **Purpose-built views.** A lighting desk, game-master console and workshop dashboard do not need to look identical, but they should still feel like Aeolus.
 
 ## Colour system
 

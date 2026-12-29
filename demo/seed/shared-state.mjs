@@ -8,7 +8,7 @@
 // These particular buckets are illustrative: they show an operator what Shared
 // State looks like in the UI. The showcase's real coordination state is written at
 // runtime and is not declared here: the subsystem summaries the overview automations
-// compose from (`bunker-summary`, `mine-summary`, `vessel-summary`), the physical
+// compose from (`bunker-summary`, `mine-summary`), the physical
 // facts Game Master reads (`escape-observed`), and the seeder's own ledger
 // (`_showcase:seed-ledger`). Undeclared means a reseed leaves those buckets alone —
 // the automations that own them write them again as soon as the room reports.
@@ -63,11 +63,6 @@ export const sharedStateBuckets = [
         outcome: "observed",
         deliveredLitres: 500,
         note: "Example persisted batch summary",
-      },
-      "research-ctd": {
-        outcome: "recovered",
-        maxDepthM: 420,
-        note: "Example persisted cast checkpoint",
       },
       "wildlife-detection": {
         species: "Red Fox",

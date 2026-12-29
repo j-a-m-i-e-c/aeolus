@@ -10,7 +10,6 @@ import { describe, expect, it } from "vitest";
 import { waterAutomation } from "../../demo/seed/tabs/agriculture/water.mjs";
 import { showSequencerAutomation } from "../../demo/seed/tabs/stage-show/sequencer.mjs";
 import { predatorResponseAutomation } from "../../demo/seed/tabs/wildlife/predator-response.mjs";
-import { ctdAutomation } from "../../demo/seed/tabs/research-vessel/ctd.mjs";
 import { ventilationAutomation } from "../../demo/seed/tabs/underground-mining/ventilation.mjs";
 import { dewateringAutomation } from "../../demo/seed/tabs/underground-mining/dewatering.mjs";
 import { roomFxAutomation } from "../../demo/seed/tabs/escape-room/room-fx.mjs";
@@ -21,7 +20,6 @@ const adopters = [
   ["Agriculture", withSeedProjectSource(waterAutomation)],
   ["Stage & Show", withSeedProjectSource(showSequencerAutomation)],
   ["Wildlife", withSeedProjectSource(predatorResponseAutomation)],
-  ["Research Vessel", withSeedProjectSource(ctdAutomation)],
   ["Underground Mining · ventilation", withSeedProjectSource(ventilationAutomation)],
   ["Underground Mining · dewatering", withSeedProjectSource(dewateringAutomation)],
   ["Escape Room", withSeedProjectSource(roomFxAutomation)],
@@ -31,7 +29,7 @@ const adopters = [
 describe("command evidence adoption across the showcase", () => {
   it("covers every showcase tab that issues a physical command", () => {
     const tabs = new Set(adopters.map(([tab]) => tab.split(" · ")[0]));
-    expect(tabs.size).toBe(7);
+    expect(tabs.size).toBe(6);
   });
 
   it.each(adopters)(

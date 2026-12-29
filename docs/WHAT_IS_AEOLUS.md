@@ -10,7 +10,7 @@
 
 Physical places increasingly contain “smart” equipment, but the equipment rarely behaves like one system.
 
-Aeolus started on a rural property. A place like that might have solar equipment from one manufacturer, pumps controlled by relays, home-built tank sensors, a weather station with its own app and lights managed through another platform. A research vessel, theatre, workshop or greenhouse faces the same problem in a different costume.
+Aeolus started on a rural property. A place like that might have solar equipment from one manufacturer, pumps controlled by relays, home-built tank sensors, a weather station with its own app and lights managed through another platform. A theatre, workshop or greenhouse faces the same problem in a different costume.
 
 Each product may work well on its own. The difficulty appears when the owner wants them to work together:
 
@@ -71,18 +71,18 @@ External information can still be useful, such as a weather forecast or launch s
 
 ### It presents information in a form suited to the task
 
-Aeolus is not limited to a standard list of device cards. A technical author can build a specific panel for a water system, greenhouse zone, CTD profiler, game-master console or stage cue stack.
+Aeolus is not limited to a standard list of device cards. A technical author can build a specific panel for a water system, greenhouse zone, game-master console or stage cue stack.
 
 That means the everyday user can see a clear operating screen without being exposed to the underlying complexity.
 
-Some jobs don’t need a screen at all. On the [simulated research vessel](../demo/seed/tabs/research-vessel/index.mjs), one project lets you lower an instrument called a CTD profiler into the water and watch the readings change with depth. Another quietly records the measurements for later.
+Some jobs don’t need a screen at all. On the simulated farm, [Water History](../demo/seed/projects/farm-water-history/logic/index.ts) checks the tank levels every five minutes. When all four readings are available, it records them together for later.
 
 ### It stores useful local history
 
 Aeolus can retain device history, measurements, calculated values and automation results. This supports questions such as:
 
 * How quickly is the tank falling?
-* What did the CTD profiler measure at 80 metres?
+* When did the trail camera last spot a fox?
 * Which puzzle held up the last escape-room session?
 * Did the gas reading rise before the ventilation fans changed speed?
 * Which stage cue was active when an effect failed?
@@ -119,7 +119,7 @@ It trades mass market simplicity for flexibility. The author is expected to be a
 
 In Aeolus, an **Automation Project** can contain both the behaviour and the screen used to operate it.
 
-A research-vessel CTD profiler might collect depth, temperature and salinity while presenting the cast through a custom scientific display. An escape-room sequencer might track puzzle progress, release locks and give the game master a timer and hint controls. A solar pump manager might combine levels, energy and manual overrides in one panel.
+An escape-room sequencer might track puzzle progress, release locks and give the game master a timer and hint controls. A solar pump manager might combine levels, energy and manual overrides in one panel.
 
 These are different applications, but they use the same platform underneath. The interface stays close to the behaviour it represents.
 
@@ -133,10 +133,9 @@ Those same building blocks can serve many environments.
 
 ## Where it could be used
 
-The [showcase](../demo/README.md) deliberately jumps between very different settings. Seven of them use simulated equipment.
+The [showcase](../demo/README.md) deliberately jumps between very different settings. Six of them use simulated equipment.
 
 * **rural property and agriculture:** tanks, troughs, pumps, fencing, weather and energy
-* **research vessel:** water sampling at different depths, underwater vehicle readings and seawater instruments
 * **underground mine:** gas monitoring, ventilation demand, personnel muster and dewatering
 * **stage and show control:** lighting scenes, cue stacks, haze and operator controls
 * **escape room:** puzzles, locks, hints, timers and game-master tools

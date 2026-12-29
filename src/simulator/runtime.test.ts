@@ -12,7 +12,6 @@ import { createSimulatorLogger } from "./logger.js";
 import { SimulatorRuntime } from "./runtime.js";
 import { AGRICULTURE_COMMAND_TOPICS as farm, AGRICULTURE_STATE_TOPICS as farmState, AGRICULTURE_STIMULUS as farmEvents } from "./scenarios/agriculture.js";
 import { ESCAPE_ROOM_COMMAND_TOPICS as room, ESCAPE_ROOM_DEVICE_KEYS as roomKeys } from "./scenarios/escape-room.js";
-import { RESEARCH_VESSEL_COMMAND_TOPICS as vessel } from "./scenarios/research-vessel.js";
 import { STAGE_SHOW_COMMAND_TOPICS as stage, STAGE_SHOW_DEVICE_KEYS as stageKeys, STAGE_SHOW_STIMULUS as stageEvents } from "./scenarios/stage-show.js";
 import { UNDERGROUND_MINING_COMMAND_TOPICS as mine } from "./scenarios/underground-mining.js";
 import { WILDLIFE_COMMAND_TOPICS as wildlife, WILDLIFE_DEVICE_KEYS as wildlifeKeys, WILDLIFE_STIMULUS as wildlifeEvents } from "./scenarios/wildlife.js";
@@ -460,9 +459,10 @@ describe("SimulatorRuntime", () => {
     ["stage-show", stage.dmx, { master: "bad" }, /master/],
     ["stage-show", stage.fx, { effect: "strobe" }, /boolean active/],
     ["stage-show", stage.fx, { active: true, effect: "missing" }, /effect/],
-    ["research-vessel", vessel.ctdWinch, {}, /mode/],
-    ["research-vessel", vessel.rovVehicle, {}, /mode/],
-    ["research-vessel", vessel.tsgPump, { on: "true" }, /boolean on/],
+    ["off-grid-bunker", bunker.lights, { on: "true" }, /boolean on/],
+    ["off-grid-bunker", bunker.filter, {}, /boolean sealed/],
+    ["off-grid-bunker", bunker.generator, { on: 1 }, /boolean on/],
+    ["off-grid-bunker", bunker.radio, { tx: "false" }, /boolean tx/],
     ["wildlife", wildlife.denFan, { active: "false" }, /boolean active/],
   ] as const)("%s returns only a negative ACK on %s for %j", async (scenario, topic, params, reason) => {
     const { runtime, connections } = setup(scenario);

@@ -129,7 +129,7 @@ describe("ToastContainer", () => {
   });
 
   it("does not toast automation-event fan-out executions", async () => {
-    deviceState.automationEvents = [event({ topic: "aeolus/events/source/vessel/summary/ctd", deviceId: "automation-event" })];
+    deviceState.automationEvents = [event({ topic: "aeolus/events/source/mine/summary/atmosphere", deviceId: "automation-event" })];
     const ToastContainer = await loadContainer();
     render(<ToastContainer />);
     expect(screen.queryByText("Water Management")).not.toBeInTheDocument();

@@ -229,13 +229,10 @@ describe("showcase layout capture", () => {
 });
 
 describe("showcase layout fixture", () => {
-  it("is valid, and covers every declared tab", () => {
-    // The seeder throws on a tab with no captured geometry rather than seeding it empty,
-    // so this failing means seeding is broken.
+  it("covers every declared tab and has no panes for retired tabs", () => {
     const layout = parseShowcaseLayout();
-    for (const mod of tabModules) {
-      expect(layout.tabs[mod.tab.id], `no captured layout for ${mod.tab.id}`).toBeDefined();
-    }
+    const declared = tabModules.map((mod) => mod.tab.id);
+    expect(Object.keys(layout.tabs).sort()).toEqual(declared.sort());
   });
 
   it("references only automations the owning tab declares", () => {

@@ -79,7 +79,7 @@ Now open [Stage & Show](demo/seed/projects/stage-show-sequencer/). You can build
 
 *The simulated lights have changed to Verse Blue. Hit GO again to bring up the lights and haze for the chorus.*
 
-There's also an [escape room](demo/seed/projects/escape-game-master/), a [research vessel](demo/seed/projects/vessel-ctd/) and, in case things really do go pear-shaped, an [off-grid bunker](demo/seed/projects/bunker-overview/).
+There's also an [escape room](demo/seed/projects/escape-game-master/), a [wildlife camera](demo/seed/projects/wildlife-detection/) and, in case things really do go pear-shaped, an [off-grid bunker](demo/seed/projects/bunker-overview/).
 
 ## Quick Start
 
@@ -102,7 +102,7 @@ For a site with your own devices, run `make up`. Open **http://localhost:3000** 
 
 ### Explore without hardware
 
-On a fresh, disposable host, start the showcase from the checkout. Replace the example password with a unique password for this installation.
+On a fresh, disposable host, start the showcase from the checkout. Replace the example password with a unique password for this installation. If you already have a showcase, [back up your edits before reseeding](docs/reference/operations.md#updating-an-existing-showcase).
 
 ```bash
 make showcase

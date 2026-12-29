@@ -3,7 +3,6 @@
 // Each module exports a default object: { tab, devices, automations, panes, dataStore }.
 // Order here is the order tabs appear in the dashboard sidebar.
 
-import researchVessel from "./research-vessel.mjs";
 import undergroundMining from "./underground-mining.mjs";
 import spacecraft from "./spacecraft.mjs";
 import escapeRoom from "./escape-room.mjs";
@@ -16,7 +15,6 @@ import space from "./space.mjs";
 export const tabModules = [
   agriculture,
   wildlife,
-  researchVessel,
   undergroundMining,
   spacecraft,
   escapeRoom,

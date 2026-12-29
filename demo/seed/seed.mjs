@@ -3,7 +3,7 @@
  * demo/seed/seed.mjs — Populate Aeolus with the multi-domain showcase.
  *
  * Showcases the platform across distinct deployment domains — agriculture,
- * wildlife, research vessel, underground mining, escape room, stage/show,
+ * wildlife, underground mining, escape room, stage/show,
  * off-grid shelter, live space data, and measured Northern Rivers river, rain
  * and fire data — proving the core abstractions are
  * domain-agnostic without forcing every use case into the same UI shape.
