@@ -43,8 +43,8 @@ interface ProjectLogic {
  * the list cannot fall behind the code.
  *
  * Deliberately file-level rather than call-site-level. Some projects build their
- * options in a variable before the call — the CTD winch picks a different condition
- * per phase — so a regex anchored on the call parentheses silently undercounts. Every
+ * options in a variable before the call. A regex anchored on the call parentheses
+ * would silently undercount. Every
  * assertion below works over the whole file instead, which is both simpler and
  * immune to how the author happened to lay the call out.
  */
@@ -106,9 +106,6 @@ const COMMAND_PAYLOADS: Record<string, Record<string, unknown>> = {
   "switch/fence/recall/set": { active: true },
   "switch/farm/trough-refill/set": { active: true, targets: ["T1"] },
   "switch/farm/charger-bank/set": { on: true },
-  "switch/vessel/ctd-winch/set": { mode: "deploy", targetDepth: 420 },
-  "switch/rov/vehicle/set": { mode: "dive", targetDepth: 355 },
-  "switch/vessel/tsg-pump/set": { on: true },
   "switch/mine/ventilation/set": { mode: "boost" },
   "switch/mine/muster/set": { active: true },
   "switch/mine/sump-pump/set": { on: true },
@@ -312,27 +309,6 @@ const EXPECTED: Record<string, { observed: number; acknowledged: number; why: st
     acknowledged: 0,
     why: "the muster controller only echoes `active`; proof is refuge occupancy on the personnel tracking network, which climbs over ~3s",
   },
-  "vessel-ctd": {
-    // Four declarations: one per winch phase (deploy, recover, hold) plus the
-    // automatic tension interlock.
-    observed: 4,
-    acknowledged: 0,
-    why: "the winch is commanded, the CTD sonde's depth and vertical speed are measured by a separate instrument",
-  },
-  "vessel-rov": {
-    observed: 4,
-    // The survey transect: proving it means waiting for transectLegs to increment
-    // once the box has been flown, which is a duration question rather than a
-    // condition question. Acknowledged until that is modelled.
-    acknowledged: 1,
-    why: "tether tension and depth read from the vehicle's telemetry package, not from the thruster mode it was told to adopt",
-  },
-  "vessel-underway": {
-    observed: 1,
-    acknowledged: 0,
-    why: "the intake pump is commanded, the thermosalinograph measures whether seawater is actually flowing",
-  },
-
   // ── Proven by a genuinely instrumented channel on the commanded unit ──
   "wildlife-predator-response": {
     observed: 2,
@@ -525,7 +501,6 @@ describe("showcase proof tiers", () => {
       ["farm-livestock", "recall.ts", "deviceId: collars.id"],
       ["mine-dewatering", "dewatering-control.ts", "deviceId: sump.id"],
       ["mine-personnel", "personnel-muster.ts", "deviceId: tracking.id"],
-      ["vessel-underway", "underway-science.ts", "deviceId: tsg.id"],
     ];
     for (const [project, file, expected] of independent) {
       const entry = LOGIC.find((l) => l.project === project && l.file === file);

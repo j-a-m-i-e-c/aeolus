@@ -58,7 +58,7 @@ Examples:
 | `sensor/workshop/temperature` | Workshop temperature |
 | `sensor/tank/level` | Tank level |
 | `switch/escape-room/door` | Escape-room door state |
-| `sensor/vessel/depth` | Research-vessel depth |
+| `sensor/farm/header-tank` | Farm header tank level |
 | `light/stage/front-wash` | Stage fixture state |
 
 Recognised first segments help Aeolus choose a device type and display name, but unfamiliar topic shapes are still accepted.

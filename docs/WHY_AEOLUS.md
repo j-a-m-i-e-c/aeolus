@@ -28,7 +28,7 @@ Each part was useful. Joining them together was the problem:
 
 The first version could have stayed as a personal collection of MQTT topics, Node scripts and dashboards. Instead, I pulled the repeated pieces into a reusable runtime: device ingestion, state, automation execution, storage, interfaces, authentication, logs, upgrades and deployment.
 
-The property is still the best real reference for Aeolus, but it is only one example. The [showcase](../demo/README.md) deliberately stretches the same primitives across agriculture, a research vessel, underground mining, a stage show, an escape room, wildlife monitoring and an off grid bunker. Those are simulations, not claims of finished industry integrations. Their purpose is to show that Aeolus is a platform model rather than a pump controller with ambitions.
+The property is still the best real reference for Aeolus, but it is only one example. The [showcase](../demo/README.md) deliberately stretches the same primitives across agriculture, underground mining, a stage show, an escape room, wildlife monitoring and an off grid bunker. Those are simulations, not claims of finished industry integrations. Their purpose is to show that Aeolus is a platform model rather than a pump controller with ambitions.
 
 ## The gap Aeolus is trying to fill
 
@@ -195,7 +195,7 @@ The two halves share a private persistent state namespace.
 
 This is more than dashboard customisation. It changes the deployment unit.
 
-A tank manager, escape-room sequencer, CTD profiler or stage cue controller can carry:
+A tank manager, escape-room sequencer or stage cue controller can carry:
 
 * the code that makes decisions
 * its own configuration and computed state
@@ -631,10 +631,6 @@ Bring tanks, troughs, pumps, fencing, solar, weather and custom sensors into one
 
 The [Northern Rivers project](../demo/seed/projects/regional-conditions/logic/index.ts) brings river levels, rainfall, fire danger and incidents into the picture. I can keep an eye on the trough locally even when I can’t get an update from the river gauge down the road.
 
-### Research vessel
-
-Build a [CTD profiler](../demo/seed/projects/vessel-ctd/), underway seawater display, ROV telemetry view and station-keeping panel. The UI can look like a scientific instrument rather than a generic grid of devices.
-
 ### Underground mine
 
 Combine atmospheric readings, ventilation demand, personnel muster and dewatering status. Aeolus would sit at the supervisory software layer, not replace certified mine safety systems.
@@ -659,7 +655,7 @@ Track generator fuel, battery reserves, air filtration, perimeter events and sup
 
 Treat a camera model’s detections as ordinary events, alongside nest-box sensors or deterrent controls. Wildlife is one application of the platform, not the identity of Aeolus.
 
-These scenarios do not mean the repository already contains certified mine, marine or spacecraft integrations. They show how far the core model can stretch before it stops feeling natural.
+These scenarios do not mean the repository already contains certified mine or spacecraft integrations. They show how far the core model can stretch before it stops feeling natural.
 
 ## Why the project may be useful
 

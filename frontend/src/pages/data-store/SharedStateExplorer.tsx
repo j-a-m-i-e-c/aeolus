@@ -18,7 +18,6 @@ const DEMO_BUCKET_NOTES: Record<string, string> = {
   "latest-checkpoints": "The latest useful outcome from longer-running workflows, without treating it like a time-series log.",
   "bunker-summary": "Each bunker subsystem's current summary. The Bunker Overview is triggered by changes here and reads every key to compose its view.",
   "mine-summary": "Each mine subsystem's current summary, composed by the Mine Operations Overview.",
-  "vessel-summary": "Each vessel subsystem's current summary, composed by the Mission Overview.",
   "_showcase:seed-ledger": "Which automations and tabs the showcase seeder owns, so a reseed reclaims its own resources and leaves yours alone.",
 };
 

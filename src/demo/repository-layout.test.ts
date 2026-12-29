@@ -51,7 +51,7 @@ describe("demo repository layout", () => {
     // move lost nothing; projects are legitimately added over time, and
     // showcase-projects.compile.test.ts is what proves every seeded project still
     // compiles and keeps its orchestration shape.
-    expect(projects.length).toBeGreaterThanOrEqual(27);
+    expect(projects.length).toBeGreaterThanOrEqual(26);
 
     // The seeder always resolves logic/index.ts as the Logic entry, so a project
     // directory without one would fail to seed rather than be skipped quietly.

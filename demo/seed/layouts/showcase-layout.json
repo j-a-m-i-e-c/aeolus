@@ -15,12 +15,6 @@
       { "ref": "wildlife-predator-response", "x": 0, "y": 13, "w": 6, "h": 11 },
       { "ref": "wildlife-nest-monitoring", "x": 6, "y": 13, "w": 6, "h": 11 }
     ],
-    "tab-research-vessel": [
-      { "ref": "vessel-mission-overview", "x": 0, "y": 0, "w": 12, "h": 13 },
-      { "ref": "vessel-ctd", "x": 0, "y": 13, "w": 6, "h": 12 },
-      { "ref": "vessel-rov", "x": 6, "y": 13, "w": 6, "h": 12 },
-      { "ref": "vessel-underway", "x": 0, "y": 25, "w": 12, "h": 10 }
-    ],
     "tab-mining": [
       { "ref": "mine-overview", "x": 0, "y": 0, "w": 12, "h": 13 },
       { "ref": "mine-atmosphere", "x": 0, "y": 13, "w": 6, "h": 11 },

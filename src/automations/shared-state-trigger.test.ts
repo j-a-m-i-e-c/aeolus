@@ -211,7 +211,7 @@ describe("shared-state trigger dispatch", () => {
     });
 
     it("does not match a different bucket", async () => {
-      expect(await pathsMatchedBy("vessel-summary/#", paths)).toEqual([]);
+      expect(await pathsMatchedBy("other-summary/#", paths)).toEqual([]);
     });
   });
 

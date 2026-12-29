@@ -3,6 +3,9 @@
 - **Status:** Accepted
 - **Date:** 2026-09-20
 
+> The counts below describe the showcase at the time of this decision.
+> The CTD and ROV projects were retired with the Research Vessel tab.
+
 ## Context
 
 A real Raspberry Pi run with a wildcard subscription produced this, repeating every few

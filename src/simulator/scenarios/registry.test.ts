@@ -16,9 +16,11 @@ import {
 import { REFERENCE_WATER_SCENARIO_KEY } from "./reference-water.js";
 
 describe("scenario registry", () => {
-  it("can build every key it claims to know", () => {
+  it("can build every key it claims to know", async () => {
     for (const key of knownScenarioKeys()) {
-      expect(createScenario(key), key).toBeDefined();
+      const scenario = createScenario(key);
+      expect(scenario, key).toBeDefined();
+      await scenario?.dispose?.();
     }
   });
 
@@ -39,9 +41,10 @@ describe("SHOWCASE_SCENARIO_KEYS", () => {
     }
   });
 
-  it("covers the seven showcase worlds", () => {
-    expect(SHOWCASE_SCENARIO_KEYS).toHaveLength(7);
-    expect(new Set(SHOWCASE_SCENARIO_KEYS).size).toBe(7);
+  it("runs each showcase world once", () => {
+    expect([...SHOWCASE_SCENARIO_KEYS].sort()).toEqual([
+      "agriculture", "escape-room", "off-grid-bunker", "stage-show", "underground-mining", "wildlife",
+    ]);
   });
 
   it("excludes the reference fixture", () => {

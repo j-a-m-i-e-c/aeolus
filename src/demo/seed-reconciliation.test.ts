@@ -541,9 +541,6 @@ describe("seeder wiring", () => {
     const { sharedStateBuckets } = (await import("../../demo/seed/shared-state.mjs")) as {
       sharedStateBuckets: { name: string }[];
     };
-    const names = sharedStateBuckets.map((b) => b.name);
-    expect(names).not.toContain("bunker-summary");
-    expect(names).not.toContain("mine-summary");
-    expect(names).not.toContain("vessel-summary");
+    expect(sharedStateBuckets.filter((b) => b.name.endsWith("-summary"))).toEqual([]);
   });
 });
