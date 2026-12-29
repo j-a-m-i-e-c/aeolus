@@ -204,10 +204,20 @@ describe("every demo world's actuator specs are shaped for the bootstrap", () =>
     expect(declared).toEqual(ALL_ACTUATOR_SPECS);
   });
 
-  it("configures exactly the command-capable devices in the default showcase", () => {
+  it("configures exactly the command-capable devices in the default showcase", async () => {
     // A stale profile would make the seed wait for a device that never appears.
-    const devices = SHOWCASE_SCENARIO_KEYS.flatMap((key) => createScenario(key)!.devices);
-    const topics = devices.filter((d) => d.commandTopic).map((d) => d.stateTopic);
+    const topics: string[] = [];
+    for (const key of SHOWCASE_SCENARIO_KEYS) {
+      const scenario = createScenario(key);
+      if (!scenario) throw new Error("Unknown showcase scenario: " + key);
+      try {
+        for (const device of scenario.devices) {
+          if (device.commandTopic) topics.push(device.stateTopic);
+        }
+      } finally {
+        await scenario.dispose?.();
+      }
+    }
     expect(ALL_ACTUATOR_SPECS.map((s) => s.stateTopic).sort()).toEqual(topics.sort());
   });
 });
