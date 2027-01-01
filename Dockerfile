@@ -34,7 +34,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 # Keep the builder's exact Node binary. Check its native modules against
 # the Ubuntu LTS runtime on each target architecture below.
-FROM ubuntu:24.04 AS production
+FROM ubuntu:26.04 AS production
 WORKDIR /app
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
